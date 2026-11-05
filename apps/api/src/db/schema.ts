@@ -361,6 +361,9 @@ export const secrets = pgTable(
     alg: smallint("alg").notNull().default(1), // 1 = AES_256_GCM_V1
     workspaceId: uuid("workspace_id"), // nullable for backward compat
     userId: uuid("user_id").references(() => users.id), // nullable; set iff scope = "user"
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1123,6 +1126,9 @@ export const connections = pgTable(
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"), // null = global
     workspaceId: uuid("workspace_id"),
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     // Null = the organization's; set = one person's own (only their work gets it).
     ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
     enabled: boolean("enabled").notNull().default(true),
@@ -1376,6 +1382,9 @@ export const mcpServers = pgTable(
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"), // null = global, set = repo-scoped
     workspaceId: uuid("workspace_id"),
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     // Null = the organization's; set = one person's private server (ownership.ts).
     ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
     enabled: boolean("enabled").notNull().default(true),
@@ -1401,6 +1410,9 @@ export const customSkills = pgTable(
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"), // null = global, set = repo-scoped
     workspaceId: uuid("workspace_id"),
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     // Null = the organization's; set = one person's private skill (ownership.ts).
     ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
     // Layout discriminator: "commands" writes .claude/commands/<name>.md (legacy),
@@ -1445,6 +1457,9 @@ export const installedSkills = pgTable(
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"),
     workspaceId: uuid("workspace_id"),
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     // Null = the organization's; set = one person's private skill (ownership.ts).
     ownerUserId: uuid("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
     agentTypes: jsonb("agent_types").$type<string[]>(), // null/empty = all agents
@@ -1597,6 +1612,9 @@ export const optioSettings = pgTable(
     defaultReviewAgentType: text("default_review_agent_type"),
     defaultReviewModel: text("default_review_model"),
     workspaceId: uuid("workspace_id"),
+    // A deployment row (no workspace) that every workspace may use, not only
+    // the founding one (services/deployment-defaults.ts, docs/scope.md).
+    deploymentDefault: boolean("deployment_default").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
