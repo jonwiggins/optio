@@ -116,6 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. The value is read strictly because it deletes work: a whole number of milliseconds from 60000 (a minute) to 315360000000 (ten years), and anything else (`24h`, `3600`, a larger number) leaves retention off with a warning in the API log. Releasing a worktree gives up whatever in it was never pushed, uncommitted changes and unpushed commits alike: a later retry, resume or restart starts from the repo branch, or from the task's pushed PR branch (#808).
+- Pod scope: a repo's runs can each get a pod of their own instead of sharing the repo's pod. Set it per repo (repo settings → Pods, `podScope` on `PATCH /api/repos/:id`, `podScope: run` in a `Repo` manifest) or for the whole deployment (Helm `agent.podScope`, `OPTIO_POD_SCOPE`). A run's pod keeps nothing once it is idle. The default is unchanged. See `docs/pod-scope.md`.
 
 ### Fixed
 
