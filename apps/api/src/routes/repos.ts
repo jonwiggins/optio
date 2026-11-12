@@ -5,9 +5,8 @@ import {
   isTrustedGitHost,
 } from "../services/git-token-service.js";
 import { createGitPlatform } from "../services/git-platform/index.js";
-import { retrieveSecretWithFallback } from "../services/secret-service.js";
 import {
-  mayUseDeploymentGitLab,
+  deploymentGitLabHost,
   workspaceGitLabHosts,
 } from "../services/workspace-gitlab-service.js";
 import type { FastifyInstance } from "fastify";
@@ -235,11 +234,7 @@ async function browseHosts(
   if (platform === "github") return ["github.com"];
   if (platform !== "gitlab") return [];
   const found: string[] = [...(await workspaceGitLabHosts(workspaceId))];
-  if (await mayUseDeploymentGitLab(workspaceId)) {
-    found.push(
-      await retrieveSecretWithFallback("GITLAB_HOST", "global", workspaceId).catch(() => ""),
-    );
-  }
+  found.push((await deploymentGitLabHost(workspaceId).catch(() => null)) ?? "");
   const listed = (process.env.GITLAB_HOSTS ?? process.env.OPTIO_GITLAB_HOSTS ?? "")
     .split(",")
     .map(bareHost);
