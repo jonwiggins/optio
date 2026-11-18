@@ -223,6 +223,32 @@ describe("GET /api/repos/browse with GitLab selected", () => {
     expect(res.json().host).toBe("GitLab.corp.local");
   });
 
+  it("lists the workspace's own GitLab servers first, and the deployment's only when shared", async () => {
+    vi.stubEnv("GITLAB_HOSTS", "gitlab.corp.local");
+    workspaceGitLab.hosts.mockResolvedValue(["https://team.gitlab.local/", "second.gitlab.local"]);
+    mockRetrieveSecretWithFallback.mockResolvedValue("deploy.gitlab.local");
+    fetchMock.mockResolvedValue(json([]));
+
+    const shared = await app.inject({ method: "GET", url: "/api/repos/browse?platform=gitlab" });
+    expect(shared.json().hosts).toEqual([
+      "team.gitlab.local",
+      "second.gitlab.local",
+      "deploy.gitlab.local",
+      "gitlab.corp.local",
+    ]);
+    expect(shared.json().host).toBe("team.gitlab.local");
+
+    workspaceGitLab.shared.mockResolvedValue(false);
+    const unshared = await app.inject({ method: "GET", url: "/api/repos/browse?platform=gitlab" });
+    expect(unshared.json().hosts).toEqual([
+      "team.gitlab.local",
+      "second.gitlab.local",
+      "gitlab.corp.local",
+    ]);
+    workspaceGitLab.hosts.mockResolvedValue([]);
+    workspaceGitLab.shared.mockResolvedValue(true);
+  });
+
   it("lists the host that was asked for, with that host's token", async () => {
     mockRetrieveSecretWithFallback.mockResolvedValue("gitlab.corp.local");
     fetchMock.mockResolvedValue(json([]));
