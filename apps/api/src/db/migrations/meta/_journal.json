@@ -1156,6 +1156,13 @@
       "when": 1797842500000,
       "tag": "1797842500_pr_review_seen_id",
       "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1795992100000,
+      "tag": "1795992100_boxd_remote_workspaces",
+      "breakpoints": true
     }
   ]
 }
