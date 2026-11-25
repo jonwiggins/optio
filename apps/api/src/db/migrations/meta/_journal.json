@@ -1184,6 +1184,13 @@
       "when": 1798240000000,
       "tag": "1798240000_provisioning_retries",
       "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "7",
+      "when": 1798461922000,
+      "tag": "1798461922_boxd_remote_workspaces",
+      "breakpoints": true
     }
   ]
 }
