@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.6] - 2026-11-28
+
 ### Fixed
 
-- A pod that needs longer than 120s to reach Running (a node coming up, a large agent image to pull) no longer fails its run or persistent-agent turn: the container runtime now waits as long as `OPTIO_POD_READY_TIMEOUT_MS` says (default 300s), like the API's workload service already did, instead of a fixed 120s.
+- A pod that needs longer than 120s to reach Running (a node coming up, a large agent image to pull) no longer fails its run or persistent-agent turn: the container runtime now waits as long as `OPTIO_POD_READY_TIMEOUT_MS` says (default 300s), like the API's workload service already did, instead of a fixed 120s (#858).
+- On the Docker runtime, pods that are not repo pods (Job pods, persistent-agent pods, Ask Optio sessions) no longer exit at startup: the pod's command now replaces the image entrypoint, as it does on Kubernetes, instead of being passed to `repo-init.sh` as arguments. A custom agent image with its own `ENTRYPOINT` has it replaced the same way (#848).
+- Linear tickets: posting a comment, reading comments, reading state and closing an issue work again; the lookup by identifier no longer uses Linear's deprecated `issueSearch` endpoint (#847).
+- A Claude token made with `claude setup-token` (no usage scope) no longer raises the "OAuth token has expired" banner; usage just reads as unavailable (#849).
+- The model picker asks the gateway for Claude models when an `ANTHROPIC_BASE_URL` secret is set next to `ANTHROPIC_API_KEY` (through the outbound guard; a private gateway host must be allowed in `OPTIO_OUTBOUND_ALLOWED_HOSTS`) (#807).
+
+### Changed
+
+- The combined `optio` image moves to a newer Ubuntu 24.04 base build (#853).
+- Android app dependency updates: the Android Gradle plugin 9.5.2, kotlinx-serialization 1.13.0, Robolectric 4.18 and Roborazzi 1.79.0 (#855).
 
 ## [0.26.5] - 2026-11-21
 
