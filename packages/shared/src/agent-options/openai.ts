@@ -8,8 +8,10 @@ import type { ProviderCatalog } from "./types.js";
  * the machine's Codex model catalog (`codex debug models`: the models, their
  * reasoning efforts and defaults, in Codex's own order) and the options
  * endpoint merges it in (`mergeCodexModels`). This baseline mirrors that
- * catalog as of Codex 0.146 for installs with no machine paired; older ids
- * stay so saved rows keep their label.
+ * catalog as of Codex 0.172 (`codex debug models --bundled`: the list the
+ * release ships with, the one a pod's Codex starts from) for installs with
+ * no machine paired; older ids stay so saved rows keep their label. The
+ * CLI's `cli-probes.test.ts` holds it to that list.
  *
  * NOTE: the DB columns for this are `repos.copilotModel` / `copilotEffort`
  * — a historical naming quirk shared with Copilot; see `docs/tasks.md`. We
@@ -17,6 +19,7 @@ import type { ProviderCatalog } from "./types.js";
  * writes the columns the runtime reads.
  */
 const FULL_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const MAX_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh"];
 
 export const OPENAI_CATALOG: ProviderCatalog = {
@@ -25,10 +28,66 @@ export const OPENAI_CATALOG: ProviderCatalog = {
   modelField: "copilotModel",
   models: [
     {
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2-Sol",
+      description: "Fast, go-to model for coding and everyday work.",
+      latest: true,
+      efforts: FULL_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6.2-astra",
+      label: "GPT-6.2-Astra",
+      description: "Our most capable model for complex coding and professional work.",
+      efforts: FULL_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6.1-terra",
+      label: "GPT-6.1 Terra",
+      description: "Efficient model that excels at visual understanding and computer use.",
+      efforts: FULL_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6.1-sol",
+      label: "GPT-6.1-Sol",
+      description: "Previous generation model for coding and everyday work.",
+      efforts: FULL_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6-astra",
+      label: "GPT-6-Astra",
+      description: "Previous generation model for complex coding and professional work.",
+      efforts: FULL_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6-sol",
+      label: "GPT-6-Sol",
+      description: "Legacy model for coding and everyday work.",
+      efforts: FULL_EFFORTS,
+      defaultEffort: "medium",
+      source: "baseline",
+    },
+    {
+      id: "gpt-6-luna",
+      label: "GPT-6-Luna",
+      description: "Fast and affordable model for easier tasks.",
+      efforts: MAX_EFFORTS,
+      defaultEffort: "medium",
+      source: "baseline",
+    },
+    {
       id: "gpt-5.6-sol",
       label: "GPT-5.6-Sol",
-      description: "Latest frontier agentic coding model.",
-      latest: true,
+      description: "Legacy model for coding and everyday work.",
       efforts: FULL_EFFORTS,
       defaultEffort: "low",
       source: "baseline",
@@ -36,7 +95,7 @@ export const OPENAI_CATALOG: ProviderCatalog = {
     {
       id: "gpt-5.6-terra",
       label: "GPT-5.6-Terra",
-      description: "Balanced agentic coding model for everyday work.",
+      description: "Legacy balanced model for agentic coding.",
       efforts: FULL_EFFORTS,
       defaultEffort: "medium",
       source: "baseline",
@@ -44,14 +103,15 @@ export const OPENAI_CATALOG: ProviderCatalog = {
     {
       id: "gpt-5.6-luna",
       label: "GPT-5.6-Luna",
-      description: "Fast and affordable agentic coding model.",
-      efforts: ["low", "medium", "high", "xhigh", "max"],
+      description: "Legacy fast model for simpler tasks.",
+      efforts: MAX_EFFORTS,
       defaultEffort: "medium",
       source: "baseline",
     },
     {
       id: "gpt-5.5",
       label: "GPT-5.5",
+      description: "Legacy coding model.",
       efforts: STANDARD_EFFORTS,
       defaultEffort: "medium",
       source: "baseline",

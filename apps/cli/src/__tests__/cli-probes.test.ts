@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OPENAI_CATALOG } from "@optio/shared";
 import { parseClaudeHelp, parseCodexModels } from "../local/cli-probes.js";
 
 // Trimmed from `claude --help` (Claude Code 2.1.282): the choices wrap
@@ -144,5 +145,183 @@ describe("parseCodexModels", () => {
     expect(parseCodexModels("zsh: command not found: codex")).toBeNull();
     expect(parseCodexModels('{"error":"nope"}')).toBeNull();
     expect(parseCodexModels('{"models":[{"slug":"x","visibility":"hide"}]}')).toBeNull();
+  });
+});
+
+// `codex debug models --bundled` of the Codex the agent images install
+// (0.172.0; 0.171.0 ships the same list), in the order the binary prints it,
+// minus the long fields.
+const SIX = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const bundled = (
+  slug: string,
+  display_name: string,
+  description: string,
+  priority: number,
+  default_reasoning_level: string,
+  efforts: string[],
+  visibility = "list",
+) => ({
+  slug,
+  display_name,
+  description,
+  default_reasoning_level,
+  supported_reasoning_levels: efforts.map((effort) => ({ effort })),
+  visibility,
+  priority,
+});
+const BUNDLED_0_172 = {
+  models: [
+    bundled(
+      "gpt-6.2-sol",
+      "GPT-6.2-Sol",
+      "Fast, go-to model for coding and everyday work.",
+      1,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-6.2-astra",
+      "GPT-6.2-Astra",
+      "Our most capable model for complex coding and professional work.",
+      2,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-6-astra",
+      "GPT-6-Astra",
+      "Previous generation model for complex coding and professional work.",
+      5,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-6.1-sol",
+      "GPT-6.1-Sol",
+      "Previous generation model for coding and everyday work.",
+      4,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-6.1-terra",
+      "GPT-6.1 Terra",
+      "Efficient model that excels at visual understanding and computer use.",
+      3,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-6-sol",
+      "GPT-6-Sol",
+      "Legacy model for coding and everyday work.",
+      6,
+      "medium",
+      SIX,
+    ),
+    bundled(
+      "gpt-6-luna",
+      "GPT-6-Luna",
+      "Fast and affordable model for easier tasks.",
+      7,
+      "medium",
+      SIX.slice(0, 5),
+    ),
+    bundled(
+      "gpt-5.6-sol",
+      "GPT-5.6-Sol",
+      "Legacy model for coding and everyday work.",
+      8,
+      "low",
+      SIX,
+    ),
+    bundled(
+      "gpt-5.6-terra",
+      "GPT-5.6-Terra",
+      "Legacy balanced model for agentic coding.",
+      9,
+      "medium",
+      SIX,
+    ),
+    bundled(
+      "gpt-5.6-luna",
+      "GPT-5.6-Luna",
+      "Legacy fast model for simpler tasks.",
+      10,
+      "medium",
+      SIX.slice(0, 5),
+    ),
+    bundled(
+      "gpt-daybreak-blue-latest",
+      "Daybreak Blue",
+      "Latest frontier agentic coding model for broad defensive cybersecurity work.",
+      11,
+      "low",
+      SIX,
+      "hide",
+    ),
+    bundled(
+      "gpt-daybreak-red-latest",
+      "Daybreak Red",
+      "Cyber-permissive variant of our latest frontier agentic coding model for advanced, authorized cybersecurity research.",
+      12,
+      "medium",
+      SIX,
+      "hide",
+    ),
+    bundled("gpt-5.5", "GPT-5.5", "Legacy coding model.", 13, "medium", SIX.slice(0, 4)),
+    bundled(
+      "codex-auto-review",
+      "Codex Auto Review",
+      "Automatic approval review model for Codex.",
+      43,
+      "medium",
+      SIX.slice(0, 5),
+      "hide",
+    ),
+  ],
+};
+
+// #863: an install with no machine paired offers the baseline alone, and it
+// had stopped at GPT-5.6 while the pods' Codex had moved on to GPT-6.
+describe("the OpenAI baseline catalog", () => {
+  const codex = parseCodexModels(JSON.stringify(BUNDLED_0_172))!;
+
+  it("leads with what the images' Codex lists, in its order, the first one latest", () => {
+    expect(codex.map((m) => m.id)).toEqual([
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-terra",
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-6-sol",
+      "gpt-6-luna",
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-5.6-luna",
+      "gpt-5.5",
+    ]);
+    const lead = OPENAI_CATALOG.models.slice(0, codex.length);
+    expect(
+      lead.map(({ id, label, description, efforts, defaultEffort }) => ({
+        id,
+        label,
+        description,
+        efforts,
+        defaultEffort,
+      })),
+    ).toEqual(codex);
+    expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual([codex[0].id]);
+  });
+
+  it("keeps the ids Codex no longer lists, so a saved choice keeps its label", () => {
+    expect(OPENAI_CATALOG.models.slice(codex.length).map((m) => m.id)).toEqual([
+      "gpt-5.4",
+      "gpt-5.4-mini",
+      "gpt-5.2",
+    ]);
+    for (const target of Object.values(OPENAI_CATALOG.aliases)) {
+      expect(OPENAI_CATALOG.models.map((m) => m.id)).toContain(target);
+    }
   });
 });

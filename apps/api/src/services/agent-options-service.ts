@@ -165,10 +165,14 @@ async function probeOpenAI(credential: ProbeCredential): Promise<LiveModel[]> {
   return (body.data ?? []).flatMap((m) => (m.id ? [{ id: m.id }] : []));
 }
 
-/** A model id Codex can run: GPT-5.x (not its audio / image / realtime variants) or a Codex model. */
+/**
+ * A model id Codex can run: GPT-5 and every generation after it (not their
+ * audio / image / realtime variants) or a Codex model.
+ */
 function isCodexModelId(id: string): boolean {
   if (/(audio|image|realtime|transcribe|tts|search|embedding)/i.test(id)) return false;
-  return /^gpt-5/i.test(id) || /codex/i.test(id);
+  const generation = /^gpt-(\d{1,3})(?!\d)/i.exec(id);
+  return (generation !== null && Number(generation[1]) >= 5) || /codex/i.test(id);
 }
 
 /** Gemini: GET /v1beta/models?key=... → models[].{name,displayName} (strip "models/" prefix). */
