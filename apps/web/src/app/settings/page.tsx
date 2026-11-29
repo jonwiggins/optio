@@ -2035,26 +2035,30 @@ function TicketIntegration() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {workspaces.length > 0 && (
-                      <select
-                        aria-label={`Workspace of the ${p.source} provider`}
-                        title="The workspace this provider's tickets become work in"
-                        value={workspaces.some((w) => w.id === p.workspaceId) ? p.workspaceId : ""}
-                        onChange={(e) => {
-                          if (e.target.value) void handleMoveProvider(p.id, e.target.value);
-                        }}
-                        className={inputClass({ size: "sm", className: "w-auto" })}
-                      >
-                        {!workspaces.some((w) => w.id === p.workspaceId) && (
-                          <option value="">{p.workspaceName ?? "Choose a workspace"}</option>
-                        )}
-                        {workspaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    {/* Sign-in off: one tenant, and the provider follows its repos. */}
+                    {workspaces.length > 0 &&
+                      !(p.routing === "deployment" && !p.needsWorkspace) && (
+                        <select
+                          aria-label={`Workspace of the ${p.source} provider`}
+                          title="The workspace this provider's tickets become work in"
+                          value={
+                            workspaces.some((w) => w.id === p.workspaceId) ? p.workspaceId : ""
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) void handleMoveProvider(p.id, e.target.value);
+                          }}
+                          className={inputClass({ size: "sm", className: "w-auto" })}
+                        >
+                          {!workspaces.some((w) => w.id === p.workspaceId) && (
+                            <option value="">{p.workspaceName ?? "Choose a workspace"}</option>
+                          )}
+                          {workspaces.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     {(p.hasAuthFailure || !p.enabled) && (
                       <button
                         onClick={() => handleReEnableProvider(p.id)}
