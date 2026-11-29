@@ -32,6 +32,7 @@ const patchApplied =
   createHash("sha256")
     .update(readFileSync(new URL(`../${patchPath}`, import.meta.url)))
     .digest("hex") === patchHash;
+
 const unpatched = [];
 let localFixes = 0;
 for (const advisory of Object.values(audit.advisories ?? {})) {

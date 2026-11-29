@@ -5,7 +5,7 @@ import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods, tasks, interactiveSessions, workspaces } from "../db/schema.js";
+import { agentPods, tasks, interactiveSessions, prReviewRuns, workspaces } from "../db/schema.js";
 import * as podPool from "./agent-pod-pool.js";
 import { podIsolationKey, isolatedPodResource, type PodIsolation } from "./pod-isolation.js";
 import { getRuntime } from "./container-service.js";
@@ -174,6 +174,11 @@ export async function getOrCreateRepoPod(
     ownerUserId?: string | null;
     isolationPurpose?: string;
     credentialProfile?: unknown;
+    /**
+     * Hold a slot on the pod from the pick on (agent-pod-pool's `reserveSlot`):
+     * the caller starts its run with `slotReserved` and gives the slot back.
+     */
+    reserveSlot?: boolean;
   },
 ): Promise<RepoPod> {
   // The legacy CONNECT sidecar does not terminate client TLS or keep per-run
@@ -193,6 +198,7 @@ export async function getOrCreateRepoPod(
       preferredPodId: opts?.preferredPodId,
       maxAgentsPerPod: opts?.maxAgentsPerPod ?? 2,
       maxPodInstances: opts?.maxPodInstances ?? 1,
+      reserveSlot: opts?.reserveSlot,
       create: (instanceIndex) =>
         createFn(
           repoUrl,
@@ -750,7 +756,22 @@ async function createRepoPodViaStatefulSet(
     }
 
     // Wait for the pod to be running
-    await manager.waitForPodRunning(podName);
+    // A wait that fails leaves the pod's name on the row (which the catch
+    // below marks `error`): the StatefulSet now asks for this pod as this
+    // create specified it, so it may still start (a quota is raised, an image
+    // pull ends), and the health sweep puts a named row back in service when
+    // its pod runs. A create that failed before this point leaves no name,
+    // and such a row is never put in service.
+    try {
+      await manager.waitForPodRunning(podName);
+    } catch (waitErr) {
+      await db
+        .update(agentPods)
+        .set({ podName, podId: podName })
+        .where(eq(agentPods.id, record.id))
+        .catch((err: unknown) => logger.warn({ err, podName }, "Could not record the pod's name"));
+      throw waitErr;
+    }
 
     // Read pod UID
     const rt = getRuntime();
@@ -988,7 +1009,8 @@ export function buildTaskStartScript(
  * (run-protocol.ts): the worktree and setup, then the agent launched
  * under its supervisor, and the exec returns once it runs. The task holds a slot on the pod from here (given back when the
  * run ends, by whichever instance finishes it) and `lastPodId` says where
- * to attach. `initialStdin` is the run's first stdin (Claude's first
+ * to attach. With `slotReserved` the caller took the slot when it picked the
+ * pod (`reserveSlot`) and keeps it whatever happens here. `initialStdin` is the run's first stdin (Claude's first
  * stream-json message), primed before the agent starts.
  */
 export async function startTaskInRepoPod(
@@ -996,7 +1018,12 @@ export async function startTaskInRepoPod(
   taskId: string,
   agentCommand: string[],
   env: Record<string, string>,
-  opts: { resetWorktree?: boolean; clearFiles?: string[]; initialStdin: string },
+  opts: {
+    resetWorktree?: boolean;
+    clearFiles?: string[];
+    initialStdin: string;
+    slotReserved?: boolean;
+  },
 ): Promise<RunStartResult> {
   return withSpan(
     "k8s.pod.startRun",
@@ -1006,7 +1033,7 @@ export async function startTaskInRepoPod(
       const handle: ContainerHandle = { id: pod.podId ?? pod.podName!, name: pod.podName! };
 
       // Take a slot on the pod; given back if the start fails.
-      await podPool.acquireSlot(pod.id);
+      if (!opts.slotReserved) await podPool.acquireSlot(pod.id);
       try {
         // Mark pod as non-disruptable while tasks are running (Karpenter)
         if (isStatefulSetEnabled() && pod.podName) {
@@ -1032,7 +1059,7 @@ export async function startTaskInRepoPod(
           initialStdin: opts.initialStdin,
         });
       } catch (err) {
-        await podPool.releaseSlot(pod.id).catch(() => {});
+        if (!opts.slotReserved) await podPool.releaseSlot(pod.id).catch(() => {});
         throw err;
       }
     },
@@ -1430,5 +1457,17 @@ export async function reconcileActiveTaskCounts(): Promise<number> {
     .from(tasks)
     .where(sql`${tasks.state} IN ('running', 'provisioning') AND ${tasks.lastPodId} IS NOT NULL`)
     .groupBy(tasks.lastPodId);
-  return podPool.reconcileActiveCounts("repo", new Map(rows.map((r) => [r.podId as string, r.n])));
+  const reviews = await db
+    .select({ podId: prReviewRuns.podId, n: sql<number>`count(*)::int` })
+    .from(prReviewRuns)
+    .where(
+      sql`${prReviewRuns.state} IN ('running', 'provisioning') AND ${prReviewRuns.podId} IS NOT NULL`,
+    )
+    .groupBy(prReviewRuns.podId);
+  const counts = new Map(rows.map((r) => [r.podId as string, r.n]));
+  for (const review of reviews) {
+    const podId = review.podId as string;
+    counts.set(podId, (counts.get(podId) ?? 0) + review.n);
+  }
+  return podPool.reconcileActiveCounts("repo", counts);
 }

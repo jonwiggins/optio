@@ -7,6 +7,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.7] - 2026-11-29
+
+### Fixed
+
+- Codex runs in pods that sign in with an OpenAI API key no longer fail with "401 Missing bearer or basic authentication": the stored `OPENAI_API_KEY` is now also handed to `codex exec` as `CODEX_API_KEY`, the variable current Codex reads (#862).
+- The Codex model picker offers the GPT-6 models on installs with no paired machine, and an OpenAI API key's model list keeps GPT-6 and later generations. Every model the picker offers is priced, so its runs count in usage and budgets. The default Codex model is unchanged (#863).
+- A repo pod that starts after Optio stopped waiting for it (for example once a namespace quota is raised) is put back in service by the next health check, instead of failing every task with "Pod needs recovery" until an admin restarts it. While the pod does not exist yet, a dispatch now waits for it (up to 120s) rather than failing at once (#856).
+- With a fine-grained GitHub token, open PRs are reconciled again: when check-runs refuse the token, CI status is read from the commit's GitHub Actions runs. The token needs "Actions: Read", and checks from other CI apps are not visible to such a token (#850).
+- Settings → Optio agent now offers Pi as the assistant harness; the API already accepted it (#860).
+
+## [0.26.6] - 2026-11-28
+
+### Fixed
+
+- A pod that needs longer than 120s to reach Running (a node coming up, a large agent image to pull) no longer fails its run or persistent-agent turn: the container runtime now waits as long as `OPTIO_POD_READY_TIMEOUT_MS` says (default 300s), like the API's workload service already did, instead of a fixed 120s (#858).
+- On the Docker runtime, pods that are not repo pods (Job pods, persistent-agent pods, Ask Optio sessions) no longer exit at startup: the pod's command now replaces the image entrypoint, as it does on Kubernetes, instead of being passed to `repo-init.sh` as arguments. A custom agent image with its own `ENTRYPOINT` has it replaced the same way (#848).
+- Linear tickets: posting a comment, reading comments, reading state and closing an issue work again; the lookup by identifier no longer uses Linear's deprecated `issueSearch` endpoint (#847).
+- A Claude token made with `claude setup-token` (no usage scope) no longer raises the "OAuth token has expired" banner; usage just reads as unavailable (#849).
+- The model picker asks the gateway for Claude models when an `ANTHROPIC_BASE_URL` secret is set next to `ANTHROPIC_API_KEY` (through the outbound guard; a private gateway host must be allowed in `OPTIO_OUTBOUND_ALLOWED_HOSTS`) (#807).
+
+### Changed
+
+- The combined `optio` image moves to a newer Ubuntu 24.04 base build (#853).
+- Android app dependency updates: the Android Gradle plugin 9.5.2, kotlinx-serialization 1.13.0, Robolectric 4.18 and Roborazzi 1.79.0 (#855).
+
+## [0.26.5] - 2026-11-21
+
+### Fixed
+
+- A repo pod whose container restarted no longer lets a run, session terminal or session chat start on the previous boot's readiness marker while its init (packages, dockerd, the proxy CA) is still running: both init scripts now remove the marker as their first step. This ships in the agent images, so it takes effect once they are rebuilt or pulled and running repo pods are recycled (#846).
+- Optio Agent's tab strip no longer shows a single tab for one frame when it opens or when you switch sessions (#844).
+
+## [0.26.4] - 2026-11-21
+
+### Fixed
+
+- Starting a run no longer fails with "argument list too long" when its skills, MCP config or other setup files are large: the run's start script now reaches the pod over the exec's stdin instead of as one command-line argument, and the setup files are no longer passed through the pod environment. A single prompt over 128 KiB still fails (#800).
+- Runs dispatched together no longer land on the same pod past `maxAgentsPerPod` while the repo (or Job) can still scale out: the pod slot is taken atomically when the pod is picked, and a run waits for a pod that is coming up before sharing a full one (#809).
+- A task whose PR merged no longer keeps its repo pod (and the pod's volume) running forever: a completed task's preserved worktree is removed and stops blocking idle scale-down. Pods already stuck this way are released by the first cleanup pass after upgrading. Worktrees of cancelled, failed and needs-attention tasks are kept as before (#808).
+- The repository checks out on Windows again: a source file named `nul.ts` (a reserved device name there) stopped `git clone` and `git pull` with "invalid path". It is now `nul-bytes.ts`, and a test keeps such names out of the tree.
+
+### Changed
+
+- Android app dependency updates: the Firebase BoM 35.2.0 (Firebase Messaging 26) and the google-services plugin 4.6.0.
+
+## [0.26.3] - 2026-11-21
+
+### Security
+
+- Next.js 15.5.29 in the web app and the site, fixing three advisories that affect `next` up to 15.5.28: an SVG rejection bypass in image optimization (GHSA-7qx7-33qx-rqx2), HttpOnly cookie exposure through an internal response header on Edge runtime routes (GHSA-f3mh-rxg3-f5g2), and cross-client response injection and disclosure in self-hosted apps that forward fetched responses (GHSA-pc58-hwjq-p385).
+- Not an Optio change: the November 2026 nginx advisories ("NGINX2Root", CVE-2026-123007 and others) don't affect Optio's images, which ship no nginx. Deployments behind ingress-nginx or another nginx proxy should upgrade it to nginx 1.30.7 / 1.31.9 or later, or turn off HTTP/2 on it until they can.
+
+## [0.26.2] - 2026-11-19
+
+### Changed
+
+- Work list: queued work shows a yellow status dot instead of the faded purple that read as grey, so it stands apart from running work.
+
+## [0.26.1] - 2026-11-18
+
+### Changed
+
+- Dependency updates: Vitest 5 (with `@vitest/coverage-v8`), Commander 14 in the CLI, `axios` 1.21.1 and knip 6.45.1.
+- The CLI rejects arguments a command doesn't take: `optio version extra` is now an error ("too many arguments") instead of the extra being ignored.
+- Infrastructure dependency updates: the Android Gradle wrapper (9.9.1) and `azure/setup-helm` (v5.1.0) in the release workflow. Dependabot no longer proposes moving the images off Ubuntu 24.04 LTS.
+
+### Security
+
+- Node.js 26.13.1 (the November 2026 security release: HTTP/2, TLS and HTTP parser fixes, several rated high) everywhere Node is pinned: `.node-version`, the API, web and agent images, and the offline kit. Rebuild or pull the new images and replace running pods to pick it up.
+- The dependency audit's temporary exception for picomatch's GHSA-fc5q-39xc-vjpf is removed: GitHub withdrew the advisory on 2026-11-18, so the audit no longer reports it.
+
+## [0.26.0] - 2026-11-18
+
+### Added
+
+- Add repository: with several GitLab servers set up (the saved GitLab host, `GITLAB_HOSTS`, the hosts of GitLab repos already added), the GitLab picker shows a button per server and lists the projects of the one you click. `GET /api/repos/browse` returns `hosts` and takes `host`.
+- **Jenkins trigger.** A Jenkins build can start any work — a Repo Task, a Job, a Local automation or a persistent agent's turn. Each `jenkins` trigger has its own URL (`/api/hooks/jenkins/<id>`) and shared secret, takes the Notification plugin's JSON or a Jenkinsfile `post` step, filters on result (`started` / `succeeded` / `failed` / `unstable` / `aborted` / `not_built`), job (with `*` globs) and branch, and hands the build's job, number, URL, branch, commit, parameters and log tail to the prompt. One build result starts one run, however many phases Jenkins reports. See `docs/jenkins.md`. The iOS and Android forms don't offer it yet.
+
+### Changed
+
+- Dependency updates: Fastify and its plugins, `fastify-plugin` 6, `dotenv` 18, the AWS SDK, `jose`, `undici`, `ws`, `axios`, Tailwind CSS, Playwright, ESLint; the Android toolchain (AGP 9.5.1, Kotlin 2.4.21, Gradle 9.9.0); and the GitHub Actions the workflows use.
+
+### Fixed
+
+- A new user's first sign-in creates one `Default` workspace. Parallel first requests each used to create one (or fail with a 500 on the slug); the check and the create now run in one transaction under a per-user lock (#801). Duplicates that already exist are left as they are.
+- A marketplace skill that fails to sync says why: the stage that failed, git's own message, and a hint for sign-in, missing-repository and timeout failures, as a visible summary with expandable details instead of a tooltip. Credentials in the source URL are redacted from the stored error and the log, and the list refreshes while a sync runs (#805).
+- Repeat jobs keep only their latest finished ticks (10 completed, 50 failed). Eight schedulers kept every tick, which filled Redis until it ran out of memory on small installs; an existing backlog is trimmed as the schedulers tick (#814).
+- A repo pod running a PR review is no longer removed by idle cleanup in the middle of the review: running and provisioning reviews count toward the pod's active work (#824).
+- The run-home sweep skips directories whose names aren't run ids. One such name used to abort the sweep for that pod and every pod after it (#825).
+- An agent session between turns, or before its first message, reads as ready instead of "Lost", and a repo session's turn uses the repo's coding turn limit (default 250) instead of the assistant's 20 steps (#826).
+
+### Security
+
+- The dependency audit accepts picomatch's GHSA-fc5q-39xc-vjpf (a ReDoS on crafted glob patterns) while no patched release exists and picomatch stays in development tooling only; the gate fails again once a fix ships or picomatch reaches a production dependency.
+
+## [0.25.2] - 2026-11-12
+
+### Security
+
+- Pin `hono` 4.13.16 and `@hono/node-server` 2.1.6 (through the MCP SDK, and in the OpenClaw agent image) for GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-3gg2-335m-rxc6, GHSA-46wx-v44x-9hh2, GHSA-4h7h-rv7c-7m2v, GHSA-qv5m-9pm6-hqp3 and GHSA-jpvv-r467-5p4w.
+
+## [0.25.1] - 2026-11-12
+
+### Fixed
+
+- The PR watcher uses far less of the GitHub API rate limit: GitHub reads revalidate with ETags (unchanged responses come back as 304s, which GitHub doesn't count), and failed tasks stop being polled once their PR is merged or closed.
+
 ## [0.24.2] - 2026-11-06
 
 ### Fixed

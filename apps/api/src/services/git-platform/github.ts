@@ -14,6 +14,8 @@ import type {
   RepoContent,
 } from "@optio/shared";
 
+const PAT_FORBIDDEN = /resource not accessible by personal access token/i;
+
 /**
  * GitHub's error body in words, for `GitHubApiError.message`: its `message`,
  * any per-field `errors`, and the documentation link, instead of raw JSON that
@@ -64,6 +66,10 @@ function describeGitHubFieldError(error: unknown): string {
  * error classifier matches on (`bad credentials`, `secondary rate limit`,
  * `resource not accessible by …`). The raw body stays on `.body`.
  */
+/** GET responses by `<authorization> <url>`, for If-None-Match revalidation (LRU). */
+const ETAG_CACHE_MAX = 2000;
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+
 export class GitHubApiError extends Error {
   readonly status: number;
   /** GitHub's raw response body. */
@@ -185,12 +191,38 @@ export class GitHubPlatform implements GitPlatform {
   }
 
   private async fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(url, init);
+    // GETs revalidate with ETags: GitHub doesn't count a 304 against the
+    // rate limit, so the PR watcher's 30s polls of unchanged PRs are free.
+    const method = (init?.method ?? "GET").toUpperCase();
+    const cacheKey =
+      method === "GET" ? `${new Headers(init?.headers).get("authorization") ?? ""} ${url}` : null;
+    const cached = cacheKey ? etagCache.get(cacheKey) : undefined;
+    let reqInit = init;
+    if (cached) {
+      const headers = new Headers(init?.headers);
+      headers.set("If-None-Match", cached.etag);
+      reqInit = { ...init, headers };
+    }
+    const res = await fetch(url, reqInit);
+    if (cached && res.status === 304) {
+      etagCache.delete(cacheKey!);
+      etagCache.set(cacheKey!, cached); // refresh LRU position
+      return structuredClone(cached.data) as T;
+    }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       throw GitHubApiError.fromResponse(res, body);
     }
-    return (await res.json()) as T;
+    const data = (await res.json()) as T;
+    const etag = res.headers?.get("etag");
+    if (cacheKey && etag) {
+      etagCache.delete(cacheKey);
+      etagCache.set(cacheKey, { etag, data });
+      if (etagCache.size > ETAG_CACHE_MAX) {
+        etagCache.delete(etagCache.keys().next().value!);
+      }
+    }
+    return data;
   }
 
   // ── PR/MR reads ───────────────────────────────────────────────────────────
@@ -238,10 +270,20 @@ export class GitHubPlatform implements GitPlatform {
   }
 
   async getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]> {
-    const data = await this.fetchJson<any>(this.url(ri, `/commits/${commitSha}/check-runs`), {
+    const runs = await this.fetchJson<any>(this.url(ri, `/commits/${commitSha}/check-runs`), {
       headers: this.headers(),
-    });
-    return (data.check_runs ?? []).map((r: any) => ({
+    })
+      .then((data) => data.check_runs)
+      .catch(async (err) => {
+        // Fine-grained tokens have no Checks permission; workflow runs only need Actions: read.
+        if (!(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body))) throw err;
+        const data = await this.fetchJson<any>(
+          this.url(ri, `/actions/runs?head_sha=${commitSha}&per_page=100`),
+          { headers: this.headers() },
+        );
+        return data.workflow_runs;
+      });
+    return (runs ?? []).map((r: any) => ({
       name: r.name ?? "",
       status: r.status ?? "queued",
       conclusion: r.conclusion ?? null,

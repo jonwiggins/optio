@@ -515,7 +515,7 @@ describe("KubernetesContainerRuntime", () => {
       await expect(runtime.create(baseSpec())).rejects.toThrow("InvalidImageName");
     });
 
-    it("throws timeout error when pod never reaches Running", async () => {
+    async function timeoutError(advanceMs: number): Promise<Error> {
       vi.useFakeTimers();
 
       // Always return Pending
@@ -523,27 +523,40 @@ describe("KubernetesContainerRuntime", () => {
         status: { phase: "Pending" },
       });
 
-      const promise = runtime.create(baseSpec());
-
       // Attach the rejection handler BEFORE advancing timers so the rejection
       // is always handled and doesn't surface as an unhandled rejection.
-      const resultPromise = promise.then(
+      const resultPromise = runtime.create(baseSpec()).then(
         () => {
           throw new Error("Expected promise to reject");
         },
         (err: Error) => err,
       );
 
-      // Advance time past the 120s timeout. advanceTimersByTimeAsync resolves
-      // pending micro-tasks between each tick, so the while-loop progresses.
-      await vi.advanceTimersByTimeAsync(130_000);
-
+      // advanceTimersByTimeAsync resolves pending micro-tasks between each
+      // tick, so the while-loop progresses.
+      await vi.advanceTimersByTimeAsync(advanceMs);
       const error = await resultPromise;
-      expect(error.message).toBe(
-        'Timed out waiting for pod "optio-task-task-123" to reach Running state after 120s',
-      );
-
       vi.useRealTimers();
+      return error;
+    }
+
+    it("throws timeout error after 300s by default when pod never reaches Running", async () => {
+      const error = await timeoutError(310_000);
+      expect(error.message).toBe(
+        'Timed out waiting for pod "optio-task-task-123" to reach Running state after 300s',
+      );
+    });
+
+    it("waits as long as OPTIO_POD_READY_TIMEOUT_MS says", async () => {
+      vi.stubEnv("OPTIO_POD_READY_TIMEOUT_MS", "420000");
+      try {
+        const error = await timeoutError(430_000);
+        expect(error.message).toBe(
+          'Timed out waiting for pod "optio-task-task-123" to reach Running state after 420s',
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 
@@ -924,6 +937,7 @@ describe("KubernetesContainerRuntime run protocol", () => {
     const runtime = new KubernetesContainerRuntime("test-ns");
     const { PassThrough, Writable } = await import("node:stream");
     const calls: string[][] = [];
+    const stdins: string[] = [];
     const play: Array<{ stdout: string; stderr: string }> = [
       { stdout: "[optio] ready\n__OPTIO_RUN_STARTED__:12\n", stderr: "" },
       { stdout: "line\n", stderr: "__OPTIO_RUN_EXIT__:0\n" },
@@ -932,6 +946,7 @@ describe("KubernetesContainerRuntime run protocol", () => {
     ];
     vi.spyOn(runtime, "exec").mockImplementation(async (_h, command) => {
       calls.push(command);
+      const at = stdins.push("") - 1;
       const tape = play.shift()!;
       const stdout = new PassThrough();
       const stderr = new PassThrough();
@@ -940,7 +955,12 @@ describe("KubernetesContainerRuntime run protocol", () => {
         stderr.end(tape.stderr);
       });
       return {
-        stdin: new Writable({ write: (_c, _e, cb) => cb() }),
+        stdin: new Writable({
+          write: (c: Buffer, _e, cb) => {
+            stdins[at] += c.toString();
+            cb();
+          },
+        }),
         stdout,
         stderr,
         resize: () => {},
@@ -973,7 +993,14 @@ describe("KubernetesContainerRuntime run protocol", () => {
       ["bash", "-c"],
       ["bash", "-c"],
     ]);
-    expect(calls[0][2]).toBe("exec 3<&0 0</dev/null\nexport OPTIO_RUN_STDIN_BYTES=2\necho hi");
+    // The start script travels on the exec's stdin (one argument is at most
+    // 128 KiB), ahead of the run's stdin; the argv only reads and runs it.
+    const sent =
+      "unset _optio_start_script\nexec 3<&0 0</dev/null\nexport OPTIO_RUN_STDIN_BYTES=2\necho hi\n# __OPTIO_START_SCRIPT_END__";
+    expect(calls[0][2]).toContain(`_optio_start_script=$(head -c ${sent.length})`);
+    expect(calls[0][2]).toContain('eval "$_optio_start_script"');
+    expect(calls[0][2]).not.toContain("echo hi");
+    expect(stdins[0]).toBe(`${sent}x\n`);
     expect(calls[1][2]).toContain("tail -c +6 --pid=");
     expect(calls[2][2]).toContain('head -c 6 >> "$d/stdin.ndjson"');
     expect(calls[3][2]).toContain("kill -TERM -- -");
