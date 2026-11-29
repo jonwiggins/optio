@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.7] - 2026-11-29
+
+### Fixed
+
+- Codex runs in pods that sign in with an OpenAI API key no longer fail with "401 Missing bearer or basic authentication": the stored `OPENAI_API_KEY` is now also handed to `codex exec` as `CODEX_API_KEY`, the variable current Codex reads (#862).
+- The Codex model picker offers the GPT-6 models on installs with no paired machine, and an OpenAI API key's model list keeps GPT-6 and later generations. Every model the picker offers is priced, so its runs count in usage and budgets. The default Codex model is unchanged (#863).
+- A repo pod that starts after Optio stopped waiting for it (for example once a namespace quota is raised) is put back in service by the next health check, instead of failing every task with "Pod needs recovery" until an admin restarts it. While the pod does not exist yet, a dispatch now waits for it (up to 120s) rather than failing at once (#856).
+- With a fine-grained GitHub token, open PRs are reconciled again: when check-runs refuse the token, CI status is read from the commit's GitHub Actions runs. The token needs "Actions: Read", and checks from other CI apps are not visible to such a token (#850).
+- Settings → Optio agent now offers Pi as the assistant harness; the API already accepted it (#860).
+
 ## [0.26.6] - 2026-11-28
 
 ### Fixed
