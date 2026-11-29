@@ -58,6 +58,32 @@ describe("usage estimates", () => {
       priceForModel("gpt-5.6-sol"),
     );
   });
+  // The promotional $4 / $0.40 / $20 ended with November 30, 2026.
+  it("prices GPT-5.6-Sol at its regular rate, long context included", () => {
+    expect(priceForModel("gpt-5.6-sol")).toEqual({
+      input: 5,
+      output: 30,
+      cacheRead: 0.5,
+      cacheWrite: 6.25,
+    });
+    expect(priceForModel("gpt-5.6-sol", { inputTokens: 300_000 })).toEqual({
+      input: 10,
+      output: 45,
+      cacheRead: 1,
+      cacheWrite: 12.5,
+    });
+    expect(
+      costForTokens(
+        {
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 2_000_000,
+          cacheWriteTokens: 0,
+        },
+        priceForModel("gpt-5.6-sol")!,
+      ),
+    ).toBeCloseTo(9, 10);
+  });
   it("prices GPT-6.2 and GPT-6.1-Terra at their list rates, long context and Fast included", () => {
     expect(priceForModel("gpt-6.2-sol")).toEqual({
       input: 2,

@@ -313,9 +313,12 @@ describe("the OpenAI baseline catalog", () => {
     ).toEqual(codex);
   });
 
-  it("keeps the default model where it was", () => {
-    expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual(["gpt-5.6-sol"]);
-    expect(resolveModelId("openai", undefined)).toBe("gpt-5.6-sol");
+  it("defaults to Codex's own default, the first model it lists", () => {
+    expect(codex[0].id).toBe("gpt-6.2-sol");
+    expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
+    expect(resolveModelId("openai", undefined)).toBe("gpt-6.2-sol");
+    // A saved choice is not moved.
+    expect(resolveModelId("openai", "gpt-5.6-sol")).toBe("gpt-5.6-sol");
   });
 
   it("keeps the ids Codex no longer lists, so a saved choice keeps its label", () => {

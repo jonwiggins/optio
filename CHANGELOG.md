@@ -13,7 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The default Codex model is now GPT-6.2-Sol (`gpt-6.2-sol`), the default of the Codex the agent images ship, and the picker's "(latest)" label moves to it. It applies where no model was chosen (new work in the form, a Codex review agent with no model saved); work with a saved model keeps it.
 - OpenCode Repo Tasks and PR reviews need any one provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY` or `OPENCODE_API_KEY`) instead of both the Anthropic and the OpenAI key, and get every one that is stored. With a custom OpenCode base URL they still get none of them, only the placeholder key. A task with no key and no base URL fails at once with a message naming the keys (#797).
+
+### Fixed
+
+- GPT-5.6-Sol runs are costed at OpenAI's regular price ($5 input, $0.50 cached input, $30 output per million tokens) now that its promotional price ($4 / $0.40 / $20) ends with November 30, 2026. The price table has no effective dates, so GPT-5.6-Sol usage recorded after upgrading and before the promotion ends is over-counted by that difference (25% on input, 50% on output).
 
 ## [0.26.7] - 2026-11-29
 

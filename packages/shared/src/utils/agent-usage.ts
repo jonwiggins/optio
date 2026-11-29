@@ -52,10 +52,12 @@ const PRICES: Array<[prefix: string, price: ModelPrice]> = [
 ];
 
 /**
- * Standard OpenAI API list prices, verified 2026-10-06 (GPT-6.2,
- * GPT-6.1-Terra, GPT-5.6-Terra, GPT-5.6-Luna and GPT-5.5 added 2026-11-29;
- * cache write is the 30-minute rate):
+ * Standard OpenAI API list prices, verified 2026-11-29 (cache write is the
+ * 30-minute rate):
  * https://developers.openai.com/api/docs/pricing
+ * GPT-5.6-Sol is at its regular price ($5 / $0.50 / $30, cache write 1.25x
+ * input), not the promotional $4 / $0.40 / $20 that page lists "until
+ * November 30, 2026": the table has no effective dates.
  * Older models: https://developers.openai.com/api/docs/models/<model>
  * Exact ids (plus dated snapshots) keep an unknown variant from inheriting
  * another model's price. Subscription usage is not a separate dollar bill.
@@ -68,7 +70,7 @@ const OPENAI_PRICES: Record<string, ModelPrice> = {
   "gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
   "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
   "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
-  "gpt-5.6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
+  "gpt-5.6-sol": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
   "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
   "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
   // No cache-write rate is published for GPT-5.5; like GPT-5.4, input's.
