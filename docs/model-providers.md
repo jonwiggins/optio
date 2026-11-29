@@ -54,8 +54,10 @@ known sign-in secrets, or a model provider. The Who section's **Signed in with**
   `ANTHROPIC_API_KEY`, `CLAUDE_VERTEX_PROJECT_ID`; Codex: `OPENAI_API_KEY`, `CODEX_APP_SERVER_URL`;
   Gemini: `GEMINI_API_KEY`, `GOOGLE_CLOUD_PROJECT`; Copilot: `COPILOT_GITHUB_TOKEN`; Cursor:
   `CURSOR_API_KEY`; OpenCode: any one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` /
-  `OPENCODE_API_KEY` (OpenCode Zen / Go) — a Repo Task or PR review gets every stored one, or,
-  with a custom base URL (`opencodeBaseUrl`), none of them, only a placeholder key; OpenClaw:
+  `OPENCODE_API_KEY` (OpenCode Zen / Go) — a Repo Task or PR review run is given every stored
+  one, or, with a custom base URL (`opencodeBaseUrl`), none of them, only a placeholder key
+  (`OPENCODE_API_KEY`, like the Anthropic and OpenAI keys, is never in a repo pod's shared
+  environment and cannot be picked as a pod secret); OpenClaw:
   `OPENCLAW_API_KEY` — and the viewer's own (user-scope) rows of those names;
 - the model providers that serve the agent (`kind: "provider"`, the same pick as the Provider
   row used to be);

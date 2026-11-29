@@ -1,6 +1,6 @@
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
-import { opencodeRunSecrets } from "../services/opencode-provider-secrets.js";
+import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
 import { workCredentialProfile } from "../services/pod-isolation.js";
@@ -579,24 +579,14 @@ export function startTaskWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
-        const resolvedSecrets = await resolveSecretsForTask(
+        const resolvedSecrets = await repoRunSecrets({
+          agentType: task.agentType,
           secretNames,
-          task.repoUrl,
-          taskWorkspaceId,
-          runOwnerUserId,
-        );
-        if (task.agentType === "opencode") {
-          Object.assign(
-            resolvedSecrets,
-            await opencodeRunSecrets(
-              (name) =>
-                resolveSecretsForTask([name], task.repoUrl, taskWorkspaceId, runOwnerUserId)
-                  .then((values) => values[name])
-                  .catch(() => null),
-              opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
-            ),
-          );
-        }
+          repoUrl: task.repoUrl,
+          workspaceId: taskWorkspaceId,
+          userId: runOwnerUserId,
+          opencodeBaseUrl: opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
+        });
         if (task.agentType === "pi") {
           const pickedCredential = await resolveCredentialForWork({
             agentType: task.agentType,

@@ -44,6 +44,9 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "OPENAI_API_KEY",
   "GEMINI_API_KEY",
   "CURSOR_API_KEY",
+  // OpenCode's own sign-in (Zen / Go): given to OpenCode runs by name, per
+  // run, and to none at all with a custom base URL (opencodeRunSecrets).
+  "OPENCODE_API_KEY",
 ]);
 
 /**

@@ -1,4 +1,4 @@
-import { opencodeRunSecrets } from "../services/opencode-provider-secrets.js";
+import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { runBudgetHold } from "../services/usage-budget-service.js";
 /**
@@ -414,23 +414,14 @@ export function startPrReviewWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
-        const resolvedSecrets = await resolveSecretsForTask(
+        const resolvedSecrets = await repoRunSecrets({
+          agentType,
           secretNames,
-          review.repoUrl,
+          repoUrl: review.repoUrl,
           workspaceId,
           userId,
-        );
-        if (agentType === "opencode")
-          Object.assign(
-            resolvedSecrets,
-            await opencodeRunSecrets(
-              (name) =>
-                resolveSecretsForTask([name], review.repoUrl, workspaceId, userId)
-                  .then((values) => values[name])
-                  .catch(() => null),
-              repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
-            ),
-          );
+          opencodeBaseUrl: repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+        });
         if (agentType === "pi")
           Object.assign(
             resolvedSecrets,
