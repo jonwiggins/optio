@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { costForTokens, formatTokens, formatUsd, priceForModel } from "./agent-usage.js";
+import { OPENAI_CATALOG, resolveModelId } from "../agent-options/index.js";
 
 describe("usage estimates", () => {
   it.each([null, undefined, "", "unknown-model", "gpt-6-sol-unpublished", "toString", "__proto__"])(
@@ -8,6 +9,37 @@ describe("usage estimates", () => {
       expect(priceForModel(model)).toBeNull();
     },
   );
+  // #863: a run on a model with no price records no spend, so it drops out
+  // of /usage and the monthly budget. The picker must not offer a GPT-6
+  // model, or default to any model, that the table cannot price.
+  it("prices the default Codex model and every GPT-6 model the picker offers", () => {
+    const offered = OPENAI_CATALOG.models.map((m) => m.id).filter((id) => id.startsWith("gpt-6"));
+    expect(offered).toHaveLength(7);
+    const unpriced = [resolveModelId("openai", undefined)!, ...offered].filter(
+      (id) => priceForModel(id) === null,
+    );
+    expect(unpriced).toEqual([]);
+  });
+  it("prices GPT-6.2 and GPT-6.1-Terra at their list rates, long context and Fast included", () => {
+    expect(priceForModel("gpt-6.2-sol")).toEqual({
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+    });
+    expect(priceForModel("gpt-6.2-astra", { inputTokens: 300_000 })).toEqual({
+      input: 16,
+      output: 60,
+      cacheRead: 0.8,
+      cacheWrite: 20,
+    });
+    expect(priceForModel("gpt-6.1-terra", { serviceTier: "fast" })).toEqual({
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+    });
+  });
   it("normalizes model case and snapshot dates", () => {
     expect(priceForModel("GPT-6-SOL-2026-10-01")).toEqual(priceForModel("gpt-6-sol"));
     expect(priceForModel("claude-opus-4-5-20251101")).toEqual({

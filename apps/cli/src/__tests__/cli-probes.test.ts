@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OPENAI_CATALOG } from "@optio/shared";
+import { OPENAI_CATALOG, resolveModelId } from "@optio/shared";
 import { parseClaudeHelp, parseCodexModels } from "../local/cli-probes.js";
 
 // Trimmed from `claude --help` (Claude Code 2.1.282): the choices wrap
@@ -287,7 +287,7 @@ const BUNDLED_0_172 = {
 describe("the OpenAI baseline catalog", () => {
   const codex = parseCodexModels(JSON.stringify(BUNDLED_0_172))!;
 
-  it("leads with what the images' Codex lists, in its order, the first one latest", () => {
+  it("leads with what the images' Codex lists, in its order", () => {
     expect(codex.map((m) => m.id)).toEqual([
       "gpt-6.2-sol",
       "gpt-6.2-astra",
@@ -311,7 +311,11 @@ describe("the OpenAI baseline catalog", () => {
         defaultEffort,
       })),
     ).toEqual(codex);
-    expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual([codex[0].id]);
+  });
+
+  it("keeps the default model where it was", () => {
+    expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual(["gpt-5.6-sol"]);
+    expect(resolveModelId("openai", undefined)).toBe("gpt-5.6-sol");
   });
 
   it("keeps the ids Codex no longer lists, so a saved choice keeps its label", () => {

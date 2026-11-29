@@ -31,7 +31,6 @@ export const OPENAI_CATALOG: ProviderCatalog = {
       id: "gpt-6.2-sol",
       label: "GPT-6.2-Sol",
       description: "Fast, go-to model for coding and everyday work.",
-      latest: true,
       efforts: FULL_EFFORTS,
       defaultEffort: "low",
       source: "baseline",
@@ -88,6 +87,10 @@ export const OPENAI_CATALOG: ProviderCatalog = {
       id: "gpt-5.6-sol",
       label: "GPT-5.6-Sol",
       description: "Legacy model for coding and everyday work.",
+      // Still the default (`resolveModelId` with no input: a Codex review
+      // agent with no model saved runs this one). Codex's own default is the
+      // first entry; moving the default there is a separate decision.
+      latest: true,
       efforts: FULL_EFFORTS,
       defaultEffort: "low",
       source: "baseline",
