@@ -16,7 +16,6 @@ import { IssueSummarySchema } from "../schemas/session.js";
 import { TaskSchema } from "../schemas/task.js";
 import { requireRole } from "../plugins/auth.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
-import { foundingWorkspaceId } from "../services/founding-workspace.js";
 
 const issuesQuerySchema = z
   .object({
@@ -58,18 +57,19 @@ const IssueListResponseSchema = z
   .describe("List of issues aggregated across configured repos");
 
 /**
- * Whether the caller sees the tickets of the deployment's ticket providers.
- * Those providers are the deployment's, not every workspace's: they serve
- * the founding workspace (the rule `requireDeploymentAdmin` uses) and
- * deployment admins. Anyone signed in can create a workspace, so being in
- * one says nothing.
+ * Whether the caller sees a ticket provider's tickets. A provider belongs to
+ * one workspace (`ticket_providers.workspace_id`) and its tickets are shown
+ * in that workspace only — Assign to Optio starts a task in the viewer's
+ * workspace, so showing them elsewhere would carry them across. Being a
+ * deployment admin changes nothing here: they switch to the workspace. With
+ * sign-in off there is one tenant and it sees every provider's.
  */
-async function seesDeploymentTickets(user: FastifyRequest["user"]): Promise<boolean> {
+function seesProviderTickets(
+  user: FastifyRequest["user"],
+  provider: { workspaceId: string | null },
+): boolean {
   if (isAuthDisabled()) return true;
-  if (!user) return false;
-  if (user.workspaceId && user.workspaceId === (await foundingWorkspaceId())) return true;
-  const { isDeploymentAdmin } = await import("../services/sign-in-config-service.js");
-  return isDeploymentAdmin(user);
+  return !!user?.workspaceId && user.workspaceId === provider.workspaceId;
 }
 
 /**
@@ -277,9 +277,9 @@ export async function issueRoutes(rawApp: FastifyInstance) {
           .select()
           .from(ticketProviders)
           .where(eq(ticketProviders.enabled, true));
-        const external = enabledRows.filter((p) => p.source !== "github" && p.source !== "gitlab");
-        const providerRows =
-          external.length > 0 && (await seesDeploymentTickets(req.user)) ? external : [];
+        const providerRows = enabledRows.filter(
+          (p) => p.source !== "github" && p.source !== "gitlab" && seesProviderTickets(req.user, p),
+        );
 
         for (const providerRow of providerRows) {
           try {

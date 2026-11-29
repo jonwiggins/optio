@@ -17,6 +17,11 @@ vi.mock("../services/ticket-sync-service.js", () => ({
   syncAllTickets: (...args: unknown[]) => mockSyncAllTickets(...args),
 }));
 
+// A provider added without a workspace goes to the founding one.
+vi.mock("../services/founding-workspace.js", () => ({
+  foundingWorkspaceId: vi.fn(async () => "ws-founding"),
+}));
+
 const mockStoreSecret = vi.fn();
 const mockDeleteSecret = vi.fn();
 vi.mock("../services/secret-service.js", () => ({

@@ -95,19 +95,52 @@ export function ticketCallConfig(
   return mergedConfig;
 }
 
+/**
+ * One sweep over every enabled ticket provider. A provider belongs to one
+ * workspace (`ticket_providers.workspace_id`, set by a deployment admin), and
+ * everything its tickets start stays there: the task is created in that
+ * workspace with that workspace's repo row, a short `owner/repo` is resolved
+ * against that workspace's repos, and ticket triggers fire only on work of
+ * that workspace. Which other workspaces registered the same repo URL plays
+ * no part (issue #867).
+ */
 export async function syncAllTickets(): Promise<number> {
   const providers = await db
     .select()
     .from(ticketProviders)
     .where(eq(ticketProviders.enabled, true));
 
-  // Fetch configured repos once before the provider loop (avoids redundant queries)
-  const configuredRepos = await db.select({ repoUrl: repos.repoUrl }).from(repos);
+  // Each workspace's repos, read once per sweep: what a short `owner/repo`
+  // on a ticket of that workspace's provider is matched against.
+  const reposByWorkspace = new Map<string, Array<{ repoUrl: string }>>();
+  const reposOf = async (workspaceId: string) => {
+    let rows = reposByWorkspace.get(workspaceId);
+    if (!rows) {
+      rows = await db
+        .select({ repoUrl: repos.repoUrl })
+        .from(repos)
+        .where(eq(repos.workspaceId, workspaceId));
+      reposByWorkspace.set(workspaceId, rows);
+    }
+    return rows;
+  };
 
   let totalSynced = 0;
 
   for (const providerConfig of providers) {
+    // A provider with no workspace (its workspace was deleted) starts
+    // nothing: its tickets are never handed to a workspace nobody chose.
+    const workspaceId = providerConfig.workspaceId;
+    if (!workspaceId) {
+      logger.debug(
+        { providerId: providerConfig.id, provider: providerConfig.source },
+        "[ticket-sync] Provider has no workspace, skipping",
+      );
+      continue;
+    }
     try {
+      const configuredRepos = await reposOf(workspaceId);
+
       // Merge encrypted credentials from secrets store into provider config
       let mergedConfig = { ...(providerConfig.config ?? {}) };
       try {
@@ -241,9 +274,11 @@ export async function syncAllTickets(): Promise<number> {
               .join("\n");
         }
 
-        // Resolve agent type: ticket label > repo default > "claude-code"
-        const { getRepoByUrl, getUniqueRepoByUrl } = await import("./repo-service.js");
-        const repoConfig = (await getRepoByUrl(repoUrl)) ?? (await getUniqueRepoByUrl(repoUrl));
+        // Resolve agent type: ticket label > repo default > "claude-code".
+        // The repo row is the provider's workspace's own; another
+        // workspace's row for the same URL is never read.
+        const { getRepoByUrl } = await import("./repo-service.js");
+        const repoConfig = await getRepoByUrl(repoUrl, workspaceId);
         const labelAgent = ticket.labels.includes("codex")
           ? "codex"
           : ticket.labels.includes("copilot")
@@ -261,9 +296,10 @@ export async function syncAllTickets(): Promise<number> {
             ticketSource: ticket.source,
             ticketExternalId: ticket.externalId,
             metadata: { ticketUrl: ticket.url },
-            // Inherit the repo's workspace so webhook/poll-created tasks are
-            // visible in the (workspace-scoped) UI — see issue #544.
-            workspaceId: repoConfig?.workspaceId ?? null,
+            // The provider's workspace, whether or not it registered the
+            // repo, so the task is visible in the (workspace-scoped) UI
+            // (issue #544) and nowhere else.
+            workspaceId,
           });
         } catch (err) {
           // The claim is only good with a task behind it: give it back so
@@ -324,10 +360,11 @@ export async function syncAllTickets(): Promise<number> {
 
         totalSynced++;
 
-        // Fire every ticket trigger that matches this ticket, whatever it
-        // targets — a workspace-wide "security" scheduled Task that runs on
-        // every ticket labeled cve, a Job, a Local automation, a persistent
-        // agent. These spawn alongside the repo-scoped task above.
+        // Fire every ticket trigger of the provider's workspace that
+        // matches this ticket, whatever it targets — a workspace-wide
+        // "security" scheduled Task that runs on every ticket labeled cve, a
+        // Job, a Local automation, a persistent agent. These spawn alongside
+        // the repo-scoped task above.
         try {
           const { fireTicketTriggers } = await import("./trigger-dispatch.js");
           await fireTicketTriggers(
@@ -339,7 +376,7 @@ export async function syncAllTickets(): Promise<number> {
               labels: ticket.labels,
               url: ticket.url,
             },
-            { repoUrl },
+            { workspaceId },
           );
         } catch (triggerErr) {
           logger.warn(

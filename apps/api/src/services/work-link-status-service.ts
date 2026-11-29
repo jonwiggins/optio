@@ -99,15 +99,27 @@ async function gitLinkStatus(
   return { state: issue.state === "closed" ? "done" : "open" };
 }
 
-/** A workspace's provider for a ticket source, credentials merged in (as the ticket sweep does). */
+/**
+ * A workspace's provider for a ticket source, credentials merged in (as the
+ * ticket sweep does). A provider belongs to one workspace, so a link in
+ * another workspace's work is never looked up with its credentials; only a
+ * caller with no workspace (sign-in off) may use any.
+ */
 async function ticketProviderConfig(
   source: TicketSource,
+  workspaceId: string | null | undefined,
   pick: (config: Record<string, unknown>) => boolean,
 ): Promise<Record<string, unknown> | null> {
   const rows = await db
     .select()
     .from(ticketProviders)
-    .where(and(eq(ticketProviders.source, source), eq(ticketProviders.enabled, true)));
+    .where(
+      and(
+        eq(ticketProviders.source, source),
+        eq(ticketProviders.enabled, true),
+        workspaceId ? eq(ticketProviders.workspaceId, workspaceId) : undefined,
+      ),
+    );
   for (const row of rows) {
     let config = { ...(row.config ?? {}) };
     try {
@@ -123,7 +135,10 @@ async function ticketProviderConfig(
   return null;
 }
 
-async function ticketLinkStatus(link: WorkLink): Promise<Omit<WorkLinkStatus, "url">> {
+async function ticketLinkStatus(
+  link: WorkLink,
+  ctx: WorkLinkStatusContext,
+): Promise<Omit<WorkLinkStatus, "url">> {
   const source = link.provider as TicketSource;
   const host = (() => {
     try {
@@ -132,7 +147,7 @@ async function ticketLinkStatus(link: WorkLink): Promise<Omit<WorkLinkStatus, "u
       return "";
     }
   })();
-  const config = await ticketProviderConfig(source, (c) => {
+  const config = await ticketProviderConfig(source, ctx.workspaceId, (c) => {
     if (source !== "jira") return true;
     // A Jira key is only meaningful at the site the link points at.
     try {
@@ -152,7 +167,7 @@ async function lookup(link: WorkLink, ctx: WorkLinkStatusContext): Promise<WorkL
     const status =
       link.provider === "github" || link.provider === "gitlab"
         ? await gitLinkStatus(link, ctx)
-        : await ticketLinkStatus(link);
+        : await ticketLinkStatus(link, ctx);
     return { url: link.url, ...status };
   } catch (err) {
     logger.debug({ err, url: link.url }, "[work-links] status lookup failed");

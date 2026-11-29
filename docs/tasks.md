@@ -142,7 +142,7 @@ GitHub kinds (`GITHUB_EVENT_KINDS`, grouped as the form shows them): **about me*
 
 What a firing hands its target is uniform too (`TriggerFiring`): `params` for the prompt / command template, an optional `ticket` link, a `title`, and — for a persistent agent, which reads an inbox rather than params — a `message`. Two event-specific rules: a scheduled Task with a `github` trigger and no `repos` filter (or a `gitlab` trigger and no `projects` filter) listens to its own repo only, and a task started by a PR / issue _event_ is not linked to it as a ticket (a ticket link auto-closes the issue when the task completes; the event's fields still reach the prompt as params). Events about a repo registered in Optio only reach definitions in that repo's workspace.
 
-Ticket triggers fire from the ticket-sync sweep (`ticket-sync-service.ts`) rather than the poller: every new actionable ticket goes through `fireTicketTriggers`, which offers it to every enabled `ticket` trigger whatever its target, filtered by `config.source` and any-match `config.labels`, with the same six params (`ticketSource`, `ticketExternalId`, `ticketTitle`, `ticketBody`, `ticketUrl`, `ticketLabels`).
+Ticket triggers fire from the ticket-sync sweep (`ticket-sync-service.ts`) rather than the poller: every new actionable ticket goes through `fireTicketTriggers`, which offers it to every enabled `ticket` trigger of the ticket provider's workspace (a provider belongs to one; see [scope](scope.md)) whatever its target, filtered by `config.source` and any-match `config.labels`, with the same six params (`ticketSource`, `ticketExternalId`, `ticketTitle`, `ticketBody`, `ticketUrl`, `ticketLabels`).
 
 ## Templates and parameters
 

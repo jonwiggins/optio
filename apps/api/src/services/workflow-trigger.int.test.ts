@@ -31,7 +31,6 @@ import {
   insertTaskConfig,
   insertWorkflow,
   insertWorkflowTrigger,
-  insertRepo,
   insertWorkspace,
 } from "../test-utils/integration/fixtures.js";
 
@@ -532,11 +531,10 @@ describe("ticket triggers on Jobs (trigger-dispatch.fireTicketTriggers)", () => 
     await db.delete(workflowRuns).where(eq(workflowRuns.id, run.id));
   });
 
-  it("keeps a ticket for a workspace's repo out of other workspaces' work", async () => {
+  it("keeps a ticket of a workspace's provider out of other workspaces' work", async () => {
     const { fireTicketTriggers } = await import("./trigger-dispatch.js");
     const own = await insertWorkspace();
     const other = await insertWorkspace();
-    const repo = await insertRepo({ workspaceId: own.id });
     const label = `scoped-${Date.now().toString(36)}`;
     const ownJob = await insertWorkflow({ workspaceId: own.id });
     const ownTrigger = await insertWorkflowTrigger(ownJob.id, {
@@ -561,7 +559,7 @@ describe("ticket triggers on Jobs (trigger-dispatch.fireTicketTriggers)", () => 
         body: "Confidential details",
         labels: [label],
       },
-      { repoUrl: repo.repoUrl },
+      { workspaceId: own.id },
     );
     const ids = fired.map((f) => f.triggerId);
     expect(ids).toContain(ownTrigger.id);

@@ -64,6 +64,7 @@ import {
   insertTask,
   insertWorkflow,
   insertWorkflowTrigger,
+  insertWorkspace,
 } from "../test-utils/integration/fixtures.js";
 
 // The outside world the sweeps poll: one ticket provider and one git
@@ -404,8 +405,10 @@ describe("one of two callers", () => {
 
 describe("two overlapping sweeps", () => {
   it("ticket sync creates one task per ticket", async () => {
-    const repo = await insertRepo();
+    const workspace = await insertWorkspace();
+    const repo = await insertRepo({ workspaceId: workspace.id });
     await db.insert(ticketProviders).values({
+      workspaceId: workspace.id,
       source: "linear",
       config: { repoUrl: repo.repoUrl },
       enabled: true,

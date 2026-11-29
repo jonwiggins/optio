@@ -27,7 +27,9 @@ vi.mock("../db/client.js", () => ({
     select: () => ({ from: () => ({ where: async () => providerRows }) }),
   },
 }));
-vi.mock("../db/schema.js", () => ({ ticketProviders: { source: "source", enabled: "enabled" } }));
+vi.mock("../db/schema.js", () => ({
+  ticketProviders: { source: "source", enabled: "enabled", workspaceId: "workspace_id" },
+}));
 vi.mock("./secret-service.js", () => ({
   retrieveSecret: vi.fn(async () => JSON.stringify({ apiKey: "lin_x" })),
 }));

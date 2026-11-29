@@ -1,10 +1,11 @@
 /**
- * Ticket providers are the deployment's, not one workspace's. Real Postgres,
- * the real auth plugin and PATs: the provider list takes a deployment admin
- * and never returns credentials (GitLab tokens included), an older GitLab
- * row's plaintext token is moved into the secret store at boot, and the
- * Issues page shows the providers' tickets to the founding workspace and
- * deployment admins only.
+ * A ticket provider belongs to one workspace, chosen by a deployment admin.
+ * Real Postgres, the real auth plugin and PATs: the provider list takes a
+ * deployment admin and never returns credentials (GitLab tokens included),
+ * only a deployment admin sets or changes a provider's workspace (default
+ * the founding one), an older GitLab row's plaintext token is moved into the
+ * secret store at boot, and the Issues page shows a provider's tickets in
+ * its own workspace only.
  */
 import { randomBytes } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -179,23 +180,136 @@ describe("ticket provider list", () => {
   });
 });
 
-describe("the Issues page and the deployment's ticket providers", () => {
-  it("shows their tickets to the founding workspace and deployment admins only", async () => {
-    await db.insert(ticketProviders).values({ source: "linear", config: { teamId: "T" } });
+describe("a ticket provider's workspace", () => {
+  const linear = (extra: Record<string, unknown> = {}) => ({
+    source: "linear",
+    config: { apiKey: "lin_api_it", teamId: "T" },
+    ...extra,
+  });
+
+  it("is the founding workspace unless the deployment admin names another", async () => {
+    const byDefault = await app.inject({
+      method: "POST",
+      url: "/api/tickets/providers",
+      headers: deploymentAdmin,
+      payload: linear(),
+    });
+    expect(byDefault.statusCode).toBe(201);
+    expect(byDefault.json().provider.workspaceId).toBe(founding);
+
+    const named = await app.inject({
+      method: "POST",
+      url: "/api/tickets/providers",
+      headers: deploymentAdmin,
+      payload: linear({ workspaceId: foreign }),
+    });
+    expect(named.statusCode).toBe(201);
+    expect(named.json().provider.workspaceId).toBe(foreign);
+
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/tickets/providers",
+      headers: deploymentAdmin,
+    });
+    expect(listed.json().providers).toContainEqual(
+      expect.objectContaining({
+        id: named.json().provider.id,
+        workspaceId: foreign,
+        workspaceName: "it workspace",
+      }),
+    );
+
+    const unknown = await app.inject({
+      method: "POST",
+      url: "/api/tickets/providers",
+      headers: deploymentAdmin,
+      payload: linear({ workspaceId: "00000000-0000-4000-8000-000000000000" }),
+    });
+    expect(unknown.statusCode).toBe(400);
+  });
+
+  it("is moved by a deployment admin, and by nobody else", async () => {
+    const [row] = await db
+      .insert(ticketProviders)
+      .values({ source: "linear", config: { teamId: "T" }, workspaceId: founding })
+      .returning();
+    const move = (headers: { authorization: string }, workspaceId: string) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/tickets/providers/${row.id}`,
+        headers,
+        payload: { workspaceId },
+      });
+    const workspaceOf = async () =>
+      (await db.select().from(ticketProviders).where(eq(ticketProviders.id, row.id)))[0]
+        .workspaceId;
+
+    // Another workspace's admin can't point the provider at their workspace,
+    // nor create one of their own; neither can a founding-workspace member.
+    const foreignAdmin = await user({ ws: foreign, role: "admin" });
+    expect((await move(foreignAdmin, foreign)).statusCode).toBe(403);
+    expect((await move(await user({ ws: founding, role: "member" }), foreign)).statusCode).toBe(
+      403,
+    );
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/tickets/providers",
+          headers: foreignAdmin,
+          payload: linear({ workspaceId: foreign }),
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(await workspaceOf()).toBe(founding);
+
+    expect((await move(deploymentAdmin, "00000000-0000-4000-8000-000000000000")).statusCode).toBe(
+      400,
+    );
+    expect(await workspaceOf()).toBe(founding);
+
+    const moved = await move(deploymentAdmin, foreign);
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json().provider).toMatchObject({ id: row.id, workspaceId: foreign });
+    expect(await workspaceOf()).toBe(foreign);
+  });
+});
+
+describe("the Issues page and ticket providers", () => {
+  it("shows a provider's tickets in its own workspace only", async () => {
     const titles = async (headers: { authorization: string }) => {
       const res = await app.inject({ method: "GET", url: "/api/issues", headers });
       expect(res.statusCode).toBe(200);
       return (res.json().issues as Array<{ title: string }>).map((i) => i.title);
     };
+    // Earlier tests left enabled Linear providers behind: start from one.
+    await db.delete(ticketProviders);
+    const [provider] = await db
+      .insert(ticketProviders)
+      .values({ source: "linear", config: { teamId: "T" }, workspaceId: founding })
+      .returning();
+
     expect(await titles(await user({ ws: founding, role: "viewer" }))).toContain(
       "Deployment ticket",
     );
     expect(await titles(await user({ ws: foreign, role: "admin" }))).not.toContain(
       "Deployment ticket",
     );
-    // A deployment admin sees them wherever they are.
+    // A deployment admin sees them in the provider's workspace, not from another.
     expect(
       await titles(await user({ ws: foreign, role: "member", deploymentAdmin: true })),
-    ).toContain("Deployment ticket");
+    ).not.toContain("Deployment ticket");
+
+    // Moved, the tickets move with it.
+    await db
+      .update(ticketProviders)
+      .set({ workspaceId: foreign })
+      .where(eq(ticketProviders.id, provider.id));
+    expect(await titles(await user({ ws: foreign, role: "viewer" }))).toContain(
+      "Deployment ticket",
+    );
+    expect(await titles(await user({ ws: founding, role: "admin" }))).not.toContain(
+      "Deployment ticket",
+    );
   });
 });

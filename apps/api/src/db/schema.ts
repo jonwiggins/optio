@@ -476,6 +476,10 @@ export const repos = pgTable(
 
 export const ticketProviders = pgTable("ticket_providers", {
   id: uuid("id").primaryKey().defaultRandom(),
+  // The one workspace this provider's tickets become tasks and fire ticket
+  // triggers in (issue #867). Chosen by a deployment admin. Null only after
+  // its workspace was deleted: such a provider does not sync.
+  workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
   source: text("source").notNull(),
   config: jsonb("config").$type<Record<string, unknown>>().notNull(),
   enabled: boolean("enabled").notNull().default(true),
