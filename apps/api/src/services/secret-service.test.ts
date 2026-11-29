@@ -791,6 +791,7 @@ describe("secret-service", () => {
         { name: "ANTHROPIC_API_KEY", scope: "global", value: "should-be-blocked" },
         { name: "OPENAI_API_KEY", scope: "global", value: "should-be-blocked" },
         { name: "GEMINI_API_KEY", scope: "global", value: "should-be-blocked" },
+        { name: "OPENCODE_API_KEY", scope: "global", value: "should-be-blocked" },
       ]);
 
       const result = await resolveSecretsForSetup(repoUrl);
@@ -799,6 +800,7 @@ describe("secret-service", () => {
       expect(result.ANTHROPIC_API_KEY).toBeUndefined();
       expect(result.OPENAI_API_KEY).toBeUndefined();
       expect(result.GEMINI_API_KEY).toBeUndefined();
+      expect(result.OPENCODE_API_KEY).toBeUndefined();
     });
   });
 
@@ -808,6 +810,7 @@ describe("secret-service", () => {
       expect(IDENTITY_SECRET_DENYLIST).toContain("ANTHROPIC_API_KEY");
       expect(IDENTITY_SECRET_DENYLIST).toContain("OPENAI_API_KEY");
       expect(IDENTITY_SECRET_DENYLIST).toContain("GEMINI_API_KEY");
+      expect(IDENTITY_SECRET_DENYLIST).toContain("OPENCODE_API_KEY");
     });
   });
 

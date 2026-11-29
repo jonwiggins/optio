@@ -32,6 +32,19 @@ describe("classifyError", () => {
     expect(result.retryable).toBe(false);
   });
 
+  it("classifies OpenCode with no provider key as permanent, like a missing secret", () => {
+    // The message opencodeProviderSecrets throws (apps/api): it names
+    // ANTHROPIC_API_KEY, which must not make it a retryable Claude error.
+    const result = classifyError(
+      "OpenCode needs one of ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY or OPENCODE_API_KEY " +
+        "as a secret, or a custom base URL (opencodeBaseUrl)",
+    );
+    expect(result.category).toBe("auth");
+    expect(result.title).toBe("OpenCode has no provider key");
+    expect(result.remedy).toContain("OPENCODE_API_KEY");
+    expect(result.retryable).toBe(false);
+  });
+
   it("classifies wrapped decrypt failure with secret name", () => {
     const result = classifyError(
       'Failed to decrypt stored secret "SLACK_TOKEN" — the encryption key (OPTIO_ENCRYPTION_KEY) ' +

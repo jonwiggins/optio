@@ -44,6 +44,9 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "OPENAI_API_KEY",
   "GEMINI_API_KEY",
   "CURSOR_API_KEY",
+  // OpenCode's own sign-in (Zen / Go): given to OpenCode runs by name, per
+  // run, and to none at all with a custom base URL (opencodeRunSecrets).
+  "OPENCODE_API_KEY",
 ]);
 
 /**
@@ -836,6 +839,7 @@ export const DEPLOYMENT_SECRET_NAMES = new Set([
   "COPILOT_GITHUB_TOKEN",
   "OPENCLAW_API_KEY",
   "GROQ_API_KEY",
+  "OPENCODE_API_KEY",
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
   "AWS_SESSION_TOKEN",

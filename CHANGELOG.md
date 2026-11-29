@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode can sign in with an OpenCode Zen / Go key (`OPENCODE_API_KEY`) for the native `opencode/*` and `opencode-go/*` models: the setup wizard has an option for it, "Signed in with" lists it, and it reaches Repo Tasks, PR reviews, Jobs, sessions and persistent agents. Thanks to kaioenzo (#797).
+
 ### Changed
 
 - The default Codex model is now GPT-6.2-Sol (`gpt-6.2-sol`), the default of the Codex the agent images ship, and the picker's "(latest)" label moves to it. It applies where no model was chosen (new work in the form, a Codex review agent with no model saved); work with a saved model keeps it.
+- OpenCode Repo Tasks and PR reviews need any one provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY` or `OPENCODE_API_KEY`) instead of both the Anthropic and the OpenAI key, and the run gets every one that is stored. With a custom OpenCode base URL the run is still given none of them, only the placeholder key. `OPENCODE_API_KEY` is an agent sign-in like the Anthropic and OpenAI keys: it is given to OpenCode runs only, is never in a repo pod's shared environment, and cannot be picked as a pod secret or set by a connection. A task with no key and no base URL fails at once with a message naming the keys (#797).
 
 ### Fixed
 
