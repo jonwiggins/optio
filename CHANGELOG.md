@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The default Codex model is now GPT-6.2-Sol (`gpt-6.2-sol`), the default of the Codex the agent images ship, and the picker's "(latest)" label moves to it. It applies where no model was chosen (new work in the form, a Codex review agent with no model saved); work with a saved model keeps it.
+
+### Fixed
+
+- GPT-5.6-Sol runs are costed at OpenAI's regular price ($5 input, $0.50 cached input, $30 output per million tokens) now that its promotional price ($4 / $0.40 / $20) ends with November 30, 2026. The price table has no effective dates, so GPT-5.6-Sol usage recorded after upgrading and before the promotion ends is over-counted by that difference (25% on input, 50% on output).
+
 ## [0.26.7] - 2026-11-29
 
 ### Fixed
