@@ -103,9 +103,9 @@ export function ticketCallConfig(
  * Null: the provider's workspace was deleted, and it starts nothing — it is
  * never handed to another workspace, nor back to deployment-wide routing.
  */
-export type TicketRoute = { workspaceId: string } | { deploymentWide: true };
+type TicketRoute = { workspaceId: string } | { deploymentWide: true };
 
-export function ticketRouteOf(provider: {
+function ticketRouteOf(provider: {
   workspaceId: string | null;
   deploymentWide: boolean;
 }): TicketRoute | null {
