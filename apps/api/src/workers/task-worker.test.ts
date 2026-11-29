@@ -392,6 +392,42 @@ describe("hostile prompt/argument shell-quoting regression", () => {
     }
   });
 
+  it("hands Codex the stored OpenAI key as CODEX_API_KEY, which is what `codex exec` reads (#862)", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "optio-codex-key-"));
+    try {
+      const keyFile = path.join(tmp, "key");
+      fs.writeFileSync(
+        path.join(tmp, "codex"),
+        '#!/usr/bin/env bash\nprintf \'%s\' "${CODEX_API_KEY-unset}" > "$OPTIO_TEST_KEY_FILE"\n',
+        { mode: 0o755 },
+      );
+      const seen = (extra: Record<string, string>) => {
+        // The adapter's env for an API-key run, plus the resolved secret.
+        const env = { OPTIO_PROMPT: "hi", ...extra };
+        const result = runGeneratedCommand(
+          ["set -e", ...buildAgentCommand("codex", env)],
+          { PATH: `${tmp}:${process.env.PATH}`, OPTIO_TEST_KEY_FILE: keyFile, ...env },
+          "",
+        );
+        expect(result.status).toBe(0);
+        return fs.readFileSync(keyFile, "utf8");
+      };
+      expect(seen({ OPTIO_CODEX_AUTH_MODE: "api-key", OPENAI_API_KEY: "sk-stored" })).toBe(
+        "sk-stored",
+      );
+      expect(
+        seen({
+          OPTIO_CODEX_AUTH_MODE: "api-key",
+          OPENAI_API_KEY: "sk-stored",
+          CODEX_API_KEY: "sk-own",
+        }),
+      ).toBe("sk-own");
+      expect(seen({ OPTIO_CODEX_AUTH_MODE: "bedrock", OPENAI_API_KEY: "sk-stored" })).toBe("unset");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("passes Codex its model and reasoning effort as literal argv elements", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "optio-shellquote-"));
     try {
