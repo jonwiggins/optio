@@ -1,16 +1,22 @@
 /**
  * Issue #856: a StatefulSet repo pod that starts after its creator stopped
- * waiting for it. The creator marks the row `error` before it ever recorded a
- * pod name; the StatefulSet stays, and its controller starts the pod once
- * whatever held it back (a quota, an image pull, a full node) clears. The
- * health sweep must then put the row back in service: nothing else can, since
- * a dispatch refuses an `error` StatefulSet row ("Pod needs recovery") and
- * never reaches the create path again.
+ * waiting for it. The creator marks the row `error`; the StatefulSet stays,
+ * and its controller starts the pod once whatever held it back (a quota, an
+ * image pull, a full node) clears. The health sweep must then put the row
+ * back in service: nothing else can, since a dispatch refuses an `error`
+ * StatefulSet row ("Pod needs recovery") and never reaches the create path
+ * again. The sweep only looks at rows that name their pod, so the creator
+ * whose wait failed has to leave the name behind.
  *
- * The row is made the way production makes it — `getOrCreateRepoPod` through
- * `createRepoPodViaStatefulSet`, whose wait for the pod times out — against
- * real Postgres, and recovered by the real sweep; only the cluster is a
- * stand-in (which pods exist, and in which phase).
+ * Only that creator: one that failed before the StatefulSet held its spec
+ * (the egress policy could not be applied, the StatefulSet could not be
+ * written) leaves a row with no name, which must never be put in service,
+ * even when a pod from an earlier create is running at that ordinal.
+ *
+ * Rows are made the way production makes them — `getOrCreateRepoPod` through
+ * `createRepoPodViaStatefulSet` — against real Postgres, and recovered by the
+ * real sweep; only the cluster is a stand-in (which pods exist, in which
+ * phase).
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
@@ -24,6 +30,8 @@ const cluster = vi.hoisted(() => ({
   apiDown: false,
   /** Every ensureStatefulSet call that reached the cluster. */
   ensured: [] as string[],
+  /** ensureStatefulSet fails: the Kubernetes API refuses the write. */
+  ensureFails: false,
   /** Replaces the creator's wait for the pod. */
   podWait: null as null | ((podName: string) => Promise<void>),
 }));
@@ -32,6 +40,7 @@ vi.mock("../services/k8s-workload-service.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../services/k8s-workload-service.js")>();
   const manager = {
     ensureStatefulSet: async ({ name }: { name: string }) => {
+      if (cluster.ensureFails) throw Object.assign(new Error("Forbidden"), { code: 403 });
       cluster.ensured.push(name);
       return { name, replicas: 1 };
     },
@@ -72,6 +81,7 @@ vi.mock("../services/zombie-cleanup-service.js", () => ({
 }));
 vi.mock("../services/session-service.js", () => ({ cleanupExpiredSessions: async () => 0 }));
 
+import { deletePod } from "../services/agent-pod-pool.js";
 import { getOrCreateRepoPod, listRepoPodsForRepo } from "../services/repo-pool-service.js";
 import { repoCleanupQueue, sweepPods } from "./repo-cleanup-worker.js";
 
@@ -82,10 +92,11 @@ const nextRepo = () => `https://github.com/acme/late-start-${++n}-${Date.now()}`
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a task dispatch asks the repo pool for. */
-function pick(repoUrl: string) {
+function pick(repoUrl: string, opts: Parameters<typeof getOrCreateRepoPod>[4] = {}) {
   return getOrCreateRepoPod(repoUrl, "main", {}, undefined, {
     maxAgentsPerPod: 2,
     maxPodInstances: 1,
+    ...opts,
   });
 }
 
@@ -116,16 +127,18 @@ async function creatorTimesOut(repoUrl: string) {
   await expect(pick(repoUrl)).rejects.toThrow(/Timed out waiting for pod/);
   cluster.podWait = null;
   const row = await onlyRow(repoUrl);
-  expect(row).toMatchObject({ state: "error", managedBy: "statefulset", podName: null });
-  expect(row.statefulSetName).toBeTruthy();
-  return { row, podName: `${row.statefulSetName}-${row.instanceIndex}` };
+  const podName = `${row.statefulSetName}-${row.instanceIndex}`;
+  expect(row).toMatchObject({ state: "error", managedBy: "statefulset", podName });
+  return { row, podName };
 }
 
 beforeEach(() => {
   cluster.pods.clear();
   cluster.apiDown = false;
   cluster.ensured.length = 0;
+  cluster.ensureFails = false;
   cluster.podWait = null;
+  delete process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS;
 });
 
 afterAll(async () => {
@@ -168,24 +181,27 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
     expect(events[0].podName).toBe(podName);
   });
 
-  it("stays `error` while the pod does not exist or has not started", async () => {
+  it("is not in service while the pod does not exist or has not started", async () => {
     const repoUrl = nextRepo();
     const { row, podName } = await creatorTimesOut(repoUrl);
-
-    // No pod yet (the quota still refuses it).
-    await sweepPods();
-    expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "error", podName: null });
 
     // Created, not started (unschedulable, pulling its image).
     cluster.pods.set(podName, "pending");
     await sweepPods();
-    expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "error", podName: null });
+    expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "error" });
     await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
+
+    // No pod at all (the quota still refuses it): the sweep waits for the
+    // StatefulSet to bring it, as for any of its pods that is missing.
+    cluster.pods.delete(podName);
+    await sweepPods();
+    expect((await onlyRow(repoUrl)).state).toBe("provisioning");
 
     // And once it does start, the following sweep recovers it.
     cluster.pods.set(podName, "running");
     await sweepPods();
     expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "ready", podName });
+    expect(await pick(repoUrl)).toMatchObject({ id: row.id, podName });
   });
 
   it("stays `error` when the cluster can't be asked", async () => {
@@ -196,7 +212,56 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
 
     await sweepPods();
 
-    expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "error", podName: null });
+    expect(await onlyRow(repoUrl)).toMatchObject({ id: row.id, state: "error" });
+  });
+
+  /**
+   * A pod is running at the ordinal with no row: what a pod restart or a
+   * recycle leaves (the row deleted, the StatefulSet kept, its pod started
+   * again).
+   */
+  async function podRunningWithoutRow(repoUrl: string) {
+    const first = await pick(repoUrl);
+    expect(first).toMatchObject({ state: "ready" });
+    await deletePod(first.id);
+    if (!first.podName) throw new Error("a ready pod has a name");
+    expect(cluster.pods.get(first.podName)).toBe("running");
+    return first.podName;
+  }
+
+  it("never puts a create that failed to apply its egress policy in service", async () => {
+    const repoUrl = nextRepo();
+    await podRunningWithoutRow(repoUrl);
+    const ensuredBefore = cluster.ensured.length;
+
+    // The restricted policy can't be built, so nothing reaches the cluster.
+    process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS = "not json";
+    await expect(pick(repoUrl, { networkPolicy: "restricted" })).rejects.toThrow();
+    expect(cluster.ensured).toHaveLength(ensuredBefore);
+    expect(await onlyRow(repoUrl)).toMatchObject({ state: "error", podName: null });
+
+    // The older pod is running, without the policy this create asked for.
+    await sweepPods();
+    await sweepPods();
+
+    expect(await onlyRow(repoUrl)).toMatchObject({ state: "error", podName: null });
+    await expect(pick(repoUrl, { networkPolicy: "restricted" })).rejects.toThrow(NEEDS_RECOVERY);
+  });
+
+  it("never puts a create that failed to write its StatefulSet in service", async () => {
+    const repoUrl = nextRepo();
+    await podRunningWithoutRow(repoUrl);
+
+    cluster.ensureFails = true;
+    await expect(pick(repoUrl)).rejects.toThrow("Forbidden");
+    cluster.ensureFails = false;
+    expect(await onlyRow(repoUrl)).toMatchObject({ state: "error", podName: null });
+
+    await sweepPods();
+    await sweepPods();
+
+    expect(await onlyRow(repoUrl)).toMatchObject({ state: "error", podName: null });
+    await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
   });
 
   it("leaves a row whose creator is still waiting for the pod alone", async () => {

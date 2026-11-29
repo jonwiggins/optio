@@ -21,7 +21,6 @@ import {
   cleanupOrphanedRepoTasks,
 } from "../services/zombie-cleanup-service.js";
 import { getRuntime } from "../services/container-service.js";
-import { K8sWorkloadManager } from "../services/k8s-workload-service.js";
 import { TaskState, parseIntEnv, describeError } from "@optio/shared";
 import * as taskService from "../services/task-service.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
@@ -61,54 +60,6 @@ async function recordHealthEvent(
   // Telemetry: record pod health event metric and log
   recordPodHealthEvent(eventType, repoUrl);
   emitPodHealthEventLog(eventType, podName ?? "unknown", repoUrl);
-}
-
-/**
- * A StatefulSet pod whose first start outlasted its creator's wait: the
- * creator marked the row `error` before it recorded a pod name, the
- * StatefulSet stayed, and its controller started the pod later (a quota was
- * raised, an image pull finished). A dispatch refuses such a row and never
- * creates over it, so the sweep is what puts it back in service: once the pod
- * the StatefulSet keeps at that ordinal is running, the row is marked ready
- * the way its creator would have. Anything else — no pod, a pod not running,
- * a cluster that can't be asked — leaves the row as it is. A `provisioning`
- * row with no name is its live creator's and is never touched.
- */
-async function adoptLateStatefulSetPod(pod: {
-  id: string;
-  repoUrl: string;
-  state: string;
-  managedBy: string | null;
-  statefulSetName: string | null;
-  instanceIndex: number;
-}): Promise<void> {
-  if (pod.managedBy !== "statefulset" || pod.state !== "error" || !pod.statefulSetName) return;
-  const podName = K8sWorkloadManager.podNameForOrdinal(pod.statefulSetName, pod.instanceIndex);
-  try {
-    const status = await getRuntime().status({ id: podName, name: podName });
-    if (status.state !== "running") return;
-  } catch (err) {
-    if (!isPodNotFound(err)) {
-      logger.warn({ err, podId: pod.id }, "Pod status unavailable; retaining workload");
-    }
-    return;
-  }
-  // Only the row as it was read: still failed, still without a pod.
-  const adopted = await db
-    .update(agentPods)
-    .set({ podName, podId: podName, state: "ready", errorMessage: null, updatedAt: new Date() })
-    .where(
-      sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} = 'error' AND ${agentPods.podName} IS NULL`,
-    )
-    .returning({ id: agentPods.id });
-  if (adopted.length === 0) return;
-  await recordHealthEvent(
-    pod.id,
-    pod.repoUrl,
-    "healthy",
-    podName,
-    "Pod started after its provisioning wait ended",
-  );
 }
 
 /**
@@ -157,10 +108,7 @@ export async function sweepPods(): Promise<void> {
     // Skip pods without a K8s name. For bare pods, also skip "provisioning"
     // (still being created). For StatefulSet pods, "provisioning" means
     // recovering from a crash — we need to check if they've come back.
-    if (!pod.podName) {
-      await adoptLateStatefulSetPod(pod);
-      continue;
-    }
+    if (!pod.podName) continue;
     if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
 
     try {
