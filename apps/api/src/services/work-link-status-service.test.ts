@@ -28,7 +28,12 @@ vi.mock("../db/client.js", () => ({
   },
 }));
 vi.mock("../db/schema.js", () => ({
-  ticketProviders: { source: "source", enabled: "enabled", workspaceId: "workspace_id" },
+  ticketProviders: {
+    source: "source",
+    enabled: "enabled",
+    workspaceId: "workspace_id",
+    deploymentWide: "deployment_wide",
+  },
 }));
 vi.mock("./secret-service.js", () => ({
   retrieveSecret: vi.fn(async () => JSON.stringify({ apiKey: "lin_x" })),

@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
@@ -24,18 +24,18 @@ import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
 import { TicketProviderSchema } from "../schemas/integration.js";
 import { requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
 import { receiverFor, ticketSourceRefusal } from "../services/feature-guard.js";
-import { foundingWorkspaceId } from "../services/founding-workspace.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 
 // ── Zod schemas for ticket provider config ─────────────────────────────────
 
-/** The workspace a new provider belongs to (see `resolveProviderWorkspace`). */
+/** The workspace a new provider belongs to (see `placeNewProvider`). */
 const providerWorkspaceId = z
   .string()
   .uuid()
   .optional()
   .describe(
     "The workspace the provider belongs to: its tickets become tasks and fire ticket " +
-      "triggers there only. Defaults to the deployment's founding (oldest) workspace",
+      "triggers there only. Defaults to the workspace the request is made in",
   );
 
 const jiraConfigSchema = z.object({
@@ -196,27 +196,66 @@ const moveProviderSchema = z
   })
   .describe("Move a ticket provider to another workspace");
 
-/**
- * The workspace a provider is given: the one asked for when it exists, the
- * founding workspace when none was asked for. Undefined when the one asked
- * for does not exist (the caller answers 400) — a provider is never filed
- * under a workspace other than the one its deployment admin named.
- */
-async function resolveProviderWorkspace(
-  requested: string | undefined,
-): Promise<string | null | undefined> {
-  if (!requested) return foundingWorkspaceId();
+async function workspaceExists(id: string): Promise<boolean> {
   const [row] = await db
     .select({ id: workspaces.id })
     .from(workspaces)
-    .where(eq(workspaces.id, requested));
-  return row?.id;
+    .where(eq(workspaces.id, id));
+  return !!row;
+}
+
+type ProviderPlacement =
+  { workspaceId: string; deploymentWide: false } | { workspaceId: null; deploymentWide: true };
+
+/**
+ * Where a new provider is filed. The workspace its deployment admin named,
+ * when it exists; else the workspace the request is made in, which is where
+ * the person adding it will look for its tasks and tickets (the setup wizard
+ * names none). With sign-in off there is no such workspace and one tenant:
+ * the provider is deployment-wide and routes by repo, as every provider did
+ * before #867, so repos with or without a workspace keep working. Anything
+ * else is refused: a provider is never stored where it would sync nothing,
+ * and never under a workspace nobody chose.
+ */
+async function placeNewProvider(
+  requested: string | undefined,
+  req: FastifyRequest,
+): Promise<ProviderPlacement | { error: string }> {
+  if (requested) {
+    return (await workspaceExists(requested))
+      ? { workspaceId: requested, deploymentWide: false }
+      : { error: "Workspace not found" };
+  }
+  const current = req.user?.workspaceId;
+  if (current && (await workspaceExists(current))) {
+    return { workspaceId: current, deploymentWide: false };
+  }
+  if (isAuthDisabled()) return { workspaceId: null, deploymentWide: true };
+  return { error: "Choose the workspace this ticket provider belongs to (workspaceId)" };
+}
+
+/**
+ * What the settings list says about where a provider's tickets go:
+ * `workspace` (its own), `deployment` (deployment-wide: by who registered
+ * the repo, the routing from before #867) or `none` (its workspace was
+ * deleted; it syncs nothing until it is given one). `needsWorkspace` asks a
+ * deployment admin to pick one: always for `none`, and for `deployment`
+ * whenever sign-in is on.
+ */
+function providerRouting(row: { workspaceId: string | null; deploymentWide: boolean }) {
+  const routing = row.workspaceId ? "workspace" : row.deploymentWide ? "deployment" : "none";
+  return {
+    routing,
+    needsWorkspace: routing === "none" || (routing === "deployment" && !isAuthDisabled()),
+  } as const;
 }
 
 /** Each provider row with its workspace's name, for the settings list. */
-async function withWorkspaceNames<T extends { workspaceId: string | null }>(
+async function withWorkspaceNames<
+  T extends { workspaceId: string | null; deploymentWide: boolean },
+>(
   rows: T[],
-): Promise<Array<T & { workspaceName: string | null }>> {
+): Promise<Array<T & { workspaceName: string | null } & ReturnType<typeof providerRouting>>> {
   const ids = [...new Set(rows.map((r) => r.workspaceId).filter((id): id is string => !!id))];
   const names = new Map<string, string>();
   if (ids.length > 0) {
@@ -229,6 +268,7 @@ async function withWorkspaceNames<T extends { workspaceId: string | null }>(
   return rows.map((r) => ({
     ...r,
     workspaceName: r.workspaceId ? (names.get(r.workspaceId) ?? null) : null,
+    ...providerRouting(r),
   }));
 }
 
@@ -261,8 +301,9 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
         summary: "List configured ticket providers",
         description:
           "Return the deployment's ticket providers (deployment admins only), each with the " +
-          "workspace it belongs to (`workspaceId`, `workspaceName`). Credentials are never " +
-          "returned: `hasToken` says whether one is stored.",
+          "workspace it belongs to (`workspaceId`, `workspaceName`), how its tickets are " +
+          "routed (`routing`: `workspace` | `deployment` | `none`) and whether it still " +
+          "`needsWorkspace`. Credentials are never returned: `hasToken` says whether one is stored.",
         tags: ["Repos & Integrations"],
         response: { 200: ProviderListResponseSchema },
       },
@@ -324,8 +365,8 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
           "Register a new ticket provider (jira, gitlab, github, linear, notion). " +
           "Sensitive fields (API tokens) are stored as encrypted secrets " +
           "linked to the provider record. The provider belongs to one workspace " +
-          "(`workspaceId`, default the founding workspace): its tickets become tasks " +
-          "and fire ticket triggers there only.",
+          "(`workspaceId`, default the workspace the request is made in): its tickets " +
+          "become tasks and fire ticket triggers there only.",
         tags: ["Repos & Integrations"],
         body: ticketProviderConfigSchema,
         response: { 201: ProviderResponseSchema, 400: ErrorResponseSchema },
@@ -337,10 +378,8 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
       const unavailable = ticketSourceRefusal(body.source);
       if (unavailable) return reply.status(400).send({ error: unavailable });
 
-      const workspaceId = await resolveProviderWorkspace(body.workspaceId);
-      if (workspaceId === undefined) {
-        return reply.status(400).send({ error: "Workspace not found" });
-      }
+      const placement = await placeNewProvider(body.workspaceId, req);
+      if ("error" in placement) return reply.status(400).send({ error: placement.error });
 
       const sensitiveFields = SENSITIVE_PROVIDER_FIELDS[body.source] ?? [];
       const safeConfig: Record<string, unknown> = { ...body.config };
@@ -359,7 +398,7 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
           source: body.source,
           config: safeConfig,
           enabled: body.enabled ?? true,
-          workspaceId,
+          ...placement,
         })
         .returning();
 
@@ -372,9 +411,10 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
         );
       }
 
+      const [named] = await withWorkspaceNames([provider]);
       reply.status(201).send({
         provider: publicProvider(
-          provider,
+          named,
           new Set(hasSecret ? [providerSecretName(provider.id)] : []),
         ),
       });
@@ -410,7 +450,7 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
         operationId: "moveTicketProvider",
         summary: "Move a ticket provider to another workspace",
         description:
-          "Set the workspace a ticket provider belongs to (deployment admins only). From " +
+          "Give a ticket provider a workspace, or another one (deployment admins only). From " +
           "the next sync its tickets become tasks and fire ticket triggers in that " +
           "workspace only; tasks it already created stay where they are.",
         tags: ["Repos & Integrations"],
@@ -425,11 +465,13 @@ export async function ticketRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const { id } = req.params;
-      const workspaceId = await resolveProviderWorkspace(req.body.workspaceId);
-      if (!workspaceId) return reply.status(400).send({ error: "Workspace not found" });
+      const { workspaceId } = req.body;
+      if (!(await workspaceExists(workspaceId))) {
+        return reply.status(400).send({ error: "Workspace not found" });
+      }
       const [provider] = await db
         .update(ticketProviders)
-        .set({ workspaceId, updatedAt: new Date() })
+        .set({ workspaceId, deploymentWide: false, updatedAt: new Date() })
         .where(eq(ticketProviders.id, id))
         .returning();
       if (!provider) return reply.status(404).send({ error: "Provider not found" });

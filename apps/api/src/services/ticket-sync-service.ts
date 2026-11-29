@@ -96,13 +96,31 @@ export function ticketCallConfig(
 }
 
 /**
- * One sweep over every enabled ticket provider. A provider belongs to one
- * workspace (`ticket_providers.workspace_id`, set by a deployment admin), and
- * everything its tickets start stays there: the task is created in that
- * workspace with that workspace's repo row, a short `owner/repo` is resolved
- * against that workspace's repos, and ticket triggers fire only on work of
- * that workspace. Which other workspaces registered the same repo URL plays
- * no part (issue #867).
+ * Where a provider's tickets go. A provider with a workspace keeps
+ * everything in it. A deployment-wide one (no workspace of its own: it
+ * predates #867 and has not been given one, or was added with sign-in off)
+ * routes each ticket by who registered its repo URL, exactly as before #867.
+ * Null: the provider's workspace was deleted, and it starts nothing — it is
+ * never handed to another workspace, nor back to deployment-wide routing.
+ */
+export type TicketRoute = { workspaceId: string } | { deploymentWide: true };
+
+export function ticketRouteOf(provider: {
+  workspaceId: string | null;
+  deploymentWide: boolean;
+}): TicketRoute | null {
+  if (provider.workspaceId) return { workspaceId: provider.workspaceId };
+  return provider.deploymentWide ? { deploymentWide: true } : null;
+}
+
+/**
+ * One sweep over every enabled ticket provider. A provider with a workspace
+ * (`ticket_providers.workspace_id`) keeps everything its tickets start
+ * there: the task is created in that workspace with that workspace's repo
+ * row, a short `owner/repo` is resolved against that workspace's repos, and
+ * ticket triggers fire only on work of that workspace. Which other
+ * workspaces registered the same repo URL plays no part (issue #867). See
+ * `TicketRoute` for the two other states.
  */
 export async function syncAllTickets(): Promise<number> {
   const providers = await db
@@ -110,17 +128,22 @@ export async function syncAllTickets(): Promise<number> {
     .from(ticketProviders)
     .where(eq(ticketProviders.enabled, true));
 
-  // Each workspace's repos, read once per sweep: what a short `owner/repo`
-  // on a ticket of that workspace's provider is matched against.
-  const reposByWorkspace = new Map<string, Array<{ repoUrl: string }>>();
-  const reposOf = async (workspaceId: string) => {
-    let rows = reposByWorkspace.get(workspaceId);
+  // The repos a short `owner/repo` on a ticket is matched against, read once
+  // per sweep: the provider's workspace's, or every repo for a
+  // deployment-wide provider.
+  const reposByScope = new Map<string, Array<{ repoUrl: string }>>();
+  const reposOf = async (route: TicketRoute) => {
+    const key = "workspaceId" in route ? route.workspaceId : "";
+    let rows = reposByScope.get(key);
     if (!rows) {
-      rows = await db
-        .select({ repoUrl: repos.repoUrl })
-        .from(repos)
-        .where(eq(repos.workspaceId, workspaceId));
-      reposByWorkspace.set(workspaceId, rows);
+      rows =
+        "workspaceId" in route
+          ? await db
+              .select({ repoUrl: repos.repoUrl })
+              .from(repos)
+              .where(eq(repos.workspaceId, route.workspaceId))
+          : await db.select({ repoUrl: repos.repoUrl }).from(repos);
+      reposByScope.set(key, rows);
     }
     return rows;
   };
@@ -128,18 +151,16 @@ export async function syncAllTickets(): Promise<number> {
   let totalSynced = 0;
 
   for (const providerConfig of providers) {
-    // A provider with no workspace (its workspace was deleted) starts
-    // nothing: its tickets are never handed to a workspace nobody chose.
-    const workspaceId = providerConfig.workspaceId;
-    if (!workspaceId) {
+    const route = ticketRouteOf(providerConfig);
+    if (!route) {
       logger.debug(
         { providerId: providerConfig.id, provider: providerConfig.source },
-        "[ticket-sync] Provider has no workspace, skipping",
+        "[ticket-sync] Provider's workspace was deleted, skipping",
       );
       continue;
     }
     try {
-      const configuredRepos = await reposOf(workspaceId);
+      const configuredRepos = await reposOf(route);
 
       // Merge encrypted credentials from secrets store into provider config
       let mergedConfig = { ...(providerConfig.config ?? {}) };
@@ -276,9 +297,16 @@ export async function syncAllTickets(): Promise<number> {
 
         // Resolve agent type: ticket label > repo default > "claude-code".
         // The repo row is the provider's workspace's own; another
-        // workspace's row for the same URL is never read.
-        const { getRepoByUrl } = await import("./repo-service.js");
-        const repoConfig = await getRepoByUrl(repoUrl, workspaceId);
+        // workspace's row for the same URL is never read. A deployment-wide
+        // provider follows the repo as before #867: the default workspace's
+        // row, a row with no workspace, else the one workspace that has it.
+        const { getRepoByUrl, getUniqueRepoByUrl } = await import("./repo-service.js");
+        const repoConfig =
+          "workspaceId" in route
+            ? await getRepoByUrl(repoUrl, route.workspaceId)
+            : ((await getRepoByUrl(repoUrl)) ?? (await getUniqueRepoByUrl(repoUrl)));
+        const taskWorkspaceId =
+          "workspaceId" in route ? route.workspaceId : (repoConfig?.workspaceId ?? null);
         const labelAgent = ticket.labels.includes("codex")
           ? "codex"
           : ticket.labels.includes("copilot")
@@ -298,8 +326,8 @@ export async function syncAllTickets(): Promise<number> {
             metadata: { ticketUrl: ticket.url },
             // The provider's workspace, whether or not it registered the
             // repo, so the task is visible in the (workspace-scoped) UI
-            // (issue #544) and nowhere else.
-            workspaceId,
+            // (issue #544) and nowhere else. Deployment-wide: the repo's.
+            workspaceId: taskWorkspaceId,
           });
         } catch (err) {
           // The claim is only good with a task behind it: give it back so
@@ -376,7 +404,7 @@ export async function syncAllTickets(): Promise<number> {
               labels: ticket.labels,
               url: ticket.url,
             },
-            { workspaceId },
+            "workspaceId" in route ? { workspaceId: route.workspaceId } : { repoUrl },
           );
         } catch (triggerErr) {
           logger.warn(

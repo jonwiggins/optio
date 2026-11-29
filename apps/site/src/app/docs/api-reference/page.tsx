@@ -350,12 +350,12 @@ export default function ApiReferencePage() {
             method: "POST",
             path: "/api/tickets/providers",
             description:
-              "Add a ticket provider to a workspace (workspaceId, default the founding workspace)",
+              "Add a ticket provider to a workspace (workspaceId, default the one you are in)",
           },
           {
             method: "PATCH",
             path: "/api/tickets/providers/:id",
-            description: "Move a ticket provider to another workspace (deployment admins)",
+            description: "Give a ticket provider a workspace, or another one (deployment admins)",
           },
           {
             method: "DELETE",

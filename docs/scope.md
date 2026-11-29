@@ -54,24 +54,35 @@ their secrets / providers / connections; `owner: "me"`; making work personal).
   connection's or MCP server's `${{NAME}}` (`mayUseDeploymentSecrets`). The
   deployment's fixed uses (agent sign-in, git and cloud credentials) still
   serve every workspace.
-- **A ticket provider belongs to one workspace** (`ticket_providers.workspace_id`),
-  chosen by a deployment admin: the founding workspace unless they name
-  another when adding it (`workspaceId` on `POST /api/tickets/providers`), and
-  moved with `PATCH /api/tickets/providers/:id`. Only a deployment admin
+- **A ticket provider belongs to one workspace** (`ticket_providers.workspace_id`):
+  the one its deployment admin is in when adding it, or the one they name
+  (`workspaceId` on `POST /api/tickets/providers`); `PATCH
+/api/tickets/providers/:id` gives it another. Only a deployment admin
   creates, lists, moves or removes providers (the list never returns
   credentials), so a workspace admin can't point a provider at their own
-  workspace. Everything a provider's tickets start stays in its workspace:
-  the ticket sweep creates the task there with that workspace's repo row
-  (the defaults when it has none for the repo), resolves a short
+  workspace. Everything such a provider's tickets start stays in its
+  workspace: the ticket sweep creates the task there with that workspace's
+  repo row (the defaults when it has none for the repo), resolves a short
   `owner/repo` against that workspace's repos, and fires `ticket` triggers
   only on that workspace's work (and on work with no workspace at all: rows
   from before workspaces, or a deployment with sign-in off). Which other
   workspaces registered the same repo URL plays no part. The Issues page
-  shows a provider's tickets in its workspace only, and a ticket link's
-  status is looked up with a provider of the asking workspace. Providers
-  from before this rule were filed under the founding workspace by the
-  upgrade; one whose workspace is deleted keeps its row, syncs nothing, and
-  shows **No workspace** in Settings until a deployment admin moves it.
+  shows its tickets in its workspace only, and a ticket link's status is
+  looked up with a provider the asking workspace may use. Two other states
+  (`ticketRouteOf` in `ticket-sync-service.ts`):
+  - **Deployment-wide** (`deployment_wide`, no workspace): every provider
+    that existed before providers had workspaces — the upgrade changes no
+    provider's routing — and one added with sign-in off, where there is one
+    tenant and no workspace to file it under. Each ticket follows its repo
+    as before: the `default` workspace's repo row, a row with no workspace,
+    else the one workspace that registered the URL; the Issues page shows
+    its tickets to the founding workspace and deployment admins. With
+    sign-in on, Settings → Tickets marks it **Needs a workspace** until a
+    deployment admin picks one.
+  - **Workspace deleted** (no workspace, not deployment-wide): the row
+    stays, syncs nothing and shows nothing, and is never handed to another
+    workspace or back to deployment-wide routing; Settings marks it **Needs
+    a workspace**.
 - **MCP servers, skills and prompts** have an `owner_user_id` too. Members may
   add private ones; the organization's MCP servers still need an admin. A
   prompt's name is unique per scope (`prompt_templates_scope_name_key`), not

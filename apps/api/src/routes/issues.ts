@@ -16,6 +16,7 @@ import { IssueSummarySchema } from "../schemas/session.js";
 import { TaskSchema } from "../schemas/task.js";
 import { requireRole } from "../plugins/auth.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
+import { foundingWorkspaceId } from "../services/founding-workspace.js";
 
 const issuesQuerySchema = z
   .object({
@@ -57,19 +58,26 @@ const IssueListResponseSchema = z
   .describe("List of issues aggregated across configured repos");
 
 /**
- * Whether the caller sees a ticket provider's tickets. A provider belongs to
- * one workspace (`ticket_providers.workspace_id`) and its tickets are shown
- * in that workspace only — Assign to Optio starts a task in the viewer's
- * workspace, so showing them elsewhere would carry them across. Being a
- * deployment admin changes nothing here: they switch to the workspace. With
- * sign-in off there is one tenant and it sees every provider's.
+ * Whether the caller sees a ticket provider's tickets. A provider with a
+ * workspace shows them in that workspace only — Assign to Optio starts a
+ * task in the viewer's workspace, so showing them elsewhere would carry
+ * them across; a deployment admin switches to the workspace like anyone
+ * else. A deployment-wide provider (no workspace of its own; see
+ * `TicketRoute`) keeps the rule from before providers had workspaces: the
+ * founding workspace and deployment admins. One whose workspace was deleted
+ * shows nothing. With sign-in off there is one tenant and it sees the rest.
  */
-function seesProviderTickets(
+async function seesProviderTickets(
   user: FastifyRequest["user"],
-  provider: { workspaceId: string | null },
-): boolean {
+  provider: { workspaceId: string | null; deploymentWide: boolean },
+): Promise<boolean> {
+  if (!provider.workspaceId && !provider.deploymentWide) return false;
   if (isAuthDisabled()) return true;
-  return !!user?.workspaceId && user.workspaceId === provider.workspaceId;
+  if (!user) return false;
+  if (provider.workspaceId) return user.workspaceId === provider.workspaceId;
+  if (user.workspaceId && user.workspaceId === (await foundingWorkspaceId())) return true;
+  const { isDeploymentAdmin } = await import("../services/sign-in-config-service.js");
+  return isDeploymentAdmin(user);
 }
 
 /**
@@ -277,9 +285,11 @@ export async function issueRoutes(rawApp: FastifyInstance) {
           .select()
           .from(ticketProviders)
           .where(eq(ticketProviders.enabled, true));
-        const providerRows = enabledRows.filter(
-          (p) => p.source !== "github" && p.source !== "gitlab" && seesProviderTickets(req.user, p),
-        );
+        const providerRows: typeof enabledRows = [];
+        for (const p of enabledRows) {
+          if (p.source === "github" || p.source === "gitlab") continue;
+          if (await seesProviderTickets(req.user, p)) providerRows.push(p);
+        }
 
         for (const providerRow of providerRows) {
           try {

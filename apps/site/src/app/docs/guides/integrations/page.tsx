@@ -72,8 +72,8 @@ export default function IntegrationsPage() {
       <p className="mt-3 text-text-muted leading-relaxed">
         Set up a GitHub Issues ticket provider to automatically sync issues into tasks. The ticket
         sync worker polls periodically for new issues matching your filter. A ticket provider
-        belongs to one workspace, chosen by the deployment admin who adds it (the founding workspace
-        by default): its tickets become tasks, and fire ticket triggers, in that workspace only.
+        belongs to one workspace, the one the deployment admin who adds it is in unless they name
+        another: its tickets become tasks, and fire ticket triggers, in that workspace only.
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>

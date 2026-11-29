@@ -517,7 +517,7 @@ export const api = {
 
   listTicketProviders: () => request<{ providers: any[] }>("/api/tickets/providers"),
 
-  /** `workspaceId`: the workspace the provider belongs to (default the founding one). */
+  /** `workspaceId`: the workspace the provider belongs to (default the one the request is made in). */
   createTicketProvider: (data: {
     source: string;
     config: Record<string, unknown>;

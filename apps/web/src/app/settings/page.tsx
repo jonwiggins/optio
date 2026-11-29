@@ -1876,7 +1876,7 @@ function TicketIntegration() {
 
   const handleMoveProvider = async (id: string, workspaceId: string) => {
     const name = workspaces.find((w) => w.id === workspaceId)?.name ?? "that workspace";
-    if (!confirm(`Move this ticket provider to ${name}? Its tickets will become work there only.`))
+    if (!confirm(`Give this ticket provider to ${name}? Its tickets will become work there only.`))
       return;
     try {
       await api.moveTicketProvider(id, workspaceId);
@@ -2008,7 +2008,7 @@ function TicketIntegration() {
                         <span className="text-sm font-medium capitalize">{p.source}</span>
                         {!p.enabled && <Tag tone="error">Disabled</Tag>}
                         {p.hasAuthFailure && p.enabled && <Tag tone="error">Token invalid</Tag>}
-                        {!p.workspaceId && <Tag tone="error">No workspace</Tag>}
+                        {p.needsWorkspace && <Tag tone="error">Needs a workspace</Tag>}
                       </div>
                       <p className="text-xs text-text-muted truncate">
                         {p.source === "github" &&
@@ -2026,12 +2026,16 @@ function TicketIntegration() {
                       <p className="text-xs text-text-muted truncate">
                         {p.workspaceId
                           ? `Workspace: ${p.workspaceName ?? "unknown"}`
-                          : "Not syncing until it is given a workspace"}
+                          : p.routing === "deployment"
+                            ? p.needsWorkspace
+                              ? "No workspace yet: each ticket follows whichever workspace registered its repo"
+                              : "No workspace: each ticket follows its repo"
+                            : "Its workspace was deleted: not syncing until it is given one"}
                       </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {(workspaces.length > 1 || !p.workspaceId) && workspaces.length > 0 && (
+                    {workspaces.length > 0 && (
                       <select
                         aria-label={`Workspace of the ${p.source} provider`}
                         title="The workspace this provider's tickets become work in"
@@ -2042,7 +2046,7 @@ function TicketIntegration() {
                         className={inputClass({ size: "sm", className: "w-auto" })}
                       >
                         {!workspaces.some((w) => w.id === p.workspaceId) && (
-                          <option value="">{p.workspaceName ?? "No workspace"}</option>
+                          <option value="">{p.workspaceName ?? "Choose a workspace"}</option>
                         )}
                         {workspaces.map((w) => (
                           <option key={w.id} value={w.id}>

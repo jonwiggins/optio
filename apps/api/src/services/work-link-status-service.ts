@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull, or } from "drizzle-orm";
 import {
   summarizeChecks,
   summarizeReviews,
@@ -15,6 +15,7 @@ import { getTicketProvider } from "@optio/ticket-providers";
 import { db } from "../db/client.js";
 import { ticketProviders } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { isAuthDisabled } from "./oauth/index.js";
 import { getRedisClient } from "./event-bus.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 import { retrieveSecret } from "./secret-service.js";
@@ -100,26 +101,28 @@ async function gitLinkStatus(
 }
 
 /**
- * A workspace's provider for a ticket source, credentials merged in (as the
- * ticket sweep does). A provider belongs to one workspace, so a link in
- * another workspace's work is never looked up with its credentials; only a
- * caller with no workspace (sign-in off) may use any.
+ * A provider for a ticket source that the asking workspace may use,
+ * credentials merged in (as the ticket sweep does): one that belongs to that
+ * workspace, or a deployment-wide one (no workspace of its own, see
+ * `TicketRoute`), which answers for every workspace as all providers did
+ * before they had one. Another workspace's provider is never used; only a
+ * deployment with sign-in off (one tenant, callers have no workspace) may
+ * use any. A provider whose workspace was deleted answers nobody.
  */
 async function ticketProviderConfig(
   source: TicketSource,
   workspaceId: string | null | undefined,
   pick: (config: Record<string, unknown>) => boolean,
 ): Promise<Record<string, unknown> | null> {
+  const usable = isAuthDisabled()
+    ? or(isNotNull(ticketProviders.workspaceId), eq(ticketProviders.deploymentWide, true))
+    : workspaceId
+      ? or(eq(ticketProviders.workspaceId, workspaceId), eq(ticketProviders.deploymentWide, true))
+      : eq(ticketProviders.deploymentWide, true);
   const rows = await db
     .select()
     .from(ticketProviders)
-    .where(
-      and(
-        eq(ticketProviders.source, source),
-        eq(ticketProviders.enabled, true),
-        workspaceId ? eq(ticketProviders.workspaceId, workspaceId) : undefined,
-      ),
-    );
+    .where(and(eq(ticketProviders.source, source), eq(ticketProviders.enabled, true), usable));
   for (const row of rows) {
     let config = { ...(row.config ?? {}) };
     try {
