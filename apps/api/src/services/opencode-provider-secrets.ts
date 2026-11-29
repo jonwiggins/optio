@@ -18,3 +18,17 @@ export async function opencodeProviderSecrets(
   }
   return found;
 }
+
+/**
+ * The provider keys a Repo Task or PR-review pod gets. With a custom base URL
+ * it gets none of the stored ones: the adapter's placeholder is all that
+ * endpoint is sent, and a pod that reads a PR's diff holds no key it does not
+ * need. Without one, any stored key signs OpenCode in.
+ */
+export async function opencodeRunSecrets(
+  secret: (name: string) => Promise<string | null>,
+  baseUrl: unknown,
+): Promise<Record<string, string>> {
+  if (typeof baseUrl === "string" && baseUrl) return {};
+  return opencodeProviderSecrets(secret, baseUrl);
+}

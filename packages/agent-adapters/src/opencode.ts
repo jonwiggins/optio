@@ -47,8 +47,8 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   validateSecrets(availableSecrets: string[]): { valid: boolean; missing: string[] } {
     // OpenCode is provider-agnostic — it needs at least one provider API key.
-    // Note: when opencodeBaseUrl is set, buildContainerConfig() skips requiredSecrets
-    // and injects a placeholder key, so missing provider keys won't block execution.
+    // Note: when opencodeBaseUrl is set, buildContainerConfig() injects a placeholder
+    // key, so missing provider keys won't block execution.
     const acceptedKeys: readonly string[] = OPENCODE_PROVIDER_KEYS;
     const hasAny = acceptedKeys.some((k) => availableSecrets.includes(k));
     return {

@@ -1,4 +1,4 @@
-import { opencodeProviderSecrets } from "../services/opencode-provider-secrets.js";
+import { opencodeRunSecrets } from "../services/opencode-provider-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { runBudgetHold } from "../services/usage-budget-service.js";
 /**
@@ -423,7 +423,7 @@ export function startPrReviewWorker() {
         if (agentType === "opencode")
           Object.assign(
             resolvedSecrets,
-            await opencodeProviderSecrets(
+            await opencodeRunSecrets(
               (name) =>
                 resolveSecretsForTask([name], review.repoUrl, workspaceId, userId)
                   .then((values) => values[name])
