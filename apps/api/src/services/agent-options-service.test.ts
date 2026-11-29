@@ -515,6 +515,38 @@ describe("getProviderOptions for Codex", () => {
     expect(ids).not.toContain("dall-e-3");
   });
 
+  // #863: the filter knew GPT-5 alone, so a key that could see GPT-6 (and
+  // whatever follows it) still got a picker that stopped at the baseline.
+  it("keeps the GPT generations after 5 an API key lists, not the ones before", async () => {
+    mockRetrieveSecret.mockImplementation((name: unknown) =>
+      name === "OPENAI_API_KEY"
+        ? Promise.resolve("sk-test")
+        : Promise.reject(new Error("Secret not found")),
+    );
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          data: [
+            { id: "gpt-6.3-sol" },
+            { id: "gpt-6.3-sol-2026-12-02" },
+            { id: "gpt-7-terra" },
+            { id: "gpt-12" },
+            { id: "gpt-6-realtime" },
+            { id: "gpt-6.3-sol-transcribe" },
+            { id: "gpt-4o" },
+            { id: "gpt-4.1-mini" },
+            { id: "gpt-3.5-turbo" },
+            { id: "gpt-image-2" },
+          ],
+        }),
+    });
+    const result = await getProviderOptions("openai");
+    expect(result.source).toBe("live");
+    const ids = result.catalog.models.filter((m) => m.source === "live").map((m) => m.id);
+    expect(ids).toEqual(["gpt-6.3-sol", "gpt-6.3-sol-2026-12-02", "gpt-7-terra", "gpt-12"]);
+  });
+
   it("filters a list cached before the filter existed too", async () => {
     mockRetrieveSecret.mockImplementation((name: unknown) =>
       name === "OPENAI_API_KEY"

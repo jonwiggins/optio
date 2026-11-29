@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { costForTokens, formatTokens, formatUsd, priceForModel } from "./agent-usage.js";
+import { OPENAI_CATALOG, resolveModelId } from "../agent-options/index.js";
 
 describe("usage estimates", () => {
   it.each([null, undefined, "", "unknown-model", "gpt-6-sol-unpublished", "toString", "__proto__"])(
@@ -8,6 +9,75 @@ describe("usage estimates", () => {
       expect(priceForModel(model)).toBeNull();
     },
   );
+  // #863: a run on a model with no price records no spend, so it drops out
+  // of /usage and the monthly budget. The picker must not offer a GPT-6
+  // model, or default to any model, that the table cannot price.
+  it("prices the default Codex model and every model the Codex picker offers", () => {
+    const offered = OPENAI_CATALOG.models.map((m) => m.id);
+    expect(offered).toHaveLength(14);
+    const unpriced = [resolveModelId("openai", undefined)!, ...offered].filter(
+      (id) => priceForModel(id) === null,
+    );
+    expect(unpriced).toEqual([]);
+  });
+  it("prices GPT-5.6-Terra, GPT-5.6-Luna and GPT-5.5 at their list rates", () => {
+    expect(priceForModel("gpt-5.6-terra")).toEqual({
+      input: 2,
+      output: 12,
+      cacheRead: 0.2,
+      cacheWrite: 2.5,
+    });
+    expect(priceForModel("gpt-5.6-terra", { inputTokens: 300_000, serviceTier: "fast" })).toEqual({
+      input: 8,
+      output: 36,
+      cacheRead: 0.8,
+      cacheWrite: 10,
+    });
+    const lunaLong = priceForModel("gpt-5.6-luna", { inputTokens: 300_000 })!;
+    expect(lunaLong).toMatchObject({ input: 0.4, cacheRead: 0.04, cacheWrite: 0.5 });
+    expect(lunaLong.output).toBeCloseTo(1.8, 10);
+    expect(priceForModel("gpt-5.6-luna", { serviceTier: "priority" })).toEqual({
+      input: 0.4,
+      output: 2.4,
+      cacheRead: 0.04,
+      cacheWrite: 0.5,
+    });
+    expect(priceForModel("gpt-5.5")).toMatchObject({ input: 5, output: 30, cacheRead: 0.5 });
+    expect(priceForModel("gpt-5.5", { inputTokens: 300_000 })).toMatchObject({
+      input: 10,
+      output: 45,
+      cacheRead: 1,
+    });
+    expect(priceForModel("gpt-5.5", { serviceTier: "fast" })).toMatchObject({
+      input: 12.5,
+      output: 75,
+      cacheRead: 1.25,
+    });
+    // Unchanged by this: GPT-5.6-Sol's Fast rate is what it was.
+    expect(priceForModel("gpt-5.6-sol", { serviceTier: "fast" })).toEqual(
+      priceForModel("gpt-5.6-sol"),
+    );
+  });
+  it("prices GPT-6.2 and GPT-6.1-Terra at their list rates, long context and Fast included", () => {
+    expect(priceForModel("gpt-6.2-sol")).toEqual({
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+    });
+    expect(priceForModel("gpt-6.2-astra", { inputTokens: 300_000 })).toEqual({
+      input: 16,
+      output: 60,
+      cacheRead: 0.8,
+      cacheWrite: 20,
+    });
+    expect(priceForModel("gpt-6.1-terra", { serviceTier: "fast" })).toEqual({
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+    });
+  });
   it("normalizes model case and snapshot dates", () => {
     expect(priceForModel("GPT-6-SOL-2026-10-01")).toEqual(priceForModel("gpt-6-sol"));
     expect(priceForModel("claude-opus-4-5-20251101")).toEqual({
