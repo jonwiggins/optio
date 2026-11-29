@@ -762,14 +762,16 @@ async function createRepoPodViaStatefulSet(
     // pull ends), and the health sweep puts a named row back in service when
     // its pod runs. A create that failed before this point leaves no name,
     // and such a row is never put in service.
-    await manager.waitForPodRunning(podName).catch(async (waitErr: unknown) => {
+    try {
+      await manager.waitForPodRunning(podName);
+    } catch (waitErr) {
       await db
         .update(agentPods)
         .set({ podName, podId: podName })
         .where(eq(agentPods.id, record.id))
         .catch((err: unknown) => logger.warn({ err, podName }, "Could not record the pod's name"));
       throw waitErr;
-    });
+    }
 
     // Read pod UID
     const rt = getRuntime();
