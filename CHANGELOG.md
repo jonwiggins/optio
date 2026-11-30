@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.9] - 2026-11-30
+
 ### Security
 
 - `ws` 8.23.0 (pinned for the API's WebSockets through `@fastify/websocket`, the Kubernetes client and the CLI's Optio Local daemon), fixing a remote memory-exhaustion denial of service: a peer could flood a socket with pings while not reading, so the automatic pong replies piled up in memory until the process was killed (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). A connection with more than 60 unsent automatic pongs is now closed.
+
+### Fixed
+
+- Codex runs in pods show their messages, tool calls, errors and summary again: the parser reads the `thread.started` / `item.completed` / `turn.failed` events that current `codex exec --json` prints, and takes the run's session id from them (#871, #873).
+- A task waiting in "needs you" completes when its PR is merged by hand and fails when the PR is closed, instead of waiting forever (#881).
+
+### Changed
+
+- The combined `optio` image moves to newer builds of its Node 26.13.1 and Ubuntu 24.04 bases (#876).
 
 ## [0.26.8] - 2026-11-29
 
