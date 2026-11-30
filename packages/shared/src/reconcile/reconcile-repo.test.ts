@@ -517,6 +517,44 @@ describe("reconcileRepo — NEEDS_ATTENTION", () => {
     const s = snapshot({}, { state: TaskState.NEEDS_ATTENTION });
     expect(reconcileRepo(s).kind).toBe("noop");
   });
+
+  const waitingStatus: Partial<RepoRunStatus> = {
+    state: TaskState.NEEDS_ATTENTION,
+    prUrl: "https://github.com/acme/repo/pull/1",
+    prNumber: 1,
+    prChecksStatus: "conflicts",
+  };
+
+  it("PR merged while it waits → COMPLETED", () => {
+    const s = snapshot({}, waitingStatus, { pr: makePr({ merged: true, state: "merged" }) });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("transition");
+    if (action.kind === "transition") {
+      expect(action.to).toBe(TaskState.COMPLETED);
+      expect(action.trigger).toBe("pr_merged");
+    }
+  });
+
+  it("PR closed while it waits → FAILED", () => {
+    const s = snapshot({}, waitingStatus, { pr: makePr({ state: "closed" }) });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("transition");
+    if (action.kind === "transition") expect(action.to).toBe(TaskState.FAILED);
+  });
+
+  it("PR still open with conflicts → noop (awaits user, no auto-resume)", () => {
+    const s = snapshot({}, waitingStatus, { pr: makePr({ mergeable: false }) });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("noop");
+    if (action.kind === "noop") expect(action.reason).toBe("awaiting_user_intent");
+  });
+
+  it("a review task's merged PR doesn't move it", () => {
+    const s = snapshot({ taskType: "review" }, waitingStatus, {
+      pr: makePr({ merged: true, state: "merged" }),
+    });
+    expect(reconcileRepo(s).kind).toBe("noop");
+  });
 });
 
 // ── PR_OPENED ───────────────────────────────────────────────────────────────
