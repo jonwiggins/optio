@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. A retry, resume or restart recreates the worktree either way (from the repo branch, or the task's pushed PR branch), so releasing it only gives up inspecting the failed run's unpushed state in the pod (#808).
+
 ## [0.26.8] - 2026-11-29
 
 ### Added

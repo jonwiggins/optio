@@ -494,4 +494,53 @@ describe("slots and count repair", () => {
     expect(ids).not.toContain(open.id);
     expect(ids).not.toContain(lost.id);
   });
+
+  // #808, opt-in: with OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled
+  // or failed task stops holding its pod once it has not been touched for
+  // that long. Off by default, recovery and needs_attention always hold it.
+  it("lets a cancelled or failed task's preserved worktree go past the opt-in retention", async () => {
+    const k = nextKey();
+    const old = new Date(Date.now() - 60 * 60_000);
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    const failed = await pod(k, { pool: "repo", updatedAt: old });
+    const cancelled = await pod(k, { pool: "repo", updatedAt: old, instanceIndex: 1 });
+    const recent = await pod(k, { pool: "repo", updatedAt: old, instanceIndex: 2 });
+    const recovery = await pod(k, { pool: "repo", updatedAt: old, instanceIndex: 3 });
+    const attention = await pod(k, { pool: "repo", updatedAt: old, instanceIndex: 4 });
+    const preserved = { worktreeState: "preserved", updatedAt: twoHoursAgo } as const;
+    await insertTask({ ...preserved, state: "failed", lastPodId: failed.id });
+    await insertTask({ ...preserved, state: "cancelled", lastPodId: cancelled.id });
+    await insertTask({
+      worktreeState: "preserved",
+      state: "failed",
+      updatedAt: new Date(Date.now() - 10 * 60_000),
+      lastPodId: recent.id,
+    });
+    await insertTask({
+      ...preserved,
+      state: "failed",
+      recoveryRequired: true,
+      lastPodId: recovery.id,
+    });
+    await insertTask({ ...preserved, state: "needs_attention", lastPodId: attention.id });
+    const idle = async () =>
+      (await podPool.idlePods("repo", new Date(Date.now() - 60_000))).map((p) => p.id);
+
+    // Unset: today's behaviour, every preserved worktree holds its pod.
+    for (const p of [failed, cancelled, recent, recovery, attention]) {
+      expect(await idle()).not.toContain(p.id);
+    }
+
+    vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", String(60 * 60_000));
+    try {
+      const ids = await idle();
+      expect(ids).toContain(failed.id);
+      expect(ids).toContain(cancelled.id);
+      expect(ids).not.toContain(recent.id);
+      expect(ids).not.toContain(recovery.id);
+      expect(ids).not.toContain(attention.id);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

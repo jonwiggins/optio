@@ -208,4 +208,66 @@ describe("worktree sweep and PR review runs", () => {
     expect(await getTask(merged.id)).toMatchObject({ worktreeState: "removed" });
     expect(await getTask(lost.id)).toMatchObject({ state: "failed", worktreeState: "preserved" });
   });
+
+  // #808, opt-in: OPTIO_PRESERVED_WORKTREE_RETENTION_MS releases a cancelled
+  // or failed task's preserved worktree once the task has not been touched
+  // for that long; one still within it, or that needs recovery, stays.
+  it("removes a cancelled or failed task's preserved worktree past the opt-in retention", async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    const failed = await insertTask({
+      state: "failed",
+      worktreeState: "preserved",
+      updatedAt: twoHoursAgo,
+    });
+    const cancelled = await insertTask({
+      state: "cancelled",
+      worktreeState: "preserved",
+      updatedAt: twoHoursAgo,
+    });
+    const recent = await insertTask({
+      state: "failed",
+      worktreeState: "preserved",
+      updatedAt: new Date(Date.now() - 10 * 60_000),
+    });
+    const recovery = await insertTask({
+      state: "failed",
+      worktreeState: "preserved",
+      recoveryRequired: true,
+      updatedAt: twoHoursAgo,
+    });
+    fakePods.repoPods.push({
+      id: randomUUID(),
+      pool: "repo",
+      poolKey: failed.repoUrl,
+      podName: "optio-repo-it-1",
+      podId: "optio-repo-it-1",
+      state: "ready",
+      managedBy: "bare-pod",
+    });
+    fakePods.worktreeIds.push(failed.id, cancelled.id, recent.id, recovery.id);
+    const removals = () =>
+      fakePods.execScripts.filter((script) => script.includes("git worktree remove"));
+
+    // Unset: nothing is released.
+    await sweepPods();
+    expect(removals()).toHaveLength(0);
+
+    vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", String(60 * 60_000));
+    try {
+      await sweepPods();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(removals()).toHaveLength(2);
+    expect(removals().join("\n")).toContain(`/workspace/tasks/${failed.id}`);
+    expect(removals().join("\n")).toContain(`/workspace/tasks/${cancelled.id}`);
+    expect(await getTask(failed.id)).toMatchObject({ state: "failed", worktreeState: "removed" });
+    expect(await getTask(cancelled.id)).toMatchObject({
+      state: "cancelled",
+      worktreeState: "removed",
+    });
+    expect(await getTask(recent.id)).toMatchObject({ worktreeState: "preserved" });
+    expect(await getTask(recovery.id)).toMatchObject({ worktreeState: "preserved" });
+  });
 });

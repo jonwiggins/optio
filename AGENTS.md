@@ -115,6 +115,7 @@ Central optimization. Instead of one pod per task (slow, wasteful), long-lived p
 - Pod clones repo once, runs `sleep infinity`. Tasks `exec` in: `git worktree add` → run agent → cleanup
 - Multiple tasks run concurrently per pod (one per worktree)
 - Pods use persistent volumes; idle for 10 min (`OPTIO_REPO_POD_IDLE_MS`) before cleanup
+- A preserved worktree (open PR, needs_attention, cancelled or failed task, recovery required) keeps its pod from idle cleanup; a completed task's is removed. `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` (default 0 = keep) releases a cancelled or failed task's preserved worktree once the task is untouched (`updated_at`) for that long, unless it requires recovery. It is kept for inspection only: a retry, resume or restart recreates the worktree anyway (from the repo branch, or the task's pushed PR branch), so a released one only costs the unpushed state (`services/preserved-worktree-retention.ts`, Helm: `api.env`)
 - Entrypoint: `scripts/repo-init.sh` (pod)
 
 **Multi-pod scaling**: repos can have multiple pod instances for higher throughput.

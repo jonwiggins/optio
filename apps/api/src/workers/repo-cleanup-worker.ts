@@ -36,6 +36,7 @@ import { scheduleRepeat } from "../services/repeat-jobs.js";
 import { underPollerLease } from "../services/poller-lease.js";
 import { removeRunHome } from "../utils/harness-config.js";
 import { sweepFinishedRunHomes } from "../services/run-home-sweep-service.js";
+import { preservedWorktreeExpired } from "../services/preserved-worktree-retention.js";
 
 const bullmqOpts = getBullMQOptions();
 
@@ -257,7 +258,9 @@ export async function sweepPods(): Promise<void> {
 
       // State-aware worktree cleanup:
       // - "active" / "preserved" worktrees: leave alone, except a completed
-      //   task's preserved one (its PR merged; nothing can resume in it)
+      //   task's preserved one (its PR merged; nothing can resume in it) and,
+      //   with OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
+      //   task's preserved one untouched for longer than that
       // - "dirty" worktrees for failed tasks WITH retries remaining: leave for same-pod retry
       // - "dirty" worktrees for failed tasks WITHOUT retries: remove after grace period
       // - completed/cancelled tasks: remove after grace period
@@ -270,6 +273,7 @@ export async function sweepPods(): Promise<void> {
             state: tasks.state,
             updatedAt: tasks.updatedAt,
             worktreeState: tasks.worktreeState,
+            recoveryRequired: tasks.recoveryRequired,
             retryCount: tasks.retryCount,
             maxRetries: tasks.maxRetries,
           })
@@ -321,9 +325,17 @@ export async function sweepPods(): Promise<void> {
 
         // Preserve worktrees for active tasks and tasks awaiting resume.
         // `completed` is final: a worktree preserved while the PR was open
-        // is no longer awaited by anything once it merged.
+        // is no longer awaited by anything once it merged. A cancelled or
+        // failed task's is released only past the opt-in retention (a retry
+        // recreates the worktree anyway; it is kept for inspection).
         if (task.worktreeState === "active") continue;
-        if (task.worktreeState === "preserved" && task.state !== "completed") continue;
+        if (
+          task.worktreeState === "preserved" &&
+          task.state !== "completed" &&
+          !preservedWorktreeExpired(task)
+        ) {
+          continue;
+        }
         if (["running", "provisioning", "pr_opened", "needs_attention"].includes(task.state)) {
           continue;
         }

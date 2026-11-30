@@ -629,6 +629,63 @@ describe("repo-cleanup-worker", () => {
       expect(mockUpdateWorktree).toHaveBeenCalledWith("task-1", "removed");
     });
 
+    describe("preserved worktree retention (OPTIO_PRESERVED_WORKTREE_RETENTION_MS)", () => {
+      const twoHoursAgo = () => new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      async function sweepOne(task: Record<string, unknown>) {
+        mockListRepoPods.mockResolvedValue([makePod({ state: "ready" })]);
+        selectResults = [
+          [{ retryCount: 0, maxRetries: 3, recoveryRequired: false, ...task }],
+          [], // soft stall detection: running tasks
+          [], // stale tasks
+        ];
+        mockRtStatus.mockResolvedValue({ state: "running" });
+        mockRtExec
+          .mockResolvedValueOnce(makeExecSession("task-1\n"))
+          .mockResolvedValueOnce(makeExecSession(""));
+        await processorFn();
+      }
+
+      it("keeps a failed task's preserved worktree forever while unset", async () => {
+        await sweepOne({ state: "failed", worktreeState: "preserved", updatedAt: twoHoursAgo() });
+
+        expect(mockRtExec).toHaveBeenCalledTimes(1);
+        expect(mockUpdateWorktree).not.toHaveBeenCalled();
+      });
+
+      it.each(["failed", "cancelled"])(
+        "removes a %s task's preserved worktree once it is older than the retention",
+        async (state) => {
+          vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", String(60 * 60_000));
+          await sweepOne({ state, worktreeState: "preserved", updatedAt: twoHoursAgo() });
+
+          expect(mockRtExec).toHaveBeenCalledTimes(2);
+          expect(mockUpdateWorktree).toHaveBeenCalledWith("task-1", "removed");
+        },
+      );
+
+      it.each([
+        ["a failed task touched within the retention", { state: "failed" }, false],
+        ["a task that requires recovery", { state: "failed", recoveryRequired: true }, true],
+        ["a needs_attention task", { state: "needs_attention" }, true],
+        ["a pr_opened task", { state: "pr_opened" }, true],
+      ])("keeps the preserved worktree of %s", async (_name, task, old) => {
+        vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", String(60 * 60_000));
+        await sweepOne({
+          worktreeState: "preserved",
+          updatedAt: old ? twoHoursAgo() : new Date(Date.now() - 10 * 60_000).toISOString(),
+          ...task,
+        });
+
+        expect(mockRtExec).toHaveBeenCalledTimes(1);
+        expect(mockUpdateWorktree).not.toHaveBeenCalled();
+      });
+    });
+
     it("preserves worktrees for running tasks", async () => {
       const pod = makePod({ state: "ready" });
       mockListRepoPods.mockResolvedValue([pod]);
