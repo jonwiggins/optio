@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `ws` 8.23.0 (pinned for the API's WebSockets through `@fastify/websocket`, the Kubernetes client and the CLI's Optio Local daemon), fixing a remote memory-exhaustion denial of service: a peer could flood a socket with pings while not reading, so the automatic pong replies piled up in memory until the process was killed (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). A connection with more than 60 unsent automatic pongs is now closed.
+
 ## [0.26.8] - 2026-11-29
 
 ### Added
