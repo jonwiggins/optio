@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The agent images' Pi and OpenClaw CLIs install `ws` 8.23.0 (they locked 8.22.0 and 8.21.3), the fix for the remote memory-exhaustion denial of service 0.26.9 took for the API (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). Rebuild custom agent images to pick it up.
 - `@fastify/swagger-ui` 6.1.5, which fixes a way around the hooks that put `/docs` files behind a login (GHSA-j7qm-jhpc-mj26, CVE-2026-133273). Optio's `/docs` sets neither of the options involved (`uiHooks`, `baseDir`), so it was not affected.
 
+### Added
+
+- `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. The value is read strictly because it deletes work: a whole number of milliseconds from 60000 (a minute) to 315360000000 (ten years), and anything else (`24h`, `3600`, a larger number) leaves retention off with a warning in the API log. Releasing a worktree gives up whatever in it was never pushed, uncommitted changes and unpushed commits alike: a later retry, resume or restart starts from the repo branch, or from the task's pushed PR branch (#808).
+
 ### Changed
 
 - SAML sign-in reads identity-provider metadata with `@xmldom/xmldom` 0.9.12, which accepts only well-formed XML. Metadata that used to be read around its damage is now refused with "The metadata isn't valid XML": text or a CDATA section outside the root element, an end tag that doesn't match its start tag, a bare `&`, a `<` inside an attribute value, an undeclared namespace prefix. A file that starts with a byte-order mark or white space is still read. Stored metadata is read again at each sign-in, so metadata that is not well-formed XML stops SAML sign-in until it is corrected (Settings → Access → Sign-in, or `SAML_METADATA_XML`).

@@ -15,6 +15,7 @@ import { agentPods } from "../db/schema.js";
 import { getRuntime } from "./container-service.js";
 import { logger } from "../logger.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
+import { preservedWorktreeRetentionMs } from "./preserved-worktree-retention.js";
 
 export type PodPool = "repo" | "standalone" | "persistent-agent";
 export type AgentPod = typeof agentPods.$inferSelect;
@@ -435,6 +436,15 @@ export async function releaseSlot(podId: string): Promise<AgentPod | null> {
 
 /** Ready pods with nothing running and no use since `cutoff` — candidates for the idle reaper. */
 export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]> {
+  // With OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
+  // task's preserved worktree stops holding its pod once the task has not
+  // been touched for that long (off by default: it holds it indefinitely).
+  const retentionMs = preservedWorktreeRetentionMs();
+  const expired =
+    retentionMs > 0
+      ? sql`AND NOT (t.state IN ('cancelled', 'failed')
+            AND t.updated_at < ${new Date(Date.now() - retentionMs).toISOString()}::timestamptz)`
+      : sql``;
   return db
     .select()
     .from(agentPods)
@@ -450,7 +460,7 @@ export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]>
         sql`NOT EXISTS (SELECT 1 FROM tasks t
           WHERE (t.last_pod_id = ${agentPods.id} OR t.pod_id = ${agentPods.id})
           AND (t.recovery_required = true
-            OR (t.worktree_state = 'preserved' AND t.state <> 'completed')))`,
+            OR (t.worktree_state = 'preserved' AND t.state <> 'completed' ${expired})))`,
         sql`NOT EXISTS (SELECT 1 FROM pr_review_runs r
           WHERE r.pod_id = ${agentPods.id}
           AND r.state IN ('running', 'provisioning'))`,

@@ -44,7 +44,8 @@ import {
   gitBotEnv,
   gitBotIdentity,
 } from "../utils/pod-env.js";
-import { removeRunHome, runHome } from "../utils/harness-config.js";
+import { runHome } from "../utils/harness-config.js";
+import { taskWorktreeSetupLines } from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
@@ -910,57 +911,9 @@ function taskSetupLines(
   // A stored string, not checked everywhere it is set: always quoted.
   const branch = env.OPTIO_REPO_BRANCH ?? "main";
 
-  // Build worktree setup commands based on whether we're resetting or creating fresh
-  const worktreeSetup = opts.resetWorktree
-    ? [
-        `if [ -d "/workspace/tasks/${taskId}" ]; then`,
-        `  echo "[optio] Resetting existing worktree for retry..."`,
-        `  cd /workspace/tasks/${taskId}`,
-        `  git checkout -- . 2>/dev/null || true`,
-        `  git clean -fd 2>/dev/null || true`,
-        `  cd /workspace/repo`,
-        `  echo "[optio] Worktree reset complete"`,
-        `else`,
-        `  echo "[optio] No existing worktree found, creating fresh..."`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  if ! git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)} 2>/dev/null; then`,
-        `    echo "[optio] Cleaning up stale worktree references..."`,
-        `    git worktree remove --force /workspace/tasks/${taskId}-wt 2>/dev/null || true`,
-        `    for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `      git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `    done`,
-        `    git worktree prune`,
-        `    git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `    git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)}`,
-        `  fi`,
-        `fi`,
-      ]
-    : [
-        `git worktree remove --force /workspace/tasks/${taskId} 2>/dev/null || true`,
-        `rm -rf /workspace/tasks/${taskId}`,
-        removeRunHome(taskId),
-        `if [ "\${OPTIO_RESTART_FROM_BRANCH:-}" = "true" ] && git rev-parse --verify origin/optio/task-${taskId} >/dev/null 2>&1; then`,
-        `  echo "[optio] Force-restart: checking out existing PR branch"`,
-        `  for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `    git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `  done`,
-        `  git worktree prune`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} origin/optio/task-${taskId}`,
-        `else`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  if ! git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)} 2>/dev/null; then`,
-        `    echo "[optio] Cleaning up stale worktree references..."`,
-        `    git worktree remove --force /workspace/tasks/${taskId}-wt 2>/dev/null || true`,
-        `    for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `      git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `    done`,
-        `    git worktree prune`,
-        `    git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `    git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)}`,
-        `  fi`,
-        `fi`,
-      ];
+  const worktreeSetup = taskWorktreeSetupLines(taskId, branch, {
+    resetWorktree: opts.resetWorktree,
+  });
 
   const setup = [
     "set -e",
@@ -1151,6 +1104,31 @@ export async function releaseRepoPodTask(podId: string): Promise<void> {
  */
 export async function updateWorktreeState(taskId: string, worktreeState: string): Promise<void> {
   await db.update(tasks).set({ worktreeState, updatedAt: new Date() }).where(eq(tasks.id, taskId));
+}
+
+/**
+ * Marks a task's worktree `removed` only if the task is still as the caller
+ * read it: same task state, same worktree state. False means something moved
+ * it in between (a retry or resume queued it, a run made its worktree active),
+ * and the caller must leave the worktree alone. The worktree sweep claims
+ * before it deletes, so a decision made from a stale row deletes nothing.
+ */
+export async function claimWorktreeRemoval(
+  taskId: string,
+  seen: { state: (typeof tasks.$inferSelect)["state"]; worktreeState: string | null },
+): Promise<boolean> {
+  const claimed = await db
+    .update(tasks)
+    .set({ worktreeState: "removed", updatedAt: new Date() })
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.state, seen.state),
+        sql`${tasks.worktreeState} IS NOT DISTINCT FROM ${seen.worktreeState}`,
+      ),
+    )
+    .returning({ id: tasks.id });
+  return claimed.length > 0;
 }
 
 /**
