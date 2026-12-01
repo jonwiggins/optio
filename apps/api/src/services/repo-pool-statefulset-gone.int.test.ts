@@ -39,12 +39,18 @@ const cluster = vi.hoisted(() => ({
   conflicts: 0,
   /** StatefulSet creates the stand-in API accepted. */
   creates: 0,
+  /**
+   * Runs when a StatefulSet create reaches the stand-in API, before it is
+   * answered (holds creators there: see `holdCreatesUntil`).
+   */
+  atCreate: null as null | (() => Promise<void>),
+  /** The stand-in API has no pod for any StatefulSet yet (the controller is slow). */
+  podsHeld: false,
 }));
 
 vi.mock("./k8s-workload-service.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./k8s-workload-service.js")>();
   const status = (code: number, message: string) => Object.assign(new Error(message), { code });
-  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
   // The Kubernetes API as the real manager calls it, over the same cluster.
   const real = Object.assign(Object.create(original.K8sWorkloadManager.prototype), {
     namespace: "optio",
@@ -54,8 +60,7 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         return { spec: { replicas: cluster.sets.get(name), template: undefined } };
       },
       createNamespacedStatefulSet: async ({ body }: { body: { metadata: { name: string } } }) => {
-        // Long enough for a second creator's read to see "not found" too.
-        await pause(300);
+        if (cluster.atCreate) await cluster.atCreate();
         if (cluster.sets.has(body.metadata.name)) {
           cluster.conflicts++;
           throw status(409, "statefulsets already exists");
@@ -85,7 +90,9 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       readNamespacedPodStatus: async ({ name }: { name: string }) => {
         const set = name.replace(/-\d+$/, "");
         const ordinal = Number(name.slice(set.length + 1));
-        if (ordinal >= (cluster.sets.get(set) ?? 0)) throw status(404, "pods not found");
+        if (cluster.podsHeld || ordinal >= (cluster.sets.get(set) ?? 0)) {
+          throw status(404, "pods not found");
+        }
         cluster.running.add(name);
         return { status: { phase: "Running" } };
       },
@@ -217,6 +224,43 @@ async function stillWaiting(p: Promise<unknown>, ms = 2_500): Promise<boolean> {
 }
 
 /**
+ * Holds every StatefulSet create at the stand-in API until `count` of them
+ * are there at once, then answers them all: each creator has by then read
+ * "not found" and sent its create, whatever the machine's load did to their
+ * timing. If they never meet (`timeoutMs`), the held ones are let go so the
+ * test ends, and `together()` says how many met.
+ */
+function holdCreatesUntil(count: number, timeoutMs = 20_000) {
+  let waiting = 0;
+  let together = 0;
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  const timer = setTimeout(open, timeoutMs);
+  cluster.atCreate = async () => {
+    together = Math.max(together, ++waiting);
+    if (waiting >= count) open();
+    await opened;
+    waiting--;
+  };
+  return {
+    together: () => together,
+    release: () => {
+      clearTimeout(timer);
+      open();
+    },
+  };
+}
+
+/** Waits until `done()` holds; throws `what` when it never does. */
+async function until(done: () => boolean, what: string, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(what);
+    await sleep(10);
+  }
+}
+
+/**
  * Runs `between` after pickPod has read the pool's rows for its loop and
  * before it reads them again for the instance limit — the moment the health
  * sweep has to land in for a pick to meet a provisioning row there.
@@ -253,6 +297,8 @@ beforeEach(() => {
   cluster.realManager = false;
   cluster.conflicts = 0;
   cluster.creates = 0;
+  cluster.atCreate = null;
+  cluster.podsHeld = false;
 });
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
@@ -392,27 +438,72 @@ describe("a repo pod whose StatefulSet no longer exists is provisioned again und
     expect(await listRepoPodsForRepo(repo)).toHaveLength(2);
   }, 30_000);
 
-  it("two dispatches at once both recreate: one creates, the other takes the 409, one row, one StatefulSet", async () => {
+  // Two dispatches that find the StatefulSet gone can meet in two ways, and
+  // which one happens is a matter of timing. Each is forced here, so neither
+  // case depends on how the machine schedules the two picks.
+  for (const stagger of [0, 40]) {
+    it(`two dispatches ${stagger}ms apart whose creates overlap: one creates, the other takes the 409, one row, one StatefulSet`, async () => {
+      const repo = nextRepo();
+      const first = await pick(repo);
+      deleteStatefulSet(first.statefulSetName!);
+      await sweepPods();
+      cluster.ensured.length = 0;
+      // From here the real ensureStatefulSet / statefulSetGone / pod wait run.
+      cluster.realManager = true;
+      // Neither create is answered until both have been sent: both
+      // dispatches saw the StatefulSet gone and read "not found" for it.
+      const creates = holdCreatesUntil(2);
+
+      const a = pick(repo);
+      if (stagger) await sleep(stagger);
+      const b = pick(repo);
+      const [pickedA, pickedB] = await Promise.all([a, b]).finally(creates.release);
+
+      expect(creates.together()).toBe(2);
+      expect(pickedA).toMatchObject({ id: first.id, state: "ready" });
+      expect(pickedB).toMatchObject({ id: first.id, state: "ready" });
+      expect(cluster.creates).toBe(1);
+      expect(cluster.conflicts).toBe(1);
+      expect(cluster.sets.get(first.statefulSetName!)).toBe(1);
+      expect(cluster.running.has(first.podName!)).toBe(true);
+      expect(await onlyRow(repo)).toMatchObject({
+        id: first.id,
+        state: "ready",
+        podName: first.podName,
+        errorMessage: null,
+      });
+    }, 60_000);
+  }
+
+  it("a dispatch that arrives once the StatefulSet is back waits for the first one's pod: one create, no 409", async () => {
     const repo = nextRepo();
     const first = await pick(repo);
     deleteStatefulSet(first.statefulSetName!);
     await sweepPods();
     cluster.ensured.length = 0;
-    // From here the real ensureStatefulSet / statefulSetGone / pod wait run.
     cluster.realManager = true;
+    // The StatefulSet is made again, and its pod takes a while to start.
+    cluster.podsHeld = true;
 
     const a = pick(repo);
-    await sleep(40);
+    await until(() => cluster.creates === 1, "the first dispatch never created the StatefulSet");
     const b = pick(repo);
+
+    // The second finds the StatefulSet there and the row provisioning.
+    expect(await stillWaiting(b, 1_500)).toBe(true);
+    expect(await stillWaiting(a, 0)).toBe(true);
+    expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "provisioning" });
+
+    cluster.podsHeld = false;
     const [pickedA, pickedB] = await Promise.all([a, b]);
 
     expect(pickedA).toMatchObject({ id: first.id, state: "ready" });
     expect(pickedB).toMatchObject({ id: first.id, state: "ready" });
     expect(cluster.creates).toBe(1);
-    expect(cluster.conflicts).toBe(1);
+    expect(cluster.conflicts).toBe(0);
     expect(cluster.sets.get(first.statefulSetName!)).toBe(1);
     expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "ready", errorMessage: null });
-  }, 30_000);
+  }, 60_000);
 
   it("a recreate whose pod does not come up leaves the row failed, and the sweep brings it back when it runs", async () => {
     const repo = nextRepo();
