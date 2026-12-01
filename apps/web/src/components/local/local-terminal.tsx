@@ -5,6 +5,7 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { installTouchWheel } from "@/lib/terminal-touch";
+import { installWheel } from "@/lib/terminal-wheel";
 import { installTerminalLinks } from "@/lib/terminal-links";
 import { installTerminalClipboard } from "@/lib/terminal-clipboard";
 import { createTerminal, silenceQueryReplies } from "@/lib/xterm-setup";
@@ -368,8 +369,12 @@ export function LocalTerminal({
     container.addEventListener("pointerdown", claim);
     // Moving over, scrolling, or touching the terminal is using this screen.
     const activity = ["pointermove", "wheel", "touchstart"] as const;
-    for (const type of activity) container.addEventListener(type, touched, { passive: true });
+    // In the capture phase: the wheel handler below keeps wheel events from
+    // going any further once it has acted on them.
+    const listening = { passive: true, capture: true } as const;
+    for (const type of activity) container.addEventListener(type, touched, listening);
     const uninstallTouchScroll = installTouchWheel(term, container);
+    const uninstallWheel = installWheel(term, container);
     document.addEventListener("visibilitychange", onVisibility);
     // Open on the next frame, after React's commit has been laid out: WebKit
     // otherwise syncs xterm's viewport against a renderer that doesn't exist
@@ -616,8 +621,9 @@ export function LocalTerminal({
       if (replayTimer) clearTimeout(replayTimer);
       resizeObserver.disconnect();
       container.removeEventListener("pointerdown", claim);
-      for (const type of activity) container.removeEventListener(type, touched);
+      for (const type of activity) container.removeEventListener(type, touched, listening);
       uninstallTouchScroll();
+      uninstallWheel();
       uninstallClipboard();
       unsilence();
       document.removeEventListener("visibilitychange", onVisibility);

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { installTouchWheel } from "@/lib/terminal-touch";
+import { installWheel } from "@/lib/terminal-wheel";
 import { installTerminalLinks } from "@/lib/terminal-links";
 import { installTerminalClipboard } from "@/lib/terminal-clipboard";
 import { createTerminal } from "@/lib/xterm-setup";
@@ -47,6 +48,7 @@ export function SessionTerminal({
     const uninstallClipboard = installTerminalClipboard(term, containerRef.current);
     const container = containerRef.current;
     const uninstallTouchScroll = installTouchWheel(term, container);
+    const uninstallWheel = installWheel(term, container);
     let opened = false;
     const fit = () => {
       if (disposed || !opened || !container.clientWidth || !container.clientHeight) return;
@@ -156,6 +158,7 @@ export function SessionTerminal({
       clearTimeout(scanTimer);
       uninstallClipboard();
       uninstallTouchScroll();
+      uninstallWheel();
       resizeObserver.disconnect();
       ws.close();
       term.dispose();
