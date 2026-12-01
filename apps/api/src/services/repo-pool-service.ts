@@ -1044,6 +1044,31 @@ export async function updateWorktreeState(taskId: string, worktreeState: string)
 }
 
 /**
+ * Marks a task's worktree `removed` only if the task is still as the caller
+ * read it: same task state, same worktree state. False means something moved
+ * it in between (a retry or resume queued it, a run made its worktree active),
+ * and the caller must leave the worktree alone. The worktree sweep claims
+ * before it deletes, so a decision made from a stale row deletes nothing.
+ */
+export async function claimWorktreeRemoval(
+  taskId: string,
+  seen: { state: (typeof tasks.$inferSelect)["state"]; worktreeState: string | null },
+): Promise<boolean> {
+  const claimed = await db
+    .update(tasks)
+    .set({ worktreeState: "removed", updatedAt: new Date() })
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.state, seen.state),
+        sql`${tasks.worktreeState} IS NOT DISTINCT FROM ${seen.worktreeState}`,
+      ),
+    )
+    .returning({ id: tasks.id });
+  return claimed.length > 0;
+}
+
+/**
  * Clean up idle repo pods. With multi-pod support, scale down higher-index pods first.
  */
 export async function cleanupIdleRepoPods(): Promise<number> {

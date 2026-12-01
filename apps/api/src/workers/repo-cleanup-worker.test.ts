@@ -118,6 +118,12 @@ vi.mock("../db/schema.js", () => ({
 
 const mockCleanupIdle = vi.fn().mockResolvedValue(0);
 const mockUpdateWorktree = vi.fn().mockResolvedValue(undefined);
+// The sweep's compare-and-set claim; a won claim is the `removed` write.
+const mockClaimRemoval = vi.fn();
+const claimWins = async (taskId: string) => {
+  await mockUpdateWorktree(taskId, "removed");
+  return true;
+};
 const mockReconcile = vi.fn().mockResolvedValue(0);
 const mockDeleteNetPolicy = vi.fn().mockResolvedValue(undefined);
 const mockKillOrphanedAgent = vi.fn().mockResolvedValue(false);
@@ -126,6 +132,7 @@ const mockListRepoPods = vi.fn().mockResolvedValue([]);
 vi.mock("../services/repo-pool-service.js", () => ({
   cleanupIdleRepoPods: (...args: unknown[]) => mockCleanupIdle(...args),
   updateWorktreeState: (...args: unknown[]) => mockUpdateWorktree(...args),
+  claimWorktreeRemoval: (...args: unknown[]) => mockClaimRemoval(...args),
   reconcileActiveTaskCounts: (...args: unknown[]) => mockReconcile(...args),
   listRepoPods: (...args: unknown[]) => mockListRepoPods(...args),
   deleteNetworkPolicy: (...args: unknown[]) => mockDeleteNetPolicy(...args),
@@ -283,6 +290,7 @@ beforeEach(() => {
   mockUpdateTaskResult.mockReset().mockResolvedValue(undefined);
   mockCleanupIdle.mockReset().mockResolvedValue(0);
   mockUpdateWorktree.mockReset().mockResolvedValue(undefined);
+  mockClaimRemoval.mockReset().mockImplementation(claimWins);
   mockReconcile.mockReset().mockResolvedValue(0);
   mockDeleteNetPolicy.mockReset().mockResolvedValue(undefined);
   mockKillOrphanedAgent.mockReset().mockResolvedValue(false);
@@ -1094,6 +1102,38 @@ describe("repo-cleanup-worker", () => {
 
       expect(mockRtExec).toHaveBeenCalledTimes(2);
       expect(mockUpdateWorktree).toHaveBeenCalledWith("task-cancel", "removed");
+      expect(mockClaimRemoval).toHaveBeenCalledWith(
+        "task-cancel",
+        expect.objectContaining({ state: "cancelled", worktreeState: "dirty" }),
+      );
+    });
+
+    it("deletes nothing when the task moved on since the sweep read it (claim lost)", async () => {
+      const pod = makePod({ state: "ready" });
+      const oldDate = new Date(Date.now() - 180_000).toISOString();
+      mockListRepoPods.mockResolvedValue([pod]);
+      selectResults = [
+        [
+          {
+            state: "cancelled",
+            updatedAt: oldDate,
+            worktreeState: "dirty",
+            retryCount: 0,
+            maxRetries: 3,
+          },
+        ],
+        [], // soft stall detection: running tasks
+        [], // stale tasks
+      ];
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockRtExec.mockResolvedValueOnce(makeExecSession("task-cancel\n"));
+      mockClaimRemoval.mockResolvedValue(false);
+
+      await processorFn();
+
+      // Only the listing ran: no removal script, no `removed` write.
+      expect(mockRtExec).toHaveBeenCalledTimes(1);
+      expect(mockUpdateWorktree).not.toHaveBeenCalled();
     });
 
     it("removes worktrees for failed tasks with no retries left after grace period", async () => {

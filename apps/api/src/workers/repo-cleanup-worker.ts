@@ -6,6 +6,7 @@ import { agentPods, podHealthEvents, prReviewRuns, tasks, repos } from "../db/sc
 import { deletePod } from "../services/agent-pod-pool.js";
 import {
   cleanupIdleRepoPods,
+  claimWorktreeRemoval,
   updateWorktreeState,
   reconcileActiveTaskCounts,
   listRepoPods,
@@ -326,8 +327,9 @@ export async function sweepPods(): Promise<void> {
         // Preserve worktrees for active tasks and tasks awaiting resume.
         // `completed` is final: a worktree preserved while the PR was open
         // is no longer awaited by anything once it merged. A cancelled or
-        // failed task's is released only past the opt-in retention (a retry
-        // recreates the worktree anyway; it is kept for inspection).
+        // failed task's is released only past the opt-in retention. That
+        // gives up whatever the worktree held that was never pushed: a later
+        // run starts from the repo branch or the task's pushed PR branch.
         if (task.worktreeState === "active") continue;
         if (
           task.worktreeState === "preserved" &&
@@ -353,6 +355,11 @@ export async function sweepPods(): Promise<void> {
         const age = task.updatedAt ? Date.now() - new Date(task.updatedAt).getTime() : 0;
         if (age > WORKTREE_GRACE_MS) {
           try {
+            // The row was read a moment ago. Claim the removal against what
+            // was read, before deleting anything: a retry or resume that
+            // landed since keeps its worktree, and its state is not
+            // overwritten with `removed`.
+            if (!(await claimWorktreeRemoval(taskId, task))) continue;
             const cleanSession = await rt.exec(
               { id: pod.podId ?? pod.podName, name: pod.podName },
               [
@@ -366,7 +373,6 @@ export async function sweepPods(): Promise<void> {
             }
             cleanSession.close();
 
-            await updateWorktreeState(taskId, "removed");
             await recordHealthEvent(
               pod.id,
               pod.repoUrl,

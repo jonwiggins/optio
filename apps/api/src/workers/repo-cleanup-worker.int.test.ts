@@ -1,10 +1,11 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { TaskState } from "@optio/shared";
 import { inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { prReviewRuns, prReviews, taskEvents } from "../db/schema.js";
 import { insertTask } from "../test-utils/integration/fixtures.js";
-import { getTask } from "../services/task-service.js";
+import { getTask, transitionTask } from "../services/task-service.js";
 
 // Exercise the sweep's real Postgres queries and task transitions, without
 // touching pods. Local task activity lives on the terminal, so old task-row
@@ -15,6 +16,8 @@ const fakePods = vi.hoisted(() => ({
   repoPods: [] as Array<Record<string, unknown>>,
   worktreeIds: [] as string[],
   execScripts: [] as string[],
+  // Runs between the sweep's read of a task and its claim of the removal.
+  beforeClaim: null as null | ((taskId: string) => Promise<void>),
 }));
 vi.mock("../services/container-service.js", () => ({
   getRuntime: () => ({
@@ -35,12 +38,19 @@ vi.mock("../services/container-service.js", () => ({
   }),
 }));
 vi.mock("../services/reconcile-queue.js", () => ({ enqueueReconcile: vi.fn() }));
-vi.mock("../services/repo-pool-service.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../services/repo-pool-service.js")>()),
-  listRepoPods: async () => fakePods.repoPods,
-  reconcileActiveTaskCounts: async () => 0,
-  cleanupIdleRepoPods: async () => 0,
-}));
+vi.mock("../services/repo-pool-service.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../services/repo-pool-service.js")>();
+  return {
+    ...real,
+    claimWorktreeRemoval: async (...args: Parameters<typeof real.claimWorktreeRemoval>) => {
+      await fakePods.beforeClaim?.(args[0]);
+      return real.claimWorktreeRemoval(...args);
+    },
+    listRepoPods: async () => fakePods.repoPods,
+    reconcileActiveTaskCounts: async () => 0,
+    cleanupIdleRepoPods: async () => 0,
+  };
+});
 vi.mock("../services/workflow-pool-service.js", () => ({
   reconcileActiveRunCounts: async () => 0,
   cleanupIdleWorkflowPods: async () => 0,
@@ -127,6 +137,7 @@ describe("worktree sweep and PR review runs", () => {
     fakePods.repoPods.length = 0;
     fakePods.worktreeIds.length = 0;
     fakePods.execScripts.length = 0;
+    fakePods.beforeClaim = null;
   });
 
   // Regression: a PR review run's worktree is keyed by the run id, which has
@@ -269,5 +280,54 @@ describe("worktree sweep and PR review runs", () => {
     });
     expect(await getTask(recent.id)).toMatchObject({ worktreeState: "preserved" });
     expect(await getTask(recovery.id)).toMatchObject({ worktreeState: "preserved" });
+  });
+
+  // The sweep decides from a row it read a moment earlier. A retry that
+  // lands in between must keep its worktree, and its state must not be
+  // overwritten with `removed`.
+  it("leaves the worktree alone when the task was retried after the sweep read it", async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    const retried = await insertTask({
+      state: "failed",
+      worktreeState: "preserved",
+      updatedAt: twoHoursAgo,
+    });
+    const untouched = await insertTask({
+      state: "failed",
+      worktreeState: "preserved",
+      updatedAt: twoHoursAgo,
+    });
+    fakePods.repoPods.push({
+      id: randomUUID(),
+      pool: "repo",
+      poolKey: retried.repoUrl,
+      podName: "optio-repo-it-2",
+      podId: "optio-repo-it-2",
+      state: "ready",
+      managedBy: "bare-pod",
+    });
+    fakePods.worktreeIds.push(retried.id, untouched.id);
+    fakePods.beforeClaim = async (taskId) => {
+      if (taskId === retried.id) await transitionTask(retried.id, TaskState.QUEUED, "user_retry");
+    };
+
+    vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", String(60 * 60_000));
+    try {
+      await sweepPods();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const removals = fakePods.execScripts.filter((s) => s.includes("git worktree remove"));
+    expect(removals).toHaveLength(1);
+    expect(removals[0]).toContain(`/workspace/tasks/${untouched.id}`);
+    expect(await getTask(retried.id)).toMatchObject({
+      state: "queued",
+      worktreeState: "preserved",
+    });
+    expect(await getTask(untouched.id)).toMatchObject({
+      state: "failed",
+      worktreeState: "removed",
+    });
   });
 });
