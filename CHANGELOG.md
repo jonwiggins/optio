@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The agent images' Pi and OpenClaw CLIs install `ws` 8.23.0 (they locked 8.22.0 and 8.21.3), the fix for the remote memory-exhaustion denial of service 0.26.9 took for the API (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). Rebuild custom agent images to pick it up.
 - `@fastify/swagger-ui` 6.1.5, which fixes a way around the hooks that put `/docs` files behind a login (GHSA-j7qm-jhpc-mj26, CVE-2026-133273). Optio's `/docs` sets neither of the options involved (`uiHooks`, `baseDir`), so it was not affected.
+- `glob` 14.0.6 (pinned; it reaches the API through `@fastify/static`), for two advisories about its `ignore` option: ignore patterns were parsed without the brace-expansion limit that patterns have (GHSA-qxr8-q827-836c, CVE-2026-137196), and an absolute ignore pattern was skipped when the root path contained braces (GHSA-c6wh-w8c3-cv3g). Optio never passes `ignore` patterns and does not take the code path that calls glob, so it was not affected.
 
 ### Added
 
