@@ -46,6 +46,7 @@ import type {
 } from "@optio/shared";
 import type { ConfigApplyResult, ConfigStatus, ExportedManifest } from "@optio/shared";
 import type { PrAgentAction, PrInboxResponse } from "@optio/shared";
+import { signInPath } from "./sign-in-path";
 
 /** Read the current workspace ID from localStorage (set by workspace switcher). */
 function getWorkspaceId(): string | null {
@@ -517,10 +518,22 @@ export const api = {
 
   listTicketProviders: () => request<{ providers: any[] }>("/api/tickets/providers"),
 
-  createTicketProvider: (data: { source: string; config: Record<string, unknown> }) =>
+  /** `workspaceId`: the workspace the provider belongs to (default the one the request is made in). */
+  createTicketProvider: (data: {
+    source: string;
+    config: Record<string, unknown>;
+    workspaceId?: string;
+  }) =>
     request<{ provider: any }>("/api/tickets/providers", {
       method: "POST",
       body: JSON.stringify(data),
+    }),
+
+  /** Move a provider to another workspace (deployment admins). */
+  moveTicketProvider: (id: string, workspaceId: string) =>
+    request<{ provider: any }>(`/api/tickets/providers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ workspaceId }),
     }),
 
   deleteTicketProvider: (id: string) =>
@@ -1138,7 +1151,7 @@ export const api = {
     }),
 
   ldapLogin: (data: { username: string; password: string }) =>
-    request<{ code: string }>("/api/auth/ldap/login", {
+    request<{ code: string }>(signInPath("ldap"), {
       method: "POST",
       body: JSON.stringify(data),
     }),
