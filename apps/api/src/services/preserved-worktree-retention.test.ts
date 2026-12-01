@@ -4,6 +4,7 @@ const warn = vi.hoisted(() => vi.fn());
 vi.mock("../logger.js", () => ({ logger: { warn, info: vi.fn(), error: vi.fn() } }));
 
 import {
+  MAX_PRESERVED_WORKTREE_RETENTION_MS,
   MIN_PRESERVED_WORKTREE_RETENTION_MS,
   preservedWorktreeExpired,
   preservedWorktreeRetentionMs,
@@ -56,10 +57,34 @@ describe("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", () => {
     expect(warn.mock.calls[0][1]).toContain("minimum");
   });
 
-  it("stays off for a number too large to be exact", () => {
-    vi.stubEnv(ENV, "9".repeat(30));
+  it("reads up to the maximum, ten years", () => {
+    expect(MAX_PRESERVED_WORKTREE_RETENTION_MS).toBe(315_360_000_000);
+    vi.stubEnv(ENV, String(MAX_PRESERVED_WORKTREE_RETENTION_MS));
+    expect(preservedWorktreeRetentionMs()).toBe(MAX_PRESERVED_WORKTREE_RETENTION_MS);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  // Past about 6.2e13 ms the cutoff "now minus retention" is before year 1,
+  // which Postgres rejects; past 8.64e15 it is not a date at all. Either
+  // made the idle-pod query throw on every cleanup cycle.
+  it.each([
+    String(MAX_PRESERVED_WORKTREE_RETENTION_MS + 1),
+    "86400000000000", // a day, in nanoseconds
+    "99999999999999",
+    "9000000000000000",
+    "9".repeat(30),
+  ])("stays off above the maximum (%s) and says so", (value) => {
+    vi.stubEnv(ENV, value);
     expect(preservedWorktreeRetentionMs()).toBe(0);
     expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toContain("maximum");
+    // Whatever is accepted always gives a cutoff the database can hold.
+    expect(() =>
+      new Date(Date.now() - MAX_PRESERVED_WORKTREE_RETENTION_MS).toISOString(),
+    ).not.toThrow();
+    expect(
+      new Date(Date.now() - MAX_PRESERVED_WORKTREE_RETENTION_MS).getUTCFullYear(),
+    ).toBeGreaterThan(2000);
   });
 
   it("warns once per refused value, not on every read", () => {

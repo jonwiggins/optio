@@ -543,4 +543,33 @@ describe("slots and count repair", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  // A retention so large that "now minus retention" falls before year 1 (a
+  // date Postgres refuses as written, or one JS cannot format at all) made
+  // this query throw on every cleanup cycle, which stopped idle-pod reaping. Such a value is refused: retention
+  // stays off and the query runs.
+  it("an absurdly large retention leaves retention off instead of breaking the query", async () => {
+    const k = nextKey();
+    const old = new Date(Date.now() - 60 * 60_000);
+    const free = await pod(k, { pool: "repo", updatedAt: old });
+    const held = await pod(k, { pool: "repo", updatedAt: old, instanceIndex: 1 });
+    await insertTask({
+      worktreeState: "preserved",
+      state: "failed",
+      updatedAt: new Date(Date.now() - 2 * 60 * 60_000),
+      lastPodId: held.id,
+    });
+    for (const value of ["99999999999999", "9000000000000000"]) {
+      vi.stubEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", value);
+      try {
+        const ids = (await podPool.idlePods("repo", new Date(Date.now() - 60_000))).map(
+          (p) => p.id,
+        );
+        expect(ids).toContain(free.id);
+        expect(ids).not.toContain(held.id);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
 });

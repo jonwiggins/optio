@@ -9,6 +9,14 @@ const ENV = "OPTIO_PRESERVED_WORKTREE_RETENTION_MS";
  */
 export const MIN_PRESERVED_WORKTREE_RETENTION_MS = 60_000;
 
+/**
+ * The longest retention accepted: ten years. A larger number is a mistake
+ * (microseconds, a stray digit), and one large enough puts "now minus the
+ * retention" before year 1, a cutoff Postgres rejects and, further out, a
+ * date that cannot be formatted, so the idle-pod query threw on every cycle.
+ */
+export const MAX_PRESERVED_WORKTREE_RETENTION_MS = 10 * 365 * 24 * 60 * 60_000;
+
 /** The last refused value, so a bad setting is reported once, not per sweep. */
 let warnedFor: string | null = null;
 
@@ -18,8 +26,8 @@ function refuse(value: string, reason: string): number {
     logger.warn(
       { value },
       `${ENV} ${reason}; retention stays off (no preserved worktree is removed). ` +
-        `Set a whole number of milliseconds, at least ${MIN_PRESERVED_WORKTREE_RETENTION_MS} ` +
-        `(a day is 86400000), or 0 / unset to keep it off`,
+        `Set a whole number of milliseconds from ${MIN_PRESERVED_WORKTREE_RETENTION_MS} to ` +
+        `${MAX_PRESERVED_WORKTREE_RETENTION_MS} (a day is 86400000), or 0 / unset to keep it off`,
     );
   }
   return 0;
@@ -33,8 +41,8 @@ function refuse(value: string, reason: string): number {
  * env applies.
  *
  * The setting deletes work, so it is read strictly: only a plain whole
- * number of milliseconds of at least a minute turns it on. Anything else
- * (`24h`, `1.5`, `-1`, `3600`) leaves it off with a warning, where a lenient
+ * number of milliseconds between a minute and ten years turns it on.
+ * Anything else (`24h`, `1.5`, `-1`, `3600`) leaves it off with a warning, where a lenient
  * parse would have read `24h` as 24 ms and released every such worktree on
  * the next sweep.
  */
@@ -44,7 +52,9 @@ export function preservedWorktreeRetentionMs(): number {
   if (!/^\d+$/.test(value)) return refuse(value, "is not a whole number of milliseconds");
   const ms = Number(value);
   if (ms === 0) return 0;
-  if (!Number.isSafeInteger(ms)) return refuse(value, "is too large");
+  if (!(ms <= MAX_PRESERVED_WORKTREE_RETENTION_MS)) {
+    return refuse(value, `is above the maximum of ${MAX_PRESERVED_WORKTREE_RETENTION_MS} ms`);
+  }
   if (ms < MIN_PRESERVED_WORKTREE_RETENTION_MS) {
     return refuse(value, `is below the minimum of ${MIN_PRESERVED_WORKTREE_RETENTION_MS} ms`);
   }
