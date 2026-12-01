@@ -8,12 +8,12 @@
 
 [versions]
 # Build toolchain
-agp = "9.5.2"
+agp = "9.5.3"
 kotlin = "2.4.21"
 # AndroidX
 androidxActivity = "1.13.0"
 androidxBrowser = "1.10.0"
-androidxComposeBom = "2026.09.00"
+androidxComposeBom = "2026.11.01"
 androidxCore = "1.19.1"
 androidxDatastore = "1.3.0"
 androidxGlance = "1.2.0"
@@ -40,7 +40,7 @@ androidxTestRules = "1.7.0"
 androidxTestRunner = "1.7.0"
 androidxTestUiautomator = "2.4.1"
 junit4 = "4.13.2"
-robolectric = "4.18"
+robolectric = "4.18.1"
 roborazzi = "1.79.0"
 turbine = "1.2.1"
 
