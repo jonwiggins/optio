@@ -19,13 +19,13 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "^5.1.0",
+    "@vitest/coverage-v8": "^5.1.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0",
+    "vitest": "^5.1.1",
     "vite": "^7.3.7"
   },
   "dependencies": {
-    "undici": "^8.12.4"
+    "undici": "^8.13.1"
   }
 }
