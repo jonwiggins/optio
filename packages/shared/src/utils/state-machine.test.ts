@@ -127,6 +127,11 @@ describe("state-machine", () => {
   });
 
   describe("PR lifecycle auto-resume paths", () => {
+    it("supports needs_attention → completed or failed when the PR is merged or closed by hand", () => {
+      expect(transition(TaskState.NEEDS_ATTENTION, TaskState.COMPLETED)).toBe(TaskState.COMPLETED);
+      expect(transition(TaskState.NEEDS_ATTENTION, TaskState.FAILED)).toBe(TaskState.FAILED);
+    });
+
     it("supports pr_opened → needs_attention → queued for merge conflicts", () => {
       let state = TaskState.PR_OPENED;
       state = transition(state, TaskState.NEEDS_ATTENTION);

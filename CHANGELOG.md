@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.9] - 2026-11-30
+
+### Security
+
+- `ws` 8.23.0 (pinned for the API's WebSockets through `@fastify/websocket`, the Kubernetes client and the CLI's Optio Local daemon), fixing a remote memory-exhaustion denial of service: a peer could flood a socket with pings while not reading, so the automatic pong replies piled up in memory until the process was killed (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). A connection with more than 60 unsent automatic pongs is now closed.
+
+### Fixed
+
+- Codex runs in pods show their messages, tool calls, errors and summary again: the parser reads the `thread.started` / `item.completed` / `turn.failed` events that current `codex exec --json` prints, and takes the run's session id from them (#871, #873).
+- A task waiting in "needs you" completes when its PR is merged by hand and fails when the PR is closed, instead of waiting forever (#881).
+
+### Changed
+
+- The combined `optio` image moves to newer builds of its Node 26.13.1 and Ubuntu 24.04 bases (#876).
+
+## [0.26.8] - 2026-11-29
+
+### Added
+
+- OpenCode can sign in with an OpenCode Zen / Go key (`OPENCODE_API_KEY`) for the native `opencode/*` and `opencode-go/*` models: the setup wizard has an option for it, "Signed in with" lists it, and it reaches Repo Tasks, PR reviews, Jobs, sessions and persistent agents. Thanks to kaioenzo (#797).
+
+### Changed
+
+- The default Codex model is now GPT-6.2-Sol (`gpt-6.2-sol`), the default of the Codex the agent images ship, and the picker's "(latest)" label moves to it. It applies where no model was chosen (new work in the form, a Codex review agent with no model saved); work with a saved model keeps it.
+- OpenCode Repo Tasks and PR reviews need any one provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY` or `OPENCODE_API_KEY`) instead of both the Anthropic and the OpenAI key, and the run gets every one that is stored. With a custom OpenCode base URL the run is still given none of them, only the placeholder key. `OPENCODE_API_KEY` is an agent sign-in like the Anthropic and OpenAI keys: it is given to OpenCode runs only, is never in a repo pod's shared environment, and cannot be picked as a pod secret or set by a connection. A task with no key and no base URL fails at once with a message naming the keys (#797).
+
+### Fixed
+
+- GPT-5.6-Sol runs are costed at OpenAI's regular price ($5 input, $0.50 cached input, $30 output per million tokens) now that its promotional price ($4 / $0.40 / $20) ends with November 30, 2026. The price table has no effective dates, so GPT-5.6-Sol usage recorded after upgrading and before the promotion ends is over-counted by that difference (25% on input, 50% on output).
+- Ticket sync gives a task the workspace and default agent of its repo when the repo is registered in a single workspace other than the default, so the task is no longer hidden from that workspace (#851).
+
 ## [0.26.7] - 2026-11-29
 
 ### Fixed
@@ -47,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runs dispatched together no longer land on the same pod past `maxAgentsPerPod` while the repo (or Job) can still scale out: the pod slot is taken atomically when the pod is picked, and a run waits for a pod that is coming up before sharing a full one (#809).
 - A task whose PR merged no longer keeps its repo pod (and the pod's volume) running forever: a completed task's preserved worktree is removed and stops blocking idle scale-down. Pods already stuck this way are released by the first cleanup pass after upgrading. Worktrees of cancelled, failed and needs-attention tasks are kept as before (#808).
 - The repository checks out on Windows again: a source file named `nul.ts` (a reserved device name there) stopped `git clone` and `git pull` with "invalid path". It is now `nul-bytes.ts`, and a test keeps such names out of the tree.
+- Sign-in behind an ingress that sends `/api` straight to the API (the Helm chart's ingress and HTTPRoute do): "Sign in with SSO" and every other provider button, the LDAP form, and the setup wizard's first sign-in stopped at `{"error":"Start sign-in from the web app"}`, because the request never passed the web server that creates the browser's verifier cookie. Sign-in now starts at the web's own `/auth/login/:provider`, which no `/api` route captures (#770).
 
 ### Changed
 

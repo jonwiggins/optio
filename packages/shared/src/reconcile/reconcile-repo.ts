@@ -61,7 +61,7 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
     case TaskState.RUNNING:
       return decideRunning(snapshot);
     case TaskState.NEEDS_ATTENTION:
-      return decideNeedsAttention();
+      return decideNeedsAttention(snapshot);
     case TaskState.PR_OPENED:
       return decidePrOpened(snapshot);
     case TaskState.FAILED:
@@ -374,9 +374,14 @@ function decideRunning(snapshot: WorldSnapshot): RepoAction {
   return { kind: "noop", reason: "running_healthy" };
 }
 
-function decideNeedsAttention(): RepoAction {
-  // Waiting for user intent (resume / cancel). Reconciler cannot self-advance
-  // out of NEEDS_ATTENTION without explicit intent — that's the whole point.
+function decideNeedsAttention(snapshot: WorldSnapshot): RepoAction {
+  // Waiting for user intent (resume / cancel): the reconciler never resumes or
+  // retries on its own. Only the task's PR settling moves it on, because a person
+  // may fix and merge (or close) the PR while the task waits.
+  if (snapshot.run.kind === "repo" && snapshot.run.spec.taskType === "coding" && snapshot.pr) {
+    const settled = decideSettledPr(snapshot.pr, snapshot.run.status, true);
+    if (settled) return settled;
+  }
   return { kind: "noop", reason: "awaiting_user_intent" };
 }
 
@@ -396,23 +401,11 @@ function decideFailed(snapshot: WorldSnapshot): RepoAction {
   return { kind: "noop", reason: "failed_no_pr" };
 }
 
-/** Map PR status into an action. Mirrors determinePrAction in pr-watcher-worker. */
-function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean): RepoAction {
-  if (snapshot.run.kind !== "repo") return { kind: "noop", reason: "wrong_kind" };
-  const { spec, status } = snapshot.run;
-  // Only coding tasks own the PR attached to their row. Review subtasks and
-  // external pr_review tasks must never drive PR-reactive actions (auto-merge,
-  // auto-resume, launch-review) — the PR they reference isn't theirs.
-  // Defence-in-depth: even if a stray prUrl write ever leaks through, this
-  // guard prevents the reconciler from acting on it.
-  if (spec.taskType !== "coding") {
-    return { kind: "noop", reason: `pr_machinery_disabled_for_${spec.taskType}` };
-  }
-  const pr = snapshot.pr;
-  if (!pr) {
-    return { kind: "noop", reason: "pr_info_not_yet_available" };
-  }
-
+function decideSettledPr(
+  pr: NonNullable<WorldSnapshot["pr"]>,
+  status: RepoRunStatus,
+  allowFailComplete: boolean,
+): RepoAction | null {
   // PR merged → complete.
   if (pr.merged) {
     if (!allowFailComplete && status.state === TaskState.FAILED) {
@@ -447,6 +440,29 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
       reason: "pr_closed",
     };
   }
+
+  return null;
+}
+
+/** Map PR status into an action. Mirrors determinePrAction in pr-watcher-worker. */
+function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean): RepoAction {
+  if (snapshot.run.kind !== "repo") return { kind: "noop", reason: "wrong_kind" };
+  const { spec, status } = snapshot.run;
+  // Only coding tasks own the PR attached to their row. Review subtasks and
+  // external pr_review tasks must never drive PR-reactive actions (auto-merge,
+  // auto-resume, launch-review) — the PR they reference isn't theirs.
+  // Defence-in-depth: even if a stray prUrl write ever leaks through, this
+  // guard prevents the reconciler from acting on it.
+  if (spec.taskType !== "coding") {
+    return { kind: "noop", reason: `pr_machinery_disabled_for_${spec.taskType}` };
+  }
+  const pr = snapshot.pr;
+  if (!pr) {
+    return { kind: "noop", reason: "pr_info_not_yet_available" };
+  }
+
+  const settled = decideSettledPr(pr, status, allowFailComplete);
+  if (settled) return settled;
 
   const canResume = status.state !== TaskState.FAILED;
   const prev = {
