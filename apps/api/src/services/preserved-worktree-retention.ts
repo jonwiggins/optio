@@ -1,4 +1,29 @@
-import { parseIntEnv } from "@optio/shared";
+import { logger } from "../logger.js";
+
+const ENV = "OPTIO_PRESERVED_WORKTREE_RETENTION_MS";
+
+/**
+ * The shortest retention accepted. Anything below it is far more likely a
+ * value meant in another unit (`24` for hours, `3600` for seconds) than a
+ * wish to delete a failed task's worktree within the minute.
+ */
+export const MIN_PRESERVED_WORKTREE_RETENTION_MS = 60_000;
+
+/** The last refused value, so a bad setting is reported once, not per sweep. */
+let warnedFor: string | null = null;
+
+function refuse(value: string, reason: string): number {
+  if (warnedFor !== value) {
+    warnedFor = value;
+    logger.warn(
+      { value },
+      `${ENV} ${reason}; retention stays off (no preserved worktree is removed). ` +
+        `Set a whole number of milliseconds, at least ${MIN_PRESERVED_WORKTREE_RETENTION_MS} ` +
+        `(a day is 86400000), or 0 / unset to keep it off`,
+    );
+  }
+  return 0;
+}
 
 /**
  * How long a cancelled or failed task keeps its preserved worktree (and with
@@ -6,10 +31,24 @@ import { parseIntEnv } from "@optio/shared";
  * keeps it indefinitely as before (#808): giving up a worktree someone may
  * still want to inspect is the operator's call. Read per call so a changed
  * env applies.
+ *
+ * The setting deletes work, so it is read strictly: only a plain whole
+ * number of milliseconds of at least a minute turns it on. Anything else
+ * (`24h`, `1.5`, `-1`, `3600`) leaves it off with a warning, where a lenient
+ * parse would have read `24h` as 24 ms and released every such worktree on
+ * the next sweep.
  */
 export function preservedWorktreeRetentionMs(): number {
-  const ms = parseIntEnv("OPTIO_PRESERVED_WORKTREE_RETENTION_MS", 0);
-  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  const value = process.env[ENV]?.trim() ?? "";
+  if (value === "") return 0;
+  if (!/^\d+$/.test(value)) return refuse(value, "is not a whole number of milliseconds");
+  const ms = Number(value);
+  if (ms === 0) return 0;
+  if (!Number.isSafeInteger(ms)) return refuse(value, "is too large");
+  if (ms < MIN_PRESERVED_WORKTREE_RETENTION_MS) {
+    return refuse(value, `is below the minimum of ${MIN_PRESERVED_WORKTREE_RETENTION_MS} ms`);
+  }
+  return ms;
 }
 
 /** The states whose preserved worktree the retention releases. */
