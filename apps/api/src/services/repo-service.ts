@@ -151,6 +151,12 @@ export async function getRepoByUrl(
   return decryptRepoRow(repo);
 }
 
+/**
+ * The repo row for a URL when exactly one workspace registered it. Only for
+ * a deployment-wide ticket provider (one with no workspace of its own), whose
+ * tickets follow the repo; a provider with a workspace reads that
+ * workspace's row (`getRepoByUrl(url, workspaceId)`).
+ */
 export async function getUniqueRepoByUrl(repoUrl: string): Promise<RepoRecord | null> {
   const matches = await db
     .select()

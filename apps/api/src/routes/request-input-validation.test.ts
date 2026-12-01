@@ -54,6 +54,7 @@ vi.mock("../db/client.js", () => ({
 
 vi.mock("../db/schema.js", () => ({
   ticketProviders: { id: "id" },
+  workspaces: { id: "id", name: "name" },
   repos: { id: "id", workspaceId: "workspaceId", repoUrl: "repoUrl" },
   tasks: {
     ticketSource: "ticketSource",
@@ -162,7 +163,11 @@ describe("tickets route body validation", () => {
   });
 
   it("accepts POST /api/tickets/providers with valid body", async () => {
-    mockDbInsert.mockResolvedValue([{ id: "p1", source: "github", config: {} }]);
+    // The workspace the request is made in exists (and names the new row).
+    mockDbSelect.mockResolvedValue([{ id: "ws-1", name: "Team" }]);
+    mockDbInsert.mockResolvedValue([
+      { id: "p1", source: "github", config: {}, workspaceId: "ws-1", deploymentWide: false },
+    ]);
     const res = await app.inject({
       method: "POST",
       url: "/api/tickets/providers",

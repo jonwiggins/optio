@@ -1787,6 +1787,22 @@ function TicketIntegration() {
   }, [offeredSources, newProviderSource]);
   const [providerConfig, setProviderConfig] = useState<Record<string, string>>({});
   const [savingProvider, setSavingProvider] = useState(false);
+  // A provider belongs to one workspace: its tickets become work there only.
+  // The admin picks among their own workspaces, starting from the one open.
+  const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }>>([]);
+  const [currentWorkspaceId, setCurrentWorkspaceId] = useState<string | null>(null);
+  const [newProviderWorkspace, setNewProviderWorkspace] = useState<string | null>(null);
+  const providerWorkspaceId = newProviderWorkspace ?? currentWorkspaceId;
+
+  useEffect(() => {
+    api
+      .listWorkspaces()
+      .then((res) => {
+        setWorkspaces(res.workspaces);
+        setCurrentWorkspaceId(res.currentWorkspaceId ?? null);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     api
@@ -1826,11 +1842,16 @@ function TicketIntegration() {
         newProviderSource === "jira"
           ? jiraProviderConfig(providerConfig)
           : { ...providerConfig, label: "optio" };
-      await api.createTicketProvider({ source: newProviderSource, config });
+      await api.createTicketProvider({
+        source: newProviderSource,
+        config,
+        ...(providerWorkspaceId ? { workspaceId: providerWorkspaceId } : {}),
+      });
       const res = await api.listTicketProviders();
       setProviders(res.providers);
       setShowAddProvider(false);
       setProviderConfig({});
+      setNewProviderWorkspace(null);
       setNewProviderSource("github");
       toast.success("Ticket provider added");
     } catch (err) {
@@ -1850,6 +1871,22 @@ function TicketIntegration() {
       toast.success("Provider removed");
     } catch {
       toast.error("Failed to remove provider");
+    }
+  };
+
+  const handleMoveProvider = async (id: string, workspaceId: string) => {
+    const name = workspaces.find((w) => w.id === workspaceId)?.name ?? "that workspace";
+    if (!confirm(`Give this ticket provider to ${name}? Its tickets will become work there only.`))
+      return;
+    try {
+      await api.moveTicketProvider(id, workspaceId);
+      const res = await api.listTicketProviders();
+      setProviders(res.providers);
+      toast.success(`Provider moved to ${name}`);
+    } catch (err) {
+      toast.error("Failed to move provider", {
+        description: err instanceof Error ? err.message : "Unknown error",
+      });
     }
   };
 
@@ -1907,7 +1944,7 @@ function TicketIntegration() {
     return (
       <SectionCard label={label} hint={hint} bodyClassName="p-4">
         <p className="text-xs text-text-muted">
-          Ticket providers are the deployment's own; a deployment admin adds and manages them.
+          A deployment admin adds ticket providers and chooses the workspace each belongs to.
         </p>
       </SectionCard>
     );
@@ -1971,6 +2008,7 @@ function TicketIntegration() {
                         <span className="text-sm font-medium capitalize">{p.source}</span>
                         {!p.enabled && <Tag tone="error">Disabled</Tag>}
                         {p.hasAuthFailure && p.enabled && <Tag tone="error">Token invalid</Tag>}
+                        {p.needsWorkspace && <Tag tone="error">Needs a workspace</Tag>}
                       </div>
                       <p className="text-xs text-text-muted truncate">
                         {p.source === "github" &&
@@ -1985,9 +2023,42 @@ function TicketIntegration() {
                           `${p.config.host ?? "gitlab.com"}/${p.config.projectPath ?? p.config.groupPath}`}
                         {p.source === "jira" && jiraProviderSummary(p.config)}
                       </p>
+                      <p className="text-xs text-text-muted truncate">
+                        {p.workspaceId
+                          ? `Workspace: ${p.workspaceName ?? "unknown"}`
+                          : p.routing === "deployment"
+                            ? p.needsWorkspace
+                              ? "No workspace yet: each ticket follows whichever workspace registered its repo"
+                              : "No workspace: each ticket follows its repo"
+                            : "Its workspace was deleted: not syncing until it is given one"}
+                      </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {/* Sign-in off: one tenant, and the provider follows its repos. */}
+                    {workspaces.length > 0 &&
+                      !(p.routing === "deployment" && !p.needsWorkspace) && (
+                        <select
+                          aria-label={`Workspace of the ${p.source} provider`}
+                          title="The workspace this provider's tickets become work in"
+                          value={
+                            workspaces.some((w) => w.id === p.workspaceId) ? p.workspaceId : ""
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) void handleMoveProvider(p.id, e.target.value);
+                          }}
+                          className={inputClass({ size: "sm", className: "w-auto" })}
+                        >
+                          {!workspaces.some((w) => w.id === p.workspaceId) && (
+                            <option value="">{p.workspaceName ?? "Choose a workspace"}</option>
+                          )}
+                          {workspaces.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     {(p.hasAuthFailure || !p.enabled) && (
                       <button
                         onClick={() => handleReEnableProvider(p.id)}
@@ -2059,6 +2130,25 @@ function TicketIntegration() {
               }))}
             />
           </Field>
+          {workspaces.length > 1 && (
+            <Field
+              label="Workspace"
+              help="Its tickets become tasks, and fire ticket triggers, in this workspace only."
+            >
+              <select
+                aria-label="Workspace"
+                value={providerWorkspaceId ?? ""}
+                onChange={(e) => setNewProviderWorkspace(e.target.value)}
+                className={inputClass({ className: "w-auto" })}
+              >
+                {workspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           {newProviderSource === "jira" && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="Jira type">
