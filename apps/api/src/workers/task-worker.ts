@@ -1,5 +1,6 @@
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
+import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
 import { workCredentialProfile } from "../services/pod-isolation.js";
@@ -93,7 +94,7 @@ import {
   buildAgentEnvironment,
   connectionShellEnv,
 } from "../services/agent-environment-service.js";
-import { EXPORT_CODEX_HOME } from "../utils/codex-config.js";
+import { EXPORT_CODEX_API_KEY, EXPORT_CODEX_HOME } from "../utils/codex-config.js";
 import {
   copilotMcpConfigFlag,
   EXPORT_GEMINI_HOME,
@@ -578,12 +579,14 @@ export function startTaskWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
-        const resolvedSecrets = await resolveSecretsForTask(
+        const resolvedSecrets = await repoRunSecrets({
+          agentType: task.agentType,
           secretNames,
-          task.repoUrl,
-          taskWorkspaceId,
-          runOwnerUserId,
-        );
+          repoUrl: task.repoUrl,
+          workspaceId: taskWorkspaceId,
+          userId: runOwnerUserId,
+          opencodeBaseUrl: opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
+        });
         if (task.agentType === "pi") {
           const pickedCredential = await resolveCredentialForWork({
             agentType: task.agentType,
@@ -1668,6 +1671,7 @@ export function buildAgentCommand(
           : "";
       return [
         `echo "[optio] Running OpenAI Codex${appServerFlag ? " (app-server)" : ""}..."`,
+        ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex
         // releases. Codex reads a non-TTY stdin to EOF before its first model

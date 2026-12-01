@@ -23,6 +23,19 @@ export const EXPORT_CODEX_HOME: readonly string[] = [
   `if [ -n "\${${OPTIO_CODEX_HOME}:-}" ]; then export CODEX_HOME="\$${OPTIO_CODEX_HOME}"; fi`,
 ];
 
+/**
+ * Script lines that sign `codex exec` in with the stored OpenAI key. The key
+ * is stored and injected as `OPENAI_API_KEY`, but `codex exec` reads only
+ * `CODEX_API_KEY` (a login in `$CODEX_HOME/auth.json` aside, which a run's own
+ * home never has) and otherwise sends no credentials at all. Only for a run
+ * that signs in with a key: a Bedrock or app-server run that happens to have
+ * an OpenAI key in its env is left alone, and so is a `CODEX_API_KEY` the
+ * work set itself.
+ */
+export const EXPORT_CODEX_API_KEY: readonly string[] = [
+  `if [ "\${OPTIO_CODEX_AUTH_MODE:-api-key}" = "api-key" ] && [ -n "\${OPENAI_API_KEY:-}" ] && [ -z "\${CODEX_API_KEY:-}" ]; then export CODEX_API_KEY="$OPENAI_API_KEY"; fi`,
+];
+
 /** A TOML basic string: quoted, with quotes, backslashes, and control characters escaped. */
 export function tomlString(value: string): string {
   let out = '"';

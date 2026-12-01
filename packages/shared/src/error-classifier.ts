@@ -166,6 +166,19 @@ const ERROR_PATTERNS: Array<{
       retryable: true,
     }),
   },
+  // OpenCode takes any one of several provider keys, so no single name is
+  // "not found": the same configuration error as a missing secret, and as
+  // permanent (retrying without adding a key fails identically).
+  {
+    pattern: /OpenCode needs one of ([\w, ]+ or \w+) as a secret/,
+    classify: (match) => ({
+      category: "auth",
+      title: "OpenCode has no provider key",
+      description: `OpenCode needs one provider key to run and none of ${match[1]} is stored. Retrying without adding one will fail again.`,
+      remedy: `Go to Secrets and add one of ${match[1]} (or set a custom OpenCode base URL), then retry the task.`,
+      retryable: false,
+    }),
+  },
   {
     pattern: /ANTHROPIC_API_KEY/i,
     classify: () => ({

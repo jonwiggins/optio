@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.9] - 2026-11-30
+
+### Security
+
+- `ws` 8.23.0 (pinned for the API's WebSockets through `@fastify/websocket`, the Kubernetes client and the CLI's Optio Local daemon), fixing a remote memory-exhaustion denial of service: a peer could flood a socket with pings while not reading, so the automatic pong replies piled up in memory until the process was killed (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). A connection with more than 60 unsent automatic pongs is now closed.
+
+### Fixed
+
+- Codex runs in pods show their messages, tool calls, errors and summary again: the parser reads the `thread.started` / `item.completed` / `turn.failed` events that current `codex exec --json` prints, and takes the run's session id from them (#871, #873).
+- A task waiting in "needs you" completes when its PR is merged by hand and fails when the PR is closed, instead of waiting forever (#881).
+
+### Changed
+
+- The combined `optio` image moves to newer builds of its Node 26.13.1 and Ubuntu 24.04 bases (#876).
+
+## [0.26.8] - 2026-11-29
+
+### Added
+
+- OpenCode can sign in with an OpenCode Zen / Go key (`OPENCODE_API_KEY`) for the native `opencode/*` and `opencode-go/*` models: the setup wizard has an option for it, "Signed in with" lists it, and it reaches Repo Tasks, PR reviews, Jobs, sessions and persistent agents. Thanks to kaioenzo (#797).
+
+### Changed
+
+- The default Codex model is now GPT-6.2-Sol (`gpt-6.2-sol`), the default of the Codex the agent images ship, and the picker's "(latest)" label moves to it. It applies where no model was chosen (new work in the form, a Codex review agent with no model saved); work with a saved model keeps it.
+- OpenCode Repo Tasks and PR reviews need any one provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY` or `OPENCODE_API_KEY`) instead of both the Anthropic and the OpenAI key, and the run gets every one that is stored. With a custom OpenCode base URL the run is still given none of them, only the placeholder key. `OPENCODE_API_KEY` is an agent sign-in like the Anthropic and OpenAI keys: it is given to OpenCode runs only, is never in a repo pod's shared environment, and cannot be picked as a pod secret or set by a connection. A task with no key and no base URL fails at once with a message naming the keys (#797).
+
+### Fixed
+
+- GPT-5.6-Sol runs are costed at OpenAI's regular price ($5 input, $0.50 cached input, $30 output per million tokens) now that its promotional price ($4 / $0.40 / $20) ends with November 30, 2026. The price table has no effective dates, so GPT-5.6-Sol usage recorded after upgrading and before the promotion ends is over-counted by that difference (25% on input, 50% on output).
+- Ticket sync gives a task the workspace and default agent of its repo when the repo is registered in a single workspace other than the default, so the task is no longer hidden from that workspace (#851).
+
+## [0.26.7] - 2026-11-29
+
+### Fixed
+
+- Codex runs in pods that sign in with an OpenAI API key no longer fail with "401 Missing bearer or basic authentication": the stored `OPENAI_API_KEY` is now also handed to `codex exec` as `CODEX_API_KEY`, the variable current Codex reads (#862).
+- The Codex model picker offers the GPT-6 models on installs with no paired machine, and an OpenAI API key's model list keeps GPT-6 and later generations. Every model the picker offers is priced, so its runs count in usage and budgets. The default Codex model is unchanged (#863).
+- A repo pod that starts after Optio stopped waiting for it (for example once a namespace quota is raised) is put back in service by the next health check, instead of failing every task with "Pod needs recovery" until an admin restarts it. While the pod does not exist yet, a dispatch now waits for it (up to 120s) rather than failing at once (#856).
+- With a fine-grained GitHub token, open PRs are reconciled again: when check-runs refuse the token, CI status is read from the commit's GitHub Actions runs. The token needs "Actions: Read", and checks from other CI apps are not visible to such a token (#850).
+- Settings → Optio agent now offers Pi as the assistant harness; the API already accepted it (#860).
+
+## [0.26.6] - 2026-11-28
+
+### Fixed
+
+- A pod that needs longer than 120s to reach Running (a node coming up, a large agent image to pull) no longer fails its run or persistent-agent turn: the container runtime now waits as long as `OPTIO_POD_READY_TIMEOUT_MS` says (default 300s), like the API's workload service already did, instead of a fixed 120s (#858).
+- On the Docker runtime, pods that are not repo pods (Job pods, persistent-agent pods, Ask Optio sessions) no longer exit at startup: the pod's command now replaces the image entrypoint, as it does on Kubernetes, instead of being passed to `repo-init.sh` as arguments. A custom agent image with its own `ENTRYPOINT` has it replaced the same way (#848).
+- Linear tickets: posting a comment, reading comments, reading state and closing an issue work again; the lookup by identifier no longer uses Linear's deprecated `issueSearch` endpoint (#847).
+- A Claude token made with `claude setup-token` (no usage scope) no longer raises the "OAuth token has expired" banner; usage just reads as unavailable (#849).
+- The model picker asks the gateway for Claude models when an `ANTHROPIC_BASE_URL` secret is set next to `ANTHROPIC_API_KEY` (through the outbound guard; a private gateway host must be allowed in `OPTIO_OUTBOUND_ALLOWED_HOSTS`) (#807).
+
+### Changed
+
+- The combined `optio` image moves to a newer Ubuntu 24.04 base build (#853).
+- Android app dependency updates: the Android Gradle plugin 9.5.2, kotlinx-serialization 1.13.0, Robolectric 4.18 and Roborazzi 1.79.0 (#855).
+
+## [0.26.5] - 2026-11-21
+
+### Fixed
+
+- A repo pod whose container restarted no longer lets a run, session terminal or session chat start on the previous boot's readiness marker while its init (packages, dockerd, the proxy CA) is still running: both init scripts now remove the marker as their first step. This ships in the agent images, so it takes effect once they are rebuilt or pulled and running repo pods are recycled (#846).
+- Optio Agent's tab strip no longer shows a single tab for one frame when it opens or when you switch sessions (#844).
+
 ## [0.26.4] - 2026-11-21
 
 ### Fixed
@@ -15,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runs dispatched together no longer land on the same pod past `maxAgentsPerPod` while the repo (or Job) can still scale out: the pod slot is taken atomically when the pod is picked, and a run waits for a pod that is coming up before sharing a full one (#809).
 - A task whose PR merged no longer keeps its repo pod (and the pod's volume) running forever: a completed task's preserved worktree is removed and stops blocking idle scale-down. Pods already stuck this way are released by the first cleanup pass after upgrading. Worktrees of cancelled, failed and needs-attention tasks are kept as before (#808).
 - The repository checks out on Windows again: a source file named `nul.ts` (a reserved device name there) stopped `git clone` and `git pull` with "invalid path". It is now `nul-bytes.ts`, and a test keeps such names out of the tree.
+- Sign-in behind an ingress that sends `/api` straight to the API (the Helm chart's ingress and HTTPRoute do): "Sign in with SSO" and every other provider button, the LDAP form, and the setup wizard's first sign-in stopped at `{"error":"Start sign-in from the web app"}`, because the request never passed the web server that creates the browser's verifier cookie. Sign-in now starts at the web's own `/auth/login/:provider`, which no `/api` route captures (#770).
 
 ### Changed
 

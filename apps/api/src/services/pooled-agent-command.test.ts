@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildPooledAgentCommand } from "./pooled-agent-command.js";
 
 const opts = { maxTurns: 10, label: "job" };
@@ -44,6 +48,62 @@ describe("buildPooledAgentCommand — codex", () => {
   it("passes no app-server flag otherwise", () => {
     const lines = buildPooledAgentCommand("codex", { OPTIO_PROMPT: "hi" }, opts);
     expect(lines.find((l) => l.startsWith("codex exec"))).not.toContain("--app-server");
+  });
+
+  // `codex exec` signs in with CODEX_API_KEY and ignores OPENAI_API_KEY, the
+  // name the key is stored and injected under (#862). Runs the generated
+  // lines in a shell with a stand-in `codex` that records what it was given.
+  const keyCodexSees = (env: Record<string, string>): string => {
+    const tmp = mkdtempSync(join(tmpdir(), "optio-codex-key-"));
+    try {
+      const out = join(tmp, "key");
+      writeFileSync(
+        join(tmp, "codex"),
+        '#!/usr/bin/env bash\nprintf \'%s\' "${CODEX_API_KEY-unset}" > "$OPTIO_TEST_KEY_FILE"\n',
+        { mode: 0o755 },
+      );
+      const lines = buildPooledAgentCommand("codex", { OPTIO_PROMPT: "hi", ...env }, opts);
+      const result = spawnSync("bash", ["-c", ["set -e", ...lines].join("\n")], {
+        env: {
+          PATH: `${tmp}:${process.env.PATH}`,
+          OPTIO_TEST_KEY_FILE: out,
+          OPTIO_PROMPT: "hi",
+          ...env,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      return readFileSync(out, "utf8");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  it("hands Codex the stored OpenAI key as CODEX_API_KEY", () => {
+    // What pooledAgentEnv produces for a Job, an agent turn or a session:
+    // the key and no auth mode.
+    expect(keyCodexSees({ OPENAI_API_KEY: "sk-stored" })).toBe("sk-stored");
+    expect(keyCodexSees({ OPENAI_API_KEY: "sk-stored", OPTIO_CODEX_AUTH_MODE: "api-key" })).toBe(
+      "sk-stored",
+    );
+  });
+
+  it("keeps a CODEX_API_KEY the work set itself, and sets none without a key", () => {
+    expect(keyCodexSees({ OPENAI_API_KEY: "sk-stored", CODEX_API_KEY: "sk-own" })).toBe("sk-own");
+    expect(keyCodexSees({})).toBe("unset");
+  });
+
+  it("does not sign a Bedrock or app-server run in with a stray OpenAI key", () => {
+    expect(keyCodexSees({ OPENAI_API_KEY: "sk-stored", OPTIO_CODEX_AUTH_MODE: "bedrock" })).toBe(
+      "unset",
+    );
+    expect(
+      keyCodexSees({
+        OPENAI_API_KEY: "sk-stored",
+        OPTIO_CODEX_AUTH_MODE: "app-server",
+        OPTIO_CODEX_APP_SERVER_URL: "http://as:1455",
+      }),
+    ).toBe("unset");
   });
 });
 

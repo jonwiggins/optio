@@ -144,7 +144,11 @@ export async function setupRoutes(rawApp: FastifyInstance) {
       const hasCopilotToken = secretNames.includes("COPILOT_GITHUB_TOKEN");
 
       const hasOpencodeBaseUrl = secretNames.includes("OPENCODE_DEFAULT_BASE_URL");
-      const opencodeConfigured = hasAnthropicKey || hasOpenAIKey || hasOpencodeBaseUrl;
+      // An OpenCode Zen / Go key signs OpenCode in by itself (the wizard's
+      // "Use OpenCode Zen / Go API key" option stores nothing else).
+      const hasOpencodeKey = secretNames.includes("OPENCODE_API_KEY");
+      const opencodeConfigured =
+        hasAnthropicKey || hasOpenAIKey || hasOpencodeKey || hasOpencodeBaseUrl;
 
       const hasGeminiKey = secretNames.includes("GEMINI_API_KEY");
       // Vertex AI mode is signaled by GOOGLE_CLOUD_PROJECT (written by the
@@ -164,6 +168,7 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         hasCopilotToken ||
         hasGeminiKey ||
         hasGeminiVertexAi ||
+        hasOpencodeKey ||
         hasOpencodeBaseUrl ||
         hasCursorKey;
 

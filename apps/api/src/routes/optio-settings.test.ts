@@ -248,7 +248,7 @@ describe("PUT /api/optio/settings", () => {
   });
 });
 
-it.each(["claude-code", "codex", "copilot", "gemini", "opencode", "cursor"])(
+it.each(["claude-code", "codex", "copilot", "gemini", "opencode", "cursor", "pi"])(
   "selects the %s harness with its default model",
   async (agentRuntime) => {
     const app = await buildTestApp();

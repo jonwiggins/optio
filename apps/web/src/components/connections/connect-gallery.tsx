@@ -205,7 +205,8 @@ export function ConnectGallery({
     <div
       className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        // Only the picker closes on a click outside: a half-filled form would be lost.
+        if (e.target === e.currentTarget && step.kind === "pick") onClose();
       }}
       data-testid="connect-gallery"
     >

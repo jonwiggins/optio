@@ -792,7 +792,22 @@ async function createRepoPodViaStatefulSet(
     }
 
     // Wait for the pod to be running
-    await manager.waitForPodRunning(podName);
+    // A wait that fails leaves the pod's name on the row (which the catch
+    // below marks `error`): the StatefulSet now asks for this pod as this
+    // create specified it, so it may still start (a quota is raised, an image
+    // pull ends), and the health sweep puts a named row back in service when
+    // its pod runs. A create that failed before this point leaves no name,
+    // and such a row is never put in service.
+    try {
+      await manager.waitForPodRunning(podName);
+    } catch (waitErr) {
+      await db
+        .update(agentPods)
+        .set({ podName, podId: podName })
+        .where(eq(agentPods.id, record.id))
+        .catch((err: unknown) => logger.warn({ err, podName }, "Could not record the pod's name"));
+      throw waitErr;
+    }
 
     // Read pod UID
     const rt = getRuntime();
