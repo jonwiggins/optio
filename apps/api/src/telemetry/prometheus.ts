@@ -79,10 +79,32 @@ export async function prometheusReader(): Promise<
       else res.writeHead(path === null ? 400 : 404).end();
     }).unref();
 
+    /**
+     * Starts listening; `done` hears how that went, once. The `error`
+     * handler stays for the listener's lifetime: a server with none throws
+     * its next error (a failed accept when the process is out of file
+     * descriptors, say) as an uncaught exception, which stops the API.
+     * Monitoring never does that: a later error is logged — the first of
+     * its kind, then at most once a minute while it repeats — and the
+     * listener carries on.
+     */
     listen(done: (err?: Error) => void): void {
-      this.listener.once("error", done);
+      let started = false;
+      const said = new Map<string, number>();
+      this.listener.on("error", (err: NodeJS.ErrnoException) => {
+        if (!started) {
+          started = true;
+          done(err);
+          return;
+        }
+        const code = err.code ?? err.message;
+        const now = Date.now();
+        if (now - (said.get(code) ?? -Infinity) < 60_000) return;
+        said.set(code, now);
+        logger.error({ err, port }, "The metrics endpoint's listener reported an error");
+      });
       this.listener.listen(port, () => {
-        this.listener.off("error", done);
+        started = true;
         done();
       });
     }
