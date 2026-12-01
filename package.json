@@ -65,6 +65,7 @@
       "body-parser": "2.4.0",
       "brace-expansion@>=2.0.0 <3.0.0": "2.1.7",
       "brace-expansion@>=5.0.0 <6.0.0": "5.0.12",
+      "cross-spawn@>=7.0.0 <7.1.2": "7.1.2",
       "dompurify": "3.4.17",
       "esbuild": "0.28.2",
       "fast-copy": "4.3.1",
