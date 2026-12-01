@@ -64,22 +64,50 @@ function splitCerts(bundle: string): string[] {
   return bundle.trim() ? [toPem(bundle)] : [];
 }
 
+/**
+ * An XML document, or a throw saying what is wrong with it. Whatever the parser
+ * reports as an `error` (not well-formed, but it could carry on) is refused like
+ * a fatal one, and parsing stops there: this reads text from outside (identity
+ * provider metadata, an assertion), so nothing is recovered or guessed at.
+ */
+async function parseXml(xml: string) {
+  const { DOMParser } = await import("@xmldom/xmldom");
+  let problem: string | null = null;
+  try {
+    const doc = new DOMParser({
+      // xmldom 0.9: one function for every level, and a throw from it (or any
+      // fatal error) ends the parse with a ParseError.
+      onError: (level, message) => {
+        if (level === "warning") return;
+        problem ??= message;
+        throw new Error(message);
+      },
+      // A byte-order mark says how the file was encoded and isn't part of the
+      // document (metadata saved by Windows tools starts with one).
+    }).parseFromString(xml.replace(/^\uFEFF/, ""), "text/xml");
+    // A CDATA section after the root element is kept as a child of the
+    // document without a report: nothing but comments, processing
+    // instructions and white space belongs beside the root.
+    for (let node = doc.firstChild; node; node = node.nextSibling) {
+      const stray =
+        node.nodeType === node.CDATA_SECTION_NODE ||
+        (node.nodeType === node.TEXT_NODE && /\S/.test(node.nodeValue ?? ""));
+      if (stray) throw new Error("Unexpected content outside root element");
+    }
+    if (doc.documentElement) return doc;
+  } catch (err) {
+    problem ??= err instanceof Error ? err.message : String(err);
+  }
+  throw new Error(problem ?? "empty document");
+}
+
 /** The identity provider an IdP metadata document describes. */
 export async function parseIdpMetadata(xml: string): Promise<SamlIdp> {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml))
     throw new Error("SAML metadata must not declare document types or entities");
-  const { DOMParser } = await import("@xmldom/xmldom");
-  const problems: string[] = [];
-  const doc = new DOMParser({
-    errorHandler: {
-      warning: () => {},
-      error: (msg: string) => problems.push(msg),
-      fatalError: (msg: string) => problems.push(msg),
-    },
-  }).parseFromString(xml, "text/xml");
-  if (problems.length > 0 || !doc?.documentElement) {
-    throw new Error(`The metadata isn't valid XML: ${problems[0] ?? "empty document"}`);
-  }
+  const doc = await parseXml(xml).catch((err: Error) => {
+    throw new Error(`The metadata isn't valid XML: ${err.message}`);
+  });
   const idp = doc.getElementsByTagNameNS(MD_NS, "IDPSSODescriptor").item(0);
   if (!idp) {
     throw new Error("The metadata has no IDPSSODescriptor — is it the identity provider's?");
@@ -486,8 +514,9 @@ export class SamlProvider implements OAuthProvider {
     }
     // Node-SAML 5 checks signatures, audience and time windows. Check the
     // signed bearer confirmation's recipient and request binding as well.
-    const { DOMParser } = await import("@xmldom/xmldom");
-    const assertion = new DOMParser().parseFromString(profile.getAssertionXml!(), "text/xml");
+    const assertion = await parseXml(profile.getAssertionXml!()).catch(() => {
+      throw new Error("The signed SAML assertion can't be read back as XML");
+    });
     const confirmations = assertion.getElementsByTagNameNS(
       "urn:oasis:names:tc:SAML:2.0:assertion",
       "SubjectConfirmationData",
