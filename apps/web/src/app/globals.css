@@ -608,8 +608,10 @@ html.light .recharts-custom-tooltip {
    Optio Local terminal
    ────────────────────────────────────── */
 
-/* xterm reserves a visible scrollbar even on a fresh or full-screen terminal.
-   Show it only when there is scrollback, inside the terminal's own viewport. */
+/* xterm.js 6 draws its own scrollbar over the terminal's right edge, only
+   while there is history to scroll. The viewport element it still creates
+   (xterm.css gives it `overflow-y: scroll`) sits unused behind the terminal:
+   keep it from reserving a native scrollbar there. */
 .local-xterm .xterm .xterm-viewport {
   overflow-y: auto;
 }

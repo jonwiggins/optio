@@ -30,6 +30,7 @@ import {
   CONN_DOT,
   CONN_LABEL,
   SHIFT_ENTER_SEQUENCE,
+  altArrowSequence,
   isShiftEnter,
   type ConnState,
 } from "./conn-state";
@@ -119,6 +120,13 @@ export function LocalTerminal({
     // Shift+Enter → newline in agent REPLs (see SHIFT_ENTER_SEQUENCE). Only
     // the bare Shift chord: Ctrl/⌘+Shift+Enter belongs to the rail.
     term.attachCustomKeyEventHandler((e) => {
+      // ⌥←/⌥→ and Alt+arrows as they were before xterm.js 6 (altArrowSequence).
+      const arrow = altArrowSequence(e);
+      if (arrow !== null) {
+        e.preventDefault();
+        term.input(arrow, true);
+        return false;
+      }
       if (!isShiftEnter(e)) return true;
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "input", data: SHIFT_ENTER_SEQUENCE }));

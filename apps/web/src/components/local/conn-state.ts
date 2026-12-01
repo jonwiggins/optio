@@ -43,3 +43,51 @@ export function isShiftEnter(e: {
     e.type === "keydown" && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
   );
 }
+
+const ARROW_FINAL: Record<string, string> = {
+  ArrowUp: "A",
+  ArrowDown: "B",
+  ArrowRight: "C",
+  ArrowLeft: "D",
+};
+
+/** A Mac as xterm.js means it (an iPad or iPhone with a keyboard is not one). */
+export function isMacPlatform(
+  platform: string = typeof navigator === "undefined" ? "" : navigator.platform,
+): boolean {
+  return ["Macintosh", "MacIntel", "MacPPC", "Mac68K"].includes(platform);
+}
+
+/**
+ * What a bare Alt/⌥+arrow keydown sends, when that isn't what xterm.js sends
+ * for it; null leaves the key to xterm.js.
+ *
+ * xterm.js 6 sends the plain Alt-modified arrow (`CSI 1;3 A/B/C/D`) on every
+ * platform and leaves anything else to the embedder. Through 5.5 it sent what
+ * people's shells are set up for, and Optio's terminals keep that:
+ *
+ * - on a Mac, ⌥←/⌥→ are `ESC b` / `ESC f` (back / forward a word in zsh,
+ *   bash and every readline program, as Terminal.app sends them); ⌥↑/⌥↓ stay
+ *   Alt+arrows (Codex's "answer the question" key);
+ * - elsewhere, Alt+arrow is Ctrl+arrow (`CSI 1;5 …`), the word jump there.
+ */
+export function altArrowSequence(
+  e: {
+    type: string;
+    key: string;
+    shiftKey: boolean;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+  },
+  mac: boolean = isMacPlatform(),
+): string | null {
+  const final = ARROW_FINAL[e.key];
+  if (e.type !== "keydown" || !final || !e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) {
+    return null;
+  }
+  if (!mac) return `\x1b[1;5${final}`;
+  if (e.key === "ArrowLeft") return "\x1bb";
+  if (e.key === "ArrowRight") return "\x1bf";
+  return null;
+}

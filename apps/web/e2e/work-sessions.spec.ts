@@ -286,7 +286,11 @@ test("terminal history scrolls inside the session without an extra page scrollba
     const viewport = page.locator(".local-xterm .xterm-viewport");
     await expect(viewport).toBeVisible();
     await expect.poll(() => terminal.resizes.length).toBeGreaterThan(0);
+    // No native scrollbar takes room beside the terminal, and xterm.js's own
+    // (drawn over the terminal's right edge) shows only with history to scroll.
     const gutter = () => viewport.evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth);
+    const scrollbar = page.locator(".local-xterm .xterm-scrollable-element > .scrollbar.vertical");
+    const lastLine = page.locator(".local-xterm .xterm-rows").getByText("Output line 119");
     const pageOverflow = () =>
       page.evaluate(() => {
         const main = document.querySelector("main")!;
@@ -299,13 +303,18 @@ test("terminal history scrolls inside the session without an extra page scrollba
       });
     // No scrollbar for a fresh terminal with no history to scroll through.
     await expect.poll(gutter).toBe(0);
+    await page.locator(".local-xterm").hover();
+    await expect(scrollbar).not.toHaveClass(/(^| )visible( |$)/);
     const headerY = (await page.getByRole("textbox", { name: "Session title" }).boundingBox())!.y;
     terminal.output(Array.from({ length: 120 }, (_, i) => `Output line ${i}\r\n`).join(""));
-    await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    const bottom = await viewport.evaluate((el) => el.scrollTop);
+    // The terminal follows its output to the last line; the wheel scrolls
+    // back through the history, inside the terminal.
+    await expect(lastLine).toBeVisible();
     await page.locator(".local-xterm").hover();
     await page.mouse.wheel(0, -300);
-    await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeLessThan(bottom);
+    await expect(lastLine).toHaveCount(0);
+    await expect(scrollbar).toHaveClass(/(^| )visible( |$)/);
+    await expect.poll(gutter).toBe(0);
     await expect.poll(pageOverflow).toEqual({ document: 0, page: 0, horizontal: 0, offset: 0 });
     expect((await page.getByRole("textbox", { name: "Session title" }).boundingBox())!.y).toBe(
       headerY,
@@ -319,6 +328,7 @@ test("terminal history scrolls inside the session without an extra page scrollba
     ]) {
       await page.setViewportSize(size);
       await expect.poll(gutter).toBe(0);
+      await expect(scrollbar).not.toHaveClass(/(^| )visible( |$)/);
       await expect.poll(pageOverflow).toEqual({ document: 0, page: 0, horizontal: 0, offset: 0 });
     }
   } finally {

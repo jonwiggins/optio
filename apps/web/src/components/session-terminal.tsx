@@ -8,7 +8,11 @@ import { installTerminalClipboard } from "@/lib/terminal-clipboard";
 import { createTerminal } from "@/lib/xterm-setup";
 import "@xterm/xterm/css/xterm.css";
 import { createPodLinkScanner } from "@optio/shared";
-import { isShiftEnter, SHIFT_ENTER_SEQUENCE } from "@/components/local/conn-state";
+import {
+  altArrowSequence,
+  isShiftEnter,
+  SHIFT_ENTER_SEQUENCE,
+} from "@/components/local/conn-state";
 import type { WorkLink } from "@optio/shared";
 import { getWsBaseUrl } from "@/lib/ws-client.js";
 
@@ -79,6 +83,13 @@ export function SessionTerminal({
       setHasSelection(!!selectionRef.current.trim());
     });
     term.attachCustomKeyEventHandler((event) => {
+      // ⌥←/⌥→ and Alt+arrows as they were before xterm.js 6 (altArrowSequence).
+      const arrow = altArrowSequence(event);
+      if (arrow !== null) {
+        event.preventDefault();
+        term.input(arrow, true);
+        return false;
+      }
       if (!isShiftEnter(event)) return true;
       if (ws?.readyState === WebSocket.OPEN) ws.send(SHIFT_ENTER_SEQUENCE);
       return false;
