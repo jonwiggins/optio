@@ -190,13 +190,7 @@ export function ConnectionEditor({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/50"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      data-testid="connection-editor"
-    >
+    <div className="fixed inset-0 z-50 bg-black/50" data-testid="connection-editor">
       <div
         role="dialog"
         aria-modal="true"

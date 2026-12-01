@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. A retry, resume or restart recreates the worktree either way (from the repo branch, or the task's pushed PR branch), so releasing it only gives up inspecting the failed run's unpushed state in the pod (#808).
 
+## [0.26.9] - 2026-11-30
+
+### Security
+
+- `ws` 8.23.0 (pinned for the API's WebSockets through `@fastify/websocket`, the Kubernetes client and the CLI's Optio Local daemon), fixing a remote memory-exhaustion denial of service: a peer could flood a socket with pings while not reading, so the automatic pong replies piled up in memory until the process was killed (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). A connection with more than 60 unsent automatic pongs is now closed.
+
+### Fixed
+
+- Codex runs in pods show their messages, tool calls, errors and summary again: the parser reads the `thread.started` / `item.completed` / `turn.failed` events that current `codex exec --json` prints, and takes the run's session id from them (#871, #873).
+- A task waiting in "needs you" completes when its PR is merged by hand and fails when the PR is closed, instead of waiting forever (#881).
+
+### Changed
+
+- The combined `optio` image moves to newer builds of its Node 26.13.1 and Ubuntu 24.04 bases (#876).
+
 ## [0.26.8] - 2026-11-29
 
 ### Added
