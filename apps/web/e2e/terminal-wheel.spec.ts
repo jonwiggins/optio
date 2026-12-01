@@ -23,6 +23,23 @@ async function open(page: Page, id: string, first: string) {
   return { rows, rowHeight };
 }
 
+/** Record, for each real wheel event from now on, whether anything cancelled it. */
+async function watchWheels(page: Page) {
+  await page.evaluate(() => {
+    const seen: boolean[] = [];
+    (window as unknown as { wheelsCancelled: boolean[] }).wheelsCancelled = seen;
+    window.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.isTrusted) setTimeout(() => seen.push(e.defaultPrevented));
+      },
+      { capture: true, passive: true },
+    );
+  });
+  return () =>
+    page.evaluate(() => (window as unknown as { wheelsCancelled: boolean[] }).wheelsCancelled);
+}
+
 test("the wheel moves the history by its delta", async ({ page, request }) => {
   const terminal = await liveTerminal(request, { title: "wheel-history", screen: "L0\r\n" });
   try {
@@ -31,6 +48,15 @@ test("the wheel moves the history by its delta", async ({ page, request }) => {
     await expect(page.locator(".local-xterm .xterm-rows").getByText("L400")).toBeVisible();
     const top = async () => Number((await rows.first().textContent())!.replace("L", ""));
     const start = await top();
+    // At the bottom already, a wheel further down is the page's to use; one
+    // back into the history is the terminal's, however small.
+    const cancelled = await watchWheels(page);
+    await page.mouse.wheel(0, 2);
+    await page.mouse.wheel(0, -2);
+    await expect.poll(cancelled).toEqual([false, true]);
+    await page.mouse.wheel(0, 2);
+    await expect.poll(cancelled).toEqual([false, true, false]);
+    expect(await top()).toBe(start);
     // A trackpad's nudge, two mouse-wheel notches, a flick: the top line is
     // always the one nearest to where that many pixels lead.
     let pixels = 0;
@@ -88,14 +114,21 @@ test("a trackpad's small deltas reach a program that tracks the mouse, a report 
     terminal.input.length = 0;
     const reports = (button: 64 | 65) =>
       terminal.input.join("").match(new RegExp(`\\x1b\\[<${button};\\d+;\\d+M`, "g"))?.length ?? 0;
+    // The program has the wheel: no event is left for the page to scroll
+    // with, not even one too small to make a line (a pane that scrolls, like
+    // one sized for another device, would otherwise creep under the pointer).
+    const cancelled = await watchWheels(page);
+    for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 1);
+    await expect.poll(cancelled).toEqual([true, true, true, true]);
+    expect(reports(65)).toBe(0);
     // Twenty events of 10px: a report each time another whole line has gone by.
     for (let i = 0; i < 20; i++) await page.mouse.wheel(0, 10);
-    await expect.poll(() => reports(65)).toBe(Math.trunc(200 / rowHeight));
+    await expect.poll(() => reports(65)).toBe(Math.trunc(204 / rowHeight));
     // One mouse-wheel notch the other way is one report, however many lines it is.
     await page.mouse.wheel(0, -100);
     await expect.poll(() => reports(64)).toBe(1);
     await page.waitForTimeout(300);
-    expect(reports(65)).toBe(Math.trunc(200 / rowHeight));
+    expect(reports(65)).toBe(Math.trunc(204 / rowHeight));
   } finally {
     await terminal.done();
   }

@@ -69,20 +69,27 @@ export function installWheel(term: XTerm, container: HTMLElement): () => void {
     if (pixels === 0) return;
     const mode = term.modes.mouseTrackingMode;
     const tracksWheel = mode !== "none" && mode !== "x10";
+    // Arrow keys or scrolling: xterm.js asks whether the buffer has
+    // scrollback; this asks whether it is the alternate screen. The two agree
+    // while the `scrollback` option is above zero, as it is in Optio.
     const fullScreen = term.buffer.active.type === "alternate";
 
     if (!tracksWheel && !fullScreen) {
       const buffer = term.buffer.active;
-      const before = buffer.viewportY;
       const taken = takeLines(carried, pixels, cell, "round");
       carried = taken.carried;
       if (taken.lines !== 0) term.scrollLines(taken.lines);
-      // At the top or bottom already: the page may scroll instead.
-      if (taken.lines === 0 || buffer.viewportY !== before) e.preventDefault();
+      // Still short of the top (or bottom) it is heading for: the wheel is
+      // the terminal's. At that edge the page may scroll instead, as in 5.5.
+      const room = pixels < 0 ? buffer.viewportY > 0 : buffer.viewportY < buffer.baseY;
+      if (room) e.preventDefault();
       else carried = 0;
       return;
     }
 
+    // A program that tracks the wheel takes every wheel event, whether or
+    // not this one completes a line: nothing behind the terminal scrolls.
+    if (tracksWheel) e.preventDefault();
     const taken = takeLines(carried, pixels, cell, "trunc");
     carried = taken.carried;
     if (taken.lines === 0) return;
