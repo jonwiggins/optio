@@ -216,6 +216,18 @@ describe("CodexAdapter", () => {
       expect(result.summary).toBe("All done, PR created");
     });
 
+    it("extracts summary from the last agent_message item (current codex exec --json)", () => {
+      const logs = [
+        '{"type":"thread.started","thread_id":"t-1"}',
+        '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Hi!"}}',
+        '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":2}}',
+      ].join("\n");
+      const result = adapter.parseResult(0, logs);
+      expect(result.success).toBe(true);
+      expect(result.summary).toBe("Hi!");
+      expect(result.outputTokens).toBe(2);
+    });
+
     it("truncates long summaries", () => {
       const longMsg = "x".repeat(300);
       const logs = `{"type":"message","role":"assistant","content":"${longMsg}"}`;

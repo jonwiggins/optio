@@ -15,7 +15,9 @@ Each Optio Agent conversation is an ordinary **waits for me** pod work session w
 controller MCP access. The floating panel and its **Open in session** icon show
 the same saved conversation at `/work/:id`. Older `/sessions/:id` links redirect there,
 including terminal pane selections. Use **All work** to return to the unified list. It supports Claude Code, Codex, Copilot, Gemini,
-OpenCode and Cursor through the existing harness command and credential machinery.
+OpenCode, Cursor and Pi through the existing harness command and credential machinery
+(Pi needs an Anthropic, OpenAI or Gemini API key secret in the workspace — the turn
+fails with "Pi needs one of … as a secret" without one).
 Changing the harness applies on the next request. Each request launches a harness
 turn with the saved conversation; it does not migrate a provider's native session
 or automatically replay an interrupted request.

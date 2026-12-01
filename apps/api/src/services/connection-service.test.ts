@@ -920,6 +920,18 @@ describe("built-in provider manifests", () => {
       ).toBeNull();
     }
     expect(providerEnvNameError({ shellEnv: { PATH: "x" }, mcpConfig: null })).toMatch(/Reserved/);
+    // An agent's own sign-in is never a connection's to set.
+    for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY"]) {
+      expect(providerEnvNameError({ shellEnv: { [name]: "x" }, mcpConfig: null })).toMatch(
+        /Reserved/,
+      );
+      expect(
+        providerEnvNameError({
+          shellEnv: null,
+          mcpConfig: { command: "x", args: [], env: { [name]: "x" }, envMapping: {} },
+        }),
+      ).toMatch(/Reserved/);
+    }
     expect(providerEnvNameError({ shellEnv: { "BAD-NAME": "x" }, mcpConfig: null })).toMatch(
       /Invalid/,
     );

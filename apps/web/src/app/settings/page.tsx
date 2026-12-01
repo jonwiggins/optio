@@ -1424,7 +1424,7 @@ function OptioAgentSettings() {
       <AgentChoice
         aria-label="Assistant harness"
         runtime={runtime}
-        runtimes={["claude-code", "codex", "copilot", "gemini", "opencode", "cursor"].map(
+        runtimes={["claude-code", "codex", "copilot", "gemini", "opencode", "cursor", "pi"].map(
           (value) => ({ value }),
         )}
         agentOptions={{
