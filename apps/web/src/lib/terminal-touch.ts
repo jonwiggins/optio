@@ -44,14 +44,17 @@ export function installTouchWheel(term: XTerm, container: HTMLElement): () => vo
     }
     e.preventDefault();
     const target = term.element?.querySelector(".xterm-screen") ?? term.element;
-    // One wheel event per line moved, a few at most per frame.
+    // One wheel event per line moved, a few at most per frame. A wheel event
+    // of one *line*: xterm.js sends the program a report for each of those,
+    // where it scales small pixel deltas down (a cell's worth of pixels
+    // becomes a third of a line since 6.0, so most would send nothing).
     for (let n = 0; Math.abs(pending) >= step && n < 5; n++) {
-      const deltaY = pending > 0 ? step : -step;
-      pending -= deltaY;
+      const direction = pending > 0 ? 1 : -1;
+      pending -= direction * step;
       target?.dispatchEvent(
         new WheelEvent("wheel", {
-          deltaY,
-          deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+          deltaY: direction,
+          deltaMode: WheelEvent.DOM_DELTA_LINE,
           clientX: lastX,
           clientY: y,
           bubbles: true,

@@ -59,3 +59,64 @@ test("a finger drag scrolls back through a terminal's history, and forward again
     await terminal.done();
   }
 });
+
+test("a finger drag over a program that tracks the mouse sends it a wheel report per line", async ({
+  browser,
+  request,
+  baseURL,
+}) => {
+  // What Claude Code's full-screen renderer, vim and less --mouse turn on:
+  // the alternate screen, mouse reports, SGR encoding.
+  const terminal = await liveTerminal(request, {
+    title: "touch-tracking",
+    screen: "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[Hfull screen\r\n",
+  });
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 700 },
+    hasTouch: true,
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/local/${terminal.id}`);
+    const screen = page.locator(".local-xterm .xterm-screen");
+    await screen.waitFor({ timeout: 30_000 });
+    const rows = page.locator(".local-xterm .xterm-rows > div");
+    await expect(rows.first()).toContainText("full screen", { timeout: 30_000 });
+    await page.waitForTimeout(500);
+    terminal.input.length = 0;
+
+    const box = (await screen.boundingBox())!;
+    const rowHeight = (await rows.first().boundingBox())!.height;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const cdp = await context.newCDPSession(page);
+    const point = (py: number) => [{ x, y: py, id: 1 }];
+    const drag = async (from: number, to: number) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(from) });
+      for (let step = 1; step <= 10; step++) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: point(from + ((to - from) * step) / 10),
+        });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    // SGR wheel reports: button 64 is up (earlier), 65 is down (later).
+    const reports = (button: 64 | 65) =>
+      terminal.input.join("").match(new RegExp(`\\x1b\\[<${button};\\d+;\\d+M`, "g"))?.length ?? 0;
+
+    // Finger 300px down the screen: a report up for every line it crossed.
+    const lines = Math.floor(300 / rowHeight);
+    await drag(y - 150, y + 150);
+    await expect.poll(() => reports(64)).toBe(lines);
+    expect(reports(65)).toBe(0);
+    // And back.
+    await drag(y + 150, y - 150);
+    await expect.poll(() => reports(65)).toBe(lines);
+    expect(reports(64)).toBe(lines);
+  } finally {
+    await context.close();
+    await terminal.done();
+  }
+});

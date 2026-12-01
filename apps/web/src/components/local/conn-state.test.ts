@@ -31,6 +31,12 @@ describe("isShiftEnter", () => {
     expect(isShiftEnter(key({ altKey: true }))).toBe(false);
   });
 
+  it("leaves Shift+Enter to an input method that is composing", () => {
+    expect(isShiftEnter(key({ isComposing: true }))).toBe(false);
+    expect(isShiftEnter(key({ keyCode: 229 }))).toBe(false);
+    expect(isShiftEnter(key({ isComposing: false, keyCode: 13 }))).toBe(true);
+  });
+
   it("sends ESC CR, the sequence `claude /terminal-setup` installs", () => {
     expect(SHIFT_ENTER_SEQUENCE).toBe("\x1b\r");
   });
@@ -69,6 +75,16 @@ describe("altArrowSequence", () => {
       expect(altArrowSequence(alt("ArrowLeft", { metaKey: true }), mac)).toBeNull();
       expect(altArrowSequence(alt("ArrowLeft", { type: "keyup" }), mac)).toBeNull();
       expect(altArrowSequence(alt("a"), mac)).toBeNull();
+    }
+  });
+
+  it("leaves the arrows to an input method that is composing", () => {
+    for (const mac of [true, false]) {
+      expect(altArrowSequence(alt("ArrowLeft", { isComposing: true }), mac)).toBeNull();
+      expect(altArrowSequence(alt("ArrowLeft", { keyCode: 229 }), mac)).toBeNull();
+      expect(
+        altArrowSequence(alt("ArrowLeft", { isComposing: false, keyCode: 37 }), mac),
+      ).not.toBeNull();
     }
   });
 

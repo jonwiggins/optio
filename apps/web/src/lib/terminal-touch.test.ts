@@ -87,11 +87,24 @@ describe("a finger on a terminal", () => {
     const { term, screen, scrollLines } = fakeTerminal({ tracking: true });
     const container = document.createElement("div");
     installTouchWheel(term, container);
-    const wheels: number[] = [];
-    screen.addEventListener("wheel", (e) => wheels.push((e as WheelEvent).deltaY));
+    const wheels: [number, number][] = [];
+    screen.addEventListener("wheel", (e) => {
+      const wheel = e as WheelEvent;
+      wheels.push([wheel.deltaY, wheel.deltaMode]);
+    });
     touch(container, "touchstart", 300);
     expect(touch(container, "touchmove", 260).defaultPrevented).toBe(true);
-    expect(wheels).toEqual([17, 17]);
+    // One event of one line per line moved (40px over 17px cells), finger up = down.
+    const line = WheelEvent.DOM_DELTA_LINE;
+    expect(wheels).toEqual([
+      [1, line],
+      [1, line],
+    ]);
+    touch(container, "touchmove", 300);
+    expect(wheels.slice(2)).toEqual([
+      [-1, line],
+      [-1, line],
+    ]);
     expect(scrollLines).not.toHaveBeenCalled();
   });
 });

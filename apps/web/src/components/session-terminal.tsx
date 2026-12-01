@@ -180,7 +180,7 @@ export function SessionTerminal({
           </button>
         </div>
       )}
-      <div ref={containerRef} className="flex-1 min-h-0" />
+      <div ref={containerRef} className="session-xterm flex-1 min-h-0" />
     </div>
   );
 }

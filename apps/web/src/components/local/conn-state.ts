@@ -31,17 +31,33 @@ export const SHIFT_ENTER_SEQUENCE = "\x1b\r";
  * True for the bare Shift+Enter keydown. Ctrl/⌘+Shift+Enter is the rail's
  * "jump to needs you" chord and must fall through untouched.
  */
-export function isShiftEnter(e: {
+export function isShiftEnter(e: TerminalKeyEvent): boolean {
+  if (isComposing(e)) return false;
+  return (
+    e.type === "keydown" && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+  );
+}
+
+/** What the terminals' key handlers read off a keyboard event. */
+export interface TerminalKeyEvent {
   type: string;
   key: string;
   shiftKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
-}): boolean {
-  return (
-    e.type === "keydown" && e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-  );
+  isComposing?: boolean;
+  keyCode?: number;
+}
+
+/**
+ * The key belongs to an input method that is composing text (choosing a
+ * candidate, moving through one): xterm.js's key handler asks Optio's first,
+ * before its own composition check, so Optio's must leave these alone.
+ * (229 is what browsers report for keys an input method consumes.)
+ */
+function isComposing(e: TerminalKeyEvent): boolean {
+  return e.isComposing === true || e.keyCode === 229;
 }
 
 const ARROW_FINAL: Record<string, string> = {
@@ -72,16 +88,10 @@ export function isMacPlatform(
  * - elsewhere, Alt+arrow is Ctrl+arrow (`CSI 1;5 …`), the word jump there.
  */
 export function altArrowSequence(
-  e: {
-    type: string;
-    key: string;
-    shiftKey: boolean;
-    ctrlKey: boolean;
-    metaKey: boolean;
-    altKey: boolean;
-  },
+  e: TerminalKeyEvent,
   mac: boolean = isMacPlatform(),
 ): string | null {
+  if (isComposing(e)) return null;
   const final = ARROW_FINAL[e.key];
   if (e.type !== "keydown" || !final || !e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) {
     return null;
