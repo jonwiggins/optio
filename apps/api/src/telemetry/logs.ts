@@ -12,7 +12,7 @@
  * - webhook.delivery_failure
  */
 
-import type { Logger as OtelLogger } from "@opentelemetry/api-logs";
+import type { Logger as OtelLogger } from "@opentelemetry/api";
 
 let logger: OtelLogger | null = null;
 let enabled = false;
