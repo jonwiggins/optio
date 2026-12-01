@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- SAML sign-in reads identity-provider metadata with `@xmldom/xmldom` 0.9.12, which accepts only well-formed XML. Metadata that used to be read around its damage is now refused with "The metadata isn't valid XML": text or a CDATA section outside the root element, an end tag that doesn't match its start tag, a bare `&`, a `<` inside an attribute value, an undeclared namespace prefix. A file that starts with a byte-order mark is still read.
-- Dependency updates: undici 8.13.1, jose 6.2.18, the AWS SDK clients 3.1176.0, `@fastify/cors` 11.4.3, `@fastify/swagger` 9.9.5, cron-parser 5.10.6, Recharts 3.11.1 and tailwind-merge 3.7.1.
+- SAML sign-in reads identity-provider metadata with `@xmldom/xmldom` 0.9.12, which accepts only well-formed XML. Metadata that used to be read around its damage is now refused with "The metadata isn't valid XML": text or a CDATA section outside the root element, an end tag that doesn't match its start tag, a bare `&`, a `<` inside an attribute value, an undeclared namespace prefix. A file that starts with a byte-order mark or white space is still read. Stored metadata is read again at each sign-in, so metadata that is not well-formed XML stops SAML sign-in until it is corrected (Settings → Access → Sign-in, or `SAML_METADATA_XML`).
+- cron-parser 5.10.6 refuses malformed schedule expressions that 5.10.4 read: a wildcard glued to a value (`0*`, `*/5-`) and `L` glued to a day-of-month number (`15L`). Saving one is refused with "Invalid schedule cron expression or timezone"; a schedule already saved with one stops firing until it is corrected (the API logs "Failed to advance schedule trigger" for it and carries on with the others). Daily schedules at midnight in time zones whose daylight-saving change skips midnight (America/Havana, Asia/Beirut) now fire on the changeover day instead of skipping it.
+- Dependency updates: undici 8.13.1, jose 6.2.18, the AWS SDK clients 3.1176.0, `@fastify/cors` 11.4.3, `@fastify/swagger` 9.9.5, Recharts 3.11.1 and tailwind-merge 3.7.1.
 
 ## [0.26.9] - 2026-11-30
 

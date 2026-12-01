@@ -82,9 +82,7 @@ async function parseXml(xml: string) {
         problem ??= message;
         throw new Error(message);
       },
-      // A byte-order mark says how the file was encoded and isn't part of the
-      // document (metadata saved by Windows tools starts with one).
-    }).parseFromString(xml.replace(/^\uFEFF/, ""), "text/xml");
+    }).parseFromString(xml, "text/xml");
     // A CDATA section after the root element is kept as a child of the
     // document without a report: nothing but comments, processing
     // instructions and white space belongs beside the root.
@@ -105,7 +103,12 @@ async function parseXml(xml: string) {
 export async function parseIdpMetadata(xml: string): Promise<SamlIdp> {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml))
     throw new Error("SAML metadata must not declare document types or entities");
-  const doc = await parseXml(xml).catch((err: Error) => {
+  // A byte-order mark says how the file was encoded and isn't part of the
+  // document (metadata saved by Windows tools starts with one), and a pasted
+  // document often has a blank line or spaces before its XML declaration,
+  // which the parser refuses there. Only this leading run is dropped, and
+  // only for metadata: an assertion is parsed exactly as it was verified.
+  const doc = await parseXml(xml.replace(/^\uFEFF/, "").trimStart()).catch((err: Error) => {
     throw new Error(`The metadata isn't valid XML: ${err.message}`);
   });
   const idp = doc.getElementsByTagNameNS(MD_NS, "IDPSSODescriptor").item(0);

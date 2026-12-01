@@ -272,6 +272,15 @@ describe("IdP metadata that isn't well-formed XML", () => {
       "with a byte-order mark and a declaration",
       `\uFEFF<?xml version="1.0" encoding="utf-8"?>${good}`,
     ],
+    // Pasted into the settings as people paste: main read these, and the
+    // stored value is parsed again at every sign-in.
+    ["with a blank line before the declaration", `\n<?xml version="1.0" encoding="UTF-8"?>${good}`],
+    ["with spaces before the declaration", `  <?xml version="1.0" encoding="UTF-8"?>\n${good}`],
+    [
+      "with a byte-order mark and a blank line before the declaration",
+      `\uFEFF\n<?xml version="1.0" encoding="utf-8"?>${good}`,
+    ],
+    ["with white space around the root", `\n  ${good}\n`],
     ["with comments around the root", `<!-- exported -->${good}<!-- end -->`],
     [
       "with prefixed names",
@@ -302,6 +311,11 @@ describe("IdP metadata that isn't well-formed XML", () => {
     ["a second root element first", evil + good],
     ["text after the root", `${good}trailing`],
     ["text before the root", `leading${good}`],
+    ["text after leading white space", `\n leading${good}`],
+    ["a second root element after leading white space", `\n${evil}${good}`],
+    ["a CDATA section after leading white space", `\n<![CDATA[x]]>${good}`],
+    ["text before the declaration", `x<?xml version="1.0"?>${good}`],
+    ["two declarations", `<?xml version="1.0"?>\n<?xml version="1.0"?>${good}`],
     ["a CDATA section after the root", `${good}<![CDATA[${evil}]]>`],
     ["a CDATA section before the root", `<![CDATA[x]]>${good}`],
     ["an undeclared entity", good.replace("/sso", "/&xxe;")],
