@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OpenTelemetry moves to its SDK 3 line (`@opentelemetry/api` 1.10.0, SDK 3.1.1, `sdk-node` and the OTLP / Prometheus exporters 0.301.2, auto-instrumentations 0.83.1). With `OPTIO_OTEL_ENABLED=true`, the resource on every trace, metric and log gains `os.type`, `os.version` and `service.instance.id` (a new id for each API process; they also appear as labels on `target_info` when the Prometheus endpoint runs next to OTLP). Set `OTEL_NODE_RESOURCE_DETECTORS=env,process,host` to keep the previous set. `OTEL_PROPAGATORS=jaeger` is no longer recognised, and it does not fall back: with `jaeger` as the only value no trace context is propagated at all (no `traceparent` in or out), and in a list it is skipped. Set `OTEL_PROPAGATORS=tracecontext,baggage`, or unset the variable, which means the same. Optio's metric and span names, its `OPTIO_OTEL_*` settings, the `OTEL_EXPORTER_OTLP_*` and `OTEL_BSP_*` variables and the Prometheus endpoint (`OPTIO_METRICS_PORT`, every interface) work as before; nothing changes with telemetry off.
 - Dependency updates: undici 8.13.1, jose 6.2.18, the AWS SDK clients 3.1176.0, `@fastify/cors` 11.4.3, `@fastify/swagger` 9.9.5, Recharts 3.11.1 and tailwind-merge 3.7.1.
 
+### Fixed
+
+- A check run that concludes `neutral` counts as passing, as it does on GitHub, where a `neutral` required check does not block a merge. Code scanners report `neutral` for findings that should not block (the Wiz scanner does for every pull request with an open finding), and Optio counted it as failing: the PR's checks showed "failing", the task ended in `needs_attention` (`ci_failing_needs_attention`) with every check green, and a review set to start `on_ci_pass` never started. `cancelled`, `timed_out`, `action_required` and `failure` still count as failing. The PR review page reads the checks through the same rule now instead of a copy of it.
+
 ## [0.26.9] - 2026-11-30
 
 ### Security
