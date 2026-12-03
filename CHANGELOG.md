@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependency updates: undici 8.13.1, jose 6.2.18, the AWS SDK clients 3.1176.0, `@fastify/cors` 11.4.3, `@fastify/swagger` 9.9.5, Recharts 3.11.1 and tailwind-merge 3.7.1.
 - The Android app builds with Gradle 9.9.2 (which carries Gradle's four November security advisories), Android Gradle plugin 9.5.3, Compose BOM 2026.11.01 and Robolectric 4.18.1 (#885).
 
+### Fixed
+
+- A check run that concludes `neutral` counts as passing, as it does on GitHub, where a `neutral` required check does not block a merge. Code scanners report `neutral` for findings that should not block (the Wiz scanner does for every pull request with an open finding), and Optio counted it as failing: the PR's checks showed "failing", the task ended in `needs_attention` (`ci_failing_needs_attention`) with every check green, and a review set to start `on_ci_pass` never started. With this change such a PR counts as passing everywhere Optio reads the checks: a review set to `on_ci_pass` starts, and on a repo with auto-merge on (outside cautious mode) Optio merges the PR, where it used to stop in `needs_attention`. On a branch without required checks Optio's rule was the only gate. `failure`, `cancelled`, `timed_out`, `action_required`, `startup_failure` and `stale` still count as failing. A task already in `needs_attention` for this reason does not move on by itself after the upgrade; resume it, or merge or close its PR. The PR review page reads the checks through the same rule now instead of a copy of it.
+
 ## [0.26.9] - 2026-11-30
 
 ### Security

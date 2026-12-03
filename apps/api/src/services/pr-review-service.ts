@@ -44,6 +44,7 @@ import { publishEvent } from "./event-bus.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { logger } from "../logger.js";
+import { determineCheckStatus } from "../workers/pr-watcher-worker.js";
 
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
@@ -942,14 +943,7 @@ export async function getPrStatus(prUrl: string, opts: { workspaceId?: string | 
   const prData = await platform.getPullRequest(ri, parsed.prNumber);
 
   const checkRuns = await platform.getCIChecks(ri, prData.headSha).catch(() => []);
-  let checksStatus = "none";
-  if (checkRuns.length > 0) {
-    const allComplete = checkRuns.every((r) => r.status === "completed");
-    const allSuccess = checkRuns.every(
-      (r) => r.conclusion === "success" || r.conclusion === "skipped",
-    );
-    checksStatus = !allComplete ? "pending" : allSuccess ? "passing" : "failing";
-  }
+  const checksStatus = determineCheckStatus(checkRuns);
 
   const reviews = await platform.getReviews(ri, parsed.prNumber).catch(() => []);
   let reviewStatus = "none";
