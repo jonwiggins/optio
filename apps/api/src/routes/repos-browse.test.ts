@@ -50,6 +50,22 @@ vi.mock("../services/github-app-service.js", () => ({
 import { repoRoutes } from "./repos.js";
 import { setupRoutes } from "./setup.js";
 
+const workspaceGitLab = vi.hoisted(() => ({
+  hosts: vi.fn(async (_ws?: string | null): Promise<string[]> => []),
+  shared: vi.fn(async (_ws?: string | null) => true),
+  deploymentSecret: vi.fn(),
+  deploymentHost: vi.fn(),
+}));
+vi.mock("../services/workspace-gitlab-service.js", async (importActual) => ({
+  ...(await importActual<typeof import("../services/workspace-gitlab-service.js")>()),
+  workspaceGitLabHosts: workspaceGitLab.hosts,
+  usesDeploymentGitLab: workspaceGitLab.shared,
+  deploymentGitLabSecret: workspaceGitLab.deploymentSecret,
+  deploymentGitLabHost: workspaceGitLab.deploymentHost,
+  workspaceGitLabToken: vi.fn(async () => null),
+  anyWorkspaceGitLabServer: vi.fn(async () => false),
+}));
+
 const mockIsDeploymentAdmin = vi.fn();
 vi.mock("../services/sign-in-config-service.js", () => ({
   isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),
@@ -79,7 +95,24 @@ const PROJECT = {
   last_activity_at: "2026-10-20T10:00:00Z",
 };
 
+/** The deployment's GitLab secrets as this file's secret mock answers them (shared or not). */
+function deploymentFromSecrets() {
+  workspaceGitLab.deploymentSecret.mockImplementation(
+    async (name: string, ws?: string | null, opts?: { env?: boolean }) => {
+      if (!(await workspaceGitLab.shared(ws))) return null;
+      const stored = await Promise.resolve()
+        .then(() => mockRetrieveSecretWithFallback(name, "global"))
+        .catch(() => null);
+      return (stored as string | null) || (opts?.env ? process.env[name] || null : null);
+    },
+  );
+  workspaceGitLab.deploymentHost.mockImplementation(async (ws?: string | null) =>
+    workspaceGitLab.deploymentSecret("GITLAB_HOST", ws),
+  );
+}
+
 beforeEach(() => {
+  deploymentFromSecrets();
   vi.clearAllMocks();
   mockIsDeploymentAdmin.mockResolvedValue(true);
   vi.stubEnv("GITLAB_HOSTS", "gitlab.corp.local,git.example.org");
@@ -188,6 +221,32 @@ describe("GET /api/repos/browse with GitLab selected", () => {
       "gitlab.com",
     ]);
     expect(res.json().host).toBe("GitLab.corp.local");
+  });
+
+  it("lists the workspace's own GitLab servers first, and the deployment's only when shared", async () => {
+    vi.stubEnv("GITLAB_HOSTS", "gitlab.corp.local");
+    workspaceGitLab.hosts.mockResolvedValue(["https://team.gitlab.local/", "second.gitlab.local"]);
+    mockRetrieveSecretWithFallback.mockResolvedValue("deploy.gitlab.local");
+    fetchMock.mockResolvedValue(json([]));
+
+    const shared = await app.inject({ method: "GET", url: "/api/repos/browse?platform=gitlab" });
+    expect(shared.json().hosts).toEqual([
+      "team.gitlab.local",
+      "second.gitlab.local",
+      "deploy.gitlab.local",
+      "gitlab.corp.local",
+    ]);
+    expect(shared.json().host).toBe("team.gitlab.local");
+
+    workspaceGitLab.shared.mockResolvedValue(false);
+    const unshared = await app.inject({ method: "GET", url: "/api/repos/browse?platform=gitlab" });
+    expect(unshared.json().hosts).toEqual([
+      "team.gitlab.local",
+      "second.gitlab.local",
+      "gitlab.corp.local",
+    ]);
+    workspaceGitLab.hosts.mockResolvedValue([]);
+    workspaceGitLab.shared.mockResolvedValue(true);
   });
 
   it("lists the host that was asked for, with that host's token", async () => {

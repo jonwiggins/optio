@@ -497,7 +497,9 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   await recordObservedChecks(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
-  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {}).catch(() => null);
+  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
+    workspaceId: spec.workspaceId,
+  }).catch(() => null);
   if (!platformResult) {
     return { status: "error", reason: "no_platform", error: new Error("git platform unavailable") };
   }

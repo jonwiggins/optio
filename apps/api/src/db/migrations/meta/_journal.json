@@ -995,6 +995,20 @@
       "when": 1795992000000,
       "tag": "1795992000_ticket_provider_workspace",
       "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1796000200000,
+      "tag": "1796000200_workspace_scoped_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1796000300000,
+      "tag": "1796000300_workspace_gitlab_servers",
+      "breakpoints": true
     }
   ]
 }
