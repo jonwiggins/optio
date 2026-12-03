@@ -176,6 +176,11 @@ optio:
 # GITLAB_, OIDC_ISSUER_URL/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET).
 existingSecrets: {}
 
+# Docker-in-Docker; behind TLS-inspecting networks put the PEM CA here so
+# registry pulls don't die at x509 (dind-entrypoint.sh installs it). Empty = no ConfigMap, no CA volume.
+dockerInDocker:
+  caCert: ""
+
 agent:
   # Separate identity from the API's Kubernetes administrator service account.
   # Attach an EKS Pod Identity/IRSA role here only when agents need AWS access.

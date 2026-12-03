@@ -228,9 +228,13 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (bare pod)", () => {
     expect(spec.command).toEqual(DIND_POD_COMMAND);
     expect(spec.command.join(" ")).toContain("/opt/optio/dind-entrypoint.sh");
     expect(spec.preStop).toEqual(DIND_PRE_STOP);
-    // The existing DinD fields stay as they were.
     expect(spec.hostUsers).toBe(false);
-    expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
+    expect(spec.capabilities).toEqual(
+      expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+    );
+    expect(spec.runAsUser).toBe(0);
+    expect(spec.seccompProfile).toBe("Unconfined");
+    expect(spec.appArmorProfile).toBe("Unconfined");
   });
 
   it("leaves a non-DinD pod's command and lifecycle unchanged", async () => {
@@ -242,6 +246,57 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (bare pod)", () => {
     const spec = mockRuntimeCreate.mock.calls[0][0];
     expect(spec.command).toEqual(REPO_INIT);
     expect(spec.preStop).toBeUndefined();
+  });
+
+  it("mounts the DinD CA bundle when OPTIO_DIND_CA_CONFIGMAP is set", async () => {
+    process.env.OPTIO_DIND_CA_CONFIGMAP = "optio-dind-ca";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.extraVolumes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            raw: expect.objectContaining({
+              name: "dind-ca",
+              configMap: { name: "optio-dind-ca" },
+            }),
+          }),
+        ]),
+      );
+      expect(spec.extraVolumeMounts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "dind-ca",
+            mountPath: "/etc/optio-ca",
+            readOnly: true,
+          }),
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_CA_CONFIGMAP;
+    }
+  });
+
+  it("adds no CA volume when OPTIO_DIND_CA_CONFIGMAP is unset", async () => {
+    delete process.env.OPTIO_DIND_CA_CONFIGMAP;
+    provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+    mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+    await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+      dockerInDocker: true,
+      workspaceId: "ws-1",
+    });
+
+    const spec = mockRuntimeCreate.mock.calls[0][0];
+    expect(JSON.stringify(spec.extraVolumes ?? [])).not.toContain("dind-ca");
+    expect(JSON.stringify(spec.extraVolumeMounts ?? [])).not.toContain("dind-ca");
   });
 });
 
@@ -278,5 +333,39 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (StatefulSet)", () => {
 
     expect(stsSpec().command).toEqual(REPO_INIT);
     expect(stsSpec().preStop).toBeUndefined();
+  });
+
+  it("mounts the DinD CA bundle when OPTIO_DIND_CA_CONFIGMAP is set", async () => {
+    process.env.OPTIO_DIND_CA_CONFIGMAP = "optio-dind-ca";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      expect(stsSpec().extraVolumes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            raw: expect.objectContaining({
+              name: "dind-ca",
+              configMap: { name: "optio-dind-ca" },
+            }),
+          }),
+        ]),
+      );
+      expect(stsSpec().extraVolumeMounts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "dind-ca",
+            mountPath: "/etc/optio-ca",
+            readOnly: true,
+          }),
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_CA_CONFIGMAP;
+    }
   });
 });

@@ -69,7 +69,9 @@ export const WORKLOAD_ALLOWED_CAPABILITIES = new Set([
   "SETGID",
   "SETPCAP",
   "SETUID",
+  "SYS_ADMIN",
   "SYS_CHROOT",
+  "SYS_PTRACE",
 ]);
 
 export function validateWorkloadCapabilities(capabilities: string[]): void {
@@ -568,7 +570,19 @@ export class K8sWorkloadManager {
     }
     secCtx.capabilities = caps;
     secCtx.allowPrivilegeEscalation = false;
-    secCtx.seccompProfile = { type: "RuntimeDefault" };
+    if (spec.seccompProfile) {
+      secCtx.seccompProfile = { type: spec.seccompProfile };
+    } else {
+      secCtx.seccompProfile = { type: "RuntimeDefault" };
+    }
+    if (spec.runAsUser !== undefined) {
+      secCtx.runAsUser = spec.runAsUser;
+    }
+    if (spec.appArmorProfile) {
+      (secCtx as unknown as { appArmorProfile: { type: string } }).appArmorProfile = {
+        type: spec.appArmorProfile,
+      };
+    }
     container.securityContext = secCtx;
 
     // Build volumes and mounts
@@ -681,14 +695,17 @@ export class K8sWorkloadManager {
     if (restartPolicy === "Always") {
       const podSecCtx = new V1PodSecurityContext();
       podSecCtx.fsGroup = 1001;
-      podSecCtx.runAsUser = 1001;
+      podSecCtx.runAsUser = spec.runAsUser ?? 1001;
       podSecCtx.runAsGroup = 1001;
-      if (isRootlessEnabled()) {
+      if (isRootlessEnabled() && spec.runAsUser === undefined) {
         podSecCtx.runAsNonRoot = true;
         // Let the kubelet/CSI driver fix volume ownership instead of the
         // root chown initContainer (which rootless clusters can't run).
         podSecCtx.fsGroupChangePolicy = "OnRootMismatch";
         podSecCtx.seccompProfile = { type: "RuntimeDefault" };
+      }
+      if (spec.seccompProfile) {
+        podSecCtx.seccompProfile = { type: spec.seccompProfile };
       }
       podSpec.securityContext = podSecCtx;
     }
@@ -761,6 +778,12 @@ export class K8sWorkloadManager {
       },
       spec: podSpec,
     };
+    if (spec.annotations?.["dind.optio.io/procfs-bind"] === "true" && template.metadata) {
+      template.metadata.annotations = {
+        ...(template.metadata.annotations ?? {}),
+        "dind.optio.io/procfs-bind": "true",
+      };
+    }
 
     return template;
   }

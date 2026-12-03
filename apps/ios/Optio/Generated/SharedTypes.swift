@@ -1780,6 +1780,12 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
     public let preStop: [String]?
     /// Kubernetes service account name for the pod (for workload identity).
     public let serviceAccountName: String?
+    /// UID the main container runs as.
+    public let runAsUser: Double?
+    /// Seccomp profile for the main container.
+    public let seccompProfile: String?
+    /// AppArmor profile for the main container.
+    public let appArmorProfile: String?
 
     private enum CodingKeys: String, CodingKey {
         case image = "image"
@@ -1808,6 +1814,9 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         case terminationGracePeriodSeconds = "terminationGracePeriodSeconds"
         case preStop = "preStop"
         case serviceAccountName = "serviceAccountName"
+        case runAsUser = "runAsUser"
+        case seccompProfile = "seccompProfile"
+        case appArmorProfile = "appArmorProfile"
     }
 
     public init(
@@ -1836,7 +1845,10 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         annotations: [String: String]? = nil,
         terminationGracePeriodSeconds: Double? = nil,
         preStop: [String]? = nil,
-        serviceAccountName: String? = nil
+        serviceAccountName: String? = nil,
+        runAsUser: Double? = nil,
+        seccompProfile: String? = nil,
+        appArmorProfile: String? = nil
     ) {
         self.image = image
         self.command = command
@@ -1864,6 +1876,9 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         self.terminationGracePeriodSeconds = terminationGracePeriodSeconds
         self.preStop = preStop
         self.serviceAccountName = serviceAccountName
+        self.runAsUser = runAsUser
+        self.seccompProfile = seccompProfile
+        self.appArmorProfile = appArmorProfile
     }
 }
 

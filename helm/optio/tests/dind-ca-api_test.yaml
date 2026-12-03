@@ -1,0 +1,35 @@
+suite: DinD CA bundle env on the API deployment
+templates:
+  - api-deployment.yaml
+  - secrets.yaml
+release:
+  name: optio
+tests:
+  - it: sets OPTIO_DIND_CA_CONFIGMAP when caCert is set
+    set:
+      auth.disabled: true
+      encryption.key: test-encryption-key-for-tests
+      dockerInDocker.caCert: |
+        -----BEGIN CERTIFICATE-----
+        MIIB0zCCAVmgAwIBAgIEaBcDedANBgkqhkiG9w0BAQsFADASMRAwDgYDVQQPEw0B
+        -----END CERTIFICATE-----
+    template: api-deployment.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPTIO_DIND_CA_CONFIGMAP
+            value: optio-dind-ca
+  - it: leaves OPTIO_DIND_CA_CONFIGMAP off when caCert is empty
+    set:
+      auth.disabled: true
+      encryption.key: test-encryption-key-for-tests
+      dockerInDocker.caCert: ""
+    template: api-deployment.yaml
+    documentIndex: 0
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPTIO_DIND_CA_CONFIGMAP
