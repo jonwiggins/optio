@@ -718,13 +718,20 @@ describe("getOrCreateRepoPod — DinD admission check", () => {
     expect(pod.state).toBe("ready");
     expect(mockRuntimeCreate).toHaveBeenCalled();
 
-    // Verify the ContainerSpec passed to create uses SYS_CHROOT, not SYS_ADMIN
     const spec = mockRuntimeCreate.mock.calls[0][0];
-    expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
-    expect(spec.capabilities).not.toContain("SYS_ADMIN");
-    expect(spec.capabilities).not.toContain("NET_ADMIN");
+    expect(spec.capabilities).toEqual(
+      expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+    );
     expect(spec.hostUsers).toBe(false);
-    expect(spec.tmpfsMounts).toEqual([{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }]);
+    expect(spec.runAsUser).toBe(0);
+    expect(spec.seccompProfile).toBe("Unconfined");
+    expect(spec.appArmorProfile).toBe("Unconfined");
+    expect(spec.tmpfsMounts).toEqual(
+      expect.arrayContaining([
+        { mountPath: "/var/lib/docker", sizeLimit: "10Gi" },
+        { mountPath: "/var/run" },
+      ]),
+    );
   });
 
   it("does not add DinD capabilities when dockerInDocker is false", async () => {

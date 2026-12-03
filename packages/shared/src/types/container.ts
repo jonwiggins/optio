@@ -43,6 +43,12 @@ export interface ContainerSpec {
   preStop?: string[];
   /** Kubernetes service account name for the pod (for workload identity). */
   serviceAccountName?: string;
+  /** UID the main container runs as. */
+  runAsUser?: number;
+  /** Seccomp profile for the main container. */
+  seccompProfile?: string;
+  /** AppArmor profile for the main container. */
+  appArmorProfile?: string;
 }
 
 export interface VolumeMount {
