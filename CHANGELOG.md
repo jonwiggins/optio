@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A repo task whose agent is still working on an open PR (a conflict or CI resume, for example) is no longer flagged for the problems it is fixing, and its repo pod is no longer reaped under it. Review, auto-merge, auto-resume and the needs_attention flag now wait until the agent exits or has been silent for `OPTIO_STALL_THRESHOLD_MS`; a merged or closed PR still settles the task at once. Runs on a local machine are unchanged (#833).
+
 ## [0.26.10] - 2026-12-02
 
 ### Security
