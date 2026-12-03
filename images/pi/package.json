@@ -8,7 +8,7 @@
   },
   "overrides": {
     "cross-spawn": "7.1.2",
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.9",
     "undici": "8.12.3"
   }
 }

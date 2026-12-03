@@ -7,16 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.10] - 2026-12-02
+
 ### Security
 
 - The agent images' Pi and OpenClaw CLIs install `ws` 8.23.0 (they locked 8.22.0 and 8.21.3), the fix for the remote memory-exhaustion denial of service 0.26.9 took for the API (GHSA-37g9-w4hg-h9qr, CVE-2026-140009). Rebuild custom agent images to pick it up.
 - `@fastify/swagger-ui` 6.1.5, which fixes a way around the hooks that put `/docs` files behind a login (GHSA-j7qm-jhpc-mj26, CVE-2026-133273). Optio's `/docs` sets neither of the options involved (`uiHooks`, `baseDir`), so it was not affected.
 - `glob` 14.0.6 (pinned; it reaches the API through `@fastify/static`), for two advisories about its `ignore` option: ignore patterns were parsed without the brace-expansion limit that patterns have (GHSA-qxr8-q827-836c, CVE-2026-137196), and an absolute ignore pattern was skipped when the root path contained braces (GHSA-c6wh-w8c3-cv3g). Optio never passes `ignore` patterns and does not take the code path that calls glob, so it was not affected.
 - `cross-spawn` 7.1.2 (pinned for the API, where it comes with the MCP SDK, and in the agent images' Pi and OpenClaw CLIs), for three advisories about how it escapes commands and arguments for `cmd.exe` on Windows: command injection when spawning batch files (GHSA-ghv9-86vm-4v8m, CVE-2026-137199) or a command that is not a plain program name (GHSA-w3gc-668g-rf8f), and argument injection through backslashes before a double quote (GHSA-m6qr-m48x-3xhh). Only Windows is affected; the API, its pods and the published images run on Linux.
+- `minimatch` 11.0.9 (pinned in the agent images' Pi and OpenClaw CLIs and for the workspace's development tooling), for three advisories: compiling a long wildcard pattern took quadratic time in 11.0.0 to 11.0.6 (GHSA-cf2h-pxjq-68xw), `minimatch.escape()` output could match more or less than the literal text (GHSA-c859-jr93-m5j4), and the global pattern cache kept large expansions in memory (GHSA-hqmv-qgp3-jx75). The API, web and CLI were not affected: their only copy, under `glob`, was already 11.0.9, and the other copy served the OpenAPI linter and typescript-eslint. Rebuild custom agent images to pick it up.
 
 ### Added
 
 - `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. The value is read strictly because it deletes work: a whole number of milliseconds from 60000 (a minute) to 315360000000 (ten years), and anything else (`24h`, `3600`, a larger number) leaves retention off with a warning in the API log. Releasing a worktree gives up whatever in it was never pushed, uncommitted changes and unpushed commits alike: a later retry, resume or restart starts from the repo branch, or from the task's pushed PR branch (#808).
+
+### Fixed
+
+- Sign-in behind an ingress that sends `/api` straight to the API (the Helm chart's ingress and HTTPRoute do): "Sign in with SSO" and every other provider button, the LDAP form, and the setup wizard's first sign-in stopped at `{"error":"Start sign-in from the web app"}`, because the request never passed the web server that creates the browser's verifier cookie. Sign-in now starts at the web's own `/auth/login/:provider`, which no `/api` route captures (#770).
+- A task whose PR fails CI is resumed, or flagged for attention, when the PR watcher is the first to see the failure, once per failure and within the auto-resume cap; a review set to start when CI passes starts again for the same reason. Not covered: a reviewer's change request that the watcher sees first still does not resume the task (#812, #843).
+- A repo pod whose StatefulSet was deleted outside Optio is created again under the same pod record on the repo's next run, reattaching its retained volume claims, instead of leaving every run waiting or refused with "Pod needs recovery". Only a 404 from the cluster counts as gone; a slow, restarting or failing pod, or a cluster that cannot be asked, is left as before (#835, #845).
+- Ticket sync and ticket triggers file tasks in the ticket provider's own workspace instead of routing them through the default one: a provider now belongs to a workspace or is marked deployment-wide. Existing providers stay deployment-wide until an admin assigns a workspace, and Settings marks them as needing one. Adds a migration (#867, #870).
+- Connections: the row menu is no longer clipped by the list panel, a click outside no longer discards a half-filled connection form, and testing a connection whose provider has no health check says it can't be tested instead of reporting a failure (#872).
+- An error on the Prometheus `/metrics` listener after start-up (for example `EMFILE` on accept) is logged, at most once a minute per error code, instead of stopping the API (#891).
+- A browser whose session has ended on the server is sent to sign-in on its next page load, instead of being shown an empty app that says "Invalid or expired session" (#896).
 
 ### Changed
 
@@ -24,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - cron-parser 5.10.6 refuses malformed schedule expressions that 5.10.4 read: a wildcard glued to a value (`0*`, `*/5-`) and `L` glued to a day-of-month number (`15L`). Saving one is refused with "Invalid schedule cron expression or timezone"; a schedule already saved with one stops firing until it is corrected (the API logs "Failed to advance schedule trigger" for it and carries on with the others). Daily schedules at midnight in time zones whose daylight-saving change skips midnight (America/Havana, Asia/Beirut) now fire on the changeover day instead of skipping it.
 - OpenTelemetry moves to its SDK 3 line (`@opentelemetry/api` 1.10.0, SDK 3.1.1, `sdk-node` and the OTLP / Prometheus exporters 0.301.2, auto-instrumentations 0.83.1). With `OPTIO_OTEL_ENABLED=true`, the resource on every trace, metric and log gains `os.type`, `os.version` and `service.instance.id` (a new id for each API process; they also appear as labels on `target_info` when the Prometheus endpoint runs next to OTLP). Set `OTEL_NODE_RESOURCE_DETECTORS=env,process,host` to keep the previous set. `OTEL_PROPAGATORS=jaeger` is no longer recognised, and it does not fall back: with `jaeger` as the only value no trace context is propagated at all (no `traceparent` in or out), and in a list it is skipped. Set `OTEL_PROPAGATORS=tracecontext,baggage`, or unset the variable, which means the same. Optio's metric and span names, its `OPTIO_OTEL_*` settings, the `OTEL_EXPORTER_OTLP_*` and `OTEL_BSP_*` variables and the Prometheus endpoint (`OPTIO_METRICS_PORT`, every interface) work as before; nothing changes with telemetry off.
 - Dependency updates: undici 8.13.1, jose 6.2.18, the AWS SDK clients 3.1176.0, `@fastify/cors` 11.4.3, `@fastify/swagger` 9.9.5, Recharts 3.11.1 and tailwind-merge 3.7.1.
+- The Android app builds with Gradle 9.9.2 (which carries Gradle's four November security advisories), Android Gradle plugin 9.5.3, Compose BOM 2026.11.01 and Robolectric 4.18.1 (#885).
 
 ## [0.26.9] - 2026-11-30
 
@@ -96,7 +110,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runs dispatched together no longer land on the same pod past `maxAgentsPerPod` while the repo (or Job) can still scale out: the pod slot is taken atomically when the pod is picked, and a run waits for a pod that is coming up before sharing a full one (#809).
 - A task whose PR merged no longer keeps its repo pod (and the pod's volume) running forever: a completed task's preserved worktree is removed and stops blocking idle scale-down. Pods already stuck this way are released by the first cleanup pass after upgrading. Worktrees of cancelled, failed and needs-attention tasks are kept as before (#808).
 - The repository checks out on Windows again: a source file named `nul.ts` (a reserved device name there) stopped `git clone` and `git pull` with "invalid path". It is now `nul-bytes.ts`, and a test keeps such names out of the tree.
-- Sign-in behind an ingress that sends `/api` straight to the API (the Helm chart's ingress and HTTPRoute do): "Sign in with SSO" and every other provider button, the LDAP form, and the setup wizard's first sign-in stopped at `{"error":"Start sign-in from the web app"}`, because the request never passed the web server that creates the browser's verifier cookie. Sign-in now starts at the web's own `/auth/login/:provider`, which no `/api` route captures (#770).
 
 ### Changed
 
