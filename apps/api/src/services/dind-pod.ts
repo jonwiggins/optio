@@ -9,8 +9,8 @@
  *   starts repo-init.sh as before.
  * - A preStop hook removes the run's containers and stops dockerd before the
  *   kubelet's SIGTERM, which only reaches tini and its `sleep` — otherwise
- *   dockerd, its containers and their fuse-overlayfs mounts are killed at the
- *   grace deadline and can leave the pod stuck Terminating.
+ *   dockerd and its containers are killed at the grace deadline and can leave
+ *   the pod stuck Terminating.
  */
 
 export const DIND_ENTRYPOINT = "/opt/optio/dind-entrypoint.sh";
@@ -33,7 +33,58 @@ export const DIND_PRE_STOP = [
   ].join("; "),
 ];
 
+export const DIND_POD_FIELDS = {
+  command: [...DIND_POD_COMMAND],
+  preStop: [...DIND_PRE_STOP],
+  hostUsers: false,
+  runAsUser: 0,
+  capabilities: [
+    "SYS_CHROOT",
+    "NET_ADMIN",
+    "SYS_ADMIN",
+    "SYS_PTRACE",
+    "CHOWN",
+    "FOWNER",
+    "FSETID",
+    "DAC_OVERRIDE",
+    "SETGID",
+    "SETUID",
+    "KILL",
+    "MKNOD",
+    "NET_BIND_SERVICE",
+    "NET_RAW",
+    "SETPCAP",
+    "AUDIT_WRITE",
+    "SETFCAP",
+  ],
+  seccompProfile: "Unconfined",
+  appArmorProfile: "Unconfined",
+  tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }, { mountPath: "/var/run" }],
+  dockerSocket: "/var/run/docker.sock",
+  annotations: {
+    "dind.optio.io/procfs-bind": "true",
+    "dind.optio.io/docker-socket": "/var/run/docker.sock",
+  },
+} as const;
+
 /** The spec fields a DinD repo pod adds (see above). */
-export function dindPodFields(): { command: string[]; preStop: string[] } {
-  return { command: [...DIND_POD_COMMAND], preStop: [...DIND_PRE_STOP] };
+export function dindPodFields() {
+  return {
+    ...DIND_POD_FIELDS,
+    command: [...DIND_POD_FIELDS.command],
+    preStop: [...DIND_POD_FIELDS.preStop],
+    capabilities: [...DIND_POD_FIELDS.capabilities],
+    tmpfsMounts: [...DIND_POD_FIELDS.tmpfsMounts],
+    annotations: { ...DIND_POD_FIELDS.annotations },
+  };
+}
+
+const DIND_CA_VOLUME = "dind-ca";
+const DIND_CA_MOUNT_PATH = "/etc/optio-ca";
+
+export function dindCaVolume(configMapName: string) {
+  return {
+    extraVolumes: [{ raw: { name: DIND_CA_VOLUME, configMap: { name: configMapName } } }],
+    extraVolumeMounts: [{ name: DIND_CA_VOLUME, mountPath: DIND_CA_MOUNT_PATH, readOnly: true }],
+  };
 }

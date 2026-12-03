@@ -49,15 +49,17 @@ describe("K8sWorkloadManager security context", () => {
   });
 
   it("rejects disallowed capabilities", () => {
-    expect(() => buildTemplate(baseSpec({ capabilities: ["SYS_ADMIN"] }))).toThrow(
-      "Disallowed container capabilities requested: SYS_ADMIN",
+    expect(() => buildTemplate(baseSpec({ capabilities: ["SYS_TIME"] }))).toThrow(
+      "Disallowed container capabilities requested: SYS_TIME",
     );
   });
 
   it("keeps the workload allowlist aligned with Docker-in-Docker needs", () => {
     expect(WORKLOAD_ALLOWED_CAPABILITIES.has("SYS_CHROOT")).toBe(true);
-    expect(WORKLOAD_ALLOWED_CAPABILITIES.has("SYS_ADMIN")).toBe(false);
+    expect(WORKLOAD_ALLOWED_CAPABILITIES.has("SYS_ADMIN")).toBe(true);
+    expect(WORKLOAD_ALLOWED_CAPABILITIES.has("SYS_PTRACE")).toBe(true);
     expect(() => validateWorkloadCapabilities(["SYS_CHROOT"])).not.toThrow();
+    expect(() => validateWorkloadCapabilities(["SYS_ADMIN", "SYS_PTRACE"])).not.toThrow();
   });
 });
 

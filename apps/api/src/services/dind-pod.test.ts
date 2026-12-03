@@ -50,7 +50,9 @@ describe("dind-pod", () => {
     const fields = dindPodFields();
     fields.command.push("x");
     fields.preStop.push("y");
-    expect(dindPodFields()).toEqual({ command: DIND_POD_COMMAND, preStop: DIND_PRE_STOP });
+    const fresh = dindPodFields();
+    expect(fresh.command).toEqual(DIND_POD_COMMAND);
+    expect(fresh.preStop).toEqual(DIND_PRE_STOP);
   });
 });
 

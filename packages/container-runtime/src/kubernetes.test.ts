@@ -365,20 +365,20 @@ describe("KubernetesContainerRuntime", () => {
       expect(container.securityContext.seccompProfile).toEqual({ type: "RuntimeDefault" });
     });
 
-    it("rejects disallowed capabilities (SYS_ADMIN)", async () => {
-      const spec = baseSpec({ capabilities: ["SYS_ADMIN"] });
+    it("rejects disallowed capabilities (SYS_TIME)", async () => {
+      const spec = baseSpec({ capabilities: ["SYS_TIME"] });
 
       await expect(runtime.create(spec)).rejects.toThrow(
-        "Disallowed container capabilities requested: SYS_ADMIN",
+        "Disallowed container capabilities requested: SYS_TIME",
       );
       expect(mockCoreApi.createNamespacedPod).not.toHaveBeenCalled();
     });
 
     it("rejects multiple disallowed capabilities", async () => {
-      const spec = baseSpec({ capabilities: ["SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"] });
+      const spec = baseSpec({ capabilities: ["SYS_TIME", "SYS_BOOT"] });
 
       await expect(runtime.create(spec)).rejects.toThrow(
-        "Disallowed container capabilities requested: SYS_ADMIN, SYS_PTRACE",
+        "Disallowed container capabilities requested: SYS_TIME, SYS_BOOT",
       );
     });
 
@@ -416,7 +416,7 @@ describe("KubernetesContainerRuntime", () => {
     it("exports ALLOWED_CAPABILITIES as a Set", () => {
       expect(ALLOWED_CAPABILITIES).toBeInstanceOf(Set);
       expect(ALLOWED_CAPABILITIES.has("NET_ADMIN")).toBe(true);
-      expect(ALLOWED_CAPABILITIES.has("SYS_ADMIN")).toBe(false);
+      expect(ALLOWED_CAPABILITIES.has("SYS_TIME")).toBe(false);
     });
 
     it("exports ALLOWED_HOST_PATH_PREFIXES as an empty array by default", () => {

@@ -1,6 +1,6 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindPodFields } from "./dind-pod.js";
+import { dindPodFields, dindCaVolume } from "./dind-pod.js";
 import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
@@ -429,16 +429,13 @@ spec:
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
-      // Docker-in-Docker (rootless): user namespace isolation + minimal capabilities + tmpfs
-      // Uses rootless Docker (runc + fuse-overlayfs) so SYS_ADMIN is NOT required.
-      // SYS_CHROOT is the only extra capability needed for rootless container runtimes.
       ...(dockerInDocker
         ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
             // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
             ...dindPodFields(),
+            ...(process.env.OPTIO_DIND_CA_CONFIGMAP
+              ? dindCaVolume(process.env.OPTIO_DIND_CA_CONFIGMAP)
+              : {}),
           }
         : {}),
       ...agentNodePlacement(),
@@ -656,11 +653,11 @@ async function createRepoPodViaStatefulSet(
       },
       ...(dockerInDocker
         ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
             // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
             ...dindPodFields(),
+            ...(process.env.OPTIO_DIND_CA_CONFIGMAP
+              ? dindCaVolume(process.env.OPTIO_DIND_CA_CONFIGMAP)
+              : {}),
           }
         : {}),
       ...agentNodePlacement(),

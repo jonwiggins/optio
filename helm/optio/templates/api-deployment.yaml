@@ -155,6 +155,10 @@ spec:
               value: {{ .Values.agent.rootless | default false | quote }}
             - name: OPTIO_TERMINATION_GRACE_PERIOD_SECONDS
               value: {{ .Values.agent.statefulSet.terminationGracePeriodSeconds | quote }}
+            {{- if .Values.dockerInDocker.caCert }}
+            - name: OPTIO_DIND_CA_CONFIGMAP
+              value: {{ printf "%s-dind-ca" .Release.Name | quote }}
+            {{- end }}
             - name: OPTIO_SERVICE_ACCOUNT_NAME
               valueFrom:
                 fieldRef:

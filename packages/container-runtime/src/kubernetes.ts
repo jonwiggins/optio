@@ -72,7 +72,9 @@ export const ALLOWED_CAPABILITIES = new Set([
   "SETGID",
   "SETPCAP",
   "SETUID",
+  "SYS_ADMIN",
   "SYS_CHROOT",
+  "SYS_PTRACE",
 ]);
 
 /**
@@ -229,7 +231,15 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
 
       secCtx.capabilities = caps;
       secCtx.allowPrivilegeEscalation = false;
-      secCtx.seccompProfile = { type: "RuntimeDefault" };
+      secCtx.seccompProfile = { type: spec.seccompProfile ?? "RuntimeDefault" };
+      if (spec.runAsUser !== undefined) {
+        secCtx.runAsUser = spec.runAsUser;
+      }
+      if (spec.appArmorProfile) {
+        (secCtx as unknown as { appArmorProfile: { type: string } }).appArmorProfile = {
+          type: spec.appArmorProfile,
+        };
+      }
       container.securityContext = secCtx;
     }
 
