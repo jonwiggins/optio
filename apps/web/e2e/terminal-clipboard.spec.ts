@@ -9,8 +9,18 @@
  * checked on the ClipboardEvent the browser fires for ⌘C, which is where
  * the page decides what gets copied; on a Mac host a real ⌘C runs too.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import { liveTerminal } from "./fake-daemon";
+
+/**
+ * Click in the terminal where a row is. xterm.js 6 takes pointer events on
+ * its screen and turns them off on the rows the DOM renderer draws, so a
+ * locator click on a row would wait for a target that never receives one.
+ */
+async function clickRow(page: Page, row: Locator) {
+  const box = (await row.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
 
 const osc52 = (text: string) => `\x1b]52;c;${Buffer.from(text, "utf-8").toString("base64")}\x07`;
 // What Claude Code turns on in fullscreen: the alternate screen, mouse
@@ -60,7 +70,7 @@ test("what a program copies reaches the clipboard, but not from the replay", asy
     await page.goto("/");
     await page.evaluate(() => navigator.clipboard.writeText("before"));
     const rows = await open(page, terminal.id, "ready");
-    await rows.first().click();
+    await clickRow(page, rows.first());
     // The replay's copy never lands, and a program asking to read the
     // clipboard gets nothing back.
     terminal.output(`\x1b]52;c;?\x07asked\r\n`);
@@ -140,12 +150,12 @@ test("⌘C carries the program's copy where the browser won't take it on arrival
       navigator.clipboard.writeText = () => Promise.reject(new DOMException("", "NotAllowedError"));
     });
     const rows = await open(page, terminal.id, "logs");
-    await rows.first().click();
+    await clickRow(page, rows.first());
     terminal.output(osc52("Error: connect ECONNREFUSED 127.0.0.1:5432"));
     await expect.poll(() => copy(page)).toBe("Error: connect ECONNREFUSED 127.0.0.1:5432");
 
     // A click clears the program's selection, and with it what ⌘C would copy.
-    await rows.first().click();
+    await clickRow(page, rows.first());
     expect(await copy(page)).toBe("");
   } finally {
     await terminal.done();
@@ -160,7 +170,7 @@ test("a paste reaches the program, bracketed when it asked", async ({ page, requ
   try {
     await asMac(page);
     const rows = await open(page, terminal.id, "prompt");
-    await rows.first().click();
+    await clickRow(page, rows.first());
     terminal.input.length = 0;
     await page.evaluate(() => {
       const data = new DataTransfer();
