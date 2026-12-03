@@ -577,7 +577,8 @@ describe("reconcileActiveTaskCounts", () => {
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    const result = await reconcileActiveTaskCounts();
+    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
+    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
     expect(result).toBe(0);
 
     const filter = vi
@@ -589,7 +590,7 @@ describe("reconcileActiveTaskCounts", () => {
       "state",
       "attachLeaseUntil",
       "lastActivityAt",
-      300_000,
+      120_000,
     ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
     expect(filter![0].join("?")).toContain("> now()");

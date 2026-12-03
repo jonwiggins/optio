@@ -634,6 +634,24 @@ describe("reconcileRepo — PR_OPENED", () => {
     expect(reconcileRepo(s)).toMatchObject({ kind: "noop", reason: "agent_still_running" });
   });
 
+  it.each([
+    { name: "auto-merge", over: { autoMerge: true }, action: "autoMergePr" },
+    {
+      name: "review launch",
+      over: { reviewEnabled: true, reviewTrigger: "on_ci_pass" as const },
+      action: "launchReview",
+    },
+  ])("$name waits for an attached agent, then goes ahead", ({ over, action }) => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "pending" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      execution: attachedExecution,
+      heartbeat: heartbeatSilentFor(60_000),
+    });
+    s.settings = { ...s.settings, ...over };
+    expect(reconcileRepo(s)).toMatchObject({ kind: "noop", reason: "agent_still_running" });
+    expect(reconcileRepo({ ...s, execution: null }).kind).toBe(action);
+  });
+
   it("an attached agent silent past the stall threshold no longer holds back the PR", () => {
     const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
       pr: makePr({ mergeable: false, checksStatus: "passing" }),
