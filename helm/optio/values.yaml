@@ -383,8 +383,15 @@ postgresql:
   auth:
     database: optio
     username: optio
-    # REQUIRED when auth is enabled. Override this in production.
+    # REQUIRED when auth is enabled, unless existingSecret is set. Override this in production.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no credentials Secret of its own, so
+    # nothing secret ends up in values or in `helm template` output (GitOps).
+    # DATABASE_URL then carries no password: the API and the backup job read
+    # it from PGPASSWORD.
+    existingSecret: ""
+    existingSecretKey: POSTGRES_PASSWORD
   # TLS encryption for the in-cluster Postgres connection.
   # When enabled, a self-signed CA + server cert are generated at install time
   # and the DATABASE_URL is configured with sslmode=verify-full.
@@ -426,6 +433,11 @@ redis:
     # Leave empty to auto-generate a 32-char password at install time.
     # The password is stored in a K8s Secret and persisted across upgrades.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no auth Secret of its own, so nothing
+    # secret or random ends up in values or in `helm template` output (GitOps).
+    existingSecret: ""
+    existingSecretKey: REDIS_PASSWORD
   # Keep Redis state on a PVC (append-only file) so BullMQ's delayed and
   # in-flight jobs and short-lived keys survive a Redis pod restart or the
   # cluster's nodes scaling to zero. Off by default: Redis is then in-memory
