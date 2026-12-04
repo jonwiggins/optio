@@ -1,4 +1,5 @@
 {{- if .Values.postgresql.enabled }}
+{{- if not .Values.postgresql.auth.existingSecret }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -8,8 +9,9 @@ metadata:
     {{- include "optio.labels" . | nindent 4 }}
 type: Opaque
 stringData:
-  POSTGRES_PASSWORD: {{ required "postgresql.auth.password is required when postgresql is enabled" .Values.postgresql.auth.password | quote }}
+  POSTGRES_PASSWORD: {{ required "postgresql.auth.password (or postgresql.auth.existingSecret) is required when postgresql is enabled" .Values.postgresql.auth.password | quote }}
 ---
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -141,8 +143,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-postgres-credentials
-                  key: POSTGRES_PASSWORD
+                  {{- include "optio.postgresPasswordSecret" . | nindent 18 }}
             # Use a subdirectory for PGDATA so initdb doesn't trip over
             # filesystem artifacts (e.g. lost+found on ext4 PVs).
             - name: PGDATA
