@@ -40,10 +40,10 @@ describe("built-in database passwords from existing Secrets", { skip: !helmAvail
       .map((text) => parse(text))
       .filter(Boolean);
   };
-  const find = (docs, kind, name) =>
-    docs.find((o) => o.kind === kind && o.metadata.name === name);
+  const find = (docs, kind, name) => docs.find((o) => o.kind === kind && o.metadata.name === name);
   const env = (container, name) => container.env.find((e) => e.name === name);
-  const podSpec = (o) => (o.kind === "CronJob" ? o.spec.jobTemplate.spec.template.spec : o.spec.template.spec);
+  const podSpec = (o) =>
+    o.kind === "CronJob" ? o.spec.jobTemplate.spec.template.spec : o.spec.template.spec;
   const container = (o, name) => podSpec(o).containers.find((c) => c.name === name);
 
   const existing = [
@@ -61,7 +61,10 @@ describe("built-in database passwords from existing Secrets", { skip: !helmAvail
     assert.ok(find(docs, "Secret", "optio-redis-auth"));
     const url = find(docs, "Secret", "optio-config").stringData.DATABASE_URL;
     assert.match(url, /^postgres:\/\/optio:render-only@optio-postgres:5432\/optio/);
-    assert.equal(env(container(find(docs, "Deployment", "optio-api"), "api"), "PGPASSWORD"), undefined);
+    assert.equal(
+      env(container(find(docs, "Deployment", "optio-api"), "api"), "PGPASSWORD"),
+      undefined,
+    );
   });
 
   it("needs no password in values and renders no password Secret", () => {
@@ -83,7 +86,9 @@ describe("built-in database passwords from existing Secrets", { skip: !helmAvail
     assert.deepEqual(env(postgres, "POSTGRES_PASSWORD").valueFrom, db);
     const redisServer = podSpec(find(docs, "Deployment", "optio-redis")).containers[0];
     assert.deepEqual(env(redisServer, "REDIS_PASSWORD").valueFrom, redis);
-    const backup = podSpec(docs.find((o) => o.kind === "CronJob" && o.metadata.name.includes("backup")));
+    const backup = podSpec(
+      docs.find((o) => o.kind === "CronJob" && o.metadata.name.includes("backup")),
+    );
     const dbRole = [...(backup.initContainers ?? []), ...backup.containers].find((c) =>
       c.env?.some((e) => e.name === "DATABASE_URL"),
     );
@@ -98,6 +103,9 @@ describe("built-in database passwords from existing Secrets", { skip: !helmAvail
       "--set",
       "existingSecrets.DATABASE_URL.key=url",
     );
-    assert.equal(env(container(find(docs, "Deployment", "optio-api"), "api"), "PGPASSWORD"), undefined);
+    assert.equal(
+      env(container(find(docs, "Deployment", "optio-api"), "api"), "PGPASSWORD"),
+      undefined,
+    );
   });
 });
