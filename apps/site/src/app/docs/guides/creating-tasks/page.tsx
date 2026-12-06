@@ -120,8 +120,9 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Go to <strong className="text-text-heading">Settings &rarr; Tickets</strong> and configure
-          a GitHub Issues ticket provider
+          Go to{" "}
+          <strong className="text-text-heading">Settings &rarr; Integrations &rarr; Tickets</strong>{" "}
+          and configure a GitHub Issues ticket provider
         </li>
         <li>Set the sync scope (labels, assignees, or all issues)</li>
         <li>New matching issues are automatically created as tasks</li>
@@ -143,7 +144,7 @@ export default function CreatingTasksPage() {
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
           Add a Linear ticket provider in{" "}
-          <strong className="text-text-heading">Settings &rarr; Tickets</strong>
+          <strong className="text-text-heading">Settings &rarr; Integrations &rarr; Tickets</strong>
         </li>
         <li>Configure your Linear API key and team/project scope</li>
         <li>The ticket sync worker polls Linear for new issues matching your configuration</li>
@@ -170,7 +171,7 @@ export default function CreatingTasksPage() {
       <div className="mt-3">
         <CodeBlock title="curl example">{`curl -X POST https://optio.example.com/api/tasks \\
   -H "Content-Type: application/json" \\
-  -H "Authorization: Bearer optio_pat_YOUR_TOKEN" \\
+  -H "Authorization: Bearer $OPTIO_TOKEN" \\
   -d '{
     "title": "Add email validation to signup form",
     "prompt": "Add client-side and server-side email validation...",
@@ -226,7 +227,7 @@ export default function CreatingTasksPage() {
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Task Priority &amp; Ordering</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
         Tasks have an integer priority field where lower numbers mean higher priority. To reorder
-        queued tasks, call{" "}
+        tasks, call{" "}
         <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
           POST /api/tasks/reorder
         </code>{" "}
