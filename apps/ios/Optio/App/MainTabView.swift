@@ -10,8 +10,22 @@ struct MainTabView: View {
     @State private var assistant = OptioAssistantWorkspace()
     private static let log = Logger(subsystem: "dev.optio.ios", category: "router")
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// iPadOS floats the tab bar over the top of the content, along the same
+    /// line as the navigation bars — where Work's side-by-side columns each
+    /// have one. On an iPad the bar goes to the bottom instead (a tab view
+    /// puts it there at compact width), as it is on an iPhone and an open
+    /// iPhone Duo; the tabs themselves still see the real width (`page`).
+    private var barAtBottom: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    private func page<V: View>(_ content: V) -> some View {
+        content.environment(\.horizontalSizeClass, sizeClass)
+    }
+
     var body: some View {
         tabs
+            .environment(\.horizontalSizeClass, barAtBottom ? .compact : sizeClass)
             .tint(AppTheme.accent)
             .environment(router)
             .onOpenURL { url in handle(url: url) }
@@ -41,28 +55,28 @@ struct MainTabView: View {
     private var tabs: some View {
         if #available(iOS 26, *) {
             TabView(selection: $router.selectedTab) {
-                Tab("Overview", systemImage: "square.grid.2x2", value: AppRouter.Tab.overview) { OverviewView() }
-                Tab("Work", systemImage: "terminal", value: AppRouter.Tab.work) { WorkHubView() }
-                Tab("Optio Agent", systemImage: "sparkles", value: AppRouter.Tab.assistant) { OptioAssistantView(workspace: assistant) }
-                Tab("Library", systemImage: "books.vertical", value: AppRouter.Tab.library) { LibraryHubView() }
-                Tab("More", systemImage: "ellipsis", value: AppRouter.Tab.more) { MoreHubView() }
+                Tab("Overview", systemImage: "square.grid.2x2", value: AppRouter.Tab.overview) { page(OverviewView()) }
+                Tab("Work", systemImage: "terminal", value: AppRouter.Tab.work) { page(WorkHubView()) }
+                Tab("Optio Agent", systemImage: "sparkles", value: AppRouter.Tab.assistant) { page(OptioAssistantView(workspace: assistant)) }
+                Tab("Library", systemImage: "books.vertical", value: AppRouter.Tab.library) { page(LibraryHubView()) }
+                Tab("More", systemImage: "ellipsis", value: AppRouter.Tab.more) { page(MoreHubView()) }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else if #available(iOS 18, *) {
             TabView(selection: $router.selectedTab) {
-                Tab("Overview", systemImage: "square.grid.2x2", value: AppRouter.Tab.overview) { OverviewView() }
-                Tab("Work", systemImage: "terminal", value: AppRouter.Tab.work) { WorkHubView() }
-                Tab("Optio Agent", systemImage: "sparkles", value: AppRouter.Tab.assistant) { OptioAssistantView(workspace: assistant) }
-                Tab("Library", systemImage: "books.vertical", value: AppRouter.Tab.library) { LibraryHubView() }
-                Tab("More", systemImage: "ellipsis", value: AppRouter.Tab.more) { MoreHubView() }
+                Tab("Overview", systemImage: "square.grid.2x2", value: AppRouter.Tab.overview) { page(OverviewView()) }
+                Tab("Work", systemImage: "terminal", value: AppRouter.Tab.work) { page(WorkHubView()) }
+                Tab("Optio Agent", systemImage: "sparkles", value: AppRouter.Tab.assistant) { page(OptioAssistantView(workspace: assistant)) }
+                Tab("Library", systemImage: "books.vertical", value: AppRouter.Tab.library) { page(LibraryHubView()) }
+                Tab("More", systemImage: "ellipsis", value: AppRouter.Tab.more) { page(MoreHubView()) }
             }
         } else {
             TabView(selection: $router.selectedTab) {
-                OverviewView().tabItem { Label("Overview", systemImage: "square.grid.2x2") }.tag(AppRouter.Tab.overview)
-                WorkHubView().tabItem { Label("Work", systemImage: "terminal") }.tag(AppRouter.Tab.work)
-                OptioAssistantView(workspace: assistant).tabItem { Label("Optio Agent", systemImage: "sparkles") }.tag(AppRouter.Tab.assistant)
-                LibraryHubView().tabItem { Label("Library", systemImage: "books.vertical") }.tag(AppRouter.Tab.library)
-                MoreHubView().tabItem { Label("More", systemImage: "ellipsis") }.tag(AppRouter.Tab.more)
+                page(OverviewView()).tabItem { Label("Overview", systemImage: "square.grid.2x2") }.tag(AppRouter.Tab.overview)
+                page(WorkHubView()).tabItem { Label("Work", systemImage: "terminal") }.tag(AppRouter.Tab.work)
+                page(OptioAssistantView(workspace: assistant)).tabItem { Label("Optio Agent", systemImage: "sparkles") }.tag(AppRouter.Tab.assistant)
+                page(LibraryHubView()).tabItem { Label("Library", systemImage: "books.vertical") }.tag(AppRouter.Tab.library)
+                page(MoreHubView()).tabItem { Label("More", systemImage: "ellipsis") }.tag(AppRouter.Tab.more)
             }
         }
     }

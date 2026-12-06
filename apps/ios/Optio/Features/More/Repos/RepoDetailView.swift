@@ -18,7 +18,7 @@ final class RepoDetailModel {
             repo = try await api.getRepo(repoId)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
             return
         }
         async let conns = api.listRepoConnections(repoId: repoId)

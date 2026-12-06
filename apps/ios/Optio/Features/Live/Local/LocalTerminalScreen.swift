@@ -19,6 +19,7 @@ struct LocalTerminalScreen: View {
 
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var terminal: LocalTerminal?
     @State private var loadError: Error?
     @State private var actionError: String?
@@ -38,13 +39,14 @@ struct LocalTerminalScreen: View {
             if let terminal {
                 content(terminal)
             } else if let loadError {
-                List { ErrorRow(error: loadError, what: "terminal") { Task { await load() } } }.listStyle(.plain)
+                ErrorPage(error: loadError, what: "terminal") { Task { await load() } }
             } else {
-                TerminalTheme.background(colorScheme).ignoresSafeArea()
+                Surface.page.ignoresSafeArea()
             }
         }
-        .navigationTitle("Session")
-        .navigationBarTitleDisplayMode(.inline)
+        .sessionChrome(terminal.map(identity)) {
+            if let terminal { details(terminal) }
+        }
         .toolbar { toolbar }
         .task {
             await load()
@@ -93,11 +95,25 @@ struct LocalTerminalScreen: View {
         .errorToast($actionError)
     }
 
+    /// Every item is a `Label` (icon and title): a bar that the system stands
+    /// on its side — an iPhone Duo's — shows icons, and menus show titles.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let terminal {
+            let face = LocalSessionViewRule.canShowChat(terminal, hasTranscript: hasTranscript) ? resolvedView : nil
+            // Half a screen's bar has room for the title or the switch, not both.
+            let compactBar = pane?.narrow == true
+            if let face, !compactBar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    SessionViewToggle(view: face) { viewChoice = $0 }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    if let face, compactBar {
+                        SessionViewToggle(view: face) { viewChoice = $0 }
+                        Divider()
+                    }
                     if LocalPresentation.canStart(terminal) {
                         Button { Task { await start() } } label: { Label("Start", systemImage: "play.fill") }
                     }
@@ -125,12 +141,10 @@ struct LocalTerminalScreen: View {
                             Link(destination: url) { Label { Text(link.label) } icon: { WorkLinkBadges.glyph(link).image() } }
                         }
                     }
-                    Divider()
-                    Text(terminal.dir).font(.caption.monospaced())
-                    if let cmd = terminal.command { Text(cmd).font(.caption.monospaced()) }
                 } label: {
-                    if busy { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                    if busy { ProgressView() } else { Label("More", systemImage: "ellipsis") }
                 }
+                .accessibilityIdentifier("session-menu")
             }
         }
     }
@@ -152,11 +166,11 @@ struct LocalTerminalScreen: View {
     private func content(_ terminal: LocalTerminal) -> some View {
         let view = resolvedView
         VStack(spacing: 0) {
-            header(terminal, view: view)
+            notice(terminal)
             switch view {
             case nil:
                 ZStack {
-                    TerminalTheme.background(colorScheme)
+                    Surface.page
                     ProgressView().tint(.secondary)
                 }
             case .transcript?:
@@ -178,9 +192,10 @@ struct LocalTerminalScreen: View {
                 )
             case .screen?:
                 screenFace(terminal)
+                    .background(TerminalTheme.background(colorScheme))
             }
         }
-        .background(TerminalTheme.background(colorScheme))
+        .background(Surface.page)
     }
 
     @ViewBuilder
@@ -210,7 +225,24 @@ struct LocalTerminalScreen: View {
         }
     }
 
-    private func header(_ t: LocalTerminal, view: LocalSessionView?) -> some View {
+    /// The one line the session keeps above the conversation, and only when
+    /// it can't wait for the details sheet: why it failed, why it hasn't started.
+    @ViewBuilder
+    private func notice(_ t: LocalTerminal) -> some View {
+        if LocalPresentation.isDead(t), let message = t.errorMessage, !message.isEmpty {
+            SessionNotice(text: message, tone: LocalPresentation.stateTone(t))
+        } else if t.state == .pending, t.pendingReason == .hostOffline {
+            SessionNotice(text: "Starts when the host reconnects", tone: .idle, systemImage: "wifi.slash")
+        } else if LocalPresentation.isQueued(t) {
+            SessionNotice(text: "\(LocalPresentation.queuePlace(t).capitalizedFirst) for a free agent slot", tone: .idle, systemImage: "clock") {
+                Button("Start now") { Task { await start(now: true) } }
+                    .font(.footnote.weight(.semibold))
+                    .disabled(busy)
+            }
+        }
+    }
+
+    private func identity(_ t: LocalTerminal) -> SessionIdentity {
         let needsYou = LocalPresentation.waitsOnYou(t)
         let runtime: String
         let usageAgent: String?
@@ -227,8 +259,7 @@ struct LocalTerminalScreen: View {
         if t.state == .pending, t.pendingReason == .hostOffline { facts.append(Text("starts when the host reconnects")) }
         if LocalPresentation.isQueued(t) { facts.append(Text("\(LocalPresentation.queuePlace(t)) for a free agent slot")) }
         if let cost = Cost.formatIfNonZero(t.costUsd) { facts.append(Text(cost)) }
-        let showToggle = LocalSessionViewRule.canShowChat(t, hasTranscript: hasTranscript) && view != nil
-        return SessionIdentityHeader(
+        return SessionIdentity(
             title: t.title,
             runtime: runtime,
             status: needsYou ? LocalPresentation.waitingLabel(t).capitalizedFirst : LocalPresentation.stateLabel(t),
@@ -239,10 +270,21 @@ struct LocalTerminalScreen: View {
             links: WorkFeed.workLinks(ticketUrl: t.ticketUrl, ticketSource: t.ticketSource, ticketExternalId: t.ticketExternalId, scanned: t.links),
             usageAgent: usageAgent,
             hostId: t.hostId
-        ) {
-            if showToggle {
-                SessionViewToggle(view: view ?? .transcript) { viewChoice = $0 }
-                    .padding(.top, Spacing.xs)
+        )
+    }
+
+    /// Below the identity in the details sheet: what it runs.
+    @ViewBuilder
+    private func details(_ t: LocalTerminal) -> some View {
+        if let command = t.command, !command.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("Command").font(.sectionHeader).foregroundStyle(AppTheme.secondaryText)
+                Text(command)
+                    .font(.monoFootnote)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Spacing.m)
+                    .background(Surface.card, in: Radius.smallShape)
             }
         }
     }
@@ -289,31 +331,31 @@ struct LocalTerminalScreen: View {
 
     private func start(now: Bool = false) async {
         busy = true
-        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func moveToFront() async {
         busy = true
-        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func kill(_ signal: String?) async {
         busy = true
-        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.localizedDescription }
+        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func deleteTerminal() async {
         busy = true
-        do { try await api.deleteLocalTerminal(terminalId); dismiss() } catch { actionError = error.localizedDescription; busy = false }
+        do { try await api.deleteLocalTerminal(terminalId); leaveDetail(pane, dismiss) } catch { actionError = error.userMessage; busy = false }
     }
 
     private func sendViaRest(_ text: String) async {
         sendText = ""
         guard !text.isEmpty else { return }
-        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.localizedDescription }
+        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.userMessage }
     }
 
     private func sendToAgent(_ text: String) async {
@@ -345,21 +387,26 @@ extension LocalTerminal {
 
 // MARK: - Chat ⇄ Terminal toggle (session-view-toggle.tsx)
 
+/// One bar button that flips between the two faces: it names the face it goes
+/// to. (A segmented control spent a whole row of a phone screen on two words.)
 struct SessionViewToggle: View {
     let view: LocalSessionView
     var onChange: (LocalSessionView) -> Void
 
     var body: some View {
-        Picker("Session view", selection: Binding(get: { view }, set: onChange)) {
-            Label("Chat", systemImage: "text.bubble")
-                .accessibilityHint("The conversation — read it and reply")
-                .tag(LocalSessionView.transcript)
-            Label("Terminal", systemImage: "terminal")
-                .accessibilityHint("The terminal, as it runs")
-                .tag(LocalSessionView.screen)
+        let other: LocalSessionView = view == .transcript ? .screen : .transcript
+        Button {
+            onChange(other)
+        } label: {
+            if other == .screen {
+                Label("Terminal", systemImage: "terminal")
+            } else {
+                Label("Chat", systemImage: "text.bubble")
+            }
         }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: .infinity)
+        .accessibilityHint(other == .screen ? "Shows the terminal, as it runs" : "Shows the conversation — read it and reply")
+        .accessibilityIdentifier("session-view-toggle")
+        .sensoryFeedback(.selection, trigger: view)
     }
 }
 
@@ -382,7 +429,7 @@ struct LocalTranscriptFace: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if log.isEmpty, let error = transcript?.loadError {
                 ContentUnavailableView {
                     Label("Couldn't load the conversation", systemImage: "exclamationmark.bubble")
@@ -391,14 +438,14 @@ struct LocalTranscriptFace: View {
                 } actions: {
                     Button("Try again") { transcript?.retry() }
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if log.isEmpty {
                 ContentUnavailableView {
                     Label(live ? "Nothing yet" : "No conversation recorded", systemImage: "text.bubble")
                 } description: {
                     Text(live ? "The conversation shows up here as the agent works." : "Switch to Terminal to see the terminal as it ran.")
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 AgentLogView(
                     entries: log,
@@ -408,22 +455,21 @@ struct LocalTranscriptFace: View {
                     working: live && working,
                     sendRevision: transcript?.sendRevision ?? 0
                 )
-                .frame(maxHeight: .infinity)
-            }
-            ChatActivityView(title: activity.title, active: activity.active, symbol: activity.symbol)
-            if canSend {
-                CodexQuestionCards(entries: entries, terminalId: terminalId)
-                if working {
-                    Text("New messages wait for the agent to pick them up")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Spacing.l)
-                        .padding(.bottom, 2)
-                }
-                ChatComposer(placeholder: "Message the agent", autofocus: autofocus, onSend: onSend)
             }
         }
+        // The dock floats over the end of the conversation, which scrolls
+        // (and stays pinned to its end) above it and above the keyboard.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ChatDock {
+                ChatActivityView(title: activity.title, active: activity.active, symbol: activity.symbol,
+                                 detail: canSend && working ? "new messages wait their turn" : nil)
+                if canSend {
+                    CodexQuestionCards(entries: entries, terminalId: terminalId)
+                    ChatComposer(placeholder: "Message the agent", autofocus: autofocus, draftKey: "local:\(terminalId)", onSend: onSend)
+                }
+            }
+        }
+        .background(Surface.page)
     }
 }
 
@@ -496,7 +542,7 @@ struct LocalTerminalStreamView: View {
     private func strip<Trailing: View>(dot: SwiftUI.Color, text: Text, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 6, height: 6)
-            text.lineLimit(1)
+            text.lineLimit(2)
             Spacer()
             trailing()
         }

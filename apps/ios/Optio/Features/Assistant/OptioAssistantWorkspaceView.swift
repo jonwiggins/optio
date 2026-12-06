@@ -42,8 +42,8 @@ struct OptioAssistantView: View {
                 if session.canCreateWork {
                     ToolbarItem(placement: .primaryAction) {
                         Button { searchFocused = false; Task { if await workspace.create(api: api) { directory = false; details = false } } } label: {
-                            Image(systemName: "square.and.pencil")
-                        }.accessibilityLabel("New session")
+                            Label("New session", systemImage: "square.and.pencil")
+                        }
                             .disabled(workspace.isLoading || workspace.isSaving || workspace.isLegacy)
                     }
                 }

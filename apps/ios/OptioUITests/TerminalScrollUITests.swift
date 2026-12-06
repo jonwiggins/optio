@@ -25,15 +25,16 @@ final class TerminalScrollUITests: XCTestCase {
         // The dev deep link is best-effort; if we did not land on the session, walk there
         // through Work › All (a Local session row shows its title).
         let title = env["OPTIO_UITEST_TERMINAL_TITLE"]
-        if let title, !app.staticTexts[title].waitForExistence(timeout: 4) {
+        let session = app.buttons["session-title"].firstMatch
+        if let title, !session.waitForExistence(timeout: 4) {
             app.tabBars.buttons["Work"].tap()
             let row = app.staticTexts[title].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 8), "session row \(title) not found under Work")
             row.tap()
-            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 10), "session screen did not open")
+            XCTAssertTrue(session.waitForExistence(timeout: 10), "session screen did not open")
         }
         // An agent session opens on its Chat face; the drag under test is on the Terminal face.
-        let terminalFace = app.segmentedControls.buttons["Terminal"]
+        let terminalFace = app.buttons["session-view-toggle"].firstMatch
         if terminalFace.waitForExistence(timeout: 2) { terminalFace.tap() }
         sleep(3)
         save(app.screenshot(), "before")

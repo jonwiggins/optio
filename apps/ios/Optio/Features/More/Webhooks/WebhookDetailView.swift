@@ -19,7 +19,7 @@ final class WebhookDetailModel {
             deliveries = (try? await del) ?? []
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 

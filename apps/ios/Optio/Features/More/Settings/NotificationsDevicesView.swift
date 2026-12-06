@@ -265,7 +265,7 @@ struct NotificationsDevicesView: View {
         } catch let error as APIError where error.status == 404 {
             devicesState = .unsupported
         } catch {
-            devicesState = .failed(error.moreDescription)
+            if let message = error.moreDescription { devicesState = .failed(message) }
         }
     }
 

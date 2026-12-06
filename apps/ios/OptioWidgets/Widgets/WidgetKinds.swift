@@ -8,6 +8,8 @@ enum WidgetKinds {
     static let work = "dev.optio.ios.needs-you"
     /// The Start widget (formerly "Run"): fires one recurring session with a tap.
     static let run = "dev.optio.ios.run"
+    /// The Usage limits widget: Claude and Codex windows, worst first.
+    static let usage = "dev.optio.ios.usage"
     static let needsYouControl = "dev.optio.ios.control.needs-you"
     static let runControl = "dev.optio.ios.control.run"
     static let newSessionControl = "dev.optio.ios.control.new-session"

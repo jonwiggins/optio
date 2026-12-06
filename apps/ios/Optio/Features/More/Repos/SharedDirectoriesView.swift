@@ -19,7 +19,7 @@ final class SharedDirectoriesModel {
             directories = try await api.listSharedDirectories(repoId: repoId)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }
@@ -74,7 +74,7 @@ struct SharedDirectoriesView: View {
         .toolbar {
             if context.isAdmin {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showAdd = true } label: { Image(systemName: "plus") }
+                    Button { showAdd = true } label: { Label("Add directory", systemImage: "plus") }
                 }
             }
         }
