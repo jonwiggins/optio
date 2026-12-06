@@ -5,9 +5,11 @@ struct APIError: Error, LocalizedError {
     let status: Int
     let message: String
     let body: Data?
+    /// Why the request never got an answer (`status` 0): offline, timed out, no such host.
+    var urlCode: URLError.Code? = nil
 
     var isUnauthorized: Bool { status == 401 }
-    var errorDescription: String? { "\(message) (HTTP \(status))" }
+    var errorDescription: String? { ErrorText.humanize(self) }
 }
 
 /// Thin HTTP client for the Optio API. Mirrors `apps/web/src/lib/api-client.ts`:
@@ -120,7 +122,10 @@ final class APIClient: @unchecked Sendable {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            throw APIError(status: 0, message: error.localizedDescription, body: nil)
+            // A request called off (its screen went away, a newer refresh replaced
+            // it) is a cancellation, not a failure with the message "cancelled".
+            if ErrorText.isCancellation(error) || Task.isCancelled { throw CancellationError() }
+            throw APIError(status: 0, message: error.localizedDescription, body: nil, urlCode: (error as? URLError)?.code)
         }
         let http = response as! HTTPURLResponse
         guard (200..<300).contains(http.statusCode) else {

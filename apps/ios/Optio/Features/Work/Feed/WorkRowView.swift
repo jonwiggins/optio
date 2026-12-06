@@ -46,7 +46,7 @@ struct WorkRowView: View {
                     Text(placeLabel)
                         .font(.caption.monospaced())
                         .foregroundStyle(AppTheme.mutedText)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .truncationMode(.middle)
                 }
             }
@@ -111,7 +111,7 @@ struct WorkRowView: View {
               systemImage: row.where.systemImage)
             .font(.caption)
             .foregroundStyle(AppTheme.mutedText)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
     }
 
     private var status: some View {
@@ -140,6 +140,93 @@ struct WorkRowView: View {
             Text(row.origin?.label ?? row.when)
         }
         Label(row.then.label, systemImage: row.then.systemImage)
+    }
+}
+
+/// A row of the list beside the workspace's panes: two lines, so a column half
+/// an open Duo wide shows a dozen sessions rather than four cards. Who (mark
+/// and state dot), the name, how it is doing and where; the rest is one tap away.
+struct WorkRowCompactView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 26
+    let row: WorkRow
+    /// Off where the list draws the age itself, in a column with its split button.
+    var showsAge = true
+
+    /// "storefront", from a directory or a repo; the host when there is neither.
+    static func place(_ row: WorkRow) -> String {
+        if let dir = row.where.dir, let last = dir.split(separator: "/").last { return String(last) }
+        return row.where.hostName ?? row.where.label
+    }
+
+    /// "now", "4m", "2h", "3d", "5w": how long ago, in the room a slim row has.
+    static func age(since date: Date, now: Date = .now) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3600: return "\(Int(seconds / 60))m"
+        case ..<86_400: return "\(Int(seconds / 3600))h"
+        case ..<(86_400 * 14): return "\(Int(seconds / 86_400))d"
+        default: return "\(Int(seconds / (86_400 * 7)))w"
+        }
+    }
+
+    /// The second line's lead: the note when it says why the row needs someone
+    /// ("Waiting for approval"), else the status.
+    static func state(_ row: WorkRow) -> String {
+        if row.status == .needsYou || row.status == .failed, let note = row.note, !note.isEmpty, !note.hasPrefix("PR ") { return note }
+        return row.statusLabel.prefix(1).uppercased() + row.statusLabel.dropFirst()
+    }
+
+    private var loud: Bool { row.status == .needsYou || row.status == .failed || row.status == .running }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Spacing.m) {
+            GlyphView(glyph: row.whoGlyph, size: markSize - 4)
+                .foregroundStyle(AppTheme.secondaryText)
+                .frame(width: markSize, height: markSize)
+                .overlay(alignment: .bottomTrailing) {
+                    StateDot(tone: row.status.tone, size: 7)
+                        .padding(1.5)
+                        .background(Surface.card, in: Circle())
+                        .offset(x: 3, y: 3)
+                }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                    Text(row.name.isEmpty ? "Untitled" : row.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(typeSize.isAccessibilitySize ? 4 : 3)
+                        // Its own height, always: a row that keeps animating (a working
+                        // session's dot) is otherwise measured a line short and cut off.
+                        .fixedSize(horizontal: false, vertical: true)
+                    if row.pinned {
+                        Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(AppTheme.mutedText).accessibilityHidden(true)
+                    }
+                    Spacer(minLength: Spacing.xs)
+                    if showsAge, let last = row.lastActivity?.isoDate {
+                        Text(Self.age(since: last))
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.mutedText)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                }
+                (Text(Self.state(row)).foregroundStyle(loud ? row.status.tone.textStyle : AnyShapeStyle(AppTheme.secondaryText))
+                    + Text(" · \(Self.place(row))").foregroundStyle(AppTheme.mutedText)
+                    + Text(row.prUrl != nil || !row.links.isEmpty ? "  \(Image(systemName: "link"))" : "").font(.system(size: 9, weight: .semibold)).foregroundStyle(AppTheme.mutedText))
+                    .font(.caption)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([
+            row.name.isEmpty ? "Untitled" : row.name, row.whoLabel, row.pinned ? "pinned" : nil,
+            Self.state(row), Self.place(row), row.lastActivity.map { $0.relativeDescription },
+        ].compactMap { $0 }.joined(separator: ", "))
     }
 }
 

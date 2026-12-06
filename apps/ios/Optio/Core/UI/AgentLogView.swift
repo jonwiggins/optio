@@ -306,10 +306,14 @@ struct AgentLogStepsRow: View, Equatable {
                         Text("· \(failed) failed").font(.caption).foregroundStyle(Tone.danger.textStyle)
                     }
                     if working, !expanded, let current {
-                        Text("· \(current)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(AppTheme.mutedText)
-                            .lineLimit(1)
+                        ViewThatFits(in: .horizontal) {
+                            Text("· \(current.detail)").fixedSize()
+                            Text("· \(current.name)").fixedSize()
+                            Color.clear.frame(width: 0, height: 0)
+                        }
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(AppTheme.mutedText)
+                        .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -335,11 +339,11 @@ struct AgentLogStepsRow: View, Equatable {
     }
 
     /// The last step, while working: "Shell · npm test".
-    private var current: String? {
+    private var current: (name: String, detail: String)? {
         guard let last = entries.last, last.type == .toolUse else { return nil }
         let name = last.metadata?["toolName"]?.stringValue ?? "tool"
         let summary = (last.metadata?["summary"]?.stringValue ?? "").replacingOccurrences(of: "\n", with: " ")
-        return summary.isEmpty ? name : "\(name) · \(summary.prefix(60))"
+        return (name, summary.isEmpty ? name : "\(name) · \(summary.prefix(60))")
     }
 }
 

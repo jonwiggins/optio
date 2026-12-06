@@ -34,7 +34,7 @@ struct DetailHeader<Accessory: View>: View {
     private var showsUsage: Bool { UsageLimits.providerKey(for: usageAgent) != nil }
 
     private func secondaryText(_ text: Text) -> some View {
-        text.font(.monoFootnote).foregroundStyle(AppTheme.secondaryText).lineLimit(1).truncationMode(.head)
+        text.font(.monoFootnote).foregroundStyle(AppTheme.secondaryText).lineLimit(2).truncationMode(.head)
     }
 
     var body: some View {
@@ -130,7 +130,7 @@ struct PipelineStrip: View {
             ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Capsule().fill(fill(i)).frame(height: 3)
-                    Text(step).font(.caption2).foregroundStyle(i <= current ? AnyShapeStyle(.primary) : AnyShapeStyle(AppTheme.mutedText)).lineLimit(1)
+                    Text(step).font(.caption2).foregroundStyle(i <= current ? AnyShapeStyle(.primary) : AnyShapeStyle(AppTheme.mutedText)).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
         }

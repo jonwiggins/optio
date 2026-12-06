@@ -15,7 +15,7 @@ final class WebhooksListModel {
             webhooks = try await api.listWebhooks()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

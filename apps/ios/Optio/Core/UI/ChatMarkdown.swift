@@ -160,7 +160,7 @@ private struct ChatMarkdownTable: View {
                 row(table.headers, header: true)
                 ForEach(table.rows.indices, id: \.self) { index in
                     row(table.rows[index], header: false)
-                        .background(index.isMultiple(of: 2) ? Color(.secondarySystemBackground) : Color(.systemBackground))
+                        .background(index.isMultiple(of: 2) ? Surface.inset.opacity(0.45) : Surface.card)
                 }
             }
             // A horizontal scroller must take the grid's full wrapped height.

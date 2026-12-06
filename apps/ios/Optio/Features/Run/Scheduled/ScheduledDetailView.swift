@@ -24,7 +24,7 @@ final class ScheduledDetailModel {
             runs = (try? await r) ?? []
             error = nil
         } catch is CancellationError {
-        } catch { self.error = error }
+        } catch { if !ErrorText.isCancellation(error) { self.error = error } }
     }
 
     func run(api: APIClient, _ op: @escaping () async throws -> String?) async {
@@ -78,7 +78,7 @@ struct ScheduledDetailView: View {
                 }
                 .navigationTitle(config.name)
             } else if let error = model.error {
-                List { ErrorRow(error: error, what: "schedule") { Task { await model.load(api: api) } } }.listStyle(.plain)
+                ErrorPage(error: error, what: "schedule") { Task { await model.load(api: api) } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -295,7 +295,7 @@ struct TaskConfigFormSheet: View {
                 }
                 dismiss()
                 onSaved(saved)
-            } catch { self.error = error }
+            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
             saving = false
         }
     }
@@ -390,7 +390,7 @@ struct TriggerFormSheet: View {
             do {
                 try await api.createTaskConfigTrigger(configId, TriggerBody(type: type, config: config))
                 dismiss(); onSaved()
-            } catch { self.error = error }
+            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
             saving = false
         }
     }

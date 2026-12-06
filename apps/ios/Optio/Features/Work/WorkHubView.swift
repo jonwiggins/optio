@@ -92,7 +92,9 @@ struct WorkHubView: View {
                 }
                 .id(section)
             }
-            .navigationTitle("Work")
+            // A rail beside two panes has no room for the title between its
+            // bar's buttons (it drew as "…"): the tab bar already says Work.
+            .navigationTitle(wide && width >= WorkspaceModel.threeColumns && min(360, width * 0.3) < 330 ? "" : "Work")
             .navigationBarTitleDisplayMode(.inline)
             .background(Surface.page)
             .hubChrome()
@@ -140,6 +142,7 @@ struct WorkHubView: View {
                         pane: pane,
                         workspace: workspace,
                         paired: layout.panes.count > 1,
+                        narrow: layout.paneWidth < 440,
                         showsListToggle: layout.list == nil && index == layout.panes.first
                     )
                     .frame(width: max(layout.paneWidth - (index != layout.panes.first || layout.list != nil ? 0.5 : 0), 0))

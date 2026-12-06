@@ -28,6 +28,18 @@ final class WorkspaceUITests: XCTestCase {
         app.launchArguments = ["--optio-ui-test-server=\(server)"]
         if let canvas { app.launchArguments.append("--optio-dev-canvas=\(canvas)") }
         app.launch()
+        if canvas != nil {
+            // Xcode 27 sometimes starts the app without its arguments: without
+            // the canvas this would pass at the simulator's own size instead.
+            let marker = app.descendants(matching: .any)["dev-canvas"].firstMatch
+            var launches = 1
+            while !marker.waitForExistence(timeout: 4), launches < 4 {
+                app.terminate()
+                app.launch()
+                launches += 1
+            }
+            XCTAssertTrue(marker.exists, "the app never started with its canvas argument")
+        }
         let tab = app.tabBars.buttons["Work"].firstMatch
         if tab.waitForExistence(timeout: 10) { tab.tap() } else { app.buttons["Work"].firstMatch.tap() }
 

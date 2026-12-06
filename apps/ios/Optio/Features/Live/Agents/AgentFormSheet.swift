@@ -146,7 +146,7 @@ struct AgentFormSheet: View {
             onSaved(saved)
             dismiss()
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 

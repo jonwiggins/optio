@@ -257,7 +257,7 @@ struct JobRunRow: View {
                 Text((run.startedAt ?? run.createdAt)?.relativeDescription ?? "")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 if let d = run.durationText { Label(d, systemImage: "clock") }
                 if let m = run.modelUsed { Label(m, systemImage: "cpu") }
                 if let c = JobFormat.cost(run.costUsd) { Label(c, systemImage: "dollarsign.circle") }
@@ -302,7 +302,7 @@ struct JobTriggerRow: View {
                 }
                 if let url = webhookURL {
                     HStack(spacing: 6) {
-                        Text(url).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                        Text(url).font(.caption.monospaced()).lineLimit(3).truncationMode(.middle)
                         Button {
                             UIPasteboard.general.string = url
                         } label: { Image(systemName: "doc.on.doc") }
@@ -350,7 +350,7 @@ final class JobDetailModel {
             self.triggers = (try? await triggers) ?? []
             error = nil
         } catch {
-            if quiet { actionError = error } else { self.error = error }
+            if quiet { actionError = error } else { if !ErrorText.isCancellation(error) { self.error = error } }
         }
     }
 

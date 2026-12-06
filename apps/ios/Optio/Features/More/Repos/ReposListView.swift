@@ -15,7 +15,7 @@ final class ReposListModel {
             repos = try await api.listRepos()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

@@ -34,6 +34,8 @@ extension View {
         if let size = DevCanvas.size {
             ZStack {
                 Color.black.ignoresSafeArea()
+                    .accessibilityElement()
+                    .accessibilityIdentifier("dev-canvas")
                 self
                     .frame(width: size.width, height: size.height)
                     .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))

@@ -20,6 +20,11 @@ struct SessionIdentity {
         let parts = location.split(separator: "/").filter { !$0.isEmpty }
         return parts.count > 2 ? parts.suffix(2).joined(separator: "/") : location
     }
+
+    /// Shorter still: the directory's or repo's own name.
+    var placeName: String {
+        location.split(separator: "/").last.map(String.init) ?? location
+    }
 }
 
 /// The session in one line of navigation bar: runtime mark with its state dot,
@@ -41,29 +46,26 @@ struct SessionTitleButton: View {
                             .background(Surface.page, in: Circle())
                             .offset(x: 4, y: 3)
                     }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(identity.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                // The widest form that fits, so nothing ends in an ellipsis: the
+                // title over status · place, then with a shorter place, then
+                // without one, and for a long title in a narrow bar (a pane of
+                // the workspace) the title alone on up to three lines. The state dot on
+                // the mark and the line above the composer still say how it is doing.
+                ViewThatFits(in: .horizontal) {
                     if !typeSize.isAccessibilitySize {
-                        HStack(spacing: 4) {
-                            Text(identity.status)
-                                .foregroundStyle(identity.tone == .idle || identity.tone == .muted ? AnyShapeStyle(AppTheme.secondaryText) : identity.tone.textStyle)
-                                .layoutPriority(1)
-                            if !identity.place.isEmpty {
-                                Text("· \(identity.place)")
-                                    .foregroundStyle(AppTheme.mutedText)
-                                    .truncationMode(.head)
-                            }
-                        }
-                        .font(.caption2.weight(.medium))
-                        .lineLimit(1)
+                        lines(place: identity.place)
+                        lines(place: identity.placeName)
+                        lines(place: nil)
                     }
+                    Text(identity.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                        .lineSpacing(-3)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(AppTheme.mutedText)
             }
             .padding(.horizontal, Spacing.xs)
             .contentShape(Rectangle())
@@ -75,6 +77,30 @@ struct SessionTitleButton: View {
         .accessibilityHint("Shows session details")
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("session-title")
+    }
+
+    private func lines(place: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(identity.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 4) {
+                Text(identity.status)
+                    .foregroundStyle(identity.tone == .idle || identity.tone == .muted ? AnyShapeStyle(AppTheme.secondaryText) : identity.tone.textStyle)
+                if let place, !place.isEmpty {
+                    Text("· \(place)").foregroundStyle(AppTheme.mutedText)
+                }
+            }
+            .font(.caption2.weight(.medium))
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.trailing, 14)
+        .overlay(alignment: .trailing) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(AppTheme.mutedText)
+        }
     }
 }
 

@@ -163,6 +163,9 @@ struct WorkspacePaneContext {
     /// Two panes are showing: this one says which it is by its focus mark.
     let focused: Bool
     let paired: Bool
+    /// The pane is about a phone's width or less (half an open Duo, a third of
+    /// an iPad): its bar keeps the title and one menu, the rest goes in the menu.
+    var narrow = false
     /// Closes this pane: what a detail screen does where, pushed on a stack,
     /// it would dismiss itself (its subject was deleted).
     let close: @MainActor () -> Void

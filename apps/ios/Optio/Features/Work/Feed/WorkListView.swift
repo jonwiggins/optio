@@ -105,18 +105,21 @@ struct WorkListView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(visible) { row in
+                if let workspace {
+                    // Beside the panes the list is a way to get around, not the
+                    // place to read about each row: slim rows in one group.
                     Section {
-                        if let workspace {
-                            paneRow(row, workspace: workspace)
-                        } else {
-                            NavigationLink(value: row.destination) { WorkRowView(row: row) }
-                                .id(row.key)
-                                .listRowBackground(Surface.card)
-                                .listRowSeparator(.hidden)
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
-                                .contextMenu { pinAction(row) }
-                        }
+                        ForEach(visible) { row in paneRow(row, workspace: workspace) }
+                    }
+                }
+                ForEach(workspace == nil ? visible : []) { row in
+                    Section {
+                        NavigationLink(value: row.destination) { WorkRowView(row: row) }
+                            .id(row.key)
+                            .listRowBackground(Surface.card)
+                            .listRowSeparator(.hidden)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
+                            .contextMenu { pinAction(row) }
                     }
                 }
             }
@@ -136,34 +139,53 @@ struct WorkListView: View {
         let open = workspace.isOpen(row.destination)
         let focused = workspace.focused?.destination == row.destination
         let offersBeside = canSplit && !open && !workspace.panes.isEmpty
-        HStack(spacing: 0) {
+        HStack(spacing: Spacing.xs) {
             Button { onOpen(row.destination) } label: {
-                WorkRowView(row: row)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                WorkRowCompactView(row: row, showsAge: false)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if offersBeside {
-                Button { onOpenBeside(row.destination) } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.body)
-                        .foregroundStyle(AppTheme.secondaryText)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
+            // The age and the split button share one column of a fixed width,
+            // and the button is laid over it: the name has the same room, and
+            // the row the same height, whether or not a pane is open. (A row
+            // whose height changed as panes opened was drawn a line short.)
+            Group {
+                if let last = row.lastActivity?.isoDate {
+                    Text(WorkRowCompactView.age(since: last))
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.mutedText)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Open beside")
-                .accessibilityIdentifier("work-row-open-beside")
+            }
+            .frame(width: 32, alignment: .trailing)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, 3)
+            .overlay(alignment: .bottomTrailing) {
+                if offersBeside {
+                    Button { onOpenBeside(row.destination) } label: {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.secondaryText)
+                            .frame(width: 36, height: 26, alignment: .bottomTrailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Open beside")
+                    .accessibilityIdentifier("work-row-open-beside")
+                }
             }
         }
         .id(row.key)
+        .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
         .listRowBackground(
             ZStack(alignment: .leading) {
                 open ? AppTheme.accent.opacity(focused ? 0.12 : 0.06) : Surface.card
                 if focused { AppTheme.accent.frame(width: 3) }
             }
         )
-        .listRowSeparator(.hidden)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
         .accessibilityAddTraits(open ? .isSelected : [])
         .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -217,7 +239,7 @@ struct WorkListView: View {
                 Text(label)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .minimumScaleFactor(0.8)
                     .fixedSize(horizontal: false, vertical: true)
             }

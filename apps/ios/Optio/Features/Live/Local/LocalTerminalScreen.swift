@@ -39,7 +39,7 @@ struct LocalTerminalScreen: View {
             if let terminal {
                 content(terminal)
             } else if let loadError {
-                List { ErrorRow(error: loadError, what: "terminal") { Task { await load() } } }.listStyle(.plain)
+                ErrorPage(error: loadError, what: "terminal") { Task { await load() } }
             } else {
                 Surface.page.ignoresSafeArea()
             }
@@ -102,7 +102,7 @@ struct LocalTerminalScreen: View {
         if let terminal {
             let face = LocalSessionViewRule.canShowChat(terminal, hasTranscript: hasTranscript) ? resolvedView : nil
             // Half a screen's bar has room for the title or the switch, not both.
-            let compactBar = pane?.paired == true
+            let compactBar = pane?.narrow == true
             if let face, !compactBar {
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionViewToggle(view: face) { viewChoice = $0 }
@@ -331,31 +331,31 @@ struct LocalTerminalScreen: View {
 
     private func start(now: Bool = false) async {
         busy = true
-        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func moveToFront() async {
         busy = true
-        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func kill(_ signal: String?) async {
         busy = true
-        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.localizedDescription }
+        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func deleteTerminal() async {
         busy = true
-        do { try await api.deleteLocalTerminal(terminalId); leaveDetail(pane, dismiss) } catch { actionError = error.localizedDescription; busy = false }
+        do { try await api.deleteLocalTerminal(terminalId); leaveDetail(pane, dismiss) } catch { actionError = error.userMessage; busy = false }
     }
 
     private func sendViaRest(_ text: String) async {
         sendText = ""
         guard !text.isEmpty else { return }
-        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.localizedDescription }
+        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.userMessage }
     }
 
     private func sendToAgent(_ text: String) async {
@@ -542,7 +542,7 @@ struct LocalTerminalStreamView: View {
     private func strip<Trailing: View>(dot: SwiftUI.Color, text: Text, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 6, height: 6)
-            text.lineLimit(1)
+            text.lineLimit(2)
             Spacer()
             trailing()
         }

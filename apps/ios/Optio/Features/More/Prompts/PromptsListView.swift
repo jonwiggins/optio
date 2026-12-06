@@ -47,7 +47,7 @@ final class PromptsListModel {
             templates = try await api.listPromptTemplates()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

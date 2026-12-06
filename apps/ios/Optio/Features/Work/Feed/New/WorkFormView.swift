@@ -220,7 +220,7 @@ private struct SubmitBar: View {
             } label: {
                 HStack(spacing: Spacing.s) {
                     if state.submitting { ProgressView().tint(.white) }
-                    Text(state.submitting ? "Creating…" : state.submitLabel).lineLimit(1)
+                    Text(state.submitting ? "Creating…" : state.submitLabel).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)

@@ -229,7 +229,7 @@ final class SessionChatModel {
         do {
             try await ws.send(json: frame)
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             status = .disconnected
             markUnconfirmed()
         }
@@ -239,7 +239,7 @@ final class SessionChatModel {
         guard isThinking, !isInterrupting, let ws else { return }
         isInterrupting = true
         do { try await ws.send(SessionChatClientMessage.interrupt) }
-        catch { isInterrupting = false; self.error = error.localizedDescription }
+        catch { isInterrupting = false; self.error = error.userMessage }
     }
 
     func setModel(_ m: String) async {

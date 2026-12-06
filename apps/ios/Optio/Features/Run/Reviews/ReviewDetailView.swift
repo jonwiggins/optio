@@ -285,7 +285,7 @@ struct ReviewDetailView: View {
                 VStack(spacing: 8) {
                     if review.isWorking { ProgressView() }
                     Text(review.isWorking ? "Waiting for output…" : "No logs recorded").foregroundStyle(.secondary).font(.footnote)
-                    if let e = logs.error { Text(e.localizedDescription).font(.caption).foregroundStyle(.red) }
+                    if let e = logs.error { ErrorRow(error: e, what: "the log") }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -461,7 +461,7 @@ final class ReviewDetailModel {
                 }
             }
         } catch {
-            if review == nil || !quiet { self.error = error } else { actionError = error }
+            if review == nil || !quiet { if !ErrorText.isCancellation(error) { self.error = error } } else { actionError = error }
         }
     }
 

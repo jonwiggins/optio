@@ -7,6 +7,7 @@ struct WorkspacePaneView: View {
     let workspace: WorkspaceModel
     /// Another pane is showing beside this one.
     let paired: Bool
+    var narrow = false
     /// The list is put away and this is the first pane: it carries the way back.
     let showsListToggle: Bool
 
@@ -29,7 +30,7 @@ struct WorkspacePaneView: View {
                     }
                 }
         }
-        .environment(\.workspacePane, WorkspacePaneContext(id: pane.id, focused: focused, paired: paired) { [workspace] in
+        .environment(\.workspacePane, WorkspacePaneContext(id: pane.id, focused: focused, paired: paired, narrow: narrow) { [workspace] in
             workspace.close(pane.id)
         })
         // Which of two panes the next row goes to: the one last touched.

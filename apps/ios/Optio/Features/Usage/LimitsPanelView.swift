@@ -44,7 +44,7 @@ struct LimitsPanelView: View {
 
     @ViewBuilder private var status: some View {
         if let error = store.refreshError {
-            Text(error).font(.caption2).foregroundStyle(Tone.danger.textStyle).lineLimit(1)
+            Text(error).font(.caption2).foregroundStyle(Tone.danger.textStyle).lineLimit(3)
         } else if store.refreshing {
             Text("checking with Anthropic…").font(.caption2).foregroundStyle(.tertiary)
         } else if let at = store.refreshedAt {
@@ -106,7 +106,7 @@ private struct ProviderLimitsView: View {
                 }
                 Spacer(minLength: Spacing.s)
                 Text(provider.observedAt.map { "as of \($0.relativeDescription)" } ?? provider.source)
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(2).multilineTextAlignment(.trailing)
             }
             // Two meters per row on a phone; a third (7d <Model>) wraps under them.
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: Spacing.l, alignment: .top)], alignment: .leading, spacing: Spacing.s) {

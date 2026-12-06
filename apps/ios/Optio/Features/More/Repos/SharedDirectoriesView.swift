@@ -19,7 +19,7 @@ final class SharedDirectoriesModel {
             directories = try await api.listSharedDirectories(repoId: repoId)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

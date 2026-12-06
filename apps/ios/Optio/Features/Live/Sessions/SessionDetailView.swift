@@ -40,7 +40,7 @@ struct SessionDetailView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let error {
-                List { ErrorRow(error: error, what: "session") { Task { await load() } } }.listStyle(.plain)
+                ErrorPage(error: error, what: "session") { Task { await load() } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -58,7 +58,7 @@ struct SessionDetailView: View {
         .toolbar {
             if isActive {
                 // Half a screen's bar has room for the title or the switch, not both.
-                let compactBar = pane?.paired == true
+                let compactBar = pane?.narrow == true
                 if !compactBar {
                     ToolbarItem(placement: .topBarTrailing) {
                         SessionViewToggle(view: section == .chat ? .transcript : .screen) { section = $0 == .transcript ? .chat : .terminal }
@@ -186,7 +186,7 @@ struct SessionDetailView: View {
             prs = (try? await api.listSessionPrs(sessionId)) ?? []
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 

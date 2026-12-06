@@ -171,6 +171,17 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertEqual(StatStrip.columns(count: 5, width: 900, accessibilitySize: true), 1)
     }
 
+    func testSlimRowsSayHowLongAgoInAFewCharacters() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func age(_ seconds: TimeInterval) -> String { WorkRowCompactView.age(since: now.addingTimeInterval(-seconds), now: now) }
+        XCTAssertEqual(age(5), "now")
+        XCTAssertEqual(age(4 * 60 + 30), "4m")
+        XCTAssertEqual(age(2 * 3600 + 5), "2h")
+        XCTAssertEqual(age(3 * 86_400), "3d")
+        XCTAssertEqual(age(35 * 86_400), "5w")
+        XCTAssertEqual(age(-30), "now", "a clock a little ahead of the server's is not the future")
+    }
+
     func testPendingDetailsMapToDestinations() {
         XCTAssertEqual(AppRouter.PendingDetail(kind: .local, id: "x", compose: true).destination, .localTerminal("x"))
         XCTAssertEqual(AppRouter.PendingDetail(kind: .task, id: "x").destination, .task("x"))

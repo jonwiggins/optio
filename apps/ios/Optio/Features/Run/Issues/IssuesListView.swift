@@ -20,7 +20,7 @@ final class IssuesListModel {
             issues = try await api.listIssues(repoId: repoId.isEmpty ? nil : repoId, state: state == "open" ? nil : state)
             error = nil
         } catch is CancellationError {
-        } catch { self.error = error }
+        } catch { if !ErrorText.isCancellation(error) { self.error = error } }
         loading = false
         loaded = true
     }
@@ -226,7 +226,7 @@ struct IssueDetailView: View {
                 let task = try await api.assignIssue(number: n, repoId: repoId, title: issue.title, body: issue.body ?? "", agentType: agentType.isEmpty ? nil : agentType)
                 createdTaskId = task.id
                 onAssigned(task.id)
-            } catch { self.error = error }
+            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
             assigning = false
         }
     }

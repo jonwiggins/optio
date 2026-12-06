@@ -51,7 +51,9 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         OptioSharedKeychainAccessGroup: "$(AppIdentifierPrefix)dev.optio.ios.shared"
-        UILaunchScreen: {}
+        # The page surface (Surface.page), so launch, connecting and the app share a background.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         # Every orientation: an open iPhone Duo is held any way up, like an iPad.
         # (A phone with a sensor housing ignores upside-down by itself.)
         UISupportedInterfaceOrientations:

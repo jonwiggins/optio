@@ -60,66 +60,6 @@ struct StateDot: View {
 
 // MARK: - Errors
 
-enum ErrorText {
-    /// Plain-language error copy. Decoding failures and rate limits never reach the user raw.
-    static func humanize(_ error: Error, what: String? = nil) -> String {
-        let subject = what.map { "Couldn't load \($0)" } ?? "Something went wrong"
-        if error is DecodingError { return "\(subject) — the server sent something this version of the app doesn't understand." }
-        if let api = error as? APIError {
-            switch api.status {
-            case 429: return "Slow down — the server is rate limiting. Retrying in a moment."
-            case 401: return "Your access token was rejected. Sign in again."
-            case 403: return "You don't have permission for this."
-            case 404: return what.map { "That \($0.hasSuffix("s") ? String($0.dropLast()) : $0) no longer exists." } ?? "Not found."
-            case 500...599: return "\(subject) — the server hit an error."
-            case 0:
-                let m = api.message.lowercased()
-                if m.contains("decod") || m.contains("parse") { return "\(subject) — the server sent something this version of the app doesn't understand." }
-                if m.contains("offline") || m.contains("connect") || m.contains("network") { return "Can't reach the server. Check your connection." }
-                return api.message
-            default: return api.message.isEmpty ? subject : api.message
-            }
-        }
-        let ns = error as NSError
-        if ns.domain == NSURLErrorDomain {
-            switch ns.code {
-            case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost: return "You're offline."
-            case NSURLErrorTimedOut: return "The server took too long to respond."
-            case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost: return "Can't reach the server."
-            default: break
-            }
-        }
-        return error.localizedDescription
-    }
-}
-
-/// One-line inline error with a Retry text button. Red only on the symbol.
-struct ErrorRow: View {
-    let error: Error
-    var what: String? = nil
-    var retry: (() -> Void)?
-
-    init(error: Error, what: String? = nil, retry: (() -> Void)? = nil) {
-        self.error = error
-        self.what = what
-        self.retry = retry
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-            Text(ErrorText.humanize(error, what: what))
-                .foregroundStyle(AppTheme.secondaryText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let retry {
-                Button("Retry", action: retry).font(.footnote.weight(.semibold)).buttonStyle(.plain).foregroundStyle(AppTheme.accent)
-            }
-        }
-        .font(.footnote)
-        .padding(.vertical, Spacing.xs)
-    }
-}
-
 // MARK: - Empty state
 
 struct EmptyState: View {
@@ -140,7 +80,7 @@ struct EmptyState: View {
             if let message { Text(message) }
         } actions: {
             if let actionTitle, let action {
-                Button(actionTitle, action: action).buttonStyle(.borderedProminent).tint(.primary)
+                Button(actionTitle, action: action).buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(AppTheme.accent)
             }
         }
     }
@@ -353,7 +293,7 @@ struct OptioRow: View {
                 if let meta {
                     HStack(spacing: 5) {
                         if let glyph { GlyphView(glyph: glyph, size: 13, label: glyph.accessibilityLabel.isEmpty ? nil : glyph.accessibilityLabel) }
-                        meta.font(.subheadline).foregroundStyle(AppTheme.secondaryText).lineLimit(1)
+                        meta.font(.subheadline).foregroundStyle(AppTheme.secondaryText).lineLimit(2)
                     }
                 }
                 if let footer {
@@ -472,7 +412,7 @@ struct Loadable<Value, Content: View>: View {
             if let value {
                 content(value)
             } else if let error {
-                List { ErrorRow(error: error, what: what) { Task { await run() } } }.listStyle(.plain)
+                ErrorPage(error: error, what: what) { Task { await run() } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -482,7 +422,7 @@ struct Loadable<Value, Content: View>: View {
     }
 
     private func run() async {
-        do { value = try await load(); error = nil } catch { self.error = error }
+        do { value = try await load(); error = nil } catch { if !ErrorText.isCancellation(error) { self.error = error } }
     }
 }
 

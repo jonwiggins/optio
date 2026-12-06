@@ -274,6 +274,31 @@ OptioTests/       XCTest unit tests
 OptioUITests/     XCUITest suites; each skips unless its lab variables are set
 ```
 
+## Errors, loading, and text that fits
+
+Every error the app shows is worded in `Core/UI/ErrorText.swift`
+(`ErrorText.present(_:what:)` → a title, a detail and a symbol), never by
+`localizedDescription`. A **cancelled request is not an error**: `APIClient`
+throws `CancellationError` for it, `ErrorText` returns nil, and `ErrorRow` /
+`ErrorPage` / `errorToast` show nothing (it used to surface as a red
+"cancelled" whenever a screen went away mid-request). Use `ErrorRow` for a
+failure inside a list, `ErrorPage` when the whole screen could not load,
+`error.userMessage` for a toast, and `ErrorText.message(error, doing:
+"Couldn't save the secret")` for an action that failed.
+
+The first screen of a launch is `ConnectingView` (`App/RootView.swift`), on the
+same background colour as the launch screen (`LaunchBackground` in the asset
+catalog), so the app appears in place.
+
+Text should fit rather than end in an ellipsis at default text size: prefer
+wrapping to a second line, or `ViewThatFits` with a shorter form, over
+`lineLimit(1)`. The session title in the navigation bar picks the widest of
+title + status · place, a shorter place, no place, and the title alone on two
+lines; the rows of the list beside the workspace's panes (`WorkRowCompactView`)
+wrap a long name, and keep the age and the split button in one fixed column so
+a row's height does not change as panes open. Previews of arbitrary content (a
+tool call's command, a message excerpt) may still be cut short.
+
 ## Wide screens: an open iPhone Duo, iPad
 
 The Work tab is one workspace (`Features/Work/Workspace/`, `WorkHubView`). On a
