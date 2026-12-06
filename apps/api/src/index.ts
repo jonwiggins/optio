@@ -73,9 +73,24 @@ async function main() {
   const { startConfigSyncWorker } = await import("./workers/config-sync-worker.js");
   const { startSweepWorker } = await import("./workers/sweep-worker.js");
   const { REPEAT_QUEUE_NAMES, removeLegacyRepeatables } = await import("./services/repeat-jobs.js");
-  const { getBullMQOptions, describeRedisConfig, inspectRedisEviction, closeSharedRedisClients } =
-    await import("./services/redis-config.js");
-  const { logTlsStackInfo, initTlsObservability } = await import("./services/tls-observability.js");
+  const {
+    getBullMQOptions,
+    describeRedisConfig,
+    inspectRedisEviction,
+    closeSharedRedisClients,
+    redisConnectionUrls,
+    redisTlsOptions,
+  } = await import("./services/redis-config.js");
+  const { logTlsStackInfo, initTlsObservability, kubernetesEndpoint, redisTlsPorts } =
+    await import("./services/tls-observability.js");
+
+  // Watch the key-exchange group of every TLS connection from here on, before
+  // the first Redis or Kubernetes connection is made (docs/pq-readiness.md).
+  logTlsStackInfo();
+  initTlsObservability({
+    kubernetes: kubernetesEndpoint(),
+    redisPorts: redisTlsPorts(redisConnectionUrls, !!redisTlsOptions),
+  });
 
   const bullmqOpts = getBullMQOptions();
 
@@ -284,10 +299,6 @@ async function main() {
   // instances' frames from then on (a reconnect replays history).
   const { startSessionBusInBackground, stopSessionBus } = await import("./services/session-bus.js");
   startSessionBusInBackground();
-
-  // Log TLS stack info and start observing negotiated key-exchange groups
-  logTlsStackInfo();
-  initTlsObservability();
 
   // --- Background initialization (after listen) ---
 

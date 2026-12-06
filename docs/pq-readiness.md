@@ -276,6 +276,40 @@ req.on("error", console.error);
 # Expected on K8s 1.33+: TLS group: X25519MLKEM768
 ```
 
+## Watching it in production
+
+`pq:smoke` is a check you run; the API also watches its own connections. For
+every TLS connection it opens from the first byte it reads the negotiated
+protocol and group once, when the handshake completes (never per request),
+and:
+
+- counts it in `optio_tls_handshakes_total{leg, protocol, group}` on the
+  metrics endpoint (`OPTIO_METRICS_PORT`, [prometheus.md](prometheus.md)) or
+  through OTLP ([observability.md](observability.md));
+- logs `TLS key exchange on a leg` at `info` with `leg`, `protocol`, `group`
+  and `hybrid` the first time an API process sees a leg with that protocol and
+  group.
+
+`leg` is `redis` (a connection to the port of a `REDIS_URL` entry, so the nodes
+a Redis Cluster announces count too), `kubernetes` (the API server of the
+kubeconfig, by address and port; a kubeconfig that names it by host on port 443
+cannot be told apart from other HTTPS peers, and those connections count as
+`https`), or `https` (every other peer: model providers, GitHub, webhooks,
+`fetch` and `node:https`). `group` is one of the names in the tables above
+(`X25519MLKEM768`, `X25519`, `prime256v1`, `secp384r1`, …), `other` for a group
+outside that list, or `unknown` when the handshake names none; `protocol` is
+`TLSv1.3`, `TLSv1.2` or `other`. No host, address, port, URL or credential is
+recorded. To see a classical leg:
+
+```promql
+sum by (leg, group) (rate(optio_tls_handshakes_total{group!~".*MLKEM.*"}[1h]))
+```
+
+**Postgres is not counted.** The Postgres client asks the server for TLS on a
+socket it has already opened and then starts TLS on it, which Node announces on
+no channel; seeing it would mean patching the client. Check that leg with
+`pq:smoke`.
+
 ## References
 
 - [Kubernetes Blog: Post-Quantum Cryptography in Kubernetes](https://kubernetes.io/blog/2025/07/18/pqc-in-k8s/)

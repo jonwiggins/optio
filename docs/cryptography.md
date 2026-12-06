@@ -506,9 +506,12 @@ its CA. In a pod that had one, the certificate would be at
 
 ### Observability
 
-`services/tls-observability.ts` counts outbound TLS handshakes by target and
-key-exchange group in memory and logs the tally every minute at `debug`
-level; there is no Prometheus metric for it. It hears only connections made
-through undici (`fetch`), so the Postgres and Redis sockets, including the
-in-cluster Postgres leg, which is classical, are not in the tally. Use the checks
-above for those.
+`services/tls-observability.ts` reads the protocol and key-exchange group of
+every TLS connection the API opens from its first byte (Redis over
+`rediss://`, the Kubernetes API, undici / `fetch` and `node:https`), counts
+them in `optio_tls_handshakes_total{leg,protocol,group}` and logs a line at
+`info` the first time a leg shows a group ([pq-readiness.md, "Watching it in
+production"](pq-readiness.md#watching-it-in-production)). It records no host,
+address or URL. The Postgres leg, including the in-cluster one, which is
+classical, starts TLS on an open socket that Node announces on no channel, so
+it is not counted: use `pq:smoke` and the checks above for it.

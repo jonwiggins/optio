@@ -18,6 +18,7 @@ import {
   METRIC_WORKER_JOB_DURATION,
   METRIC_POD_HEALTH_EVENTS,
   METRIC_WEBHOOK_DELIVERIES,
+  METRIC_TLS_HANDSHAKES,
 } from "./attributes.js";
 
 let enabled = false;
@@ -35,6 +36,7 @@ let stateTransitions: Counter | null = null;
 let workerJobDuration: Histogram | null = null;
 let podHealthEvents: Counter | null = null;
 let webhookDeliveries: Counter | null = null;
+let tlsHandshakes: Counter | null = null;
 
 /** Enable metrics emission. Called once by initTelemetry(). */
 export function enableMetrics(): void {
@@ -94,6 +96,10 @@ export function initMetrics(observableCallbacks?: {
 
   webhookDeliveries = meter.createCounter(METRIC_WEBHOOK_DELIVERIES, {
     description: "Webhook delivery attempts by event and success status",
+  });
+
+  tlsHandshakes = meter.createCounter(METRIC_TLS_HANDSHAKES, {
+    description: "TLS connections the API opened, by leg, protocol and key-exchange group",
   });
 
   // Observable gauges with callbacks
@@ -178,4 +184,10 @@ export function recordPodHealthEvent(eventType: string, repo: string): void {
 export function recordWebhookDelivery(event: string, success: boolean): void {
   if (!enabled || !webhookDeliveries) return;
   webhookDeliveries.add(1, { event, success: String(success) });
+}
+
+/** One TLS connection the API opened (services/tls-observability.ts); every label is bounded. */
+export function recordTlsHandshake(leg: string, protocol: string, group: string): void {
+  if (!enabled || !tlsHandshakes) return;
+  tlsHandshakes.add(1, { leg, protocol, group });
 }
