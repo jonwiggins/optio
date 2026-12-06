@@ -61,8 +61,30 @@ function onLoopback(planned: PlannedLeg, port: number, extra: tls.ConnectionOpti
   };
 }
 
-async function loadRedisTlsOptions(env: Record<string, string>) {
+/**
+ * Everything `redis-config.ts` and `db/client.ts` read from the environment.
+ * Each test starts from none of it, so a developer's shell (or a CI job's
+ * services) cannot change what is built here, and sets only its own.
+ */
+const CONNECTION_ENV = [
+  "DATABASE_URL",
+  "REDIS_URL",
+  "REDIS_MODE",
+  "REDIS_USERNAME",
+  "REDIS_PASSWORD",
+  "REDIS_CA_CERT_PATH",
+  "REDIS_TLS_MIN_VERSION",
+  "REDIS_TLS_REJECT_UNAUTHORIZED",
+  "REDIS_CLUSTER_NAT_MAP",
+  "OPTIO_QUEUE_PREFIX",
+];
+function stubConnectionEnv(env: Record<string, string>) {
+  for (const key of CONNECTION_ENV) vi.stubEnv(key, undefined);
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+}
+
+async function loadRedisTlsOptions(env: Record<string, string>) {
+  stubConnectionEnv(env);
   vi.resetModules();
   const config = await import("./redis-config.js");
   return { urls: config.redisConnectionUrls, options: config.redisTlsOptions };
@@ -227,10 +249,9 @@ describe("TLS options at the call sites", () => {
     }));
     vi.doMock("drizzle-orm/postgres-js", () => ({ drizzle: () => ({}) }));
     // The chart's DATABASE_URL shape.
-    vi.stubEnv(
-      "DATABASE_URL",
-      `postgres://optio:pw@db.internal:5432/optio?sslmode=verify-full&sslrootcert=${LOOPBACK_TLS_CERT_PATH}`,
-    );
+    stubConnectionEnv({
+      DATABASE_URL: `postgres://optio:pw@db.internal:5432/optio?sslmode=verify-full&sslrootcert=${LOOPBACK_TLS_CERT_PATH}`,
+    });
     vi.resetModules();
     await import("../db/client.js");
 
@@ -261,7 +282,7 @@ describe("TLS options at the call sites", () => {
         }
         return { Redis: Recorder, Cluster: Recorder, default: Recorder };
       });
-      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      stubConnectionEnv(env);
       vi.resetModules();
       const config = await import("./redis-config.js");
 

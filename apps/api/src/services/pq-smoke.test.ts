@@ -5,15 +5,22 @@
  * password in it never reaches stdout or stderr, and a setting the script
  * cannot use becomes a report line, not a stack trace.
  *
- * Each run gets an empty HOME and no service account, so the Kubernetes leg
- * is "not checked" unless the test supplies a kubeconfig.
+ * Nothing of the machine reaches a run. Its environment is built here from
+ * nothing but PATH (no DATABASE_URL, REDIS_URL or KUBECONFIG of the test
+ * runner's); its HOME is an empty directory, so the Kubernetes leg is "not
+ * checked" unless the test supplies a kubeconfig; and it never reads a
+ * `.env`: the script's `import "dotenv/config"` is pointed at a file that
+ * does not exist, and its working directory is a temporary one, not
+ * `apps/api`, where a developer's own `.env` may sit. That directory holds a
+ * `.env` of its own, naming servers of this test, to prove it is not read.
+ * Every address a run can reach is a loopback server started here.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   startLoopbackPostgres,
   startLoopbackTls,
@@ -21,18 +28,35 @@ import {
 } from "../test-utils/loopback-tls.js";
 
 const API_DIR = fileURLToPath(new URL("../..", import.meta.url));
+const SCRIPT = path.join(API_DIR, "scripts", "pq-smoke.ts");
+/** `--import tsx`, by path: the run's working directory is not inside the package. */
+const TSX_LOADER = pathToFileURL(path.join(API_DIR, "node_modules/tsx/dist/loader.mjs")).href;
 const MARKER = "hunter2-MARKER-s3cret";
 const RUN_TIMEOUT = 60_000;
 
 let home: string;
+let cwd: string;
 let tlsServer: LoopbackServer;
 let postgresRefusing: LoopbackServer;
 let postgresTls: LoopbackServer;
 beforeAll(async () => {
   home = mkdtempSync(path.join(tmpdir(), "pq-smoke-test-"));
+  cwd = path.join(home, "cwd");
+  mkdirSync(cwd);
   tlsServer = await startLoopbackTls();
   postgresRefusing = await startLoopbackPostgres("N");
   postgresTls = await startLoopbackPostgres("S");
+  // A .env where dotenv looks by default (the working directory). Present
+  // for every run; none may see it.
+  writeFileSync(
+    path.join(cwd, ".env"),
+    [
+      `DATABASE_URL=postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio?sslmode=require`,
+      `REDIS_URL=rediss://:${MARKER}@127.0.0.1:${tlsServer.port}`,
+      "REDIS_TLS_REJECT_UNAUTHORIZED=false",
+      "",
+    ].join("\n"),
+  );
 });
 afterAll(async () => {
   await Promise.all([tlsServer.close(), postgresRefusing.close(), postgresTls.close()]);
@@ -47,15 +71,25 @@ interface Run {
   output: string;
 }
 
-function pqSmoke(env: Record<string, string>, args: string[] = []): Promise<Run> {
+/** Where `dotenv/config` is told to look instead of `<cwd>/.env`: nowhere. */
+function noDotenv(): Record<string, string> {
+  const missing = path.join(home, "no-such-dir", ".env");
+  return { DOTENV_CONFIG_PATH: missing, DOTENV_PATH: missing };
+}
+
+function pqSmoke(
+  env: Record<string, string>,
+  args: string[] = [],
+  { dotenv = noDotenv() }: { dotenv?: Record<string, string> } = {},
+): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["--import", "tsx", "scripts/pq-smoke.ts", "--timeout=5000", ...args],
+      ["--import", TSX_LOADER, SCRIPT, "--timeout=5000", ...args],
       {
-        cwd: API_DIR,
-        // Nothing of the test runner's environment: no DATABASE_URL, no kubeconfig.
-        env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...env },
+        cwd,
+        // The whole environment of the run: nothing is inherited but PATH.
+        env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...dotenv, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -83,6 +117,74 @@ function expectNoLeak(run: Run) {
   expect(run.output).not.toMatch(/^\s+at /m);
   expect(run.stderr).toBe("");
 }
+
+describe("pq:smoke runs in these tests", () => {
+  it(
+    "see nothing of a .env in the working directory",
+    async () => {
+      const run = await pqSmoke({});
+      expect(line(run, "postgres")).toEqual([]);
+      expect(line(run, "redis")).toEqual([]);
+      expect(run.stdout).toContain("not checked: postgres (DATABASE_URL is not set)");
+      expect(run.stdout).toContain("not checked: redis (REDIS_URL is not set)");
+      expect(run.stdout).toContain("not checked: kubernetes");
+      expect(run.stdout).toContain("0 hybrid, 0 classical, 0 without TLS, 0 not measured");
+      expect(run.code).toBe(0);
+      expectNoLeak(run);
+
+      // The same run without the guard does read that file (its servers are
+      // this test's own): the guard is what keeps a .env out, not luck.
+      const unguarded = await pqSmoke({}, [], { dotenv: {} });
+      expect(line(unguarded, "postgres")).toEqual([
+        `✓ postgres  127.0.0.1:${postgresTls.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+      ]);
+      expect(line(unguarded, "redis")).toEqual([
+        `✓ redis  127.0.0.1:${tlsServer.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+      ]);
+      expectNoLeak(unguarded);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "inherit no connection setting from the test runner",
+    async () => {
+      // What a developer's shell or a CI job's services may hold (here they
+      // name this test's own servers).
+      const kubeconfig = path.join(home, "runner-kubeconfig");
+      writeFileSync(
+        kubeconfig,
+        [
+          "apiVersion: v1",
+          "kind: Config",
+          "current-context: test",
+          "contexts: [{ name: test, context: { cluster: test, user: test } }]",
+          `clusters: [{ name: test, cluster: { server: "https://127.0.0.1:${tlsServer.port}", insecure-skip-tls-verify: true } }]`,
+          "users: [{ name: test, user: {} }]",
+          "",
+        ].join("\n"),
+      );
+      vi.stubEnv(
+        "DATABASE_URL",
+        `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio?sslmode=require`,
+      );
+      vi.stubEnv("REDIS_URL", `rediss://:${MARKER}@127.0.0.1:${tlsServer.port}`);
+      vi.stubEnv("REDIS_TLS_REJECT_UNAUTHORIZED", "false");
+      vi.stubEnv("KUBECONFIG", kubeconfig);
+      try {
+        const run = await pqSmoke({});
+        expect(run.stdout).toContain("not checked: postgres (DATABASE_URL is not set)");
+        expect(run.stdout).toContain("not checked: redis (REDIS_URL is not set)");
+        expect(run.stdout).toContain("not checked: kubernetes");
+        expect(run.stdout).toContain("0 hybrid, 0 classical, 0 without TLS, 0 not measured");
+        expectNoLeak(run);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+    RUN_TIMEOUT,
+  );
+});
 
 describe("pq:smoke with a Redis environment it cannot use", () => {
   const cases: Array<[string, Record<string, string>, string]> = [
