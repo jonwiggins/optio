@@ -25,6 +25,17 @@ Database URL
 {{- end }}
 
 {{/*
+The bundled PostgreSQL's major version: "16" (the default) or "18".
+*/}}
+{{- define "optio.postgresMajor" -}}
+{{- $major := toString (.Values.postgresql.majorVersion | default "16") -}}
+{{- if not (has $major (list "16" "18")) -}}
+{{- fail (printf "postgresql.majorVersion must be \"16\" or \"18\" (got %q)" $major) -}}
+{{- end -}}
+{{- $major -}}
+{{- end }}
+
+{{/*
 Redis URL
 Scheme: rediss:// when TLS is enabled, redis:// otherwise.
 Auth: embeds password when redis.auth.enabled (password resolved at runtime via env).

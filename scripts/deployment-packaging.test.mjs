@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -242,6 +251,212 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
     // Without TLS the server gets no arguments at all, whatever the curve says.
     assert.equal(postgresArgs(), undefined);
     assert.equal(postgresArgs("--set", "postgresql.tls.ecdhCurve=prime256v1"), undefined);
+  });
+  describe("the bundled PostgreSQL's major version", () => {
+    const postgres = (...extra) =>
+      render(...extra).find((o) => o.kind === "Deployment" && o.metadata.name === "optio-postgres")
+        .spec.template.spec;
+    const settings = (spec) => spec.containers[0].args.filter((_, i) => i % 2 === 1);
+    const names = (spec) => spec.initContainers.map((c) => c.name);
+    const imageOf = (config) => `${config.repository}:${config.tag}`;
+    const tlsOn = ["--set", "postgresql.tls.enabled=true"];
+    const pg18 = ["--set", "postgresql.majorVersion=18"];
+    const tlsFlags = [
+      "ssl=on",
+      "ssl_cert_file=/etc/postgres-tls/tls.crt",
+      "ssl_key_file=/etc/postgres-tls/tls.key",
+      "ssl_min_protocol_version=TLSv1.3",
+    ];
+    const backupImage = (...extra) =>
+      render("--set", "backup.enabled=true", ...extra).find((o) => o.kind === "CronJob").spec
+        .jobTemplate.spec.template.spec.containers[0].image;
+
+    it("stays 16, rendered as before, unless 18 is asked for", () => {
+      assert.equal(chart.postgresql.majorVersion, "16");
+      assert.match(chart.postgresql.image.tag, /^16@sha256:[0-9a-f]{64}$/);
+      assert.match(chart.postgresql.image18.tag, /^18@sha256:[0-9a-f]{64}$/);
+      // Naming the default changes nothing, and neither do the values only 18 reads.
+      assert.deepEqual(render("--set", "postgresql.majorVersion=16"), render());
+      assert.deepEqual(
+        render(
+          "--set",
+          "postgresql.confirmEmptyStart=true",
+          "--set",
+          "postgresql.tls.groups=X25519",
+          "--set",
+          "postgresql.image18.tag=other",
+        ),
+        render(),
+      );
+      const spec = postgres(...tlsOn);
+      assert.equal(spec.containers[0].image, imageOf(chart.postgresql.image));
+      assert.deepEqual(names(spec), ["init-data-perms", "init-tls"]);
+      assert.deepEqual(settings(spec), [...tlsFlags, "ssl_ecdh_curve=secp384r1"]);
+      assert.equal(backupImage(), imageOf(chart.postgresql.image));
+      assert.match(renderFails("--set", "postgresql.majorVersion=17"), /must be "16" or "18"/);
+    });
+
+    it("runs 18 with the hybrid group first, never ssl_ecdh_curve", () => {
+      const spec = postgres(...tlsOn, ...pg18);
+      const image = imageOf(chart.postgresql.image18);
+      assert.equal(spec.containers[0].image, image);
+      assert.deepEqual(settings(spec), [...tlsFlags, "ssl_groups=X25519MLKEM768:X25519:secp384r1"]);
+      // The same volume, mount and data directory as 16: a wrong version meets the old
+      // database and refuses, instead of starting empty somewhere else on the volume.
+      const sixteen = postgres(...tlsOn);
+      const env = (s, name) => s.containers[0].env.find((e) => e.name === name).value;
+      assert.equal(env(spec, "PGDATA"), env(sixteen, "PGDATA"));
+      assert.deepEqual(spec.containers[0].volumeMounts, sixteen.containers[0].volumeMounts);
+      assert.deepEqual(spec.volumes, sixteen.volumes);
+      // 16's curve is ignored; the list can be replaced or left to PostgreSQL.
+      assert.deepEqual(
+        settings(
+          postgres(
+            ...tlsOn,
+            ...pg18,
+            "--set",
+            "postgresql.tls.ecdhCurve=prime256v1",
+            "--set",
+            "postgresql.tls.groups=X25519MLKEM768",
+          ),
+        ),
+        [...tlsFlags, "ssl_groups=X25519MLKEM768"],
+      );
+      assert.deepEqual(
+        settings(postgres(...tlsOn, ...pg18, "--set", "postgresql.tls.groups=")),
+        tlsFlags,
+      );
+      assert.equal(postgres(...pg18).containers[0].args, undefined);
+      // Values kept from a chart older than these (`helm upgrade --reuse-values`) are refused
+      // rather than rendered without the image or with PostgreSQL's classical default.
+      for (const missing of ["postgresql.image18=null", "postgresql.tls.groups=null"])
+        assert.match(renderFails(...tlsOn, ...pg18, "--set", missing), /--reset-then-reuse-values/);
+      // `--set-string` and a quoted value in a file reach the same rendering.
+      assert.deepEqual(
+        postgres(...tlsOn, "--set-string", "postgresql.majorVersion=18").containers,
+        spec.containers,
+      );
+      // The backup job dumps with the server's version (pg_dump 16 refuses an 18 server),
+      // unless it has an image of its own or the database is not the chart's.
+      assert.equal(backupImage(...pg18), image);
+      assert.equal(backupImage(...pg18, "--set", "backup.image.tag=mine"), "postgres:mine");
+      assert.equal(
+        backupImage(
+          ...pg18,
+          "--set",
+          "postgresql.enabled=false",
+          "--set",
+          "externalDatabase.url=postgres://u:p@db.example.com:5432/optio",
+        ),
+        imageOf(chart.postgresql.image),
+      );
+    });
+
+    // The rendered check, run the way the pod runs it (`sh -c <script>`), against a
+    // directory standing in for the volume and a `postgres` that reports a version.
+    const check = (extra, volume, { confirm, binary = "18.7" } = {}) => {
+      const container = postgres(...pg18, ...extra).initContainers.find(
+        (c) => c.name === "check-data-version",
+      );
+      const bin = temp();
+      writeFileSync(
+        join(bin, "postgres"),
+        `#!/bin/sh\necho "postgres (PostgreSQL) ${binary} (Debian ${binary}-1.pgdg13+5)"\n`,
+        { mode: 0o755 },
+      );
+      const env = Object.fromEntries(container.env.map((e) => [e.name, e.value]));
+      if (confirm !== undefined) assert.equal(env.OPTIO_CONFIRM_EMPTY_START, String(confirm));
+      return spawnSync(container.command[0], [...container.command.slice(1), ...container.args], {
+        encoding: "utf8",
+        env: { ...env, PATH: `${bin}:${process.env.PATH}`, OPTIO_PG_VOLUME: volume },
+      });
+    };
+    const volumeWith = (version) => {
+      const volume = temp();
+      mkdirSync(join(volume, "pgdata"), { mode: 0o700 });
+      if (version) {
+        writeFileSync(join(volume, "pgdata", "PG_VERSION"), `${version}\n`);
+        writeFileSync(join(volume, "pgdata", "rows"), `a PostgreSQL ${version} database`);
+      }
+      return volume;
+    };
+    const confirmed = ["--set", "postgresql.confirmEmptyStart=true"];
+
+    it("checks the data directory before 18 starts, in 18's image, after the volume is owned", () => {
+      const spec = postgres(...tlsOn, ...pg18);
+      assert.deepEqual(names(spec), ["init-data-perms", "check-data-version", "init-tls"]);
+      const container = spec.initContainers[1];
+      assert.equal(container.image, spec.containers[0].image);
+      assert.deepEqual(container.volumeMounts, [
+        { name: "data", mountPath: "/var/lib/postgresql/data" },
+      ]);
+      assert.deepEqual(container.env, [{ name: "OPTIO_CONFIRM_EMPTY_START", value: "false" }]);
+      assert.equal(container.args[0], read("helm/optio/files/postgres-check-data-version.sh"));
+    });
+
+    it("lets 18 start on an empty volume and on its own database", () => {
+      for (const volume of [volumeWith(null), volumeWith(18)]) {
+        const before = readdirSync(join(volume, "pgdata"));
+        for (const extra of [[], confirmed]) {
+          const result = check(extra, volume);
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(result.stdout + result.stderr, "");
+        }
+        assert.deepEqual(readdirSync(volume), ["pgdata"]);
+        assert.deepEqual(readdirSync(join(volume, "pgdata")), before);
+      }
+    });
+
+    it("refuses 18 on a 16 database, and changes nothing", () => {
+      const volume = volumeWith(16);
+      const result = check([], volume, { confirm: false });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /holds a PostgreSQL 16 database/);
+      assert.match(result.stderr, /postgresql\.confirmEmptyStart=true/);
+      assert.match(result.stderr, /docs\/postgres-18\.md/);
+      assert.deepEqual(readdirSync(volume), ["pgdata"]);
+      assert.deepEqual(readdirSync(join(volume, "pgdata")).sort(), ["PG_VERSION", "rows"]);
+    });
+
+    it("with confirmEmptyStart, moves the 16 database aside whole and leaves 18 an empty directory", () => {
+      const volume = volumeWith(16);
+      const result = check(confirmed, volume, { confirm: true });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /moved the PostgreSQL 16 database to .*pgdata-16/);
+      assert.deepEqual(readdirSync(volume).sort(), ["pgdata", "pgdata-16"]);
+      assert.deepEqual(readdirSync(join(volume, "pgdata")), []);
+      assert.equal(statSync(join(volume, "pgdata")).mode & 0o777, 0o700);
+      assert.equal(readFileSync(join(volume, "pgdata-16", "PG_VERSION"), "utf8"), "16\n");
+      assert.equal(
+        readFileSync(join(volume, "pgdata-16", "rows"), "utf8"),
+        "a PostgreSQL 16 database",
+      );
+      // The pod restarts with the same values: before 18 has initialized, and after.
+      assert.equal(check(confirmed, volume).status, 0);
+      writeFileSync(join(volume, "pgdata", "PG_VERSION"), "18\n");
+      assert.equal(check(confirmed, volume).status, 0);
+      assert.deepEqual(readdirSync(join(volume, "pgdata-16")).sort(), ["PG_VERSION", "rows"]);
+    });
+
+    it("never moves a database onto one that was moved aside before", () => {
+      const volume = volumeWith(16);
+      mkdirSync(join(volume, "pgdata-16"));
+      writeFileSync(join(volume, "pgdata-16", "earlier"), "kept");
+      const result = check(confirmed, volume);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /pgdata-16 already exists/);
+      assert.deepEqual(readdirSync(join(volume, "pgdata")).sort(), ["PG_VERSION", "rows"]);
+      assert.deepEqual(readdirSync(join(volume, "pgdata-16")), ["earlier"]);
+    });
+
+    it("refuses an image that is not PostgreSQL 18, even on an empty volume", () => {
+      for (const volume of [volumeWith(null), volumeWith(16)]) {
+        const result = check(confirmed, volume, { binary: "16.15" });
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /this image is PostgreSQL 16/);
+        assert.deepEqual(readdirSync(volume), ["pgdata"]);
+      }
+    });
   });
   it("renders the substituted package without creating a Namespace", () => {
     const file = join(temp(), "values.yaml");

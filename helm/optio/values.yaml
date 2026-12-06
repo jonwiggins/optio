@@ -365,9 +365,26 @@ configAsCode:
 # ──────────────────────────────────────────────────────────────────────────────
 postgresql:
   enabled: true
+  # The bundled PostgreSQL's major version: "16" (the default) or "18".
+  # "18" is opt-in: it runs image18 and can do its TLS key exchange with a
+  # hybrid post-quantum group (tls.groups). An install that already has data
+  # is NOT upgraded in place: PostgreSQL 18 refuses to start on the PostgreSQL
+  # 16 database until you have followed docs/postgres-18.md (dump, switch,
+  # restore). Leave it alone and nothing changes.
+  majorVersion: "16"
   image:
     repository: postgres
     tag: "16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
+  # The image when majorVersion is "18" (the backup job's too).
+  image18:
+    repository: postgres
+    tag: "18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
+  # Only read with majorVersion "18", and only when the volume holds another
+  # major version's database: true lets PostgreSQL 18 start with an EMPTY
+  # database, after the old one is moved aside on the volume (kept, unused,
+  # as pgdata-16). False (the default) refuses to start and changes nothing.
+  # Set it for the upgrade in docs/postgres-18.md, once you have a dump.
+  confirmEmptyStart: false
   resources:
     requests:
       cpu: 100m
@@ -397,6 +414,13 @@ postgresql:
     # single curve here and cannot use X25519 or a hybrid group. Empty leaves
     # PostgreSQL's default. Changing it restarts PostgreSQL; no data changes.
     ecdhCurve: secp384r1
+    # With majorVersion "18", used instead of ecdhCurve: the groups the server
+    # accepts for the TLS key exchange, most preferred first
+    # (PostgreSQL 18's ssl_groups, a colon-separated list). X25519MLKEM768 is
+    # the hybrid post-quantum group (X25519 with ML-KEM-768); X25519 and
+    # secp384r1 (P-384) are the classical fallbacks for a client that does not
+    # offer it. Empty leaves PostgreSQL's default (X25519:prime256v1).
+    groups: "X25519MLKEM768:X25519:secp384r1"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Redis (built-in)
@@ -526,8 +550,10 @@ backup:
       tag: "1.34.12"
     # The pod's scratch space for one dump between pg_dump and the upload.
     scratchSize: 20Gi
-  # The image pg_dump and pg_restore come from; empty: postgresql.image (16).
-  # An external PostgreSQL newer than 16 needs that version's image here.
+  # The image pg_dump and pg_restore come from; empty: the bundled
+  # PostgreSQL's image (postgresql.image, 16; postgresql.image18 with
+  # postgresql.majorVersion "18"). pg_dump refuses a server newer than itself:
+  # an external PostgreSQL newer than 16 needs that version's image here.
   image:
     repository: ""
     tag: ""

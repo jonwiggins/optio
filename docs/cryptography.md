@@ -30,7 +30,7 @@ decision-making around cryptographic changes.
 - **Crypto abstraction layer**: `apps/api/src/services/crypto/signer.ts` defines `Signer` and `Verifier` interfaces with implementations: `Rs256Signer`, `HmacSha256Signer`, `HmacSha256Verifier`, and a stub `MlDsa65Signer` for future PQ support.
 - **Timing-safe comparison**: Used in session validation, WebSocket token lookup, webhook verification, and internal HMAC auth — all via `crypto.timingSafeEqual()`.
 - **Replay protection**: Both inbound GitHub webhooks (`tickets.ts`, 5-minute window) and internal pod auth (`hmac-auth-service.ts`, 5-minute window) validate timestamps to prevent replay attacks.
-- **In-cluster Postgres key exchange**: the chart starts PostgreSQL 16 with `ssl_ecdh_curve=secp384r1` (`postgresql.tls.ecdhCurve`), so the TLS 1.3 key exchange is P-384 rather than PostgreSQL's default P-256. That is still classical ECDH and **not PQ-safe**; PostgreSQL 16 cannot use a hybrid group. See [pq-readiness.md](pq-readiness.md#in-cluster-postgresql).
+- **In-cluster Postgres key exchange**: the chart starts PostgreSQL 16 with `ssl_ecdh_curve=secp384r1` (`postgresql.tls.ecdhCurve`), so the TLS 1.3 key exchange is P-384 rather than PostgreSQL's default P-256. That is still classical ECDH and **not PQ-safe**; PostgreSQL 16 cannot use a hybrid group; the opt-in PostgreSQL 18 ([postgres-18.md](postgres-18.md)) negotiates `X25519MLKEM768`. See [pq-readiness.md](pq-readiness.md#in-cluster-postgresql).
 
 ---
 
