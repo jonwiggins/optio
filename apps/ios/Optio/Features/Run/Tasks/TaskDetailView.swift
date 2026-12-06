@@ -154,10 +154,10 @@ struct TaskDetailView: View {
                 Button {
                     followed = FollowedTasks.toggle(taskId)
                 } label: {
-                    Image(systemName: followed ? "lock.rectangle.stack.fill" : "lock.rectangle.stack")
+                    Label(followed ? "Unfollow on Lock Screen" : "Follow on Lock Screen",
+                          systemImage: followed ? "lock.rectangle.stack.fill" : "lock.rectangle.stack")
                 }
                 .tint(followed ? AppTheme.accent : nil)
-                .accessibilityLabel(followed ? "Unfollow on Lock Screen" : "Follow on Lock Screen")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {

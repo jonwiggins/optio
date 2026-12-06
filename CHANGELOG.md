@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- iOS: a long conversation could come to rest on a blank screen after a fast scroll, and only drew again when touched. The transcript now lays out the latest 120 blocks eagerly (earlier ones a tap away), stays at the end through new output, the keyboard, a rotation and a return from the background, and leaves a reader who scrolled up where they were.
+
+### Changed
+
+- **iOS: the conversation gets the screen, and wide screens get a workspace.** A session no longer opens under a header block: its identity (runtime, state, title, status and place) is the navigation bar's title, tapping it opens the details (path, usage, linked PRs and tickets, the command), Chat / Terminal is one bar button, and on a phone the tab bar is hidden while a session is open. The composer has a **Hide keyboard** button while you type, dragging the conversation down puts the keyboard away, and drafts are kept per conversation. Replies render headings, lists, quotes, tables and code blocks (sideways-scrolling, with a copy button). On an open iPhone Duo or an iPad, Work is the list beside what is open, and a row's split button (**Open beside**) puts two sessions side by side: equal halves on a Duo, so the seam is the fold, and the list beside both on an iPad in landscape. Folding, unfolding and rotating keep what was open, where you were reading and what you were typing. Toolbar buttons across the app carry titles, every orientation is supported on iPhone, and the Overview's tiles take one row when there is room, so an app built with Xcode 27.1 or later gets the Duo's edge-to-edge layout and side bars with no further change; on iPad the tab bar is now at the bottom. See "Wide screens" in `apps/ios/README.md`. The Android app is unchanged.
+
 ## [0.26.11] - 2026-12-05
 
 ### Security

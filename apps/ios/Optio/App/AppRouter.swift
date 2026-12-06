@@ -36,6 +36,15 @@ final class AppRouter {
         let kind: Kind
         let id: String
         var compose = false
+
+        var destination: WorkDestination {
+            switch kind {
+            case .task: return .task(id)
+            case .local: return .localTerminal(id)
+            case .agent: return .agent(id)
+            case .session: return .podSession(id)
+            }
+        }
     }
 
     /// Legacy `optio://section/<name>` names (and the pre-v0.6 nav) → where they live now.

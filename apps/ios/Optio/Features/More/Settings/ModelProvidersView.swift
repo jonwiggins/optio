@@ -48,8 +48,7 @@ struct ModelProvidersView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { editing = .new } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add model provider")
+                    Button { editing = .new } label: { Label("Add model provider", systemImage: "plus") }
                 }
             }
         }

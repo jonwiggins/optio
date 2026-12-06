@@ -6,6 +6,7 @@ struct JobDetailView: View {
     let jobId: String
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var model = JobDetailModel()
     @State private var section: Section = .runs
     @State private var runFilter = "all"
@@ -56,7 +57,7 @@ struct JobDetailView: View {
         }
         .confirmationDialog("Delete this job and all its runs? This cannot be undone.", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete Job", role: .destructive) {
-                Task { if await model.delete(jobId, api: api) { dismiss() } }
+                Task { if await model.delete(jobId, api: api) { leaveDetail(pane, dismiss) } }
             }
         }
         .errorToast(Binding(get: { model.actionError }, set: { model.actionError = $0 }))

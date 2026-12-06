@@ -47,12 +47,10 @@ struct OverviewView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     AskOptioButton()
-                    Button { Task { await refreshAll() } } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("Refresh")
+                    Button { Task { await refreshAll() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     // Viewers are read-only: no "+" (Android hides it too).
                     if session.canCreateWork {
-                        Button { showNew = true } label: { Image(systemName: "plus") }
-                            .accessibilityLabel("New work")
+                        Button { showNew = true } label: { Label("New work", systemImage: "plus") }
                     }
                 }
             }

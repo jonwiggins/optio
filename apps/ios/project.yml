@@ -52,9 +52,12 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         OptioSharedKeychainAccessGroup: "$(AppIdentifierPrefix)dev.optio.ios.shared"
         UILaunchScreen: {}
+        # Every orientation: an open iPhone Duo is held any way up, like an iPad.
+        # (A phone with a sensor housing ignores upside-down by itself.)
         UISupportedInterfaceOrientations:
           [
             UIInterfaceOrientationPortrait,
+            UIInterfaceOrientationPortraitUpsideDown,
             UIInterfaceOrientationLandscapeLeft,
             UIInterfaceOrientationLandscapeRight,
           ]

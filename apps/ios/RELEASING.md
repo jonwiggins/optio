@@ -48,7 +48,9 @@ and the physical-device acceptance checks remain to be confirmed.
 
 ## Build, archive, and upload
 
-From `apps/ios`, with Xcode 27 and XcodeGen installed:
+From `apps/ios`, with Xcode 27.1 or later and XcodeGen installed (an archive
+built with Xcode 27.0 is shown inset, with horizontal bars, on an open iPhone
+Duo; see "Wide screens" in the README):
 
 ```bash
 make test

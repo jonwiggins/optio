@@ -46,7 +46,7 @@ struct ApiKeysView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { showCreate = true } label: { Image(systemName: "plus") }
+                Button { showCreate = true } label: { Label("New API key", systemImage: "plus") }
             }
         }
         .task { await load() }

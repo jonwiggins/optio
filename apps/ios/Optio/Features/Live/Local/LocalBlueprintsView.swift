@@ -50,7 +50,7 @@ struct LocalBlueprintsView: View {
         .navigationTitle("Automations")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { showNew = true } label: { Image(systemName: "plus") }
+                Button { showNew = true } label: { Label("New automation", systemImage: "plus") }
             }
         }
         .task { await load() }
@@ -117,6 +117,7 @@ struct LocalBlueprintDetailView: View {
 
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var blueprint: LocalBlueprint?
     @State private var triggers: [LocalTrigger]?
     @State private var error: Error?
@@ -237,7 +238,7 @@ struct LocalBlueprintDetailView: View {
     }
 
     private func deleteBlueprint() async {
-        do { try await api.deleteLocalBlueprint(blueprintId); dismiss() } catch { actionError = error.localizedDescription }
+        do { try await api.deleteLocalBlueprint(blueprintId); leaveDetail(pane, dismiss) } catch { actionError = error.localizedDescription }
     }
 
     private func deleteTrigger(_ t: LocalTrigger) async {

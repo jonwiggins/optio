@@ -41,6 +41,7 @@ struct ScheduledDetailView: View {
     let configId: String
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var model: ScheduledDetailModel
     @State private var section = "config"
     @State private var showEdit = false
@@ -107,7 +108,7 @@ struct ScheduledDetailView: View {
         .confirmationDialog("Delete \"\(model.config?.name ?? "")\"? This removes all triggers.", isPresented: Binding(get: { confirm == "delete" }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 Task {
-                    do { try await api.deleteTaskConfig(configId); dismiss() } catch { model.actionError = error }
+                    do { try await api.deleteTaskConfig(configId); leaveDetail(pane, dismiss) } catch { model.actionError = error }
                 }
             }
         }

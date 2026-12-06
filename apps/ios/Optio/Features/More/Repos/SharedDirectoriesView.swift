@@ -74,7 +74,7 @@ struct SharedDirectoriesView: View {
         .toolbar {
             if context.isAdmin {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showAdd = true } label: { Image(systemName: "plus") }
+                    Button { showAdd = true } label: { Label("Add directory", systemImage: "plus") }
                 }
             }
         }

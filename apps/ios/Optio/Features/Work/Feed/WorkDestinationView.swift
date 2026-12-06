@@ -5,17 +5,19 @@ import SwiftUI
 /// per-kind lists were retired on web and here alike).
 struct WorkDestinationView: View {
     let destination: WorkDestination
+    /// Raise the composer once loaded (a "Reply…" deep link).
+    var compose = false
 
     var body: some View {
         switch destination {
-        case .task(let id): TaskDetailView(taskId: id)
+        case .task(let id): TaskDetailView(taskId: id, focusComposer: compose)
         case .blueprint(let id): ScheduledDetailView(configId: id)
         case .job(let id): JobDetailView(jobId: id)
         case .jobRun(let jobId, let runId): JobRunDetailView(jobId: jobId, runId: runId)
-        case .localTerminal(let id): LocalTerminalScreen(terminalId: id)
+        case .localTerminal(let id): LocalTerminalScreen(terminalId: id, focusComposer: compose)
         case .localBlueprint(let id): LocalBlueprintDestination(blueprintId: id)
         case .podSession(let id): SessionDetailView(sessionId: id)
-        case .agent(let id): AgentDetailView(agentId: id)
+        case .agent(let id): AgentDetailView(agentId: id, focusComposer: compose)
         }
     }
 }

@@ -183,10 +183,20 @@ struct StatStrip: View {
     var selected: String? = nil
     var onSelect: ((StatItem) -> Void)? = nil
     @State private var tapCount = 0
+    @State private var width: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// Tiles per row for a width: one row when every tile gets a comfortable
+    /// width (an open iPhone Duo, an iPad), else pairs, never a lone wide tile
+    /// where a full row would fit.
+    static func columns(count: Int, width: CGFloat, accessibilitySize: Bool) -> Int {
+        if accessibilitySize { return 1 }
+        if count <= 3 { return 3 }
+        return width >= CGFloat(count) * 104 + CGFloat(count - 1) * Spacing.m ? count : 2
+    }
+
     var body: some View {
-        let columns = typeSize.isAccessibilitySize ? 1 : (items.count > 3 ? 2 : 3)
+        let columns = Self.columns(count: items.count, width: width, accessibilitySize: typeSize.isAccessibilitySize)
         VStack(spacing: Spacing.m) {
             ForEach(Array(stride(from: 0, to: items.count, by: columns)), id: \.self) { start in
                 HStack(spacing: Spacing.m) {
@@ -196,6 +206,7 @@ struct StatStrip: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sensoryFeedback(.selection, trigger: tapCount)
     }
 

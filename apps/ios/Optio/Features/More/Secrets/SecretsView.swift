@@ -75,7 +75,7 @@ struct SecretsView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showForm = true } label: { Image(systemName: "plus") }
+                    Button { showForm = true } label: { Label("New secret", systemImage: "plus") }
                 }
             }
         }

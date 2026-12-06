@@ -69,7 +69,7 @@ struct WebhooksListView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showNew = true } label: { Image(systemName: "plus") }
+                    Button { showNew = true } label: { Label("New webhook", systemImage: "plus") }
                 }
             }
         }
