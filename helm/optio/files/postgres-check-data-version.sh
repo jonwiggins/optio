@@ -1,9 +1,11 @@
 # The bundled PostgreSQL's data-directory check (templates/postgres.yaml, the
 # init container check-data-version; docs/postgres-18.md). Run with `sh -c` in
-# PostgreSQL's own image, as its user, before PostgreSQL 18 starts: PostgreSQL
-# 18 never starts on another major version's database, and never starts empty
-# next to one unless postgresql.confirmEmptyStart says so. It then moves the
-# old database aside on the volume (kept, unused) instead of touching it.
+# PostgreSQL's own image, as its user, before PostgreSQL 18 starts. It only
+# reads: PostgreSQL 18 starts on an empty data directory or on a PostgreSQL 18
+# database, and on anything else the pod stops here with nothing changed.
+# Moving an older database aside is a step the operator runs by hand, once
+# (docs/postgres-18.md): no value makes the chart do it, so no value left
+# behind can make it happen again on a later start.
 # shellcheck shell=sh
 set -eu
 want=18
@@ -15,27 +17,26 @@ if [ "$image" != "$want" ]; then
   echo "optio: postgresql.majorVersion is $want, but this image is PostgreSQL $image (postgresql.image18). Not starting." >&2
   exit 1
 fi
-# An empty directory: PostgreSQL makes a new database in it.
+# No database: PostgreSQL makes a new one.
 [ -e "$dir/PG_VERSION" ] || exit 0
-found="$(cat "$dir/PG_VERSION")"
+# The file exactly as written (a trailing "x" keeps command substitution from
+# dropping newlines), less the one newline PostgreSQL ends it with.
+found="$(cat "$dir/PG_VERSION"; echo x)"
+found="${found%x}"
+found="${found%
+}"
+case "$found" in
+  '' | *[!0-9]*)
+    echo "optio: $dir/PG_VERSION does not hold a PostgreSQL version number. Not starting; nothing was changed (docs/postgres-18.md)." >&2
+    exit 1
+    ;;
+esac
 [ "$found" != "$want" ] || exit 0
-aside="$data/pgdata-$found"
-if [ "${OPTIO_CONFIRM_EMPTY_START:-}" != true ]; then
-  cat >&2 <<MSG
+cat >&2 <<MSG
 optio: this volume holds a PostgreSQL $found database ($dir).
 optio: PostgreSQL $want cannot open it, and the chart does not upgrade it in place.
 optio: Not starting; nothing was changed. Either set postgresql.majorVersion back to "$found",
-optio: or follow docs/postgres-18.md: take a dump first, then upgrade with
-optio: postgresql.confirmEmptyStart=true. PostgreSQL $want then starts EMPTY (the old
-optio: database is kept, unused, as $aside) and you restore the dump into it.
+optio: or follow docs/postgres-18.md: with a dump taken and the API stopped, move this
+optio: database aside on the volume, start PostgreSQL $want empty and restore the dump into it.
 MSG
-  exit 1
-fi
-if [ -e "$aside" ]; then
-  echo "optio: $aside already exists, so the PostgreSQL $found database in $dir can't be moved there. Not starting; nothing was changed. Remove or rename $aside first (docs/postgres-18.md)." >&2
-  exit 1
-fi
-mv "$dir" "$aside"
-mkdir "$dir"
-chmod 700 "$dir"
-echo "optio: moved the PostgreSQL $found database to $aside (kept, not used). PostgreSQL $want starts with an empty database: restore your dump into it (docs/postgres-18.md)."
+exit 1

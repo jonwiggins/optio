@@ -280,7 +280,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       assert.deepEqual(
         render(
           "--set",
-          "postgresql.confirmEmptyStart=true",
+          "postgresql.image18.repository=",
           "--set",
           "postgresql.tls.groups=X25519",
           "--set",
@@ -354,7 +354,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
 
     // The rendered check, run the way the pod runs it (`sh -c <script>`), against a
     // directory standing in for the volume and a `postgres` that reports a version.
-    const check = (extra, volume, { confirm, binary = "18.7" } = {}) => {
+    const check = (extra, volume, { binary = "18.7", env: more = {} } = {}) => {
       const container = postgres(...pg18, ...extra).initContainers.find(
         (c) => c.name === "check-data-version",
       );
@@ -364,23 +364,67 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         `#!/bin/sh\necho "postgres (PostgreSQL) ${binary} (Debian ${binary}-1.pgdg13+5)"\n`,
         { mode: 0o755 },
       );
-      const env = Object.fromEntries(container.env.map((e) => [e.name, e.value]));
-      if (confirm !== undefined) assert.equal(env.OPTIO_CONFIRM_EMPTY_START, String(confirm));
+      const env = Object.fromEntries((container.env ?? []).map((e) => [e.name, e.value]));
       return spawnSync(container.command[0], [...container.command.slice(1), ...container.args], {
         encoding: "utf8",
-        env: { ...env, PATH: `${bin}:${process.env.PATH}`, OPTIO_PG_VOLUME: volume },
+        env: { ...env, ...more, PATH: `${bin}:${process.env.PATH}`, OPTIO_PG_VOLUME: volume },
       });
     };
-    const volumeWith = (version) => {
+    const volumeWith = (version, content = `${version}\n`) => {
       const volume = temp();
       mkdirSync(join(volume, "pgdata"), { mode: 0o700 });
-      if (version) {
-        writeFileSync(join(volume, "pgdata", "PG_VERSION"), `${version}\n`);
+      if (version !== null) {
+        writeFileSync(join(volume, "pgdata", "PG_VERSION"), content);
         writeFileSync(join(volume, "pgdata", "rows"), `a PostgreSQL ${version} database`);
       }
       return volume;
     };
-    const confirmed = ["--set", "postgresql.confirmEmptyStart=true"];
+    // Every file on the volume and its content: "nothing changed" means equal snapshots.
+    const snapshot = (volume) => {
+      const out = {};
+      const walk = (dir, prefix) => {
+        for (const name of readdirSync(dir).sort()) {
+          const path = join(dir, name);
+          if (statSync(path).isDirectory()) {
+            out[`${prefix}${name}/`] = statSync(path).mode & 0o777;
+            walk(path, `${prefix}${name}/`);
+          } else out[`${prefix}${name}`] = readFileSync(path, "utf8");
+        }
+      };
+      walk(volume, "");
+      return out;
+    };
+    const refuses = (volume, pattern, options) => {
+      const before = snapshot(volume);
+      const result = check([], volume, options);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, pattern);
+      assert.equal(result.stdout, "");
+      assert.deepEqual(snapshot(volume), before);
+      return result;
+    };
+    // The one-off directory commands in docs/postgres-18.md (`kubectl run … --overrides`),
+    // run as written against the stand-in volume (the doc mounts it at /data).
+    const docCommand = (name) => {
+      const doc = read("docs/postgres-18.md");
+      const scripts = [...doc.matchAll(/--overrides='([^']*)'/g)].map(
+        (m) => JSON.parse(m[1]).spec.containers[0].command,
+      );
+      assert.equal(scripts.length, 2);
+      const command = scripts[name === "move" ? 0 : 1];
+      assert.deepEqual(command.slice(0, 2), ["sh", "-c"]);
+      assert.match(command[2], /^cd \/data && /);
+      return (volume) =>
+        spawnSync("sh", ["-c", command[2].replace(/^cd \/data/, 'cd "$VOLUME"')], {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, VOLUME: volume },
+        });
+    };
+    // What PostgreSQL 18 does on first start in an empty pgdata (initdb).
+    const initialize18 = (volume) => {
+      writeFileSync(join(volume, "pgdata", "PG_VERSION"), "18\n");
+      writeFileSync(join(volume, "pgdata", "rows"), "a PostgreSQL 18 database");
+    };
 
     it("checks the data directory before 18 starts, in 18's image, after the volume is owned", () => {
       const spec = postgres(...tlsOn, ...pg18);
@@ -390,72 +434,166 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       assert.deepEqual(container.volumeMounts, [
         { name: "data", mountPath: "/var/lib/postgresql/data" },
       ]);
-      assert.deepEqual(container.env, [{ name: "OPTIO_CONFIRM_EMPTY_START", value: "false" }]);
+      // It reads only: no value of the release can tell it to move or replace a database.
+      assert.equal(container.env, undefined);
       assert.equal(container.args[0], read("helm/optio/files/postgres-check-data-version.sh"));
+      assert.equal(chart.postgresql.confirmEmptyStart, undefined);
+      assert.deepEqual(
+        render(...pg18, "--set", "postgresql.confirmEmptyStart=true"),
+        render(...pg18),
+      );
     });
 
-    it("lets 18 start on an empty volume and on its own database", () => {
-      for (const volume of [volumeWith(null), volumeWith(18)]) {
-        const before = readdirSync(join(volume, "pgdata"));
-        for (const extra of [[], confirmed]) {
-          const result = check(extra, volume);
-          assert.equal(result.status, 0, result.stderr);
-          assert.equal(result.stdout + result.stderr, "");
-        }
-        assert.deepEqual(readdirSync(volume), ["pgdata"]);
-        assert.deepEqual(readdirSync(join(volume, "pgdata")), before);
+    it("lets 18 start on an empty volume and on its own database, as PostgreSQL writes it", () => {
+      for (const volume of [volumeWith(null), volumeWith(18), volumeWith(18, "18")]) {
+        const before = snapshot(volume);
+        const result = check([], volume);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stdout + result.stderr, "");
+        assert.deepEqual(snapshot(volume), before);
       }
     });
 
-    it("refuses 18 on a 16 database, and changes nothing", () => {
-      const volume = volumeWith(16);
-      const result = check([], volume, { confirm: false });
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /holds a PostgreSQL 16 database/);
-      assert.match(result.stderr, /postgresql\.confirmEmptyStart=true/);
-      assert.match(result.stderr, /docs\/postgres-18\.md/);
-      assert.deepEqual(readdirSync(volume), ["pgdata"]);
-      assert.deepEqual(readdirSync(join(volume, "pgdata")).sort(), ["PG_VERSION", "rows"]);
+    it("refuses 18 on a 16 database and changes nothing, whatever the values or env say", () => {
+      for (const options of [{}, { env: { OPTIO_CONFIRM_EMPTY_START: "true" } }]) {
+        const volume = volumeWith(16);
+        const result = refuses(volume, /holds a PostgreSQL 16 database/, options);
+        assert.match(result.stderr, /docs\/postgres-18\.md/);
+      }
+      refuses(volumeWith(15), /holds a PostgreSQL 15 database/);
     });
 
-    it("with confirmEmptyStart, moves the 16 database aside whole and leaves 18 an empty directory", () => {
+    it("refuses a PG_VERSION that is not a plain version number, and never moves it", () => {
+      // Only the one newline PostgreSQL writes is ignored: an empty file, "18 " or
+      // "18" with extra lines is not taken for an 18 database, nor for another version.
+      for (const content of ["", "\n", "18 ", " 18\n", "18\n\n", "1 8\n", "abc\n", "18.7\n"]) {
+        refuses(volumeWith(18, content), /does not hold a PostgreSQL version number/);
+      }
+      refuses(volumeWith(18, "018\n"), /holds a PostgreSQL 018 database/);
+    });
+
+    it("moves a database aside only by the documented one-off command, and only once", () => {
+      const move = docCommand("move");
       const volume = volumeWith(16);
-      const result = check(confirmed, volume, { confirm: true });
-      assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /moved the PostgreSQL 16 database to .*pgdata-16/);
-      assert.deepEqual(readdirSync(volume).sort(), ["pgdata", "pgdata-16"]);
-      assert.deepEqual(readdirSync(join(volume, "pgdata")), []);
-      assert.equal(statSync(join(volume, "pgdata")).mode & 0o777, 0o700);
-      assert.equal(readFileSync(join(volume, "pgdata-16", "PG_VERSION"), "utf8"), "16\n");
+      // Step 3: 18 meets the 16 database and refuses.
+      refuses(volume, /holds a PostgreSQL 16 database/);
+      // Step 4: the move, then 18 starts empty (init-data-perms makes pgdata again).
+      const moved = move(volume);
+      assert.equal(moved.status, 0, moved.stderr);
+      assert.deepEqual(readdirSync(volume).sort(), ["pgdata-16"]);
       assert.equal(
         readFileSync(join(volume, "pgdata-16", "rows"), "utf8"),
         "a PostgreSQL 16 database",
       );
-      // The pod restarts with the same values: before 18 has initialized, and after.
-      assert.equal(check(confirmed, volume).status, 0);
-      writeFileSync(join(volume, "pgdata", "PG_VERSION"), "18\n");
-      assert.equal(check(confirmed, volume).status, 0);
-      assert.deepEqual(readdirSync(join(volume, "pgdata-16")).sort(), ["PG_VERSION", "rows"]);
+      mkdirSync(join(volume, "pgdata"), { mode: 0o700 });
+      assert.equal(check([], volume).status, 0);
+      initialize18(volume);
+      assert.equal(check([], volume).status, 0);
+      // Run again, the move refuses: pgdata holds 18 now, and pgdata-16 exists.
+      const before = snapshot(volume);
+      const again = move(volume);
+      assert.equal(again.status, 1);
+      assert.match(again.stderr, /Not moved/);
+      assert.deepEqual(snapshot(volume), before);
+      // It never moves an 18 directory or onto an earlier set-aside one either.
+      for (const v of [volumeWith(18), volumeWith(18, "16 \n")]) {
+        const kept = snapshot(v);
+        assert.equal(move(v).status, 1);
+        assert.deepEqual(snapshot(v), kept);
+      }
+      const taken = volumeWith(16);
+      mkdirSync(join(taken, "pgdata-16"));
+      writeFileSync(join(taken, "pgdata-16", "earlier"), "kept");
+      const kept = snapshot(taken);
+      assert.equal(move(taken).status, 1);
+      assert.deepEqual(snapshot(taken), kept);
     });
 
-    it("never moves a database onto one that was moved aside before", () => {
+    it("after the switch, never moves a 16 database aside again: the way back, a snapshot", () => {
+      // The reviewer's sequence: switched to 18 by the doc, then back to 16 by the doc.
       const volume = volumeWith(16);
-      mkdirSync(join(volume, "pgdata-16"));
-      writeFileSync(join(volume, "pgdata-16", "earlier"), "kept");
-      const result = check(confirmed, volume);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /pgdata-16 already exists/);
-      assert.deepEqual(readdirSync(join(volume, "pgdata")).sort(), ["PG_VERSION", "rows"]);
-      assert.deepEqual(readdirSync(join(volume, "pgdata-16")), ["earlier"]);
+      assert.equal(docCommand("move")(volume).status, 0);
+      mkdirSync(join(volume, "pgdata"), { mode: 0o700 });
+      initialize18(volume);
+      const back = docCommand("back")(volume);
+      assert.equal(back.status, 0, back.stderr);
+      assert.deepEqual(readdirSync(volume).sort(), ["pgdata", "pgdata-18"]);
+      assert.equal(
+        readFileSync(join(volume, "pgdata", "rows"), "utf8"),
+        "a PostgreSQL 16 database",
+      );
+      // 18 started again on it (the release still says 18, even with the old
+      // confirmation value in it): refused, every time, nothing moved.
+      for (const extra of [[], ["--set", "postgresql.confirmEmptyStart=true"]])
+        for (let start = 0; start < 2; start++) {
+          const before = snapshot(volume);
+          const result = check(extra, volume);
+          assert.equal(result.status, 1);
+          assert.match(result.stderr, /holds a PostgreSQL 16 database/);
+          assert.deepEqual(snapshot(volume), before);
+        }
+      // A volume snapshot from before the switch, restored under an 18 release.
+      refuses(volumeWith(16), /holds a PostgreSQL 16 database/);
+      // The way back refuses a second run, and a volume that is not as the switch left it.
+      const twice = snapshot(volume);
+      assert.equal(docCommand("back")(volume).status, 1);
+      assert.deepEqual(snapshot(volume), twice);
     });
 
     it("refuses an image that is not PostgreSQL 18, even on an empty volume", () => {
       for (const volume of [volumeWith(null), volumeWith(16)]) {
-        const result = check(confirmed, volume, { binary: "16.15" });
-        assert.equal(result.status, 1);
-        assert.match(result.stderr, /this image is PostgreSQL 16/);
-        assert.deepEqual(readdirSync(volume), ["pgdata"]);
+        refuses(volume, /this image is PostgreSQL 16/, { binary: "16.15" });
       }
+    });
+
+    it("fails the render for an image with no repository or tag, 16's and 18's", () => {
+      const withBackup = ["--set", "backup.enabled=true"];
+      for (const [major, key] of [
+        ["16", "postgresql.image"],
+        ["18", "postgresql.image18"],
+      ])
+        for (const part of ["repository", "tag"])
+          for (const value of ["null", ""])
+            assert.match(
+              renderFails(
+                ...withBackup,
+                "--set",
+                `postgresql.majorVersion=${major}`,
+                "--set",
+                `${key}.${part}=${value}`,
+              ),
+              new RegExp(`${key.replace(".", "\\.")}\\.${part} must be set`),
+            );
+      // The version not in use may be anything (an older chart's values have no image18).
+      assert.equal(
+        backupImage("--set", "postgresql.image18.tag=null"),
+        imageOf(chart.postgresql.image),
+      );
+      assert.equal(
+        backupImage(...pg18, "--set", "postgresql.image.tag=null"),
+        imageOf(chart.postgresql.image18),
+      );
+      // An external database's backup job needs postgresql.image (or backup.image) too.
+      const external = [
+        "--set",
+        "postgresql.enabled=false",
+        "--set",
+        "externalDatabase.url=postgres://u:p@db.example.com:5432/optio",
+      ];
+      assert.match(
+        renderFails(...withBackup, ...external, "--set", "postgresql.image.tag=null"),
+        /postgresql\.image\.tag must be set/,
+      );
+      assert.equal(
+        backupImage(
+          ...external,
+          "--set",
+          "postgresql.image.tag=null",
+          "--set",
+          "backup.image.tag=mine",
+        ),
+        "postgres:mine",
+      );
     });
   });
   it("renders the substituted package without creating a Namespace", () => {

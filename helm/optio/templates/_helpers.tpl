@@ -36,6 +36,23 @@ The bundled PostgreSQL's major version: "16" (the default) or "18".
 {{- end }}
 
 {{/*
+"repository:tag" of a PostgreSQL image value (postgresql.image or
+postgresql.image18). A missing or null part fails the render instead of
+rendering an image named "postgres:<nil>". Call with (list <image> "<key>").
+*/}}
+{{- define "optio.postgresImage" -}}
+{{- $img := index . 0 | default dict -}}
+{{- $key := index . 1 -}}
+{{- range $part := list "repository" "tag" -}}
+{{- $v := index $img $part -}}
+{{- if or (kindIs "invalid" $v) (eq (toString $v) "") -}}
+{{- fail (printf "%s.%s must be set (got %s)" $key $part (ternary "null" "\"\"" (kindIs "invalid" $v))) -}}
+{{- end -}}
+{{- end -}}
+{{- printf "%s:%s" (toString $img.repository) (toString $img.tag) -}}
+{{- end }}
+
+{{/*
 Redis URL
 Scheme: rediss:// when TLS is enabled, redis:// otherwise.
 Auth: embeds password when redis.auth.enabled (password resolved at runtime via env).

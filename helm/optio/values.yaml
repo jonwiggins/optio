@@ -379,12 +379,6 @@ postgresql:
   image18:
     repository: postgres
     tag: "18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-  # Only read with majorVersion "18", and only when the volume holds another
-  # major version's database: true lets PostgreSQL 18 start with an EMPTY
-  # database, after the old one is moved aside on the volume (kept, unused,
-  # as pgdata-16). False (the default) refuses to start and changes nothing.
-  # Set it for the upgrade in docs/postgres-18.md, once you have a dump.
-  confirmEmptyStart: false
   resources:
     requests:
       cpu: 100m

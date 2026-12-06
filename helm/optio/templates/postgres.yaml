@@ -3,8 +3,12 @@
 {{- if and (eq $major "18") (or (not .Values.postgresql.image18) (not (hasKey .Values.postgresql.tls "groups"))) }}
 {{- fail "postgresql.majorVersion is 18, but postgresql.image18 or postgresql.tls.groups is missing from the values: `helm upgrade --reuse-values` keeps the previous chart's values, which have neither. Use --reset-then-reuse-values (docs/postgres-18.md)." }}
 {{- end }}
-{{- $img := ternary .Values.postgresql.image18 .Values.postgresql.image (eq $major "18") }}
-{{- $image := printf "%s:%s" $img.repository (toString $img.tag) }}
+{{- $image := "" }}
+{{- if eq $major "18" }}
+{{- $image = include "optio.postgresImage" (list .Values.postgresql.image18 "postgresql.image18") }}
+{{- else }}
+{{- $image = include "optio.postgresImage" (list .Values.postgresql.image "postgresql.image") }}
+{{- end }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -93,9 +97,10 @@ spec:
               mountPath: /var/lib/postgresql/data
         {{- if eq $major "18" }}
         # PostgreSQL 18 must never start on another major version's data
-        # directory, and must not quietly start empty next to one. It runs in
-        # PostgreSQL's own image, as its user: the image's version is checked
-        # too. See docs/postgres-18.md.
+        # directory. It only reads, and refuses: moving an older database
+        # aside is the operator's one-off step (docs/postgres-18.md). It runs
+        # in PostgreSQL's own image, as its user: the image's version is
+        # checked too.
         - name: check-data-version
           image: {{ $image | quote }}
           securityContext:
@@ -103,9 +108,6 @@ spec:
             capabilities:
               drop:
                 - ALL
-          env:
-            - name: OPTIO_CONFIRM_EMPTY_START
-              value: {{ ternary "true" "false" (eq (toString .Values.postgresql.confirmEmptyStart) "true") | quote }}
           command: ['sh', '-c']
           args:
             - |

@@ -109,11 +109,13 @@ store for S3; pvc for a volume). */}}
 {{- $pvc := $b.pvc | default dict }}
 {{- $img := $b.image | default dict }}
 {{- /* pg_dump must be the server's major version: the bundled PostgreSQL's own image (an external database keeps postgresql.image). */}}
-{{- $pgDefault := .Values.postgresql.image }}
+{{- $pgDefault := .Values.postgresql.image | default dict }}
+{{- $pgKey := "postgresql.image" }}
 {{- if and .Values.postgresql.enabled (eq (include "optio.postgresMajor" .) "18") }}
-{{- $pgDefault = .Values.postgresql.image18 }}
+{{- $pgDefault = .Values.postgresql.image18 | default dict }}
+{{- $pgKey = "postgresql.image18" }}
 {{- end }}
-{{- $pgImage := printf "%s:%s" ($img.repository | default $pgDefault.repository) (toString ($img.tag | default $pgDefault.tag)) }}
+{{- $pgImage := include "optio.postgresImage" (list (dict "repository" ($img.repository | default $pgDefault.repository) "tag" ($img.tag | default $pgDefault.tag)) $pgKey) }}
 {{- $s3Img := $s3.image | default dict }}
 {{- $s3Image := printf "%s:%s" ($s3Img.repository | default "alpine/k8s") (toString ($s3Img.tag | default "1.34.12")) }}
 {{- $claim := $pvc.existingClaim | default $name }}
