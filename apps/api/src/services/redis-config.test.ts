@@ -178,6 +178,23 @@ describe("redis-config", () => {
     await expect(import("./redis-config.js")).rejects.toThrow(/REDIS_MODE=cluster/);
   });
 
+  it.each([
+    // A password with a character that ends the authority (`/`, `?`, `#`).
+    ["redis://:sekr/etpw@cache.example:6379", "standalone"],
+    ["rediss://user:sekr?etpw@cache.example:6379", "standalone"],
+    // A password with a comma splits the list in two.
+    ["redis://:sekr,etpw@a.example:6379", "cluster"],
+  ])("names a malformed REDIS_URL without its password (%s)", async (url, mode) => {
+    process.env.REDIS_URL = url;
+    process.env.REDIS_MODE = mode;
+    const err = await import("./redis-config.js").then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+    expect(err?.message).toMatch(/REDIS_URL entry is not a URL/);
+    expect(err?.message).not.toMatch(/sekr|etpw/);
+  });
+
   it("rejects an unknown REDIS_MODE", async () => {
     process.env.REDIS_MODE = "sentinel";
     await expect(import("./redis-config.js")).rejects.toThrow(/REDIS_MODE/);

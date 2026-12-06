@@ -127,7 +127,11 @@ export function redact(url: string): string {
     const parsed = new URL(url);
     return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}`;
   } catch {
-    return url.replace(/[^@\s/]*@/, "***@");
+    // Not a URL, so there is no telling where its credentials end: keep the
+    // scheme and what follows the last `@` (the host), never anything else.
+    const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(url)?.[0] ?? "";
+    const at = url.lastIndexOf("@");
+    return at === -1 ? `${scheme}***` : `${scheme}***@${url.slice(at + 1)}`;
   }
 }
 
