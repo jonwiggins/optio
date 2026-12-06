@@ -28,46 +28,54 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong>.
+          Navigate to <strong className="text-text-heading">Work &rarr; New work</strong>, and
+          optionally pick a starting point such as{" "}
+          <strong className="text-text-heading">Open a PR</strong> or{" "}
+          <strong className="text-text-heading">Scheduled run</strong>.
         </li>
         <li>
-          At the top of the form, pick <strong className="text-text-heading">Repo Task</strong>{" "}
-          (opens a PR) or <strong className="text-text-heading">Standalone Task</strong> (runs
-          without a PR). The outcome banner underneath makes it explicit.
+          <strong className="text-text-heading">When</strong>: now, or a trigger (schedule, webhook,
+          ticket, or an event). A triggered definition is a <em>reusable blueprint</em> — each
+          firing spawns a fresh run.
         </li>
         <li>
-          Choose <strong className="text-text-heading">Run now</strong> or{" "}
-          <strong className="text-text-heading">Schedule</strong>. Scheduled Tasks become{" "}
-          <em>reusable blueprints</em> — each trigger firing spawns a fresh run.
+          <strong className="text-text-heading">Where</strong>: an Optio pod, your own machine, or a
+          remote workspace, with an optional repository and branch. With a repo the work opens a PR;
+          without one it runs as a Standalone Task.
         </li>
         <li>
-          Fill in the <strong className="text-text-heading">title</strong> (becomes the PR title and
-          branch name for Repo Tasks) and <strong className="text-text-heading">prompt</strong>.
-          Prompts support <code>{"{{param}}"}</code> substitution on scheduled/webhook firings.
+          <strong className="text-text-heading">Who</strong>: the agent (Claude Code, Codex,
+          Copilot, Gemini, Cursor, Pi, OpenCode, OpenClaw) or a terminal.
         </li>
         <li>
-          Pick an <strong className="text-text-heading">agent</strong> (Claude Code, Codex, Copilot,
-          Gemini, OpenCode, Cursor).
+          <strong className="text-text-heading">What</strong>: the prompt. Prompts support{" "}
+          <code>{"{{param}}"}</code> substitution on triggered firings.
         </li>
         <li>
-          For Repo Tasks, select the <strong className="text-text-heading">repository</strong> and
-          branch. For Standalone, this section is hidden.
+          <strong className="text-text-heading">Then</strong>:{" "}
+          <strong className="text-text-heading">Exit when done</strong>,{" "}
+          <strong className="text-text-heading">Work until merged</strong> (comes back to fix
+          failing CI, conflicts and review feedback until the PR merges),{" "}
+          <strong className="text-text-heading">Wait for me</strong> (an interactive session), or{" "}
+          <strong className="text-text-heading">Persistent agent</strong>.
         </li>
         <li>
-          Click <strong className="text-text-heading">Start Task</strong> (or{" "}
-          <strong className="text-text-heading">Save Schedule</strong>). The label adapts to the
-          mode.
+          Submit. The button names what happens: <strong>Start work</strong> (
+          <strong>Start work (opens a PR)</strong> with a repo,{" "}
+          <strong>Start work (until merged)</strong>), <strong>Open session</strong> for Wait for
+          me, <strong>Create agent</strong> for a persistent agent, or <strong>Save</strong> for a
+          triggered definition.
         </li>
       </ol>
       <p className="mt-3 text-text-muted leading-relaxed">
-        The task enters the queue and is picked up by the worker. Watch live logs in the task detail
+        The task enters the queue and is picked up by the worker. Watch live logs in the work detail
         view.
       </p>
 
       <Callout type="info">
-        Scheduled Tasks live at <code>/tasks/scheduled</code>. Standalone Tasks are reachable via
-        the <strong>Standalone</strong> tab on <code>/tasks</code> or directly at <code>/jobs</code>
-        .
+        Everything you create is listed at <code>/work</code>: running work under{" "}
+        <strong>Active</strong>, scheduled and triggered definitions under{" "}
+        <strong>Recurring</strong>.
       </Callout>
 
       <Callout type="tip">
@@ -76,21 +84,12 @@ export default function CreatingTasksPage() {
         any edge cases the agent should handle.
       </Callout>
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Task Templates</h2>
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Saved Prompts</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        If you frequently create similar tasks, save them as templates. Templates store the repo,
-        prompt, agent type, and metadata so you can create tasks with a single click.
+        If you frequently write similar prompts, save them under{" "}
+        <strong className="text-text-heading">Library &rarr; Prompts</strong>. In the New work
+        form&apos;s What section, choose <strong>Use a saved prompt…</strong> to start from one.
       </p>
-      <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
-        <li>
-          Go to <strong className="text-text-heading">Templates</strong> in the sidebar
-        </li>
-        <li>Create a template with your base prompt and settings</li>
-        <li>
-          Click <strong className="text-text-heading">Run</strong> on any template to instantly
-          create a task
-        </li>
-      </ol>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">From GitHub Issues</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
@@ -100,8 +99,8 @@ export default function CreatingTasksPage() {
       <h3 className="mt-6 text-lg font-semibold text-text-heading">Manual Assignment</h3>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to the <strong className="text-text-heading">Issues</strong> view in the
-          dashboard
+          Navigate to <strong className="text-text-heading">Inbox</strong> (<code>/issues</code>) in
+          the dashboard
         </li>
         <li>Browse issues across all connected repos</li>
         <li>
@@ -121,8 +120,9 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Go to <strong className="text-text-heading">Settings</strong> and configure a GitHub
-          Issues ticket provider
+          Go to{" "}
+          <strong className="text-text-heading">Settings &rarr; Integrations &rarr; Tickets</strong>{" "}
+          and configure a GitHub Issues ticket provider
         </li>
         <li>Set the sync scope (labels, assignees, or all issues)</li>
         <li>New matching issues are automatically created as tasks</li>
@@ -143,7 +143,8 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Add a Linear ticket provider in <strong className="text-text-heading">Settings</strong>
+          Add a Linear ticket provider in{" "}
+          <strong className="text-text-heading">Settings &rarr; Integrations &rarr; Tickets</strong>
         </li>
         <li>Configure your Linear API key and team/project scope</li>
         <li>The ticket sync worker polls Linear for new issues matching your configuration</li>
@@ -163,19 +164,19 @@ export default function CreatingTasksPage() {
   "prompt": "Add client-side and server-side email validation to the signup form in src/components/SignupForm.tsx. Use Zod for schema validation. Show inline error messages below the input field.",
   "repoUrl": "https://github.com/acme/webapp",
   "repoBranch": "main",
-  "agentType": "claude",
-  "priority": 0
+  "agentType": "claude-code",
+  "priority": 50
 }`}</CodeBlock>
       </div>
       <div className="mt-3">
         <CodeBlock title="curl example">{`curl -X POST https://optio.example.com/api/tasks \\
   -H "Content-Type: application/json" \\
-  -H "Cookie: optio_session=YOUR_SESSION_TOKEN" \\
+  -H "Authorization: Bearer $OPTIO_TOKEN" \\
   -d '{
     "title": "Add email validation to signup form",
     "prompt": "Add client-side and server-side email validation...",
     "repoUrl": "https://github.com/acme/webapp",
-    "agentType": "claude"
+    "agentType": "claude-code"
   }'`}</CodeBlock>
       </div>
 
@@ -198,9 +199,9 @@ export default function CreatingTasksPage() {
               [
                 "agentType",
                 "No",
-                'Agent type: "claude-code", "codex", or "copilot" (defaults to "claude-code")',
+                'Agent runtime: "claude-code", "codex", "copilot", "gemini", "cursor", "pi", "opencode" or "openclaw"',
               ],
-              ["priority", "No", "Integer priority (lower = higher, default 0)"],
+              ["priority", "No", "Integer priority from 1 to 1000 (lower = higher, default 100)"],
               ["metadata", "No", "Arbitrary JSON metadata for tracking"],
             ].map(([field, required, desc]) => (
               <tr key={field}>
@@ -213,37 +214,25 @@ export default function CreatingTasksPage() {
         </table>
       </div>
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Schedules</h2>
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">On a Schedule or Trigger</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Create recurring tasks with cron-based schedules. Useful for regular maintenance like
-        dependency updates, security audits, or documentation refreshes.
+        For recurring work — dependency updates, security audits, documentation refreshes — answer
+        When with a schedule (cron) or another trigger instead of Now. See{" "}
+        <Link href="/docs/guides/scheduled-tasks" className="text-primary-light hover:underline">
+          Scheduled Tasks
+        </Link>
+        .
       </p>
-      <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
-        <li>
-          Go to <strong className="text-text-heading">Schedules</strong> in the sidebar
-        </li>
-        <li>Create a schedule with a cron expression and task template</li>
-        <li>The schedule worker checks for due schedules and creates tasks automatically</li>
-      </ol>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Task Priority &amp; Ordering</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Tasks have an integer priority field where lower numbers mean higher priority. You can
-        reorder tasks in two ways:
+        Tasks have an integer priority field where lower numbers mean higher priority. To reorder
+        tasks, call{" "}
+        <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
+          POST /api/tasks/reorder
+        </code>{" "}
+        with an array of task IDs in the desired order.
       </p>
-      <ul className="mt-3 list-disc pl-5 space-y-1 text-[14px] text-text-muted">
-        <li>
-          <strong className="text-text-heading">Dashboard</strong> — drag-and-drop reordering in the
-          task list
-        </li>
-        <li>
-          <strong className="text-text-heading">API</strong> —{" "}
-          <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
-            POST /api/tasks/reorder
-          </code>{" "}
-          with an array of task IDs in desired order
-        </li>
-      </ul>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Bulk Operations</h2>
       <p className="mt-3 text-text-muted leading-relaxed">Manage multiple tasks at once:</p>
