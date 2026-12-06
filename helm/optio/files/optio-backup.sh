@@ -305,6 +305,20 @@ dump_to() {
 }
 
 # ── S3 (the AWS CLI) ───────────────────────────────────────────────────────
+# s3_endpoint_is_aws <url>: its host is one of AWS's (under amazonaws.com or
+# amazonaws.com.cn). Only the host counts: not a path, a port, or a name that
+# merely starts with or contains one of those.
+s3_endpoint_is_aws() {
+  host="${1#*://}"
+  host="${host%%[/?#]*}"
+  host="${host##*@}"
+  host="${host%%:*}"
+  host="${host%.}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$host" in *.amazonaws.com | *.amazonaws.com.cn) return 0 ;; esac
+  return 1
+}
+
 s3_setup() {
   [ -n "${OPTIO_BACKUP_S3_BUCKET:-}" ] || die "backup.s3.bucket is not set"
   command -v aws >/dev/null 2>&1 || die "no aws command in this image (backup.s3.image needs the AWS CLI)"
@@ -316,7 +330,10 @@ s3_setup() {
   # AWS CLI adds one to every upload by default, and some S3-compatible stores
   # (Google Cloud Storage's XML API) refuse those requests with
   # SignatureDoesNotMatch. A dump's integrity is its .sha256, checked on fetch.
-  if [ -n "${OPTIO_BACKUP_S3_ENDPOINT:-}" ]; then
+  # An endpoint of AWS's own (a VPC endpoint, FIPS, GovCloud, China) keeps the
+  # defaults: a bucket with Object Lock refuses an upload that has neither a
+  # checksum nor a Content-MD5.
+  if [ -n "${OPTIO_BACKUP_S3_ENDPOINT:-}" ] && ! s3_endpoint_is_aws "$OPTIO_BACKUP_S3_ENDPOINT"; then
     printf 'request_checksum_calculation = when_required\nresponse_checksum_validation = when_required\n' >>"$AWS_CONFIG_FILE"
   fi
   export AWS_CONFIG_FILE
