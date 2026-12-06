@@ -26,8 +26,10 @@
 #                          stopped; it prints this): waits for that job, then
 #                          starts the API and checks the key as a restore does
 #   --yes                  don't ask (the pipeline, the end-to-end test)
-#   --api-replicas <n>     start the API at <n> replicas after the restore
-#                          (default: the replicas it had, or 1 if it had none)
+#   --api-replicas <n>     start the API at <n> replicas after a restore that
+#                          succeeded (default: the replicas it had, or 1 if it
+#                          had none); 0 leaves it stopped and the key unchecked.
+#                          A failed restore puts back the replicas it had.
 #   --kubeconfig, --context as backup-db.sh --reason pre-upgrade
 #   --timeout <seconds>    how long to wait for the restore job (default: its own
 #                          deadline, backup.activeDeadlineSeconds, and 5 minutes),
@@ -115,7 +117,10 @@ if [ -n "$INTO" ]; then
   case "$INTO" in *_before_* | *_restore_*) echo "--into-database $INTO: a drill never takes the name of a database a restore keeps or makes (…_before_…, …_restore_…)" >&2; exit 2 ;; esac
 fi
 case "$TIMEOUT" in '') ;; *[!0-9]*) echo "--timeout takes seconds" >&2; exit 2 ;; esac
-case "$API_REPLICAS" in '') ;; 0 | *[!0-9]*) echo "--api-replicas takes a number of replicas, 1 or more" >&2; exit 2 ;; esac
+if [ -n "$API_REPLICAS" ] && ! [[ "$API_REPLICAS" =~ ^(0|[1-9][0-9]{0,3})$ ]]; then
+  echo "--api-replicas takes a number of replicas: 0, or 1 to 9999 without leading zeros (got: $API_REPLICAS)" >&2
+  exit 2
+fi
 
 # shellcheck source=backup-lib.sh
 . "$(dirname "$0")/backup-lib.sh"
@@ -264,16 +269,20 @@ check_key() {
   return 1
 }
 
+# annotation <key>: the API Deployment's annotation (empty when not set).
+# A read that fails stops the script: "couldn't read" is not "not set".
+annotation() {
+  local v
+  v="$(kc get "deploy/$API" -o jsonpath="{.metadata.annotations.${1//./\\.}}")" ||
+    backup_die "couldn't read deploy/$API's annotation $1; nothing was changed"
+  printf '%s' "$v"
+}
+
 # The API's replicas before a restore stopped it (the annotation), else 1.
 replicas_before_restore() {
   local r
-  r="$(kc get "deploy/$API" -o jsonpath="{.metadata.annotations.${REPLICAS_ANNOTATION//./\\.}}" 2>/dev/null || true)"
+  r="$(annotation "$REPLICAS_ANNOTATION")" || exit 1
   case "$r" in '' | 0 | *[!0-9]*) echo 1 ;; *) echo "$r" ;; esac
-}
-
-# Whether the API was already stopped when the restore began (the annotation).
-stopped_before_restore() {
-  [ "$(kc get "deploy/$API" -o jsonpath="{.metadata.annotations.${STOPPED_ANNOTATION//./\\.}}" 2>/dev/null || true)" = true ]
 }
 
 if [ "$LIST" = 1 ]; then
@@ -341,10 +350,20 @@ after_restore_job() {
   [ -n "$RESTORED" ] ||
     backup_die "the restore job ended without restoring anything (an older chart's script?); the database was not changed, and $(api_on_failure)"
 
-  echo "Starting the API ($REPLICAS); it runs its migrations on the restored database..."
-  kc scale "deploy/$API" --replicas="$REPLICAS" >/dev/null
+  local start="${API_REPLICAS:-$REPLICAS}"
   API_SCALED=""
   API_WAS_STOPPED=""
+  if [ "$start" = 0 ]; then
+    kc annotate "deploy/$API" "$REPLICAS_ANNOTATION-" "$STOPPED_ANNOTATION-" >/dev/null 2>&1 || true
+    echo
+    echo "Restored $NAMESPACE from $RESTORED ($METHOD). The API stays stopped (--api-replicas 0)."
+    echo "Start it, then check the key (it records the restore in the action log too):"
+    echo "  kubectl -n $NAMESPACE exec deploy/$API -c api -- tsx scripts/check-encryption-key.ts --record-restore $RESTORED${KEPT:+ --kept-as $KEPT}"
+    if [ -n "$KEPT" ]; then echo "The database as it was is kept as $KEPT."; fi
+    return 0
+  fi
+  echo "Starting the API ($start); it runs its migrations on the restored database..."
+  kc scale "deploy/$API" --replicas="$start" >/dev/null
   kc annotate "deploy/$API" "$REPLICAS_ANNOTATION-" "$STOPPED_ANNOTATION-" >/dev/null 2>&1 || true
   if ! kc rollout status "deploy/$API" --timeout="${API_TIMEOUT}s"; then
     kc get pods -l app=optio-api -o wide >&2 || true
@@ -380,8 +399,9 @@ if [ -n "$FINISH" ]; then
   [[ "$FINISH" == "$CRONJOB-restore-"* ]] || backup_die "$FINISH isn't a restore job of $CRONJOB"
   JOB="$FINISH"
   backup_restore_lock "$JOB"
-  REPLICAS="${API_REPLICAS:-$(replicas_before_restore)}"
-  if stopped_before_restore; then API_WAS_STOPPED=1; fi
+  REPLICAS="$(replicas_before_restore)" || exit 1
+  stopped="$(annotation "$STOPPED_ANNOTATION")" || exit 1
+  if [ "$stopped" = true ]; then API_WAS_STOPPED=1; fi
   if ! kc get job "$JOB" >/dev/null 2>&1; then
     # Deleted (stopped by hand), or long gone: the API comes back, unless
     # another restore job is still at work, or it was stopped before.
@@ -396,7 +416,7 @@ if [ -n "$FINISH" ]; then
     API_SCALED=1
     exit 1
   fi
-  echo "Finishing the restore $JOB in $NAMESPACE (the API at $REPLICAS replicas afterwards)..."
+  echo "Finishing the restore $JOB in $NAMESPACE (the API at ${API_REPLICAS:-$REPLICAS} replicas afterwards, if it restored)..."
   if [ -z "$API_WAS_STOPPED" ]; then API_SCALED=1; fi
   RUNNING_JOB="$JOB"
   after_restore_job
@@ -411,10 +431,9 @@ case "$REPLICAS" in
   0) API_WAS_STOPPED=1; REPLICAS=1 ;;
   '') REPLICAS=1 ;;
 esac
-if [ -n "$API_REPLICAS" ]; then REPLICAS="$API_REPLICAS"; fi
 echo "Restore $NAMESPACE's database from $DUMP."
 if [ -n "$API_WAS_STOPPED" ]; then
-  echo "  - The API ($API) is stopped (0 replicas): it starts ($REPLICAS replicas) only if the restore succeeds."
+  echo "  - The API ($API) is stopped (0 replicas): it starts (${API_REPLICAS:-$REPLICAS} replicas) only if the restore succeeds."
 else
   echo "  - The API ($API, $REPLICAS replicas) stops until it is done: Optio is unavailable meanwhile."
 fi
@@ -434,6 +453,10 @@ if [ -n "$API_WAS_STOPPED" ]; then
   # --finish reads it: without it, a failed restore finished there would start the API.
   kc annotate "deploy/$API" "$STOPPED_ANNOTATION=true" --overwrite >/dev/null ||
     backup_die "couldn't note on deploy/$API that it was stopped; nothing was restored"
+else
+  # One left by an earlier restore would keep this running API stopped after a failure.
+  kc annotate "deploy/$API" "$STOPPED_ANNOTATION-" >/dev/null ||
+    backup_die "couldn't clear deploy/$API's note $STOPPED_ANNOTATION; nothing was restored"
 fi
 kc scale "deploy/$API" --replicas=0 >/dev/null
 if [ -z "$API_WAS_STOPPED" ]; then API_SCALED=1; fi

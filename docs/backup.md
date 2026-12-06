@@ -84,7 +84,11 @@ recorded replica count (or `--api-replicas`), runs its migrations, verifies that
 credentials (`apps/api/scripts/check-encryption-key.ts`, run in the API pod)
 and records the restore in the action log as `database.restored`, with the
 dump's name and the kept database. `--yes` skips the confirmation for
-controlled automation.
+controlled automation. `--api-replicas` takes 0 or a whole number without
+leading zeros; with 0 a successful restore leaves the API stopped and prints
+the key check to run once you start it, and a failed one still puts back the
+replicas the API had. A running API's note from an earlier restore of a
+stopped one is cleared before the restore starts.
 
 Each restore or drill Job contains its own dump and target database values;
 another invocation cannot replace a Pending Job's inputs. A live restore

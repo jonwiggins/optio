@@ -98,7 +98,7 @@ The commands use the release `optio` in the namespace `optio`, the chart at
 release name, the Deployments are `<release>-api` and `<release>-postgres`,
 the CronJob `<release>-backup`, the claim `<release>-postgres-data`, and the
 backup scripts need `--release <release>`. Run the steps in one shell: step 2
-sets `DUMP`.
+sets `DUMP`, and the commands that use it stop (`${DUMP:?}`) if it is empty.
 
 1. Stop the API and the scheduled backups, and note what the database holds:
 
@@ -179,8 +179,8 @@ sets `DUMP`.
 5. Check that the dump is on the backup volume, and restore it:
 
    ```bash
-   scripts/backup/restore-db.sh --namespace optio --list | grep -F " $DUMP " && \
-   scripts/backup/restore-db.sh --namespace optio "$DUMP"
+   scripts/backup/restore-db.sh --namespace optio --list | grep -F " ${DUMP:?} " && \
+   scripts/backup/restore-db.sh --namespace optio "${DUMP:?}"
    ```
 
    If the check prints nothing, the restore does not start: the dump is not
@@ -227,8 +227,8 @@ sets `DUMP`.
    the old database from the volume:
 
    ```bash
-   scripts/backup/restore-db.sh --namespace optio --list | grep -F " $DUMP " && \
-   ls -l "/secure/backups/$DUMP" && \
+   scripts/backup/restore-db.sh --namespace optio --list | grep -F " ${DUMP:?} " && \
+   ls -l "/secure/backups/${DUMP:?}" && \
    kubectl -n optio exec deploy/optio-postgres -c postgres -- rm -rf /var/lib/postgresql/data/pgdata-16
    ```
 
