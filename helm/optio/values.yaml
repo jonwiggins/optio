@@ -701,6 +701,10 @@ github:
 # ──────────────────────────────────────────────────────────────────────────────
 # Secrets encryption
 # REQUIRED. Generate with: openssl rand -hex 32
+# Use exactly that output: 64 hex characters, the key's 32 bytes. Any other
+# value is accepted as a passphrase and hashed into the key, which is then only
+# as strong as the passphrase; the API logs a warning at startup when it is.
+# Don't replace the key of a running install: rotate it (previousKey below).
 # ──────────────────────────────────────────────────────────────────────────────
 encryption:
   key: ""
