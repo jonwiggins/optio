@@ -223,6 +223,21 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       "optio-tls",
     );
   });
+  it("keeps /api/internal off the API with a path rule, not a snippet annotation", () => {
+    const ingress = render("--set", "ingress.enabled=true").find((o) => o.kind === "Ingress");
+    // Stock ingress-nginx refuses snippet annotations (Critical risk level).
+    for (const key of Object.keys(ingress.metadata.annotations ?? {})) {
+      assert.ok(!key.endsWith("-snippet"), `unexpected ${key}`);
+    }
+    for (const rule of ingress.spec.rules) {
+      const first = rule.http.paths[0];
+      assert.equal(first.path, "/api/internal");
+      assert.equal(first.pathType, "Prefix");
+      assert.equal(first.backend.service.name, "optio-web");
+      const api = rule.http.paths.find((p) => p.path === "/api");
+      assert.equal(api.backend.service.name, "optio-api");
+    }
+  });
   it("requires TLS for LDAP only when auth.ldap.requireTls is set", () => {
     const config = (...extra) =>
       render(...extra).find((o) => o.kind === "Secret" && o.metadata.name === "optio-config")

@@ -11,13 +11,6 @@ metadata:
     {{- if and .Values.ingress.certManager .Values.ingress.certManager.enabled }}
     cert-manager.io/cluster-issuer: {{ .Values.ingress.certManager.clusterIssuer | quote }}
     {{- end }}
-    # Block /api/internal/* from public traffic — these endpoints use bearer
-    # token auth (not session auth) and must only be reachable within the cluster.
-    # Pods access them via the K8s service DNS, which bypasses the ingress.
-    nginx.ingress.kubernetes.io/server-snippet: |
-      location /api/internal/ {
-        return 404;
-      }
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -49,6 +42,19 @@ spec:
     - host: {{ .host | quote }}
       http:
         paths:
+          # /api/internal/* is for agent pods, which reach it through the
+          # API Service; from outside it goes to the web, which answers 404.
+          # A path rule rather than a snippet annotation: stock ingress-nginx
+          # refuses snippets, and other controllers ignore them. Listed first
+          # for controllers that match paths in order (AWS Load Balancer
+          # Controller); the rest pick the longest prefix.
+          - path: /api/internal
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}-web
+                port:
+                  number: {{ $.Values.web.port }}
           {{- range .paths }}
           - path: {{ .path }}
             pathType: {{ .pathType }}
