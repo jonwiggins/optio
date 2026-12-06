@@ -147,10 +147,8 @@ to a PQ policy with TLS 1.2 uses a classical key exchange group" (AWS, same
 page). If your listener is already on a TLS 1.3-only policy, the PQ policy
 that keeps it so is `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`.
 
-The chart's block for `/api/internal/*` on the public edge is an
-ingress-nginx `server-snippet` annotation, which only an ingress-nginx
-controller with snippet annotations allowed at the Critical risk level applies;
-with an ALB, give that path its own rule.
+The chart's block for `/api/internal/*` on the public edge is a path rule in
+the Ingress (sent to the web, which answers 404), so an ALB applies it too.
 
 For a listener that already exists, set its security policy to the same name
 and run the check above. (We have not run an ALB through this; the names and
