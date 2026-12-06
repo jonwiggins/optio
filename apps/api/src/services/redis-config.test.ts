@@ -178,6 +178,82 @@ describe("redis-config", () => {
     await expect(import("./redis-config.js")).rejects.toThrow(/REDIS_MODE=cluster/);
   });
 
+  /** The error importing the module throws, or null when it loads. */
+  async function loadError(): Promise<Error | null> {
+    vi.resetModules();
+    return import("./redis-config.js").then(
+      () => null,
+      (e: unknown) => e as Error,
+    );
+  }
+
+  it.each([
+    // Characters that end the authority early or split the node list.
+    ["redis://:sekr/etpw@cache.example:6379", "standalone"],
+    ["rediss://user:sekr?etpw@cache.example:6379", "standalone"],
+    ["redis://:sekr,etpw@a.example:6379", "cluster"],
+    // An "@" before the comma: the head's last "@" is inside the password.
+    ["redis://:ab/cd@SECRET,tailpw@a.example:6379", "cluster"],
+    // A URL that parses with its credentials split in the wrong place.
+    ["redis://user:1234/SECRET@cache.example:6379", "standalone"],
+    ["redis://:ab@SECRET/xyz@cache.example:6379", "standalone"],
+  ])("refuses %s without naming any part of it", async (url, mode) => {
+    process.env.REDIS_URL = url;
+    process.env.REDIS_MODE = mode;
+    const err = await loadError();
+    expect(err?.message).toMatch(/^REDIS_URL entry \d+ of \d+/);
+    expect(err?.message).not.toMatch(/sekr|etpw|SECRET|tailpw|1234|user|cache\.example/);
+  });
+
+  it("does not echo a rejected scheme", async () => {
+    process.env.REDIS_MODE = "cluster";
+    process.env.REDIS_URL = "redis://user:12345,word:x@a.example:6379";
+    const err = await loadError();
+    expect(err?.message).toMatch(/^REDIS_URL entry 2 of 2 is not a URL/);
+    expect(err?.message).not.toMatch(/\bword|12345|user/);
+    process.env.REDIS_MODE = "standalone";
+    process.env.REDIS_URL = "sekret://cache.example:6379";
+    const other = await loadError();
+    expect(other?.message).toMatch(/must use redis:\/\/ or rediss:\/\//);
+    expect(other?.message).not.toMatch(/sekret/);
+  });
+
+  it("never shows a password in an error or in describeRedisConfig (fuzz)", async () => {
+    // Seeded, so a failure reproduces. Letters no message or host contains,
+    // plus every character that can end an authority or split the list.
+    let seed = 0x5eed;
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const alphabet = "QWXZJKV/?#,@:";
+    const password = () =>
+      Array.from({ length: 6 + rand(14) }, () => alphabet[rand(alphabet.length)]).join("");
+    for (let i = 0; i < 300; i++) {
+      const pw = password();
+      const user = rand(2) ? "optio" : "";
+      const cluster = rand(2) === 1;
+      const node = (host: string) => `redis${rand(2) ? "s" : ""}://${user}:${pw}@${host}:6379`;
+      process.env.REDIS_MODE = cluster ? "cluster" : "standalone";
+      process.env.REDIS_URL = cluster
+        ? [node("a.example"), node("b.example")].join(",")
+        : node("cache.example");
+      vi.resetModules();
+      let shown: string;
+      try {
+        const { describeRedisConfig } = await import("./redis-config.js");
+        shown = JSON.stringify(describeRedisConfig());
+      } catch (e) {
+        shown = (e as Error).message;
+      }
+      for (let at = 0; at + 3 <= pw.length; at++) {
+        const piece = pw.slice(at, at + 3);
+        if (!/[A-Z]/.test(piece)) continue;
+        expect(shown, `${process.env.REDIS_URL} → ${shown}`).not.toContain(piece);
+      }
+    }
+  });
+
   it("rejects an unknown REDIS_MODE", async () => {
     process.env.REDIS_MODE = "sentinel";
     await expect(import("./redis-config.js")).rejects.toThrow(/REDIS_MODE/);
@@ -348,12 +424,6 @@ describe("redis-config", () => {
       expect(hasHashTag("optio")).toBe(false);
       expect(hasHashTag("{}optio")).toBe(false);
       expect(hasHashTag("{")).toBe(false);
-    });
-
-    it("redact drops credentials from a URL", async () => {
-      const { redact } = await import("./redis-config.js");
-      expect(redact("rediss://user:secret@host.example:6380")).toBe("rediss://host.example:6380");
-      expect(redact("not a url with user:pw@x")).not.toContain("pw");
     });
 
     it("redisDeleteKeys issues one DEL per key on a cluster and batched DELs standalone", async () => {
