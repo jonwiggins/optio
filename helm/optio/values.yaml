@@ -744,10 +744,11 @@ credentialSecret: ""
 ingress:
   enabled: false
   className: nginx
-  # The ingress template automatically blocks /api/internal/* from public traffic
-  # via an nginx server-snippet. These endpoints use bearer token auth (not session
-  # auth) and must only be reachable within the cluster. If using a non-nginx ingress
-  # controller, add equivalent path-blocking rules in the annotations below.
+  # The ingress template keeps /api/internal/* away from the API: it adds a
+  # path rule, ahead of the paths below, that sends it to the web, which
+  # answers 404 there. These endpoints are for agent pods, which reach them
+  # through the API Service. No snippet annotation is needed, so it works
+  # with any controller, including ingress-nginx with snippets disallowed.
   #
   # TLS to browsers, the CLI and the mobile apps ends at this controller or
   # the load balancer in front of it; the chart sets no TLS policy. Whether

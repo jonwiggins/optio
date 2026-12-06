@@ -132,7 +132,7 @@ struct MenuRow<Items: View>: View {
                 Text(value)
                     .font(mono && !placeholder ? .monoSubheadline : .body)
                     .foregroundStyle(placeholder ? AnyShapeStyle(AppTheme.mutedText) : AnyShapeStyle(AppTheme.secondaryText))
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .truncationMode(mono ? .head : .tail)
                     .multilineTextAlignment(.trailing)
                 Image(systemName: "chevron.up.chevron.down")
@@ -182,7 +182,7 @@ struct ValueField: View {
             Text(label)
             Spacer(minLength: Spacing.m)
             if let prefix {
-                Text(prefix).font(.monoSubheadline).foregroundStyle(AppTheme.mutedText).lineLimit(1)
+                Text(prefix).font(.monoSubheadline).foregroundStyle(AppTheme.mutedText).lineLimit(1).fixedSize()
             }
             TextField(placeholder, text: $text)
                 .font(mono ? .body.monospaced() : .body)

@@ -117,7 +117,7 @@ final class OverviewModel {
             taskStats = try await stats
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         if let t = await tasks { recentTasks = t }
         if let r = await repos { repoCount = r }

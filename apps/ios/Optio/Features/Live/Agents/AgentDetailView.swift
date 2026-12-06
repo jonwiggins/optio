@@ -7,6 +7,7 @@ struct AgentDetailView: View {
     var focusComposer = false
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var model: AgentDetailModel?
     @State private var section: Section = .chat
     @State private var showEdit = false
@@ -91,7 +92,7 @@ struct AgentDetailView: View {
             Button("Delete", role: .destructive) { Task { await model.delete() } }
         }
         .onChange(of: model.deleted) { _, deleted in
-            if deleted { dismiss() }
+            if deleted { leaveDetail(pane, dismiss) }
         }
         .sheet(isPresented: $showEdit) {
             if let agent = model.agent {
@@ -394,7 +395,7 @@ struct AgentTriggerSheet: View {
             onCreated()
             dismiss()
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

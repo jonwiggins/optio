@@ -196,7 +196,8 @@ stop_drill() {
 
 finish() {
   local rc=$?
-  trap - INT TERM HUP
+  if backup_shell_error "$rc"; then rc=1; fi
+  trap - INT TERM HUP PIPE
   if [ -n "$RUNNING_JOB" ] && kc get job "$RUNNING_JOB" >/dev/null 2>&1; then
     if [ -n "$INTO" ]; then stop_drill; else leave_restore_running; fi
     if [ "$rc" = 0 ]; then rc=1; fi
@@ -219,6 +220,7 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trap 'exit 141' PIPE
 
 backup_kube
 backup_env
@@ -301,7 +303,7 @@ if [ -n "$INTO" ]; then
   echo "Checking the encryption key against $INTO:"
   drop=(--drop-after)
   if [ "$KEEP" = 1 ]; then drop=(); fi
-  if ! check_key --database "$INTO" "${drop[@]}"; then
+  if ! check_key --database "$INTO" ${drop[@]+"${drop[@]}"}; then
     if [ "$KEY_CHECK" = wrong-key ]; then
       backup_die "the environment's encryption key doesn't open the secrets in $RESTORED: this dump and this key don't belong together"
     fi
@@ -401,7 +403,7 @@ if [ -n "$FINISH" ]; then
   exit 0
 fi
 
-RESTORE_JOB="$CRONJOB-restore-$(date -u +%m%d%H%M%S)${BASHPID}${RANDOM}"
+RESTORE_JOB="$CRONJOB-restore-$(date -u +%m%d%H%M%S)${BASHPID:-$$}${RANDOM}"
 [ "${#RESTORE_JOB}" -le 63 ] || backup_die "restore job name is longer than 63 characters (use a shorter release name)"
 backup_restore_lock "$RESTORE_JOB"
 REPLICAS="$(kc get "deploy/$API" -o jsonpath='{.spec.replicas}')"
@@ -443,3 +445,4 @@ fi
 backup_job restore "$DUMP"
 RUNNING_JOB="$JOB"
 after_restore_job
+exit 0

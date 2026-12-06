@@ -47,7 +47,7 @@ final class PromptsListModel {
             templates = try await api.listPromptTemplates()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }
@@ -109,7 +109,7 @@ struct PromptsListView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showEditor = true } label: { Image(systemName: "plus") }
+                    Button { showEditor = true } label: { Label("New prompt", systemImage: "plus") }
                 }
             }
         }

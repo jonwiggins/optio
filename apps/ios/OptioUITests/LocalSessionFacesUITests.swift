@@ -20,7 +20,8 @@ final class LocalSessionFacesUITests: XCTestCase {
         app.launchEnvironment["OPTIO_DEV_OPEN_URL"] = "optio://local/\(terminal)"
         app.launch()
         sleep(8)
-        let toggle = app.segmentedControls.firstMatch
+        // One bar button flips between the two faces.
+        let toggle = app.buttons["session-view-toggle"].firstMatch
         // The dev deep link is best-effort (it can fire before the shell is up);
         // a second launch usually lands. Failing that, walk there by row title.
         if !toggle.waitForExistence(timeout: 4) {
@@ -42,13 +43,12 @@ final class LocalSessionFacesUITests: XCTestCase {
         XCTAssertTrue(toggle.exists, "view toggle not found")
         save(app.screenshot(), "1-transcript")
 
-        let screen = toggle.buttons.element(boundBy: 1)
-        screen.tap()
+        toggle.tap()
         sleep(4)
         save(app.screenshot(), "2-screen-passive")
 
         if let message = env["OPTIO_UITEST_MESSAGE"] {
-            toggle.buttons.element(boundBy: 0).tap()
+            toggle.tap()
             sleep(1)
             let field = app.textFields["Message the agent"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 5), "composer not found")
@@ -57,7 +57,7 @@ final class LocalSessionFacesUITests: XCTestCase {
             app.buttons["Send"].firstMatch.tap()
             sleep(6)
             save(app.screenshot(), "3-after-send")
-            screen.tap()
+            toggle.tap()
             sleep(3)
         }
 

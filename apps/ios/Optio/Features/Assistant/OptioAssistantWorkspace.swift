@@ -88,7 +88,7 @@ final class OptioAssistantWorkspace {
             if isActive { models["legacy"]?.start(api: api) }
             error = nil
         } catch {
-            if revision == mutationRevision { self.error = "Couldn’t load sessions. \(error.localizedDescription)" }
+            if revision == mutationRevision { self.error = ErrorText.message(error, what: "sessions") }
         }
     }
 
@@ -119,7 +119,7 @@ final class OptioAssistantWorkspace {
             if isActive { selectedModel?.start(api: api) }
             error = nil
             return true
-        } catch { self.error = "Couldn’t create a session. \(error.localizedDescription)"; return false }
+        } catch { self.error = ErrorText.message(error, doing: "Couldn’t create a session"); return false }
     }
 
     @discardableResult
@@ -134,7 +134,7 @@ final class OptioAssistantWorkspace {
             if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = response.session }
             error = nil
             return true
-        } catch { self.error = "Couldn’t rename the session. \(error.localizedDescription)"; return false }
+        } catch { self.error = ErrorText.message(error, doing: "Couldn’t rename the session"); return false }
     }
 
     @discardableResult
@@ -148,6 +148,6 @@ final class OptioAssistantWorkspace {
             reconcile(sessions.filter { $0.id != id })
             error = nil
             return true
-        } catch { self.error = "Couldn’t end the session. \(error.localizedDescription)"; return false }
+        } catch { self.error = ErrorText.message(error, doing: "Couldn’t end the session"); return false }
     }
 }

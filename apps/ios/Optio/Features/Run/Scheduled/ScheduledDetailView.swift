@@ -24,7 +24,7 @@ final class ScheduledDetailModel {
             runs = (try? await r) ?? []
             error = nil
         } catch is CancellationError {
-        } catch { self.error = error }
+        } catch { if !ErrorText.isCancellation(error) { self.error = error } }
     }
 
     func run(api: APIClient, _ op: @escaping () async throws -> String?) async {
@@ -41,6 +41,7 @@ struct ScheduledDetailView: View {
     let configId: String
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var model: ScheduledDetailModel
     @State private var section = "config"
     @State private var showEdit = false
@@ -77,7 +78,7 @@ struct ScheduledDetailView: View {
                 }
                 .navigationTitle(config.name)
             } else if let error = model.error {
-                List { ErrorRow(error: error, what: "schedule") { Task { await model.load(api: api) } } }.listStyle(.plain)
+                ErrorPage(error: error, what: "schedule") { Task { await model.load(api: api) } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -107,7 +108,7 @@ struct ScheduledDetailView: View {
         .confirmationDialog("Delete \"\(model.config?.name ?? "")\"? This removes all triggers.", isPresented: Binding(get: { confirm == "delete" }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 Task {
-                    do { try await api.deleteTaskConfig(configId); dismiss() } catch { model.actionError = error }
+                    do { try await api.deleteTaskConfig(configId); leaveDetail(pane, dismiss) } catch { model.actionError = error }
                 }
             }
         }
@@ -294,7 +295,7 @@ struct TaskConfigFormSheet: View {
                 }
                 dismiss()
                 onSaved(saved)
-            } catch { self.error = error }
+            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
             saving = false
         }
     }
@@ -389,7 +390,7 @@ struct TriggerFormSheet: View {
             do {
                 try await api.createTaskConfigTrigger(configId, TriggerBody(type: type, config: config))
                 dismiss(); onSaved()
-            } catch { self.error = error }
+            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
             saving = false
         }
     }

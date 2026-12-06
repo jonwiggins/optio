@@ -67,7 +67,7 @@ struct OptioConversationView: View {
                 Text(model.statusLabel).font(.caption.weight(.medium))
                 Spacer(minLength: 8)
                 if let identity = model.identity {
-                    Text(identity).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(identity).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
                         .accessibilityIdentifier("Agent identity")
                 }
             }
@@ -289,7 +289,7 @@ struct OptioConversationView: View {
             }
             router.createdWork = destination
             router.open(.work)
-        } catch { navigationError = "Couldn’t open this work: \(error.localizedDescription)" }
+        } catch { navigationError = ErrorText.message(error, doing: "Couldn’t open this work") }
     }
 }
 

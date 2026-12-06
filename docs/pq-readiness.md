@@ -147,10 +147,8 @@ to a PQ policy with TLS 1.2 uses a classical key exchange group" (AWS, same
 page). If your listener is already on a TLS 1.3-only policy, the PQ policy
 that keeps it so is `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`.
 
-The chart's block for `/api/internal/*` on the public edge is an
-ingress-nginx `server-snippet` annotation, which only an ingress-nginx
-controller with snippet annotations allowed at the Critical risk level applies;
-with an ALB, give that path its own rule.
+The chart's block for `/api/internal/*` on the public edge is a path rule in
+the Ingress (sent to the web, which answers 404), so an ALB applies it too.
 
 For a listener that already exists, set its security policy to the same name
 and run the check above. (We have not run an ALB through this; the names and
@@ -275,6 +273,40 @@ req.on("error", console.error);
 '
 # Expected on K8s 1.33+: TLS group: X25519MLKEM768
 ```
+
+## Watching it in production
+
+`pq:smoke` is a check you run; the API also watches its own connections. For
+every TLS connection it opens from the first byte it reads the negotiated
+protocol and group once, when the handshake completes (never per request),
+and:
+
+- counts it in `optio_tls_handshakes_total{leg, protocol, group}` on the
+  metrics endpoint (`OPTIO_METRICS_PORT`, [prometheus.md](prometheus.md)) or
+  through OTLP ([observability.md](observability.md));
+- logs `TLS key exchange on a leg` at `info` with `leg`, `protocol`, `group`
+  and `hybrid` the first time an API process sees a leg with that protocol and
+  group.
+
+`leg` is `redis` (a connection to the port of a `REDIS_URL` entry; a Redis
+Cluster node announced on another port, or reached through
+`REDIS_CLUSTER_NAT_MAP` at another port, counts as `https`), `kubernetes` (the API server of the
+kubeconfig, by address and port; a kubeconfig that names it by host on port 443
+cannot be told apart from other HTTPS peers, and those connections count as
+`https`), or `https` (every other TLS peer: model providers, GitHub, webhooks,
+`fetch`, `node:https`, and an LDAP directory over LDAPS). `group` is one of the names in the tables above
+(`X25519MLKEM768`, `X25519`, `prime256v1`, `secp384r1`, …), `other` for a group
+outside that list, or `unknown` when the handshake names none; `protocol` is
+`TLSv1.3`, `TLSv1.2` or `other`. No host, address, port, URL or credential is
+recorded. To see a classical leg:
+
+```promql
+sum by (leg, group) (rate(optio_tls_handshakes_total{group!~".*MLKEM.*"}[1h]))
+```
+
+**Postgres is not counted**, nor LDAP with StartTLS. Each client opens a plain
+socket and then starts TLS on it, which Node announces on no channel; seeing it
+would mean patching the client. Check the Postgres leg with `pq:smoke`.
 
 ## References
 

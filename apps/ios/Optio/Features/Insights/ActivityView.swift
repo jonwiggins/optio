@@ -33,7 +33,7 @@ final class ActivityModel {
             stats = feed.stats ?? ActivityStats()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 
@@ -255,7 +255,7 @@ private struct ActivityRow: View {
                         item.isLive ? Text("new") : nil,
                         (item.resourceId != nil && ["task", "workflow", "session"].contains(item.resourceType)) ? Text.mono("\(item.resourceType) \(item.resourceId!.prefix(8))") : nil,
                     ])?
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }

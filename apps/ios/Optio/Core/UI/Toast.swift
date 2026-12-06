@@ -49,7 +49,7 @@ extension View {
 
     /// Shows an action error as a danger toast instead of an alert.
     func errorToast(_ error: Binding<Error?>) -> some View {
-        toast(error.wrappedValue.map { ErrorText.humanize($0) }, tone: .danger) { error.wrappedValue = nil }
+        toast(error.wrappedValue.flatMap { ErrorText.message($0) }, tone: .danger) { error.wrappedValue = nil }
     }
 
     func errorToast(_ message: Binding<String?>) -> some View {

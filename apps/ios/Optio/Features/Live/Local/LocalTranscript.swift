@@ -93,7 +93,7 @@ final class LocalTranscriptModel {
             } catch {
                 if Task.isCancelled { return }
                 // Not a dead end: the poll below keeps trying, and the face says why it's empty.
-                loadError = error.localizedDescription
+                loadError = error.userMessage
             }
             loaded = true
             restartPolling()
@@ -195,7 +195,7 @@ final class LocalTranscriptModel {
             if recovered { restartPolling() }
         } catch {
             // Transient once something is showing — the next tick retries.
-            if entries.isEmpty { loadError = error.localizedDescription }
+            if entries.isEmpty { loadError = error.userMessage }
         }
     }
 }

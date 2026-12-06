@@ -14,6 +14,13 @@ struct WorkListView: View {
     @State private var query = ""
     @State private var focus: WorkStatus?
     @State private var showNew = false
+    /// Set when this list sits beside the panes of the wide workspace: a row
+    /// opens in a pane instead of pushing a screen.
+    var workspace: WorkspaceModel? = nil
+    /// The workspace has room for a second pane beside the first.
+    var canSplit = false
+    var onOpen: (WorkDestination) -> Void = { _ in }
+    var onOpenBeside: (WorkDestination) -> Void = { _ in }
 
     var body: some View {
         Group {
@@ -28,8 +35,7 @@ struct WorkListView: View {
             // Viewers are read-only: no "+" (Android hides it too).
             if session.canCreateWork {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showNew = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New work")
+                    Button { showNew = true } label: { Label("New work", systemImage: "plus") }
                 }
             }
         }
@@ -99,14 +105,21 @@ struct WorkListView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(visible) { row in
-                    Section {
-                        NavigationLink(value: row.destination) { WorkRowView(row: row) }
-                            .id(row.key)
-                            .listRowBackground(Surface.card)
-                            .listRowSeparator(.hidden)
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
-                            .contextMenu { pinAction(row) }
+                // The list is a way to get around, not the place to read about
+                // each row: slim rows in one group, beside the panes or pushed.
+                Section {
+                    if let workspace {
+                        ForEach(visible) { row in paneRow(row, workspace: workspace) }
+                    } else {
+                        ForEach(visible) { row in
+                            NavigationLink(value: row.destination) { WorkRowCompactView(row: row) }
+                                .id(row.key)
+                                .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+                                .listRowBackground(Surface.card)
+                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
+                                .contextMenu { pinAction(row) }
+                        }
                     }
                 }
             }
@@ -118,6 +131,75 @@ struct WorkListView: View {
         .background(Surface.page)
         .animation(.snappy, value: view)
         .refreshable { await model.refresh() }
+    }
+
+    /// A row of the workspace's list: a tap shows it in the focused pane, and
+    /// once something is open the button at its edge opens it beside that.
+    @ViewBuilder private func paneRow(_ row: WorkRow, workspace: WorkspaceModel) -> some View {
+        let open = workspace.isOpen(row.destination)
+        let focused = workspace.focused?.destination == row.destination
+        let offersBeside = canSplit && !open && !workspace.panes.isEmpty
+        HStack(spacing: Spacing.xs) {
+            Button { onOpen(row.destination) } label: {
+                WorkRowCompactView(row: row, showsAge: false)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // The age and the split button share one column of a fixed width,
+            // and the button is laid over it: the name has the same room, and
+            // the row the same height, whether or not a pane is open. (A row
+            // whose height changed as panes opened was drawn a line short.)
+            Group {
+                if let last = row.lastActivity?.isoDate {
+                    Text(WorkRowCompactView.age(since: last))
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.mutedText)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 32, alignment: .trailing)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, 3)
+            .overlay(alignment: .bottomTrailing) {
+                if offersBeside {
+                    Button { onOpenBeside(row.destination) } label: {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.secondaryText)
+                            .frame(width: 36, height: 26, alignment: .bottomTrailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Open beside")
+                    .accessibilityIdentifier("work-row-open-beside")
+                }
+            }
+        }
+        .id(row.key)
+        .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+        .listRowBackground(
+            ZStack(alignment: .leading) {
+                open ? AppTheme.accent.opacity(focused ? 0.12 : 0.06) : Surface.card
+                if focused { AppTheme.accent.frame(width: 3) }
+            }
+        )
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
+        .accessibilityAddTraits(open ? .isSelected : [])
+        .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if offersBeside { besideAction(row) }
+        }
+        .contextMenu {
+            if offersBeside { besideAction(row) }
+            pinAction(row)
+        }
+    }
+
+    private func besideAction(_ row: WorkRow) -> some View {
+        Button { onOpenBeside(row.destination) } label: { Label("Open beside", systemImage: "rectangle.split.2x1") }
+            .tint(AppTheme.accent)
     }
 
     /// Pin / Unpin, for Local sessions only: pinned ones sit at the top of their
@@ -157,7 +239,7 @@ struct WorkListView: View {
                 Text(label)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondaryText)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .minimumScaleFactor(0.8)
                     .fixedSize(horizontal: false, vertical: true)
             }
