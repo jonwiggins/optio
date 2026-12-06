@@ -259,7 +259,7 @@ spec:
         {{- if and .Values.postgresql.enabled .Values.postgresql.tls.enabled }}
         - name: pg-ca
           secret:
-            secretName: {{ include "optio.postgresTlsSecret" . }}
+            secretName: {{ include "optio.postgresTlsSecret" . | quote }}
             items:
               - key: ca.crt
                 path: pg-ca.crt
@@ -267,11 +267,7 @@ spec:
         {{- if and .Values.redis.enabled .Values.redis.tls.enabled }}
         - name: redis-tls-ca
           secret:
-            {{- if and .Values.redis.tls.existingSecret (not .Values.redis.tls.autoGenerateCert) }}
-            secretName: {{ .Values.redis.tls.existingSecret }}
-            {{- else }}
-            secretName: {{ .Release.Name }}-redis-tls
-            {{- end }}
+            secretName: {{ include "optio.redisTlsSecret" . | quote }}
             items:
               - key: ca.crt
                 path: ca.crt

@@ -203,8 +203,8 @@ pass several values. Returns YAML: cidrs (strings), namespaces
 {{/*
 The bundled PostgreSQL's TLS certificate, as redis.tls: the chart generates it
 unless postgresql.tls.autoGenerateCert is false (unset, as in values kept from
-an older release, counts as true), and then postgresql.tls.existingSecret names
-the Secret holding tls.crt, tls.key and ca.crt.
+an older release, counts as true); otherwise postgresql.tls.existingSecret names
+the Secret holding tls.crt, tls.key and ca.crt, and the render fails without it.
 */}}
 {{- define "optio.postgresTlsAutoGenerate" -}}
 {{- $auto := .Values.postgresql.tls.autoGenerateCert -}}
@@ -212,10 +212,18 @@ the Secret holding tls.crt, tls.key and ca.crt.
 {{- end }}
 
 {{- define "optio.postgresTlsSecret" -}}
-{{- $generated := printf "%s-postgres-tls" .Release.Name -}}
 {{- if include "optio.postgresTlsAutoGenerate" . -}}
-{{- $generated -}}
+{{- printf "%s-postgres-tls" .Release.Name -}}
 {{- else -}}
-{{- .Values.postgresql.tls.existingSecret | default $generated -}}
+{{- required "postgresql.tls.existingSecret is required when postgresql.tls.autoGenerateCert is false (the chart generates no certificate then)" .Values.postgresql.tls.existingSecret -}}
+{{- end -}}
+{{- end }}
+
+{{/* The Secret the bundled Redis's TLS certificate is in (redis-tls.yaml generates it when redis.tls.autoGenerateCert is on). */}}
+{{- define "optio.redisTlsSecret" -}}
+{{- if .Values.redis.tls.autoGenerateCert -}}
+{{- printf "%s-redis-tls" .Release.Name -}}
+{{- else -}}
+{{- required "redis.tls.existingSecret is required when redis.tls.autoGenerateCert is false (the chart generates no certificate then)" .Values.redis.tls.existingSecret -}}
 {{- end -}}
 {{- end }}

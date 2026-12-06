@@ -332,6 +332,41 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       .stringData.DATABASE_URL;
     assert.match(url, /sslmode=verify-full&sslrootcert=\/etc\/optio\/pg-ca\.crt$/);
   });
+  it("refuses to render without a certificate when autoGenerateCert is false", () => {
+    for (const [service, extra] of [
+      ["postgresql", ["--set", "postgresql.tls.enabled=true"]],
+      ["redis", ["--set", "redis.tls.enabled=true"]],
+    ]) {
+      const off = [...extra, "--set", `${service}.tls.autoGenerateCert=false`];
+      assert.match(
+        renderFails(...off),
+        new RegExp(`${service}\\.tls\\.existingSecret is required`),
+      );
+      assert.match(renderFails(...off, "--set", `${service}.tls.existingSecret=`), /is required/);
+    }
+  });
+  it("quotes postgresql.tls.existingSecret and redis.tls.existingSecret where they are mounted", () => {
+    const name = "own-cert\n  injected: true";
+    const file = join(temp(), "values.yaml");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        backup: { enabled: true },
+        postgresql: { tls: { autoGenerateCert: false, existingSecret: name } },
+        redis: { tls: { autoGenerateCert: false, existingSecret: name } },
+      }),
+    );
+    // --set: the suite's base arguments turn TLS off with --set, which beats --values.
+    const tlsOn = ["--set", "postgresql.tls.enabled=true", "--set", "redis.tls.enabled=true"];
+    const volumes = render("--values", file, ...tlsOn).flatMap(
+      (o) =>
+        o.spec?.template?.spec?.volumes ?? o.spec?.jobTemplate?.spec.template.spec.volumes ?? [],
+    );
+    const own = volumes.filter((v) => v.secret?.secretName === name);
+    // The Postgres server, the API's two CAs, the backup job, and Redis.
+    assert.equal(own.length, 5);
+    for (const v of own) assert.equal(v.secret.injected, undefined);
+  });
   it("renders the substituted package without creating a Namespace", () => {
     const file = join(temp(), "values.yaml");
     writeFileSync(file, packageValues());

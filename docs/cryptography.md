@@ -288,7 +288,9 @@ own: the server, the API's trust (`ca.crt`) and the backup job. PostgreSQL and
 Redis read their certificate at start, so restart them after a renewal.
 
 **Rotating the generated ones** (new CA, new key; a short interruption while
-the pods restart):
+the pods restart). The release (`optio`), namespace (`optio`) and chart
+(`helm/optio`) below are placeholders for yours; the upgrade takes several
+seconds longer than usual while Helm generates the new RSA 4096 keys:
 
 ```bash
 kubectl -n optio delete secret optio-postgres-tls optio-redis-tls

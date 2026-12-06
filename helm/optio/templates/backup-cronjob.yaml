@@ -268,7 +268,7 @@ spec:
             {{- if $builtinTls }}
             - name: pg-ca
               secret:
-                secretName: {{ include "optio.postgresTlsSecret" . }}
+                secretName: {{ include "optio.postgresTlsSecret" . | quote }}
                 items:
                   - key: ca.crt
                     path: pg-ca.crt

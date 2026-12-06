@@ -153,11 +153,7 @@ spec:
         {{- if .Values.redis.tls.enabled }}
         - name: redis-tls
           secret:
-            {{- if and .Values.redis.tls.existingSecret (not .Values.redis.tls.autoGenerateCert) }}
-            secretName: {{ .Values.redis.tls.existingSecret }}
-            {{- else }}
-            secretName: {{ .Release.Name }}-redis-tls
-            {{- end }}
+            secretName: {{ include "optio.redisTlsSecret" . | quote }}
         {{- end }}
         {{- if .Values.redis.persistence.enabled }}
         - name: redis-data
