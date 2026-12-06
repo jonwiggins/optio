@@ -210,6 +210,22 @@ wrist action. This is the mirrored iPhone activity, not a standalone Watch app
 or watch-face complication. Tapping retains the system handoff to iPhone.
 iOS 17 uses the same phone layout without supplemental families.
 
+On an iPhone Duo the Dynamic Island stands upright beside the camera
+(`isDynamicIslandLimitedInWidth`, iOS 27). There each region keeps its number
+whole by dropping what surrounds it: the compact sides show only the counts
+(capped at "99+"), the expanded sides show a symbol over the number instead of
+a number over a noun, rows stack their name over status and clock, and the
+buttons stack. `IslandFit` in `WatchLiveActivity.swift` chooses the layout;
+`islandNarrowOverride` forces it for the snapshot renders.
+
+The **Usage limits** widget (`Widgets/UsageWidget.swift`, data in
+`Shared/UsageSnapshot.swift`) shows the same numbers as the Overview's limits
+panel: the worst window as a ring on small, every window as a meter on medium,
+and a gauge or one line per provider on the Lock Screen. It reads the active
+server every 15 minutes and keeps the last good numbers in the app group, so a
+failed read shows them with their time rather than a blank. Tapping it opens
+the Overview.
+
 `WidgetSnapshots` renders every family, state and appearance, and checks Live
 Activity and Watch heights at narrow widths and larger text settings:
 

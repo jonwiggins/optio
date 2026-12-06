@@ -90,6 +90,10 @@ final class AppRouter {
                 open(section, view: explicit ?? view)
             } else if name == "more" {
                 selectedTab = .more
+            } else if name == "overview" {
+                // The Usage limits widget: the limits panel sits at the top of Overview.
+                pendingDetail = nil
+                selectedTab = .overview
             } else {
                 return false
             }

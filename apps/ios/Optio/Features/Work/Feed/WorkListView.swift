@@ -105,21 +105,21 @@ struct WorkListView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             } else {
-                if let workspace {
-                    // Beside the panes the list is a way to get around, not the
-                    // place to read about each row: slim rows in one group.
-                    Section {
+                // The list is a way to get around, not the place to read about
+                // each row: slim rows in one group, beside the panes or pushed.
+                Section {
+                    if let workspace {
                         ForEach(visible) { row in paneRow(row, workspace: workspace) }
-                    }
-                }
-                ForEach(workspace == nil ? visible : []) { row in
-                    Section {
-                        NavigationLink(value: row.destination) { WorkRowView(row: row) }
-                            .id(row.key)
-                            .listRowBackground(Surface.card)
-                            .listRowSeparator(.hidden)
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
-                            .contextMenu { pinAction(row) }
+                    } else {
+                        ForEach(visible) { row in
+                            NavigationLink(value: row.destination) { WorkRowCompactView(row: row) }
+                                .id(row.key)
+                                .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+                                .listRowBackground(Surface.card)
+                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) { pinAction(row) }
+                                .contextMenu { pinAction(row) }
+                        }
                     }
                 }
             }
