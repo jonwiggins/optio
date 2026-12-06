@@ -11,6 +11,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "hono": "4.13.16",
     "minimatch": "11.0.10",
+    "tar": "7.5.24",
     "undici": "8.12.2",
     "ws": "8.23.0",
     "zod@^4": "4.6.7"

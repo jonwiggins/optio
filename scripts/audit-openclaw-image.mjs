@@ -1,12 +1,14 @@
 // The dependency audit of the OpenClaw CLI the agent images install (images/openclaw).
 //
 // It is `npm audit --prefix images/openclaw --omit=dev --audit-level=low` with one accepted
-// exception, which npm itself cannot express (it has no ignore-by-advisory): the node-tar
-// advisories listed below, for tar 7.5.22 only.
+// exception, which npm itself cannot express (it has no ignore-by-advisory): the 20 node-tar
+// advisories listed below, for tar 7.5.24 only.
 //
 // Why they are accepted (the maintainer's decision, December 2026):
-// - openclaw 2026.9.2 and its @openclaw/fs-safe 0.8.1 pin tar 7.5.22 exactly;
-// - no 7.x release fixes these advisories, the first fixed version is 8.0.2;
+// - openclaw 2026.9.2 and its @openclaw/fs-safe 0.8.1 ask for tar 7.5.22 exactly; the image
+//   overrides that to 7.5.24, the last 7.x, which OpenClaw works on and which fixes the one
+//   advisory of this family that has a 7.x fix (GHSA-ph3c-p786-j4rp, not accepted here);
+// - no 7.x release fixes the 20 listed: 19 are fixed in 8.0.0, one (GHSA-7c32-79xj-j3jp) in 8.0.2;
 // - tar 8 is a rewrite with another entry API, and overriding it under this OpenClaw breaks it
 //   (`openclaw backup verify` fails with "entry.concat is not a function");
 // - the OpenClaw releases that left Node 22 behind do not clear the audit either.
@@ -15,14 +17,16 @@
 // .github/workflows/ci.yml and scripts/check-push.mjs) once an OpenClaw release works on
 // tar >= 8.0.2.
 //
-// Everything else still fails: an advisory for any other package, a tar advisory that is not on
-// the list, and the listed ones against any other tar version.
+// Everything else fails: an advisory for any other package, a tar advisory that is not on the
+// list, the listed ones against any other tar version or a second copy of tar, and any report
+// this does not positively understand.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 export const IMAGE_DIR = "images/openclaw";
-export const ACCEPTED_TAR_VERSION = "7.5.22";
+export const ACCEPTED_TAR_VERSION = "7.5.24";
+const TAR_NODE = "node_modules/tar";
 export const ACCEPTED_TAR_ADVISORIES = new Set([
   "GHSA-25mm-r35j-6hgm",
   "GHSA-mhqm-9wj8-w7r4",
@@ -41,67 +45,92 @@ export const ACCEPTED_TAR_ADVISORIES = new Set([
   "GHSA-ffhw-4r4q-5cwv",
   "GHSA-7c32-79xj-j3jp",
   "GHSA-72fp-85cc-g945",
-  "GHSA-ph3c-p786-j4rp",
   "GHSA-xm6h-2993-3ch9",
   "GHSA-9hmx-4f52-v64x",
   "GHSA-9239-v992-p74f",
 ]);
 
-const advisoryId = (url) => /GHSA(-[0-9a-z]{4}){3}/.exec(url ?? "")?.[0] ?? null;
+// The whole URL, so an id is never picked out of a longer one.
+const ADVISORY_URL = /^https:\/\/github\.com\/advisories\/(GHSA(?:-[0-9a-z]{4}){3})$/;
+const advisoryId = (url) =>
+  typeof url === "string" ? (ADVISORY_URL.exec(url)?.[1] ?? null) : null;
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Every installed version of tar in an npm lockfile (v2 / v3 `packages`). */
-export function tarVersions(lock) {
-  return Object.entries(lock?.packages ?? {})
-    .filter(([path]) => path === "node_modules/tar" || path.endsWith("/node_modules/tar"))
-    .map(([, pkg]) => pkg.version);
+/**
+ * Every installed copy of tar in an npm lockfile (v2 / v3 `packages`), as `{ path, version }`:
+ * by install path, and by name for a copy installed under an alias.
+ */
+export function tarCopies(lock) {
+  return Object.entries(isRecord(lock?.packages) ? lock.packages : {})
+    .filter(
+      ([path, pkg]) => path === TAR_NODE || path.endsWith(`/${TAR_NODE}`) || pkg?.name === "tar",
+    )
+    .map(([path, pkg]) => ({ path, version: pkg?.version }));
 }
 
 /**
- * Sort what `npm audit --json` reported into accepted and unaccepted advisories. Anything this
- * can't read as the listed exception is unaccepted, so an unknown report shape fails the audit.
+ * Sort what `npm audit --json` reported into accepted and unaccepted advisories. Throws on a
+ * report it cannot read; anything in a readable report that is not positively the listed
+ * exception is unaccepted. Either way the audit fails.
  */
 export function judgeAudit(report, lock) {
-  const vulnerabilities = report?.vulnerabilities;
-  if (!vulnerabilities || typeof vulnerabilities !== "object" || report.error) {
-    throw new Error(
-      `npm audit did not return a report: ${JSON.stringify(report?.error ?? report)}`,
-    );
-  }
-  const versions = tarVersions(lock);
-  const tarAsAccepted = versions.length > 0 && versions.every((v) => v === ACCEPTED_TAR_VERSION);
+  const unreadable = (why) => new Error(`npm audit did not return a report this can read: ${why}`);
+  if (!isRecord(report)) throw unreadable("not an object");
+  if (report.error) throw unreadable(JSON.stringify(report.error));
+  if (report.auditReportVersion !== 2)
+    throw unreadable(`auditReportVersion ${JSON.stringify(report.auditReportVersion)}, not 2`);
+  const vulnerabilities = report.vulnerabilities;
+  if (!isRecord(vulnerabilities)) throw unreadable("no vulnerabilities object");
+  const names = Object.keys(vulnerabilities);
+  const total = report.metadata?.vulnerabilities?.total;
+  if (typeof total !== "number") throw unreadable("no metadata.vulnerabilities.total");
+  if (total !== names.length)
+    throw unreadable(`metadata counts ${total} vulnerabilities, the report lists ${names.length}`);
+
+  const copies = tarCopies(lock);
+  const tarAsAccepted =
+    copies.length === 1 &&
+    copies[0].path === TAR_NODE &&
+    copies[0].version === ACCEPTED_TAR_VERSION;
   const accepted = [];
   const unaccepted = [];
-  let advisories = 0;
-  for (const [name, vulnerability] of Object.entries(vulnerabilities)) {
-    for (const via of vulnerability.via ?? []) {
+  for (const name of names) {
+    const vulnerability = vulnerabilities[name];
+    const refuse = (title, more = {}) => unaccepted.push({ name, id: null, title, ...more });
+    if (!isRecord(vulnerability) || vulnerability.name !== name) {
+      refuse("an entry this cannot read");
+      continue;
+    }
+    const { via, nodes } = vulnerability;
+    if (!Array.isArray(via) || via.length === 0) {
+      refuse("vulnerable with no advisory or dependency named");
+      continue;
+    }
+    const onlyTheOneTar = Array.isArray(nodes) && nodes.length === 1 && nodes[0] === TAR_NODE;
+    for (const item of via) {
       // A string names another vulnerable package this one depends on; that package's own
       // entry carries the advisories.
-      if (typeof via === "string") {
-        if (!vulnerabilities[via]) unaccepted.push({ name, id: null, title: `via ${via}` });
+      if (typeof item === "string") {
+        if (item === name || !Object.hasOwn(vulnerabilities, item)) refuse(`via ${item}`);
         continue;
       }
-      advisories++;
-      const id = advisoryId(via.url);
-      const entry = { name: via.name ?? name, id, title: via.title, severity: via.severity };
+      if (!isRecord(item)) {
+        refuse("an advisory this cannot read");
+        continue;
+      }
+      const id = advisoryId(item.url);
+      const entry = { name: item.name, id, title: item.title ?? item.url, severity: item.severity };
       if (
         tarAsAccepted &&
-        entry.name === "tar" &&
         name === "tar" &&
+        item.name === "tar" &&
+        onlyTheOneTar &&
+        id !== null &&
         ACCEPTED_TAR_ADVISORIES.has(id)
       )
         accepted.push(entry);
       else unaccepted.push(entry);
     }
-  }
-  // A report that counts vulnerabilities but lists no advisory is one this can't judge.
-  const counted = Object.values(report.metadata?.vulnerabilities ?? {}).reduce(
-    (sum, n) => sum + (typeof n === "number" ? n : 0),
-    0,
-  );
-  const total = report.metadata?.vulnerabilities?.total;
-  const reported = typeof total === "number" ? total : counted;
-  if (advisories === 0 && (reported > 0 || Object.keys(vulnerabilities).length > 0)) {
-    unaccepted.push({ name: "?", id: null, title: "vulnerabilities reported without advisories" });
   }
   return { accepted, unaccepted };
 }
@@ -122,7 +151,7 @@ function main() {
     throw new Error(`npm audit did not return JSON: ${result.stderr}`);
   }
   const lock = JSON.parse(
-    readFileSync(new URL(`../${IMAGE_DIR}/package-lock.json`, import.meta.url)),
+    readFileSync(new URL(`../${IMAGE_DIR}/package-lock.json`, import.meta.url), "utf8"),
   );
   const { accepted, unaccepted } = judgeAudit(report, lock);
   if (unaccepted.length || ![0, 1].includes(result.status)) {
@@ -140,4 +169,7 @@ function main() {
   );
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+// Compared as real paths: started through a symlinked directory, argv[1] is not the module's
+// own path, and the audit must not be skipped in silence.
+const startedAs = process.argv[1] ? realpathSync(process.argv[1]) : null;
+if (startedAs === realpathSync(fileURLToPath(import.meta.url))) main();
