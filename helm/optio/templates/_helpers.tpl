@@ -199,3 +199,23 @@ pass several values. Returns YAML: cidrs (strings), namespaces
 {{- range $k, $v := . }}{{ $out = append $out (printf "%s=%v" $k $v) }}{{ end -}}
 {{- join "," $out -}}
 {{- end }}
+
+{{/*
+The bundled PostgreSQL's TLS certificate, as redis.tls: the chart generates it
+unless postgresql.tls.autoGenerateCert is false (unset, as in values kept from
+an older release, counts as true), and then postgresql.tls.existingSecret names
+the Secret holding tls.crt, tls.key and ca.crt.
+*/}}
+{{- define "optio.postgresTlsAutoGenerate" -}}
+{{- $auto := .Values.postgresql.tls.autoGenerateCert -}}
+{{- if not (and (kindIs "bool" $auto) (not $auto)) }}true{{ end -}}
+{{- end }}
+
+{{- define "optio.postgresTlsSecret" -}}
+{{- $generated := printf "%s-postgres-tls" .Release.Name -}}
+{{- if include "optio.postgresTlsAutoGenerate" . -}}
+{{- $generated -}}
+{{- else -}}
+{{- .Values.postgresql.tls.existingSecret | default $generated -}}
+{{- end -}}
+{{- end }}

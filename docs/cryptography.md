@@ -54,8 +54,8 @@ post-quantum.
 | OIDC ID token verification         | Whatever the provider's JWKS key declares; issuer and audience checked, no algorithm allowlist                     | `oauth/oidc.ts` via `jose`                                              | None (a signature)           | Exposed (the provider's key)            | The identity provider                                                                                                                                                                                                 |
 | SAML assertion verification        | XML signature under the identity provider's certificate; an unsigned assertion is refused                          | `oauth/saml.ts` via `@node-saml/node-saml`                              | None (a signature)           | Exposed (the provider's certificate)    | The identity provider                                                                                                                                                                                                 |
 | Codespaces pairing secret          | libsodium sealed box: an ephemeral X25519 key pair and NaCl's `crypto_box`, to the public key GitHub's API returns | `remote-workspaces/sealed-box.ts` via `tweetnacl`                       | **Exposed** (X25519)         | None                                    | GitHub's REST API (secrets must be sealed this way)                                                                                                                                                                   |
-| Postgres TLS certificates (chart)  | RSA 2048 CA and server certificate from Helm's `genCA` / `genSignedCert`, valid 10 years, kept across upgrades     | `helm/optio/templates/postgres-tls.yaml`                                | None (key exchange is below) | Exposed (RSA 2048, 10 years)            | The chart                                                                                                                                                                                                             |
-| Redis TLS certificates (chart)     | Same, unless `redis.tls.existingSecret` supplies the certificate                                                   | `helm/optio/templates/redis-tls.yaml`                                   | None (key exchange is below) | Exposed (RSA 2048, 10 years)            | The chart, or the operator's certificate                                                                                                                                                                              |
+| Postgres TLS certificates (chart)  | RSA 4096 CA and server cert (RSA 2048 if installed earlier), 10 years, unless `postgresql.tls.existingSecret`      | `helm/optio/templates/postgres-tls.yaml`                                | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
+| Redis TLS certificates (chart)     | Same, unless `redis.tls.existingSecret` supplies the certificate                                                   | `helm/optio/templates/redis-tls.yaml`                                   | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
 | Envoy sidecar CA (**not in use**)  | Ed25519 self-signed X.509, 30-day validity                                                                         | `envoy-sidecar.ts` via `openssl` CLI                                    | None                         | None while the feature is off           | The secret proxy is disabled: a repo can't be saved with it on (`routes/repos.ts`) and a pod is refused with it (`repo-pool-service.ts`)                                                                              |
 | Release images, chart, offline kit | **No signature.** The offline kit's `SHA256SUMS` is checked on load but is itself unsigned                         | `.github/workflows/release.yml`, `build-images.yml`, `scripts/offline/` | None                         | Nothing to forge: there is no signature | See [Releases are unsigned](#releases-are-unsigned)                                                                                                                                                                   |
 
@@ -258,6 +258,44 @@ then cover it.
 - **Format**: PEM-encoded RSA private key.
 - **Used for**: Signing 10-minute JWTs to obtain GitHub App installation tokens.
 
+### Chart TLS certificates
+
+With `postgresql.tls.enabled` / `redis.tls.enabled` (both on by default) the
+chart generates, on first install, a self-signed CA (`optio-postgres-ca`,
+`optio-redis-ca`) and a server certificate signed by it, in the Secrets
+`<release>-postgres-tls` and `<release>-redis-tls`. Both keys are **RSA 4096**
+(SHA-256 signatures), valid **3650 days**. That is the strongest Helm can make:
+its `genPrivateKey` offers RSA 4096 or ECDSA P-256, nothing larger. Installs
+made before this change have RSA 2048 and keep it until rotated. `helm upgrade`
+reads the Secret back with `lookup` and re-emits it unchanged, so a release
+keeps one CA. `helm template`, `--dry-run` and tools that render with them
+(Argo CD) cannot look up and make a new certificate on every render: use your
+own certificates there.
+
+**Your own certificates** (cert-manager, for instance): a Secret with
+`tls.crt`, `tls.key` and `ca.crt`, the server certificate naming
+`<release>-postgres` (or `<release>-redis`), then
+
+```yaml
+postgresql:
+  tls: { autoGenerateCert: false, existingSecret: optio-postgres-cert }
+redis:
+  tls: { autoGenerateCert: false, existingSecret: optio-redis-cert }
+```
+
+The chart then generates nothing and mounts that Secret wherever it used its
+own: the server, the API's trust (`ca.crt`) and the backup job. PostgreSQL and
+Redis read their certificate at start, so restart them after a renewal.
+
+**Rotating the generated ones** (new CA, new key; a short interruption while
+the pods restart):
+
+```bash
+kubectl -n optio delete secret optio-postgres-tls optio-redis-tls
+helm upgrade optio helm/optio -n optio --reuse-values
+kubectl -n optio rollout restart deployment/optio-postgres deployment/optio-redis deployment/optio-api
+```
+
 ---
 
 ## 4. Post-quantum posture
@@ -313,7 +351,7 @@ and Redis, 2026-12-06 (how: docs/pq-readiness.md):
 | Codespaces pairing secret (X25519 sealed box)           | HNDL     | GitHub's API format                                                                                                                                                                                                                                        |
 | GitHub App JWT (RS256), FCM JWT (RS256), APNs (ES256)   | Forgery  | GitHub, Google and Apple define the token formats                                                                                                                                                                                                          |
 | OIDC and SAML sign-in                                   | Forgery  | The identity provider's keys and algorithms                                                                                                                                                                                                                |
-| Helm-generated Postgres/Redis TLS certificates          | Forgery  | Helm's `genCA` / `genSignedCert` produce RSA 2048, and the chart asks for 3650 days. Redis can take an operator's certificate (`redis.tls.existingSecret`); Postgres has no such value                                                                     |
+| Helm-generated Postgres/Redis TLS certificates          | Forgery  | Helm's key helpers make RSA (4096 at most) or P-256, and the chart asks for 3650 days. Either can take an operator's certificate (`postgresql.tls.existingSecret`, `redis.tls.existingSecret`); see [Chart TLS certificates](#chart-tls-certificates)      |
 | Every public server certificate                         | Forgery  | The certificates seen on every leg are RSA or P-256                                                                                                                                                                                                        |
 
 The Envoy sidecar CA (Ed25519) is not in this table because the secret proxy
