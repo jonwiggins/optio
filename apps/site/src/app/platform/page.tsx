@@ -212,7 +212,8 @@ export default function PlatformPage() {
             </div>
             <p>
               Keep the conversation, run history, and next decision connected. Open Work for the
-              full picture, Reviews for code review, and Inbox for requests that need attention.
+              full picture, Pull requests for code review, and Inbox for requests that need
+              attention.
             </p>
           </div>
           <div className="platform-outcomes">

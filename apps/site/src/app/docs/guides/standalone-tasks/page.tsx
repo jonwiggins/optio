@@ -65,8 +65,8 @@ export default function WorkflowsPage() {
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Creating a Standalone Task</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong> in the
-        dashboard. A standalone task definition includes:
+        Navigate to <strong className="text-text-heading">Work &rarr; New work</strong> in the
+        dashboard and leave the repository out. A standalone task definition includes:
       </p>
       <ul className="mt-3 list-disc pl-5 space-y-2 text-[14px] text-text-muted">
         <li>

@@ -50,26 +50,28 @@ export default function ScheduledTasksPage() {
       <h2 className="mt-10 text-2xl font-bold text-text-heading">From the dashboard</h2>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong>.
+          Navigate to <strong className="text-text-heading">Work &rarr; New work</strong> (or pick
+          the <strong className="text-text-heading">Scheduled run</strong> starting point).
         </li>
         <li>
-          At the top of the form, switch from <strong className="text-text-heading">Run now</strong>{" "}
-          to <strong className="text-text-heading">Schedule</strong>.
+          Under <strong className="text-text-heading">When</strong>, choose a trigger instead of{" "}
+          <strong className="text-text-heading">Now</strong>.
         </li>
-        <li>Fill in the usual repo + title + prompt + agent fields.</li>
+        <li>Fill in the usual Where (repo), Who (agent) and What (prompt) answers.</li>
         <li>
           Pick a trigger type (schedule, webhook, or ticket) and provide its config. For ticket
           triggers, choose the source (GitHub, Linear, Jira, or Notion) and optionally filter by
           labels.
         </li>
         <li>
-          Click <strong className="text-text-heading">Create Schedule</strong>.
+          Click <strong className="text-text-heading">Save</strong>.
         </li>
       </ol>
       <p className="mt-3 text-text-muted leading-relaxed">
-        The task config is saved and visible at{" "}
-        <code className="text-text-heading">/tasks/scheduled</code>. Each firing produces a regular
-        Task at <code>/tasks/:id</code> with a <code>taskConfigId</code> link in its metadata.
+        The definition is saved and listed under{" "}
+        <code className="text-text-heading">/work?view=recurring</code> (its page is{" "}
+        <code>/tasks/scheduled/:id</code>). Each firing produces a regular Task at{" "}
+        <code>/work/:id</code> that points back at the definition.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">API</h2>

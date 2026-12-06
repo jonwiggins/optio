@@ -28,46 +28,45 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong>.
+          Navigate to <strong className="text-text-heading">Work &rarr; New work</strong>, and
+          optionally pick a starting point such as{" "}
+          <strong className="text-text-heading">Open a PR</strong> or{" "}
+          <strong className="text-text-heading">Scheduled run</strong>.
         </li>
         <li>
-          At the top of the form, pick <strong className="text-text-heading">Repo Task</strong>{" "}
-          (opens a PR) or <strong className="text-text-heading">Standalone Task</strong> (runs
-          without a PR). The outcome banner underneath makes it explicit.
+          <strong className="text-text-heading">When</strong>: now, or a trigger (schedule, webhook,
+          ticket, or an event). A triggered definition is a <em>reusable blueprint</em> — each
+          firing spawns a fresh run.
         </li>
         <li>
-          Choose <strong className="text-text-heading">Run now</strong> or{" "}
-          <strong className="text-text-heading">Schedule</strong>. Scheduled Tasks become{" "}
-          <em>reusable blueprints</em> — each trigger firing spawns a fresh run.
+          <strong className="text-text-heading">Where</strong>: an Optio pod or your own machine,
+          with an optional repository and branch. With a repo the work opens a PR; without one it
+          runs as a Standalone Task.
         </li>
         <li>
-          Fill in the <strong className="text-text-heading">title</strong> (becomes the PR title and
-          branch name for Repo Tasks) and <strong className="text-text-heading">prompt</strong>.
-          Prompts support <code>{"{{param}}"}</code> substitution on scheduled/webhook firings.
+          <strong className="text-text-heading">Who</strong>: the agent (Claude Code, Codex,
+          Copilot, Gemini, OpenCode, Cursor, Pi) or a terminal.
         </li>
         <li>
-          Pick an <strong className="text-text-heading">agent</strong> (Claude Code, Codex, Copilot,
-          Gemini, OpenCode, Cursor).
+          <strong className="text-text-heading">What</strong>: the prompt. Prompts support{" "}
+          <code>{"{{param}}"}</code> substitution on triggered firings.
         </li>
         <li>
-          For Repo Tasks, select the <strong className="text-text-heading">repository</strong> and
-          branch. For Standalone, this section is hidden.
-        </li>
-        <li>
-          Click <strong className="text-text-heading">Start Task</strong> (or{" "}
-          <strong className="text-text-heading">Save Schedule</strong>). The label adapts to the
-          mode.
+          <strong className="text-text-heading">Then</strong>: exit when done, wait for you, or keep
+          it as a persistent agent. Submit with{" "}
+          <strong className="text-text-heading">Start work</strong> (or{" "}
+          <strong className="text-text-heading">Save</strong> for a triggered definition).
         </li>
       </ol>
       <p className="mt-3 text-text-muted leading-relaxed">
-        The task enters the queue and is picked up by the worker. Watch live logs in the task detail
+        The task enters the queue and is picked up by the worker. Watch live logs in the work detail
         view.
       </p>
 
       <Callout type="info">
-        Scheduled Tasks live at <code>/tasks/scheduled</code>. Standalone Tasks are reachable via
-        the <strong>Standalone</strong> tab on <code>/tasks</code> or directly at <code>/jobs</code>
-        .
+        Everything you create is listed at <code>/work</code>: running work under{" "}
+        <strong>Active</strong>, scheduled and triggered definitions under{" "}
+        <strong>Recurring</strong>.
       </Callout>
 
       <Callout type="tip">
@@ -76,21 +75,12 @@ export default function CreatingTasksPage() {
         any edge cases the agent should handle.
       </Callout>
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Task Templates</h2>
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Saved Prompts</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        If you frequently create similar tasks, save them as templates. Templates store the repo,
-        prompt, agent type, and metadata so you can create tasks with a single click.
+        If you frequently write similar prompts, save them under{" "}
+        <strong className="text-text-heading">Library &rarr; Prompts</strong>. In the New work
+        form&apos;s What section, choose <strong>Use a saved prompt…</strong> to start from one.
       </p>
-      <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
-        <li>
-          Go to <strong className="text-text-heading">Templates</strong> in the sidebar
-        </li>
-        <li>Create a template with your base prompt and settings</li>
-        <li>
-          Click <strong className="text-text-heading">Run</strong> on any template to instantly
-          create a task
-        </li>
-      </ol>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">From GitHub Issues</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
