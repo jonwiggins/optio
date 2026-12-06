@@ -1,0 +1,245 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  startLoopbackPostgres,
+  startLoopbackSilent,
+  startLoopbackTls,
+  trustLoopbackTls,
+  type LoopbackServer,
+} from "../test-utils/loopback-tls.js";
+import {
+  describeResult,
+  isHybridGroup,
+  planHostLeg,
+  planKubernetesLeg,
+  planPostgresLeg,
+  planRedisLegs,
+  probeTlsLeg,
+  type PlannedLeg,
+  type TlsLeg,
+} from "./tls-probe.js";
+
+const servers: LoopbackServer[] = [];
+async function started(server: Promise<LoopbackServer>): Promise<LoopbackServer> {
+  const s = await server;
+  servers.push(s);
+  return s;
+}
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => s.close()));
+});
+
+function loopbackLeg(port: number, start: TlsLeg["start"] = "tls"): TlsLeg {
+  return { name: "test", host: "127.0.0.1", port, start, options: trustLoopbackTls() };
+}
+
+function legOf(planned: PlannedLeg): TlsLeg {
+  if (!("leg" in planned)) throw new Error(`not a probe: ${JSON.stringify(planned)}`);
+  return planned.leg;
+}
+
+describe("isHybridGroup", () => {
+  it("accepts the hybrid groups and nothing else", () => {
+    expect(isHybridGroup("X25519MLKEM768")).toBe(true);
+    expect(isHybridGroup("SecP256r1MLKEM768")).toBe(true);
+    expect(isHybridGroup("SecP384r1MLKEM1024")).toBe(true);
+    for (const group of ["X25519", "prime256v1", "secp384r1", "MLKEM768", "", null, undefined]) {
+      expect(isHybridGroup(group)).toBe(false);
+    }
+  });
+});
+
+describe("probeTlsLeg", () => {
+  it("reports the hybrid group of a default handshake", async () => {
+    const server = await started(startLoopbackTls());
+    const result = await probeTlsLeg(loopbackLeg(server.port), 5000);
+    expect(result).toEqual({
+      status: "tls",
+      protocol: "TLSv1.3",
+      group: "X25519MLKEM768",
+      hybrid: true,
+    });
+    expect(describeResult(result)).toBe("TLSv1.3  X25519MLKEM768  hybrid");
+  });
+
+  it("reports a classical group when the server offers no hybrid", async () => {
+    const server = await started(startLoopbackTls({ ecdhCurve: "X25519" }));
+    const result = await probeTlsLeg(loopbackLeg(server.port), 5000);
+    expect(result).toEqual({ status: "tls", protocol: "TLSv1.3", group: "X25519", hybrid: false });
+    expect(describeResult(result)).toBe("TLSv1.3  X25519  classical");
+  });
+
+  it("reports a classical group when the leg's own options restrict it", async () => {
+    const server = await started(startLoopbackTls());
+    const leg = loopbackLeg(server.port);
+    leg.options = { ...leg.options, ecdhCurve: "prime256v1" };
+    expect(await probeTlsLeg(leg, 5000)).toMatchObject({ group: "prime256v1", hybrid: false });
+  });
+
+  it("reports a handshake with no ephemeral key exchange as classical", async () => {
+    const server = await started(startLoopbackTls());
+    const leg = loopbackLeg(server.port);
+    leg.options = { ...leg.options, maxVersion: "TLSv1.2", ciphers: "AES256-GCM-SHA384" };
+    const result = await probeTlsLeg(leg, 5000);
+    expect(result).toEqual({ status: "tls", protocol: "TLSv1.2", group: null, hybrid: false });
+    expect(describeResult(result)).toBe("TLSv1.2  no ephemeral key exchange  classical");
+  });
+
+  it("asks Postgres for TLS first and measures the upgraded connection", async () => {
+    const hybrid = await started(startLoopbackPostgres("S"));
+    expect(await probeTlsLeg(loopbackLeg(hybrid.port, "postgres"), 5000)).toMatchObject({
+      status: "tls",
+      group: "X25519MLKEM768",
+      hybrid: true,
+    });
+    // What PostgreSQL 16 does: one classical curve.
+    const classical = await started(startLoopbackPostgres("S", { ecdhCurve: "prime256v1" }));
+    expect(await probeTlsLeg(loopbackLeg(classical.port, "postgres"), 5000)).toMatchObject({
+      status: "tls",
+      group: "prime256v1",
+      hybrid: false,
+    });
+  });
+
+  it("reports TLS off, not a pass, when Postgres refuses TLS", async () => {
+    const server = await started(startLoopbackPostgres("N"));
+    const result = await probeTlsLeg(loopbackLeg(server.port, "postgres"), 5000);
+    expect(result).toEqual({ status: "off", reason: "the server refused TLS" });
+    expect(describeResult(result)).toBe("TLS off (the server refused TLS)");
+  });
+
+  it("reports an error for an unexpected SSLRequest reply", async () => {
+    const server = await started(startLoopbackPostgres("E"));
+    expect(await probeTlsLeg(loopbackLeg(server.port, "postgres"), 5000)).toEqual({
+      status: "error",
+      error: "unexpected reply to the Postgres SSLRequest",
+    });
+  });
+
+  it("reports a certificate it cannot verify as an error", async () => {
+    const server = await started(startLoopbackTls());
+    const leg = loopbackLeg(server.port);
+    leg.options = {};
+    const result = await probeTlsLeg(leg, 5000);
+    expect(result.status).toBe("error");
+    expect(describeResult(result)).toMatch(/^error: .*self-signed certificate/);
+  });
+
+  it("gives up at the deadline when the peer never answers", async () => {
+    const server = await started(startLoopbackSilent());
+    const began = Date.now();
+    for (const start of ["tls", "postgres"] as const) {
+      expect(await probeTlsLeg(loopbackLeg(server.port, start), 200)).toEqual({
+        status: "error",
+        error: "timed out after 200ms",
+      });
+    }
+    expect(Date.now() - began).toBeLessThan(4000);
+  });
+
+  it("reports a refused connection as an error", async () => {
+    const server = await startLoopbackSilent();
+    await server.close();
+    const result = await probeTlsLeg(loopbackLeg(server.port), 5000);
+    expect(result.status).toBe("error");
+  });
+});
+
+describe("planning legs", () => {
+  const SECRET = "hunter2-s3cret";
+
+  it("plans Postgres from DATABASE_URL without its credentials", () => {
+    const planned = planPostgresLeg(
+      `postgres://optio:${SECRET}@db.internal:6543/optio?sslmode=require`,
+    );
+    expect(planned).toEqual({
+      name: "postgres",
+      address: "db.internal:6543",
+      leg: {
+        name: "postgres",
+        host: "db.internal",
+        port: 6543,
+        start: "postgres",
+        options: { rejectUnauthorized: false },
+      },
+    });
+    expect(JSON.stringify(planned)).not.toContain(SECRET);
+  });
+
+  it("reports Postgres without an sslmode as TLS off, and never probes it", () => {
+    for (const query of ["", "?sslmode=disable", "?sslmode=allow"]) {
+      const planned = planPostgresLeg(`postgres://optio:${SECRET}@db.internal/optio${query}`);
+      expect(planned).toEqual({
+        name: "postgres",
+        address: "db.internal:5432",
+        off: "no sslmode in DATABASE_URL that turns TLS on",
+      });
+    }
+  });
+
+  it("does not echo a DATABASE_URL it cannot parse, or a missing CA file's URL", () => {
+    const bad = planPostgresLeg(`postgres://optio:${SECRET}@`);
+    expect(bad).toEqual({
+      name: "postgres",
+      address: "(unknown)",
+      invalid: "DATABASE_URL is not a URL",
+    });
+    const missingCa = planPostgresLeg(
+      `postgres://optio:${SECRET}@db.internal/optio?sslmode=verify-full&sslrootcert=/nonexistent/ca.crt`,
+    );
+    expect(missingCa).toMatchObject({ address: "db.internal:5432" });
+    expect("invalid" in missingCa && missingCa.invalid).toContain("ENOENT");
+    expect(JSON.stringify(missingCa)).not.toContain(SECRET);
+  });
+
+  it("plans one Redis leg per URL: rediss probes, redis is TLS off", () => {
+    const planned = planRedisLegs(
+      [`rediss://default:${SECRET}@cache.internal:6380`, `redis://:${SECRET}@localhost`],
+      { minVersion: "TLSv1.3" },
+    );
+    expect(planned).toEqual([
+      {
+        name: "redis",
+        address: "cache.internal:6380",
+        leg: {
+          name: "redis",
+          host: "cache.internal",
+          port: 6380,
+          start: "tls",
+          options: { minVersion: "TLSv1.3" },
+        },
+      },
+      { name: "redis", address: "localhost:6379", off: "redis:// URL" },
+    ]);
+    expect(JSON.stringify(planned)).not.toContain(SECRET);
+  });
+
+  it("plans the Kubernetes API server from a kubeconfig server URL", () => {
+    expect(legOf(planKubernetesLeg("https://10.96.0.1", {}))).toMatchObject({
+      host: "10.96.0.1",
+      port: 443,
+      start: "tls",
+    });
+    expect(planKubernetesLeg("https://[fd00::1]:6443", {})).toMatchObject({
+      address: "[fd00::1]:6443",
+      leg: { host: "fd00::1", port: 6443 },
+    });
+    expect(planKubernetesLeg("http://localhost:8080", {})).toEqual({
+      name: "kubernetes",
+      address: "localhost:8080",
+      off: "the cluster's server is not https",
+    });
+  });
+
+  it("plans a host argument as host, host:port or an https URL, host and port only", () => {
+    expect(planHostLeg("api.github.com")).toMatchObject({ address: "api.github.com:443" });
+    expect(planHostLeg("gitlab.com:8443")).toMatchObject({ address: "gitlab.com:8443" });
+    expect(planHostLeg("[::1]:8443")).toMatchObject({ address: "[::1]:8443" });
+    const fromUrl = planHostLeg(`https://user:${SECRET}@example.com/path?token=${SECRET}`);
+    expect(fromUrl).toMatchObject({ address: "example.com:443", leg: { options: {} } });
+    expect(JSON.stringify(fromUrl)).not.toContain(SECRET);
+    expect(planHostLeg("http://example.com")).toMatchObject({
+      invalid: "only https:// URLs or host:port",
+    });
+    expect(planHostLeg("")).toMatchObject({ address: "(unknown)" });
+  });
+});
