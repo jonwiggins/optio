@@ -9,11 +9,14 @@ import {
 import {
   describeResult,
   isHybridGroup,
+  legFails,
   planHostLeg,
   planKubernetesLeg,
   planPostgresLeg,
   planRedisLegs,
   probeTlsLeg,
+  redisConfigErrorText,
+  type LegResult,
   type PlannedLeg,
   type TlsLeg,
 } from "./tls-probe.js";
@@ -100,11 +103,21 @@ describe("probeTlsLeg", () => {
     });
   });
 
-  it("reports TLS off, not a pass, when Postgres refuses TLS", async () => {
+  it("reports a Postgres that refuses the TLS its URL requires as refused, not as TLS off", async () => {
     const server = await started(startLoopbackPostgres("N"));
-    const result = await probeTlsLeg(loopbackLeg(server.port, "postgres"), 5000);
-    expect(result).toEqual({ status: "off", reason: "the server refused TLS" });
-    expect(describeResult(result)).toBe("TLS off (the server refused TLS)");
+    // Planned from a URL, as the script does: a Postgres leg is only probed
+    // when its sslmode turns TLS on.
+    const planned = planPostgresLeg(`postgres://optio:pw@db.internal/optio?sslmode=verify-full`);
+    const result = await probeTlsLeg(
+      { ...legOf(planned), host: "127.0.0.1", port: server.port },
+      5000,
+    );
+    expect(result).toEqual({ status: "refused", reason: "the server refused the SSLRequest" });
+    expect(describeResult(result)).toBe(
+      "TLS required but not started (the server refused the SSLRequest)",
+    );
+    expect(legFails(result, true)).toBe(true);
+    expect(legFails(result, false)).toBe(false);
   });
 
   it("reports an error for an unexpected SSLRequest reply", async () => {
@@ -141,6 +154,76 @@ describe("probeTlsLeg", () => {
     await server.close();
     const result = await probeTlsLeg(loopbackLeg(server.port), 5000);
     expect(result.status).toBe("error");
+  });
+});
+
+describe("legFails", () => {
+  const hybrid: LegResult = {
+    status: "tls",
+    protocol: "TLSv1.3",
+    group: "X25519MLKEM768",
+    hybrid: true,
+  };
+  const classical: LegResult = {
+    status: "tls",
+    protocol: "TLSv1.3",
+    group: "X25519",
+    hybrid: false,
+  };
+  const off: LegResult = { status: "off", reason: "redis:// URL" };
+  const refused: LegResult = { status: "refused", reason: "the server refused the SSLRequest" };
+  const error: LegResult = { status: "error", error: "timed out after 100ms" };
+
+  it("fails an unmeasured leg always, and a classical or refused one only when hybrid is required", () => {
+    expect([hybrid, classical, off, refused, error].map((r) => legFails(r, false))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect([hybrid, classical, off, refused, error].map((r) => legFails(r, true))).toEqual([
+      false,
+      true,
+      false,
+      true,
+      true,
+    ]);
+  });
+});
+
+describe("redisConfigErrorText", () => {
+  it("names the setting and passes nothing of the message through", () => {
+    const cases: Array<[string, string]> = [
+      [
+        "REDIS_URL entry is not a URL: rediss://default:hunter2/***@cache.internal:6379",
+        "a REDIS_URL entry is not a redis:// or rediss:// URL",
+      ],
+      [
+        "REDIS_URL entry must use redis:// or rediss:// (got hunter2:)",
+        "a REDIS_URL entry is not a redis:// or rediss:// URL",
+      ],
+      ["REDIS_URL is empty", "REDIS_URL is empty"],
+      [
+        "REDIS_URL lists 2 nodes; set REDIS_MODE=cluster for a Redis Cluster",
+        "REDIS_URL lists 2 nodes; set REDIS_MODE=cluster for a Redis Cluster",
+      ],
+      [
+        "REDIS_TLS_MIN_VERSION must be TLSv1.2 or TLSv1.3 (got hunter2)",
+        "REDIS_TLS_MIN_VERSION must be TLSv1.2 or TLSv1.3",
+      ],
+      ['REDIS_MODE must be "standalone" or "cluster" (got "hunter2")', "REDIS_MODE is not valid"],
+      ["something new that quotes hunter2", "the Redis configuration was rejected"],
+    ];
+    for (const [message, text] of cases)
+      expect(redisConfigErrorText(new Error(message))).toBe(text);
+    const enoent = Object.assign(new Error("ENOENT: no such file, open '/hunter2/ca.crt'"), {
+      code: "ENOENT",
+    });
+    expect(redisConfigErrorText(enoent)).toBe(
+      "the REDIS_CA_CERT_PATH file could not be read (ENOENT)",
+    );
+    expect(redisConfigErrorText("hunter2")).toBe("the Redis configuration was rejected");
   });
 });
 
@@ -186,17 +269,19 @@ describe("planning legs", () => {
     const missingCa = planPostgresLeg(
       `postgres://optio:${SECRET}@db.internal/optio?sslmode=verify-full&sslrootcert=/nonexistent/ca.crt`,
     );
-    expect(missingCa).toMatchObject({ address: "db.internal:5432" });
-    expect("invalid" in missingCa && missingCa.invalid).toContain("ENOENT");
+    expect(missingCa).toEqual({
+      name: "postgres",
+      address: "db.internal:5432",
+      invalid: "the sslrootcert file could not be read (ENOENT)",
+    });
     expect(JSON.stringify(missingCa)).not.toContain(SECRET);
   });
 
-  it("plans one Redis leg per URL: rediss probes, redis is TLS off", () => {
-    const planned = planRedisLegs(
-      [`rediss://default:${SECRET}@cache.internal:6380`, `redis://:${SECRET}@localhost`],
-      { minVersion: "TLSv1.3" },
-    );
-    expect(planned).toEqual([
+  it("plans a rediss:// URL as a TLS probe and a redis:// one as TLS off", () => {
+    const tlsLeg = planRedisLegs([`rediss://default:${SECRET}@cache.internal:6380`], {
+      minVersion: "TLSv1.3",
+    });
+    expect(tlsLeg).toEqual([
       {
         name: "redis",
         address: "cache.internal:6380",
@@ -208,7 +293,22 @@ describe("planning legs", () => {
           options: { minVersion: "TLSv1.3" },
         },
       },
-      { name: "redis", address: "localhost:6379", off: "redis:// URL" },
+    ]);
+    const plain = planRedisLegs([`redis://:${SECRET}@localhost`], undefined);
+    expect(plain).toEqual([{ name: "redis", address: "localhost:6379", off: "redis:// URL" }]);
+    expect(JSON.stringify([tlsLeg, plain])).not.toContain(SECRET);
+  });
+
+  it("probes every entry of a mixed REDIS_URL with TLS, as the API connects them", () => {
+    // redis-config builds TLS options when any entry is rediss:// and gives
+    // them to every cluster node.
+    const planned = planRedisLegs(
+      [`redis://:${SECRET}@a.internal:6379`, `rediss://:${SECRET}@b.internal:6380`],
+      { minVersion: "TLSv1.3" },
+    );
+    expect(planned.map((p) => [p.address, "leg" in p ? p.leg.start : "off"])).toEqual([
+      ["a.internal:6379", "tls"],
+      ["b.internal:6380", "tls"],
     ]);
     expect(JSON.stringify(planned)).not.toContain(SECRET);
   });

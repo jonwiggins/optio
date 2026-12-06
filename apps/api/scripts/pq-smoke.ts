@@ -19,26 +19,30 @@
  *  - any `host`, `host:port` or `https://` URL given as an argument.
  *
  * Each leg prints its host and port, the protocol, the negotiated group and
- * `hybrid` (X25519MLKEM768 or a sibling) or `classical`. A leg without TLS
- * is reported as `TLS off`: it is neither hybrid nor a failure. Credentials
- * and connection URLs are never printed.
+ * `hybrid` (X25519MLKEM768 or a sibling) or `classical`. A leg configured
+ * without TLS is reported as `TLS off`: it is neither hybrid nor a failure.
+ * Credentials and connection URLs are never printed, in errors either: a
+ * setting that cannot be used is named, never quoted.
  *
  * Exit code 1 when a leg could not be measured, or, with `--require-hybrid`,
- * when a leg that used TLS negotiated a classical group. `--timeout=<ms>`
+ * when a leg that used TLS negotiated a classical group or a leg configured
+ * for TLS did not get it (Postgres refusing the SSLRequest). `--timeout=<ms>`
  * bounds each leg (default 10000). No authentication is attempted and
  * nothing is written anywhere.
  */
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { KubeConfig } from "@kubernetes/client-node";
-import { redisConnectionUrls, redisTlsOptions } from "../src/services/redis-config.js";
 import {
   describeResult,
+  fileErrorCode,
+  legFails,
   planHostLeg,
   planKubernetesLeg,
   planPostgresLeg,
   planRedisLegs,
   probeTlsLeg,
+  redisConfigErrorText,
   type LegResult,
   type PlannedLeg,
 } from "../src/services/tls-probe.js";
@@ -83,11 +87,27 @@ function kubernetesLeg(): PlannedLeg | null {
       rejectUnauthorized: !cluster.skipTLSVerify,
     });
   } catch (err) {
+    // A YAML error quotes the lines around it, which can hold a token.
+    const code = fileErrorCode(err);
     return {
       name: "kubernetes",
       address: "(unknown)",
-      invalid: `kubeconfig: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}`,
+      invalid: `the kubeconfig or its CA file could not be read${code ? ` (${code})` : ""}`,
     };
+  }
+}
+
+/**
+ * The Redis legs of this environment. `redis-config.ts` validates the
+ * environment when it loads and throws on one it cannot use, so it is loaded
+ * here, where that becomes a report line instead of a stack trace.
+ */
+async function redisLegs(): Promise<PlannedLeg[]> {
+  try {
+    const config = await import("../src/services/redis-config.js");
+    return planRedisLegs(config.redisConnectionUrls, config.redisTlsOptions);
+  } catch (err) {
+    return [{ name: "redis", address: "(unknown)", invalid: redisConfigErrorText(err) }];
   }
 }
 
@@ -99,9 +119,10 @@ async function main() {
 
   const planned: PlannedLeg[] = [];
   const skipped: string[] = [];
-  if (process.env.DATABASE_URL) planned.push(planPostgresLeg(process.env.DATABASE_URL));
-  else skipped.push("postgres (DATABASE_URL is not set)");
-  if (process.env.REDIS_URL) planned.push(...planRedisLegs(redisConnectionUrls, redisTlsOptions));
+  if (process.env.DATABASE_URL !== undefined) {
+    planned.push(planPostgresLeg(process.env.DATABASE_URL));
+  } else skipped.push("postgres (DATABASE_URL is not set)");
+  if (process.env.REDIS_URL !== undefined) planned.push(...(await redisLegs()));
   else skipped.push("redis (REDIS_URL is not set)");
   const kube = kubernetesLeg();
   if (kube) planned.push(kube);
@@ -118,13 +139,13 @@ async function main() {
 
   const nameWidth = Math.max(...planned.map((p) => p.name.length), 4);
   const addressWidth = Math.max(...planned.map((p) => p.address.length), 4);
-  const count = { hybrid: 0, classical: 0, off: 0, error: 0 };
+  const count = { hybrid: 0, classical: 0, off: 0, refused: 0, error: 0 };
   let failed = 0;
   planned.forEach((p, i) => {
     const r = results[i]!;
     const kind = r.status === "tls" ? (r.hybrid ? "hybrid" : "classical") : r.status;
     count[kind]++;
-    const fails = kind === "error" || (kind === "classical" && requireHybrid);
+    const fails = legFails(r, requireHybrid);
     if (fails) failed++;
     const mark = fails ? "✗" : kind === "hybrid" ? "✓" : "·";
     console.log(
@@ -135,6 +156,7 @@ async function main() {
 
   console.log(
     `\n${count.hybrid} hybrid, ${count.classical} classical, ${count.off} without TLS, ` +
+      (count.refused ? `${count.refused} refused TLS, ` : "") +
       `${count.error} not measured`,
   );
   if (failed) console.log(`${failed} leg(s) FAILED`);
@@ -142,6 +164,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  // Not the message: an error nobody planned for may quote what it choked on.
+  console.error(`pq:smoke failed (${err instanceof Error ? err.name : "error"})`);
   process.exit(1);
 });

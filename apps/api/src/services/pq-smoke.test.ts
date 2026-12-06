@@ -1,0 +1,341 @@
+/**
+ * Runs `scripts/pq-smoke.ts` as an operator would (`tsx scripts/pq-smoke.ts`,
+ * the `pq:smoke` package script) against loopback servers, and checks what
+ * it prints and how it exits. Above all: whatever the environment holds, a
+ * password in it never reaches stdout or stderr, and a setting the script
+ * cannot use becomes a report line, not a stack trace.
+ *
+ * Each run gets an empty HOME and no service account, so the Kubernetes leg
+ * is "not checked" unless the test supplies a kubeconfig.
+ */
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  startLoopbackPostgres,
+  startLoopbackTls,
+  type LoopbackServer,
+} from "../test-utils/loopback-tls.js";
+
+const API_DIR = fileURLToPath(new URL("../..", import.meta.url));
+const MARKER = "hunter2-MARKER-s3cret";
+const RUN_TIMEOUT = 60_000;
+
+let home: string;
+let tlsServer: LoopbackServer;
+let postgresRefusing: LoopbackServer;
+let postgresTls: LoopbackServer;
+beforeAll(async () => {
+  home = mkdtempSync(path.join(tmpdir(), "pq-smoke-test-"));
+  tlsServer = await startLoopbackTls();
+  postgresRefusing = await startLoopbackPostgres("N");
+  postgresTls = await startLoopbackPostgres("S");
+});
+afterAll(async () => {
+  await Promise.all([tlsServer.close(), postgresRefusing.close(), postgresTls.close()]);
+  rmSync(home, { recursive: true, force: true });
+});
+
+interface Run {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** stdout and stderr together: what a terminal or a CI log would hold. */
+  output: string;
+}
+
+function pqSmoke(env: Record<string, string>, args: string[] = []): Promise<Run> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "scripts/pq-smoke.ts", "--timeout=5000", ...args],
+      {
+        cwd: API_DIR,
+        // Nothing of the test runner's environment: no DATABASE_URL, no kubeconfig.
+        env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr, output: stdout + stderr }));
+  });
+}
+
+/** The report line of a leg, with its column padding collapsed. */
+function line(run: Run, name: string): string[] {
+  return run.stdout
+    .split("\n")
+    .filter((l) => new RegExp(`^  \\S ${name}\\s`).test(l))
+    .map((l) => l.trim().replace(/\s{2,}/g, "  "));
+}
+
+function expectNoLeak(run: Run) {
+  expect(run.output).not.toContain(MARKER);
+  for (const part of MARKER.split("-")) expect(run.output).not.toContain(part);
+  // No stack trace, no uncaught error.
+  expect(run.output).not.toMatch(/^\s+at /m);
+  expect(run.stderr).toBe("");
+}
+
+describe("pq:smoke with a Redis environment it cannot use", () => {
+  const cases: Array<[string, Record<string, string>, string]> = [
+    [
+      "a REDIS_URL that is not a URL (an unencoded / in the password)",
+      { REDIS_URL: `rediss://default:hunter2/${MARKER}@cache.internal:6379` },
+      "a REDIS_URL entry is not a redis:// or rediss:// URL",
+    ],
+    [
+      "a REDIS_URL with no scheme and no @",
+      { REDIS_URL: MARKER },
+      "a REDIS_URL entry is not a redis:// or rediss:// URL",
+    ],
+    [
+      "a REDIS_URL with another scheme",
+      { REDIS_URL: `https://default:${MARKER}@cache.internal:6379` },
+      "a REDIS_URL entry is not a redis:// or rediss:// URL",
+    ],
+    ["an empty REDIS_URL", { REDIS_URL: "", REDIS_PASSWORD: MARKER }, "REDIS_URL is empty"],
+    [
+      "several URLs without REDIS_MODE=cluster",
+      { REDIS_URL: `rediss://:${MARKER}@a.internal:6379,rediss://:${MARKER}@b.internal:6379` },
+      "REDIS_URL lists 2 nodes; set REDIS_MODE=cluster for a Redis Cluster",
+    ],
+    [
+      "a bad REDIS_TLS_MIN_VERSION",
+      { REDIS_URL: `rediss://:${MARKER}@cache.internal:6379`, REDIS_TLS_MIN_VERSION: MARKER },
+      "REDIS_TLS_MIN_VERSION must be TLSv1.2 or TLSv1.3",
+    ],
+    [
+      "a missing REDIS_CA_CERT_PATH",
+      {
+        REDIS_URL: `rediss://:${MARKER}@cache.internal:6379`,
+        REDIS_CA_CERT_PATH: `/nonexistent/${MARKER}/ca.crt`,
+      },
+      "the REDIS_CA_CERT_PATH file could not be read (ENOENT)",
+    ],
+    [
+      "a bad REDIS_MODE",
+      { REDIS_URL: `rediss://:${MARKER}@cache.internal:6379`, REDIS_MODE: MARKER },
+      "REDIS_MODE is not valid",
+    ],
+  ];
+
+  it.each(cases)(
+    "%s: one report line, exit 1, nothing of the value",
+    async (_name, env, text) => {
+      const run = await pqSmoke(env);
+      expect(line(run, "redis")).toEqual([`✗ redis  (unknown)  error: ${text}`]);
+      expect(run.code).toBe(1);
+      expectNoLeak(run);
+    },
+    RUN_TIMEOUT,
+  );
+});
+
+describe("pq:smoke never prints a credential", () => {
+  it(
+    "from a DATABASE_URL it cannot parse or whose CA file is missing",
+    async () => {
+      const bad = await pqSmoke({ DATABASE_URL: `postgres://optio:${MARKER}@` });
+      expect(line(bad, "postgres")).toEqual([
+        "✗ postgres  (unknown)  error: DATABASE_URL is not a URL",
+      ]);
+      expect(bad.code).toBe(1);
+      expectNoLeak(bad);
+
+      const noCa = await pqSmoke({
+        DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio?sslmode=verify-full&sslrootcert=/nonexistent/${MARKER}.crt`,
+      });
+      expect(line(noCa, "postgres")).toEqual([
+        `✗ postgres  127.0.0.1:${postgresTls.port}  error: the sslrootcert file could not be read (ENOENT)`,
+      ]);
+      expect(noCa.code).toBe(1);
+      expectNoLeak(noCa);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "from working Postgres and Redis URLs, or from host arguments",
+    async () => {
+      const run = await pqSmoke(
+        {
+          DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio?sslmode=require&password=${MARKER}`,
+          REDIS_URL: `rediss://default:${MARKER}@127.0.0.1:${tlsServer.port}`,
+          REDIS_TLS_REJECT_UNAUTHORIZED: "false",
+        },
+        [
+          "--require-hybrid",
+          // Reached, but its certificate is not trusted: an error line.
+          `https://user:${MARKER}@127.0.0.1:${tlsServer.port}/path?token=${MARKER}`,
+          `user:${MARKER}@not a host`,
+          `ftp://user:${MARKER}@127.0.0.1`,
+        ],
+      );
+      expect(line(run, "postgres")).toEqual([
+        `✓ postgres  127.0.0.1:${postgresTls.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+      ]);
+      expect(line(run, "redis")).toEqual([
+        `✓ redis  127.0.0.1:${tlsServer.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+      ]);
+      const hostLines = line(run, "host");
+      expect(hostLines[0]).toContain(
+        `✗ host  127.0.0.1:${tlsServer.port}  error: self-signed certificate`,
+      );
+      expect(hostLines.slice(1)).toEqual([
+        "✗ host  (unknown)  error: not a host, host:port or https:// URL",
+        "✗ host  127.0.0.1  error: only https:// URLs or host:port",
+      ]);
+      expect(run.stdout).toContain("not checked: kubernetes");
+      expect(run.code).toBe(1);
+      expectNoLeak(run);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "from a kubeconfig it cannot read, and it probes the cluster of one it can",
+    async () => {
+      const broken = path.join(home, "broken-kubeconfig");
+      writeFileSync(broken, `users:\n  - name: u\n    user: {token: "${MARKER}\n  bad: [\n`);
+      const bad = await pqSmoke({ KUBECONFIG: broken });
+      expect(line(bad, "kubernetes")).toEqual([
+        "✗ kubernetes  (unknown)  error: the kubeconfig or its CA file could not be read",
+      ]);
+      expect(bad.code).toBe(1);
+      expectNoLeak(bad);
+
+      const working = path.join(home, "kubeconfig");
+      writeFileSync(
+        working,
+        [
+          "apiVersion: v1",
+          "kind: Config",
+          "current-context: test",
+          "contexts: [{ name: test, context: { cluster: test, user: test } }]",
+          `clusters: [{ name: test, cluster: { server: "https://127.0.0.1:${tlsServer.port}", insecure-skip-tls-verify: true } }]`,
+          `users: [{ name: test, user: { token: "${MARKER}" } }]`,
+          "",
+        ].join("\n"),
+      );
+      const ok = await pqSmoke({ KUBECONFIG: working }, ["--require-hybrid"]);
+      expect(line(ok, "kubernetes")).toEqual([
+        `✓ kubernetes  127.0.0.1:${tlsServer.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+      ]);
+      expect(ok.code).toBe(0);
+      expectNoLeak(ok);
+    },
+    RUN_TIMEOUT,
+  );
+});
+
+describe("pq:smoke --require-hybrid and legs without TLS", () => {
+  it(
+    "fails a Postgres that refuses the TLS its DATABASE_URL requires, and says so",
+    async () => {
+      const env = {
+        DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresRefusing.port}/optio?sslmode=verify-full&sslrootcert=${fileURLToPath(new URL("../test-utils/saml/idp-cert.pem", import.meta.url))}`,
+      };
+      const expected = [
+        `postgres  127.0.0.1:${postgresRefusing.port}  TLS required but not started (the server refused the SSLRequest)`,
+      ];
+
+      const required = await pqSmoke(env, ["--require-hybrid"]);
+      expect(line(required, "postgres")).toEqual(expected.map((l) => `✗ ${l}`));
+      expect(required.stdout).toContain("0 hybrid, 0 classical, 0 without TLS, 1 refused TLS");
+      expect(required.stdout).toContain("1 leg(s) FAILED");
+      expect(required.code).toBe(1);
+      expectNoLeak(required);
+
+      const reportOnly = await pqSmoke(env);
+      expect(line(reportOnly, "postgres")).toEqual(expected.map((l) => `· ${l}`));
+      expect(reportOnly.code).toBe(0);
+      expectNoLeak(reportOnly);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "does not fail, or count as hybrid, legs configured without TLS",
+    async () => {
+      const run = await pqSmoke(
+        {
+          // No sslmode: the API connects in the clear, whatever the server offers.
+          DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio`,
+          REDIS_URL: `redis://:${MARKER}@127.0.0.1:${tlsServer.port}`,
+        },
+        ["--require-hybrid"],
+      );
+      expect(line(run, "postgres")).toEqual([
+        `· postgres  127.0.0.1:${postgresTls.port}  TLS off (no sslmode in DATABASE_URL that turns TLS on)`,
+      ]);
+      expect(line(run, "redis")).toEqual([
+        `· redis  127.0.0.1:${tlsServer.port}  TLS off (redis:// URL)`,
+      ]);
+      expect(run.stdout).toContain("0 hybrid, 0 classical, 2 without TLS, 0 not measured");
+      expect(run.code).toBe(0);
+      expectNoLeak(run);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "fails a classical leg only when hybrid is required",
+    async () => {
+      const classical = await startLoopbackTls({ ecdhCurve: "X25519" });
+      try {
+        const env = {
+          REDIS_URL: `rediss://:${MARKER}@127.0.0.1:${classical.port}`,
+          REDIS_TLS_REJECT_UNAUTHORIZED: "false",
+        };
+        const expected = `redis  127.0.0.1:${classical.port}  TLSv1.3  X25519  classical`;
+        const required = await pqSmoke(env, ["--require-hybrid"]);
+        expect(line(required, "redis")).toEqual([`✗ ${expected}`]);
+        expect(required.code).toBe(1);
+        const reportOnly = await pqSmoke(env);
+        expect(line(reportOnly, "redis")).toEqual([`· ${expected}`]);
+        expect(reportOnly.code).toBe(0);
+        expectNoLeak(required);
+        expectNoLeak(reportOnly);
+      } finally {
+        await classical.close();
+      }
+    },
+    RUN_TIMEOUT,
+  );
+});
+
+describe("pq:smoke with a REDIS_URL that mixes redis:// and rediss://", () => {
+  it(
+    "probes every entry with TLS, as the API connects them",
+    async () => {
+      const second = await startLoopbackTls();
+      try {
+        const run = await pqSmoke(
+          {
+            REDIS_MODE: "cluster",
+            REDIS_URL: `redis://:${MARKER}@127.0.0.1:${tlsServer.port},rediss://:${MARKER}@127.0.0.1:${second.port}`,
+            REDIS_TLS_REJECT_UNAUTHORIZED: "false",
+          },
+          ["--require-hybrid"],
+        );
+        expect(line(run, "redis")).toEqual([
+          `✓ redis  127.0.0.1:${tlsServer.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+          `✓ redis  127.0.0.1:${second.port}  TLSv1.3  X25519MLKEM768  hybrid`,
+        ]);
+        expect(run.code).toBe(0);
+        expectNoLeak(run);
+      } finally {
+        await second.close();
+      }
+    },
+    RUN_TIMEOUT,
+  );
+});

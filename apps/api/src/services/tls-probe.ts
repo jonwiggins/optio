@@ -47,8 +47,23 @@ export type PlannedLeg =
 
 export type LegResult =
   | { status: "tls"; protocol: string; group: string | null; hybrid: boolean }
+  /** Configured without TLS: nothing to measure, nothing expected. */
   | { status: "off"; reason: string }
+  /** Configured for TLS, but the server would not start it. */
+  | { status: "refused"; reason: string }
   | { status: "error"; error: string };
+
+/**
+ * Whether a result fails the run. A leg that could not be measured always
+ * does. With `requireHybrid`, so does a leg that used TLS with a classical
+ * group and one that is configured for TLS and did not get it; a leg
+ * configured without TLS never fails (and never counts as hybrid).
+ */
+export function legFails(result: LegResult, requireHybrid: boolean): boolean {
+  if (result.status === "error") return true;
+  if (result.status === "refused") return requireHybrid;
+  return result.status === "tls" && !result.hybrid && requireHybrid;
+}
 
 /**
  * The hybrid groups OpenSSL 3.5 can negotiate: a classical exchange and
@@ -87,7 +102,11 @@ export function planPostgresLeg(databaseUrl: string): PlannedLeg {
   try {
     options = parseSslConfig(databaseUrl);
   } catch (err) {
-    return { name, address, invalid: `TLS options: ${errorText(err)}` };
+    return {
+      name,
+      address,
+      invalid: `the sslrootcert file could not be read (${fileErrorCode(err) ?? "error"})`,
+    };
   }
   if (!options) return { name, address, off: "no sslmode in DATABASE_URL that turns TLS on" };
   return { name, address, leg: { name, host, port, start: "postgres", options } };
@@ -95,13 +114,16 @@ export function planPostgresLeg(databaseUrl: string): PlannedLeg {
 
 /**
  * The Redis legs as `redis-config.ts` connects them: one per `REDIS_URL`
- * entry, TLS when the entry is `rediss://`, with the module's TLS options.
+ * entry, with the module's TLS options. One `rediss://` entry turns TLS on
+ * for every entry (the options go to each cluster node alike), so a
+ * `redis://` entry next to it is probed with TLS too.
  */
 export function planRedisLegs(
   urls: readonly string[],
   tlsOptions: LegTlsOptions | undefined,
 ): PlannedLeg[] {
   const name = "redis";
+  const tlsOn = tlsOptions !== undefined || urls.some((raw) => /^rediss:/i.test(raw.trim()));
   return urls.map((raw): PlannedLeg => {
     let url: URL;
     try {
@@ -112,7 +134,7 @@ export function planRedisLegs(
     const host = urlHost(url);
     const port = url.port ? Number(url.port) : 6379;
     const address = formatAddress(host, port);
-    if (url.protocol !== "rediss:") return { name, address, off: "redis:// URL" };
+    if (!tlsOn) return { name, address, off: "redis:// URL" };
     return { name, address, leg: { name, host, port, start: "tls", options: tlsOptions ?? {} } };
   });
 }
@@ -160,6 +182,38 @@ export function planHostLeg(arg: string): PlannedLeg {
 
 function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).split("\n")[0];
+}
+
+/** `ENOENT`, `EACCES`, … of a failed file read; nothing else of the error. */
+export function fileErrorCode(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : null;
+}
+
+/**
+ * Why `redis-config.ts` refused the environment, in words that are safe to
+ * print. Its own messages can quote the value they reject, and a rejected
+ * `REDIS_URL` is quoted with only part of its password masked, so nothing of
+ * a message is passed through except text known to hold no value.
+ */
+export function redisConfigErrorText(err: unknown): string {
+  const code = fileErrorCode(err);
+  if (code) return `the REDIS_CA_CERT_PATH file could not be read (${code})`;
+  const message = err instanceof Error ? err.message : "";
+  if (message === "REDIS_URL is empty") return message;
+  const nodes = /^REDIS_URL lists (\d+) nodes;/.exec(message);
+  if (nodes) {
+    return `REDIS_URL lists ${nodes[1]} nodes; set REDIS_MODE=cluster for a Redis Cluster`;
+  }
+  if (message.startsWith("REDIS_URL entry")) {
+    return "a REDIS_URL entry is not a redis:// or rediss:// URL";
+  }
+  if (message.startsWith("REDIS_TLS_MIN_VERSION must be")) {
+    return "REDIS_TLS_MIN_VERSION must be TLSv1.2 or TLSv1.3";
+  }
+  const variable = /^(REDIS_MODE|OPTIO_QUEUE_PREFIX|REDIS_CLUSTER_NAT_MAP) /.exec(message);
+  if (variable) return `${variable[1]} is not valid`;
+  return "the Redis configuration was rejected";
 }
 
 /**
@@ -235,8 +289,10 @@ export function probeTlsLeg(leg: TlsLeg, timeoutMs: number): Promise<LegResult> 
       tcp.once("data", (reply: Buffer) => {
         const answer = String.fromCharCode(reply[0] ?? 0);
         if (answer === "S") handshake();
-        else if (answer === "N") finish({ status: "off", reason: "the server refused TLS" });
-        else fail(new Error("unexpected reply to the Postgres SSLRequest"));
+        else if (answer === "N") {
+          // Only planned when DATABASE_URL turns TLS on: the API could not connect.
+          finish({ status: "refused", reason: "the server refused the SSLRequest" });
+        } else fail(new Error("unexpected reply to the Postgres SSLRequest"));
       });
       tcp.write(SSL_REQUEST);
     });
@@ -246,6 +302,7 @@ export function probeTlsLeg(leg: TlsLeg, timeoutMs: number): Promise<LegResult> 
 /** One report line: `name  host:port  what was negotiated`. */
 export function describeResult(result: LegResult): string {
   if (result.status === "off") return `TLS off (${result.reason})`;
+  if (result.status === "refused") return `TLS required but not started (${result.reason})`;
   if (result.status === "error") return `error: ${result.error}`;
   const group = result.group ?? "no ephemeral key exchange";
   return `${result.protocol}  ${group}  ${result.hybrid ? "hybrid" : "classical"}`;

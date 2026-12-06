@@ -37,7 +37,7 @@ PQ TLS smoke test (Node v26.13.1, OpenSSL 3.5.9), hybrid required
   ✓ kubernetes  10.96.0.1:443              TLSv1.3  X25519MLKEM768  hybrid
 ```
 
-Each line is a host and port (never a connection URL or a credential), the protocol, the key-exchange group, and `hybrid` or `classical`. A leg that does not use TLS (a `redis://` URL, a `DATABASE_URL` without an `sslmode`) prints `TLS off`: it is not counted as hybrid and not as a failure. The exit code is 1 when a leg could not be measured (unreachable, certificate not trusted, no answer within `--timeout=<ms>`, default 10000) or, with `--require-hybrid`, when a leg that used TLS negotiated a classical group. It authenticates to nothing and writes nothing.
+Each line is a host and port (never a connection URL or a credential), the protocol, the key-exchange group, and `hybrid` or `classical`. A leg that does not use TLS (a `redis://` URL, a `DATABASE_URL` without an `sslmode`) prints `TLS off`: it is not counted as hybrid and not as a failure. The exit code is 1 when a leg could not be measured (unreachable, certificate not trusted, no answer within `--timeout=<ms>`, default 10000) or, with `--require-hybrid`, when a leg that used TLS negotiated a classical group or a leg configured for TLS did not get it (a Postgres that refuses TLS while `DATABASE_URL` asks for it). When `REDIS_URL` mixes `redis://` and `rediss://` entries the API uses TLS for all of them, and so does the check. A setting it cannot use (a malformed `REDIS_URL`, a missing CA file) is one report line that names the setting and never quotes it. It authenticates to nothing and writes nothing.
 
 The check by hand, for the Kubernetes leg alone:
 
