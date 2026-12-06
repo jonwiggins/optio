@@ -266,5 +266,10 @@ machine inside the cache's VPC (or over an SSH tunnel with
   `rediss://`.
 - **`MOVED`** errors in the log — a standalone client (`REDIS_MODE` unset)
   talking to a cluster. Set `REDIS_MODE=cluster`.
+- **`REDIS_URL entry N of M is not a URL …`** — that entry (counted from 1
+  in the comma-separated list) can't be read. Errors and logs name an entry
+  only by its position, never by its text. Usually its password holds a
+  character that must be percent-encoded in a URL (`/ ? # @ ,` and the like),
+  or put the password in `REDIS_PASSWORD` instead.
 - **`NOAUTH` / `WRONGPASS`** — the user needs both a name and a password on
   ElastiCache RBAC (`REDIS_USERNAME` + `REDIS_PASSWORD`, or both in the URL).
