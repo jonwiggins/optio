@@ -64,7 +64,58 @@ export function parseEncryptionKey(key: string, name = "OPTIO_ENCRYPTION_KEY"): 
   if (key.length === 64 && /^[0-9a-f]+$/i.test(key)) {
     return Buffer.from(key, "hex");
   }
+  if (name === "OPTIO_ENCRYPTION_KEY") warnKeyNotFullStrength(key);
   return createHash("sha256").update(key).digest();
+}
+
+let _warnedKeyNotFullStrength = false;
+/**
+ * Say, once per process, that the key in use is not the documented form
+ * (`openssl rand -hex 32`): such a value is hashed, so it works and nothing
+ * looks wrong, while a passphrase gives the AES-256 key only the strength of
+ * the passphrase. Only a warning, and how the key is read does not change:
+ * the install's stored values are sealed under it. Never the value, a part of
+ * it, its length or a hash of it. Not for OPTIO_ENCRYPTION_KEY_PREVIOUS,
+ * which seals nothing and is on its way out.
+ */
+function warnKeyNotFullStrength(key: string): void {
+  if (_warnedKeyNotFullStrength) return;
+  _warnedKeyNotFullStrength = true;
+  const hex = /^[0-9a-f]+$/i;
+  const trimmed = key.trim();
+  let form: "padded-hex" | "hex-wrong-length" | "passphrase";
+  let what: string;
+  if (trimmed.length === 64 && hex.test(trimmed)) {
+    form = "padded-hex";
+    what =
+      "is a 64-character hex key with whitespace around it (often a trailing newline), so it " +
+      "is hashed with SHA-256 instead of being used as the key's 32 bytes. It is as strong as " +
+      "intended, but removing the whitespace would change the key and make stored secrets " +
+      "unreadable.";
+  } else if (hex.test(key)) {
+    form = "hex-wrong-length";
+    what =
+      "is hexadecimal but not 64 characters, so it is not used as key bytes: it is hashed " +
+      "with SHA-256 to make the AES-256 key, which is then no stronger than the value given " +
+      "(a truncated key, or one made with fewer than 32 random bytes).";
+  } else {
+    form = "passphrase";
+    what =
+      "is not a 64-character hex key, so it is used as a passphrase: hashed once with " +
+      "SHA-256 to make the AES-256 key that seals every stored secret. That key is only as " +
+      "hard to guess as the passphrase, far short of 256 bits for anything a person chose.";
+  }
+  try {
+    logger.warn(
+      { form },
+      `OPTIO_ENCRYPTION_KEY ${what} Nothing has changed: stored secrets keep opening with ` +
+        "this value. To move to a full-strength key, generate one with `openssl rand -hex 32` " +
+        'and follow "Rotating the encryption key" in docs/cryptography.md; replacing the ' +
+        "value without that rotation makes every stored secret unreadable.",
+    );
+  } catch {
+    // A warning must never stop the process from starting.
+  }
 }
 
 function getEncryptionKey(): Buffer {

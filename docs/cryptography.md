@@ -82,7 +82,11 @@ not PQ-safe but has very low HNDL (harvest-now, decrypt-later) value due to
 - **Parsing** (`secret-service.ts`):
   - If the value is a 64-character hex string: decoded directly as 32 bytes.
   - Otherwise: SHA-256 hashed to derive a 32-byte key. This fallback exists for
-    convenience but hex input is strongly preferred.
+    convenience but hex input is strongly preferred: the key is then only as
+    strong as the value given, and the API (and the rotation script) logs one
+    warning per process at startup, never with the value. Move such an install
+    to a generated key by [rotating](#rotating-the-encryption-key), not by
+    replacing the value.
 - **Weak key detection**: At startup, `getEncryptionKey()` rejects known-weak
   values (`"change-me-in-production"`, `"changeme"`, `"test"`, `"secret"`,
   `"password"`, `"default"`) and throws an error.

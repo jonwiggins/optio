@@ -53,7 +53,7 @@ export default function ConfigurationPage() {
               [
                 "OPTIO_ENCRYPTION_KEY",
                 "(required)",
-                "AES-256-GCM key for secret encryption (32-byte hex)",
+                "AES-256-GCM key for secret encryption: 64 hex characters (openssl rand -hex 32). Any other value is hashed as a passphrase, with a startup warning",
               ],
               [
                 "PUBLIC_URL",
