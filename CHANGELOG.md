@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `minimatch` 11.0.10 (pinned in the agent images' Pi and OpenClaw CLIs and for the workspace), for an advisory about its shared matcher cache in 11.0.6 to 11.0.9: an options object with a `__proto__` key could get around the cache's key weighting (GHSA-3924-r96c-gp9w, low). Rebuild custom agent images to pick it up.
+- `tar` 7.5.24 (pinned under the experimental OpenClaw CLI in the agent images, which asks for 7.5.22), for an advisory about a non-finite PAX size getting past validation, losing entries on extraction and throwing on re-pack (GHSA-ph3c-p786-j4rp). Rebuild custom agent images to pick it up.
+- Known and accepted, not fixed: that `tar` 7.5.24 still has 20 open node-tar advisories (symlink escapes on extraction, PAX header parsing, memory exhaustion; GHSA-25mm-r35j-6hgm, GHSA-mhqm-9wj8-w7r4, GHSA-jmj2-9c5q-vw73, GHSA-hqgx-p3r3-2cfg, GHSA-gvrf-jx37-rjv5, GHSA-6wwr-g865-f46r, GHSA-4pf9-5fpx-xmr6, GHSA-3wwj-8j6r-q339, GHSA-98v3-7xjr-fg83, GHSA-wpwg-r92p-fjjh, GHSA-rgjp-p5j7-w36x, GHSA-qv2w-fc3h-pm27, GHSA-p96f-8xj2-g85p, GHSA-mpg7-vg3p-wc3m, GHSA-ffhw-4r4q-5cwv, GHSA-7c32-79xj-j3jp, GHSA-72fp-85cc-g945, GHSA-xm6h-2993-3ch9, GHSA-9hmx-4f52-v64x, GHSA-9239-v992-p74f). 7.5.24 is the last 7.x release and fixes none of these; the first release that fixes all of them is `tar` 8.0.2, and `tar` 8 breaks `openclaw backup` under OpenClaw 2026.9.2. The dependency audit now accepts exactly these advisories for that one image (`scripts/audit-openclaw-image.mjs`) and fails on anything else; the exception goes when an OpenClaw release works on `tar` 8.0.2 or later. They matter when OpenClaw unpacks an archive from an untrusted source (a backup to restore, a plugin or bundle to install). Optio's API, web, CLI and the other agent CLIs do not install this copy.
+
 ## [0.26.10] - 2026-12-02
 
 ### Security
