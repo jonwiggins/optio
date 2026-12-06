@@ -437,7 +437,14 @@ fetch_s3() { # restore / drill: the dump from the bucket into the scratch volume
   mkdir -p "$DIR"
   log "downloading $name from $S3_BASE"
   awscli s3 cp --only-show-errors "$S3_BASE$name" "$DIR/$name"
-  if awscli s3 cp --only-show-errors "$S3_BASE$name.sha256" "$DIR/$name.sha256" 2>/dev/null; then :; else rm -f "$DIR/$name.sha256"; fi
+  # Its .sha256: a dump without one is restored "not compared", but only when
+  # the store says the object isn't there (404). Any other failure to read it
+  # (access, network, a server error) stops here rather than skip the check.
+  if ! awscli s3 cp --only-show-errors "$S3_BASE$name.sha256" "$DIR/$name.sha256" 2>"$TMP/optio-s3-sum.err"; then
+    rm -f "$DIR/$name.sha256"
+    grep -qE '\(404\)|NoSuchKey' "$TMP/optio-s3-sum.err" ||
+      die "couldn't read $name.sha256 from $S3_BASE: $(head -c 300 "$TMP/optio-s3-sum.err" | tr '\n' ' ')"
+  fi
   check_sum "$DIR" "$name"
   echo "$name" >"$DIR/.optio-fetched"
 }
