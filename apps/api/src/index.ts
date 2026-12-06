@@ -53,6 +53,22 @@ async function main() {
   // patches module prototypes which only works before instrumented modules load.
   await initTelemetry();
 
+  // Watch the key-exchange group of every TLS connection (docs/pq-readiness.md).
+  // This runs before the imports below because some of them open connections
+  // as they load: worker and service modules create BullMQ queues at import
+  // time, and ioredis connects them on the next tick. Neither module imported
+  // here opens a connection.
+  {
+    const { redisConnectionUrls, redisTlsOptions } = await import("./services/redis-config.js");
+    const { logTlsStackInfo, initTlsObservability, kubernetesEndpoint, redisTlsPorts } =
+      await import("./services/tls-observability.js");
+    logTlsStackInfo();
+    initTlsObservability({
+      kubernetes: kubernetesEndpoint(),
+      redisPorts: redisTlsPorts(redisConnectionUrls, !!redisTlsOptions),
+    });
+  }
+
   // Dynamic imports after telemetry init to ensure auto-instrumentation patches apply
   const { Queue } = await import("bullmq");
   const { buildServer } = await import("./server.js");
@@ -73,24 +89,8 @@ async function main() {
   const { startConfigSyncWorker } = await import("./workers/config-sync-worker.js");
   const { startSweepWorker } = await import("./workers/sweep-worker.js");
   const { REPEAT_QUEUE_NAMES, removeLegacyRepeatables } = await import("./services/repeat-jobs.js");
-  const {
-    getBullMQOptions,
-    describeRedisConfig,
-    inspectRedisEviction,
-    closeSharedRedisClients,
-    redisConnectionUrls,
-    redisTlsOptions,
-  } = await import("./services/redis-config.js");
-  const { logTlsStackInfo, initTlsObservability, kubernetesEndpoint, redisTlsPorts } =
-    await import("./services/tls-observability.js");
-
-  // Watch the key-exchange group of every TLS connection from here on, before
-  // the first Redis or Kubernetes connection is made (docs/pq-readiness.md).
-  logTlsStackInfo();
-  initTlsObservability({
-    kubernetes: kubernetesEndpoint(),
-    redisPorts: redisTlsPorts(redisConnectionUrls, !!redisTlsOptions),
-  });
+  const { getBullMQOptions, describeRedisConfig, inspectRedisEviction, closeSharedRedisClients } =
+    await import("./services/redis-config.js");
 
   const bullmqOpts = getBullMQOptions();
 

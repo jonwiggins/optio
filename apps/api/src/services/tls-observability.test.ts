@@ -105,6 +105,40 @@ describe("tls-observability", () => {
     ]);
   });
 
+  it("never lets an observer error reach the connection or the process", async () => {
+    initTlsObservability({ kubernetes: null, redisPorts: [] });
+    recorded.mockImplementationOnce(() => {
+      throw new Error("metrics broke");
+    });
+    // Without the guard the throw escapes the socket's secureConnect emit:
+    // an uncaught exception, which the API's handler turns into an exit.
+    const uncaught = vi.fn();
+    process.prependListener("uncaughtException", uncaught);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const socket = tls.connect(
+          { host: "127.0.0.1", port: classical.port, ...trustLoopbackTls() },
+          () => {
+            setImmediate(() => {
+              // Still open and usable after the observer threw.
+              expect(socket.destroyed).toBe(false);
+              socket.end("ping", () => resolve());
+            });
+          },
+        );
+        socket.on("error", reject);
+      });
+      await new Promise((r) => setImmediate(r));
+    } finally {
+      process.removeListener("uncaughtException", uncaught);
+    }
+    expect(recorded).toHaveBeenCalledTimes(1);
+    expect(uncaught).not.toHaveBeenCalled();
+    // The next connection is observed as usual.
+    await connectTls(classical.port);
+    expect(recorded).toHaveBeenCalledTimes(2);
+  });
+
   it("counts every connection but logs a leg's group once", async () => {
     initTlsObservability({ kubernetes: null, redisPorts: [] });
     await connectTls(classical.port);

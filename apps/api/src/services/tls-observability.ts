@@ -27,8 +27,8 @@ export function logTlsStackInfo(): void {
 
 /**
  * Which TLS leg of the API a connection is (docs/pq-readiness.md, "Watching
- * it in production"). `https` is every other peer: undici / `fetch`,
- * `node:https`. Postgres is absent: postgres.js starts TLS on a socket it
+ * it in production"). `https` is every other TLS peer: undici / `fetch`,
+ * `node:https`, LDAPS. Postgres is absent: postgres.js starts TLS on a socket it
  * already opened (the SSLRequest upgrade), which Node announces on no
  * channel, so that leg is left to `pq:smoke`.
  */
@@ -87,8 +87,9 @@ function bareAddress(address: string): string {
  * by address (in a pod it does: `KUBERNETES_SERVICE_HOST`), and by its port
  * alone when it names a host, unless that port is 443, which every HTTPS
  * peer shares (such a server is counted under `https`).
- * Redis is recognised by the port of a `REDIS_URL` entry, which also covers
- * the cluster nodes a Redis Cluster announces. Everything else is `https`.
+ * Redis is recognised by the port of a `REDIS_URL` entry: a Redis Cluster
+ * node announced on another port, or reached through `REDIS_CLUSTER_NAT_MAP`
+ * at another port, is counted under `https`. Everything else is `https`.
  */
 export function classifyLeg(
   remoteAddress: string | undefined,

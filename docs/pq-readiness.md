@@ -290,12 +290,13 @@ and:
   and `hybrid` the first time an API process sees a leg with that protocol and
   group.
 
-`leg` is `redis` (a connection to the port of a `REDIS_URL` entry, so the nodes
-a Redis Cluster announces count too), `kubernetes` (the API server of the
+`leg` is `redis` (a connection to the port of a `REDIS_URL` entry; a Redis
+Cluster node announced on another port, or reached through
+`REDIS_CLUSTER_NAT_MAP` at another port, counts as `https`), `kubernetes` (the API server of the
 kubeconfig, by address and port; a kubeconfig that names it by host on port 443
 cannot be told apart from other HTTPS peers, and those connections count as
-`https`), or `https` (every other peer: model providers, GitHub, webhooks,
-`fetch` and `node:https`). `group` is one of the names in the tables above
+`https`), or `https` (every other TLS peer: model providers, GitHub, webhooks,
+`fetch`, `node:https`, and an LDAP directory over LDAPS). `group` is one of the names in the tables above
 (`X25519MLKEM768`, `X25519`, `prime256v1`, `secp384r1`, …), `other` for a group
 outside that list, or `unknown` when the handshake names none; `protocol` is
 `TLSv1.3`, `TLSv1.2` or `other`. No host, address, port, URL or credential is
@@ -305,10 +306,9 @@ recorded. To see a classical leg:
 sum by (leg, group) (rate(optio_tls_handshakes_total{group!~".*MLKEM.*"}[1h]))
 ```
 
-**Postgres is not counted.** The Postgres client asks the server for TLS on a
-socket it has already opened and then starts TLS on it, which Node announces on
-no channel; seeing it would mean patching the client. Check that leg with
-`pq:smoke`.
+**Postgres is not counted**, nor LDAP with StartTLS. Each client opens a plain
+socket and then starts TLS on it, which Node announces on no channel; seeing it
+would mean patching the client. Check the Postgres leg with `pq:smoke`.
 
 ## References
 
