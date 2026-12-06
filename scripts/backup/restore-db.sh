@@ -399,8 +399,15 @@ if [ -n "$FINISH" ]; then
   [[ "$FINISH" == "$CRONJOB-restore-"* ]] || backup_die "$FINISH isn't a restore job of $CRONJOB"
   JOB="$FINISH"
   backup_restore_lock "$JOB"
-  REPLICAS="$(replicas_before_restore)" || exit 1
-  stopped="$(annotation "$STOPPED_ANNOTATION")" || exit 1
+  # Until the notes are read, nothing is known about the job: a failure here
+  # keeps the lock (the job may still be at work) and the API where it is.
+  RUNNING_JOB="$JOB"
+  if ! REPLICAS="$(replicas_before_restore)" || ! stopped="$(annotation "$STOPPED_ANNOTATION")"; then
+    echo "Nothing was changed: the restore lock and the API stay as they are. Try again once the cluster answers:" >&2
+    echo "  $(finish_command "$JOB")" >&2
+    exit 1
+  fi
+  RUNNING_JOB=""
   if [ "$stopped" = true ]; then API_WAS_STOPPED=1; fi
   if ! kc get job "$JOB" >/dev/null 2>&1; then
     # Deleted (stopped by hand), or long gone: the API comes back, unless

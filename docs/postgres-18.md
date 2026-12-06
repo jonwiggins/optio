@@ -79,11 +79,6 @@ Before you start:
 
 - Backups must be on (`backup.enabled: true`, [backup.md](backup.md)): the
   dump and the restore both run through the backup CronJob.
-- The backup scripts need **bash 4 or newer**. macOS's `/bin/bash` is 3.2,
-  where they currently exit without doing anything and without an error: use
-  a newer bash (for example Homebrew's) or run them from a Linux machine or
-  pod. The checks in steps 2, 5 and 6 stop the procedure if a script did
-  nothing.
 - If Argo CD, Flux or another GitOps controller manages the release, pause
   its sync (or self-heal) for it until step 6: it would put the API's
   replicas back while the database is empty.
@@ -184,7 +179,7 @@ sets `DUMP`, and the commands that use it stop (`${DUMP:?}`) if it is empty.
    ```
 
    If the check prints nothing, the restore does not start: the dump is not
-   on the backup volume (or the script did nothing; see "bash 4" above). The job runs PostgreSQL 18's `pg_restore`, which reads a dump
+   on the backup volume. The job runs PostgreSQL 18's `pg_restore`, which reads a dump
    made by 16. The API is at zero, so the script restores first; only if the
    restore succeeds does it start the API (one replica) on the restored
    database and check that the encryption key opens the stored secrets. If

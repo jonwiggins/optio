@@ -617,6 +617,13 @@ run "$WORK/t4u-b" "$SH" scripts/backup/restore-db.sh --namespace optio-staging -
 expect "restore-db --finish, the notes can't be read → status 1, the API still at 0, no key check" \
   "$(st "$WORK/t4u-b") $(cat "$FAKE/replicas") $(calls 'check-encryption-key')" "1 0 0" || cat "$WORK/t4u-b"
 grep -q "couldn't read deploy/optio-staging-api's annotation" "$WORK/t4u-b" && pass "…and says it couldn't read the note" || { fail "…read-failure message"; cat "$WORK/t4u-b"; }
+expect "…the restore lock kept for the job that may still be running" "$(cat "$FAKE/restore-lock/owner" 2>/dev/null)" "$UJOB"
+grep -qF -- "--finish $UJOB" "$WORK/t4u-b" && pass "…and prints the --finish to retry" || { fail "…retry command"; cat "$WORK/t4u-b"; }
+# Once the cluster answers, the retry finishes it: failed, so the API stays at 0, the lock released.
+rm "$FAKE/fail-get-annotations"
+run "$WORK/t4u-c" "$SH" scripts/backup/restore-db.sh --namespace optio-staging --finish "$UJOB"
+expect "restore-db --finish retried → status 1, the API still at 0, the lock released" \
+  "$(st "$WORK/t4u-c") $(cat "$FAKE/replicas") $([ -d "$FAKE/restore-lock" ] && echo locked)" "1 0 " || cat "$WORK/t4u-c"
 
 scenario
 echo 0 >"$FAKE/replicas"
