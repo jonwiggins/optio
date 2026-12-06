@@ -713,6 +713,20 @@ ingress:
   # via an nginx server-snippet. These endpoints use bearer token auth (not session
   # auth) and must only be reachable within the cluster. If using a non-nginx ingress
   # controller, add equivalent path-blocking rules in the annotations below.
+  #
+  # TLS to browsers, the CLI and the mobile apps ends at this controller or
+  # the load balancer in front of it; the chart sets no TLS policy. Whether
+  # that leg uses the hybrid post-quantum key exchange (X25519MLKEM768) is
+  # decided there (docs/pq-readiness.md, "The public edge"):
+  #   - AWS Load Balancer Controller: the listener's security policy defaults
+  #     to ELBSecurityPolicy-2016-08, which is not a PQ policy. Set
+  #       alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+  #   - nginx-family controllers: nginx on OpenSSL 3.5 or later, with its
+  #     curve list (ingress-nginx ConfigMap key ssl-ecdh-curve) left at "auto"
+  #     or including X25519MLKEM768.
+  # Check, from a machine with OpenSSL 3.5 or later:
+  #   openssl s_client -connect HOST:443 -servername HOST -groups X25519MLKEM768 -brief </dev/null
+  # prints "Negotiated TLS1.3 group: X25519MLKEM768" when the edge is hybrid.
   annotations: {}
   # cert-manager TLS support. When enabled, the chart adds the
   # cert-manager.io/cluster-issuer annotation and generates a TLS block

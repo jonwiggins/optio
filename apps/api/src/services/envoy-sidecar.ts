@@ -327,7 +327,8 @@ export function generateSecretInitScript(secrets: SecretProxySecrets): string {
   // Generate a self-signed CA certificate for TLS interception.
   // Ed25519 is smaller/faster than RSA-2048 and sufficient for ephemeral intra-pod TLS.
   // 30-day validity is plenty — pods rarely live longer than 24h.
-  // Override via OPTIO_ENVOY_CA_ALG for future PQ migration (e.g. "mldsa44").
+  // OPTIO_ENVOY_CA_ALG is handed to `openssl req -newkey` as it is, unchecked.
+  // It selects nothing in practice: this sidecar is disabled (see the header).
   const keyAlg = process.env.OPTIO_ENVOY_CA_ALG ?? "ed25519";
   lines.push(`mkdir -p /etc/envoy/ca`);
   lines.push(
