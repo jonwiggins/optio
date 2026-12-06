@@ -62,7 +62,12 @@ describe("selfhost images", () => {
     assert.equal(pi.overrides.undici, "8.12.3");
     assert.match(read("images/base.Dockerfile"), /git curl wget jq unzip tmux tini/);
     assert.match(read("images/base.Dockerfile"), /sh \/tmp\/optio-tools\/aws-cli\.sh/);
-    assert.ok(read("images/tools/aws-cli.sh").includes("https://awscli.amazonaws.com/"));
+    assert.ok(
+      read("images/tools/aws-cli.sh")
+        .split("\n")
+        .map((line) => line.trim())
+        .includes('url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}-${version}.zip"'),
+    );
   });
   it("selects only requested runtimes, preserves an alternate Claude pin and npm OpenCode", () => {
     const out = installs("images/base.Dockerfile", {

@@ -126,10 +126,9 @@ describe("images/tools/bun.sh", () => {
     for (const v of ["1.4.5", "1.10.0", "2.0.0"]) {
       const r = run("bun.sh", { FAKE_BUN_TAG: `bun-v${v}`, FAKE_REPORTED: v });
       assert.equal(r.status, 0, `${v}: ${r.stderr}`);
-      assert.match(
-        r.log,
-        new RegExp(`download/bun-v${v.replace(/\./g, "\\.")}/bun-linux-x64\\.zip`),
-      );
+      const lines = r.log.split("\n");
+      const zip = `curl https://github.com/oven-sh/bun/releases/download/bun-v${v}/bun-linux-x64.zip`;
+      assert.ok(lines.includes(zip), `${v}: ${r.log}`);
       assert.match(r.log, /^install -m 0755 .*\/bun \/usr\/local\/bin\/bun$/m);
     }
   });
