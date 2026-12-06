@@ -131,8 +131,6 @@ export default function ApiReferencePage() {
             path: "/api/tasks/:id",
             description: "Get any task by id; response includes a type discriminator",
           },
-          { method: "PATCH", path: "/api/tasks/:id", description: "Update a task" },
-          { method: "DELETE", path: "/api/tasks/:id", description: "Delete a task" },
           {
             method: "GET",
             path: "/api/tasks/:id/runs",
@@ -669,9 +667,9 @@ export default function ApiReferencePage() {
           },
           {
             method: "POST",
-            path: "/api/setup/validate/:provider",
+            path: "/api/setup/validate/github-token",
             description:
-              "Validate a credential during setup (github-token, anthropic-key, openai-key, …)",
+              "Validate a credential during setup (also anthropic-key, openai-key, gemini-key, …)",
           },
         ]}
       />

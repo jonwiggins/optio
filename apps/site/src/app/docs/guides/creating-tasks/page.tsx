@@ -39,23 +39,32 @@ export default function CreatingTasksPage() {
           firing spawns a fresh run.
         </li>
         <li>
-          <strong className="text-text-heading">Where</strong>: an Optio pod or your own machine,
-          with an optional repository and branch. With a repo the work opens a PR; without one it
-          runs as a Standalone Task.
+          <strong className="text-text-heading">Where</strong>: an Optio pod, your own machine, or a
+          remote workspace, with an optional repository and branch. With a repo the work opens a PR;
+          without one it runs as a Standalone Task.
         </li>
         <li>
           <strong className="text-text-heading">Who</strong>: the agent (Claude Code, Codex,
-          Copilot, Gemini, OpenCode, Cursor, Pi) or a terminal.
+          Copilot, Gemini, Cursor, Pi, OpenCode, OpenClaw) or a terminal.
         </li>
         <li>
           <strong className="text-text-heading">What</strong>: the prompt. Prompts support{" "}
           <code>{"{{param}}"}</code> substitution on triggered firings.
         </li>
         <li>
-          <strong className="text-text-heading">Then</strong>: exit when done, wait for you, or keep
-          it as a persistent agent. Submit with{" "}
-          <strong className="text-text-heading">Start work</strong> (or{" "}
-          <strong className="text-text-heading">Save</strong> for a triggered definition).
+          <strong className="text-text-heading">Then</strong>:{" "}
+          <strong className="text-text-heading">Exit when done</strong>,{" "}
+          <strong className="text-text-heading">Work until merged</strong> (comes back to fix
+          failing CI, conflicts and review feedback until the PR merges),{" "}
+          <strong className="text-text-heading">Wait for me</strong> (an interactive session), or{" "}
+          <strong className="text-text-heading">Persistent agent</strong>.
+        </li>
+        <li>
+          Submit. The button names what happens: <strong>Start work</strong> (
+          <strong>Start work (opens a PR)</strong> with a repo,{" "}
+          <strong>Start work (until merged)</strong>), <strong>Open session</strong> for Wait for
+          me, <strong>Create agent</strong> for a persistent agent, or <strong>Save</strong> for a
+          triggered definition.
         </li>
       </ol>
       <p className="mt-3 text-text-muted leading-relaxed">
@@ -90,8 +99,8 @@ export default function CreatingTasksPage() {
       <h3 className="mt-6 text-lg font-semibold text-text-heading">Manual Assignment</h3>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to the <strong className="text-text-heading">Issues</strong> view in the
-          dashboard
+          Navigate to <strong className="text-text-heading">Inbox</strong> (<code>/issues</code>) in
+          the dashboard
         </li>
         <li>Browse issues across all connected repos</li>
         <li>
@@ -111,8 +120,8 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Go to <strong className="text-text-heading">Settings</strong> and configure a GitHub
-          Issues ticket provider
+          Go to <strong className="text-text-heading">Settings &rarr; Tickets</strong> and configure
+          a GitHub Issues ticket provider
         </li>
         <li>Set the sync scope (labels, assignees, or all issues)</li>
         <li>New matching issues are automatically created as tasks</li>
@@ -133,7 +142,8 @@ export default function CreatingTasksPage() {
       </p>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Add a Linear ticket provider in <strong className="text-text-heading">Settings</strong>
+          Add a Linear ticket provider in{" "}
+          <strong className="text-text-heading">Settings &rarr; Tickets</strong>
         </li>
         <li>Configure your Linear API key and team/project scope</li>
         <li>The ticket sync worker polls Linear for new issues matching your configuration</li>
@@ -153,19 +163,19 @@ export default function CreatingTasksPage() {
   "prompt": "Add client-side and server-side email validation to the signup form in src/components/SignupForm.tsx. Use Zod for schema validation. Show inline error messages below the input field.",
   "repoUrl": "https://github.com/acme/webapp",
   "repoBranch": "main",
-  "agentType": "claude",
-  "priority": 0
+  "agentType": "claude-code",
+  "priority": 50
 }`}</CodeBlock>
       </div>
       <div className="mt-3">
         <CodeBlock title="curl example">{`curl -X POST https://optio.example.com/api/tasks \\
   -H "Content-Type: application/json" \\
-  -H "Cookie: optio_session=YOUR_SESSION_TOKEN" \\
+  -H "Authorization: Bearer optio_pat_YOUR_TOKEN" \\
   -d '{
     "title": "Add email validation to signup form",
     "prompt": "Add client-side and server-side email validation...",
     "repoUrl": "https://github.com/acme/webapp",
-    "agentType": "claude"
+    "agentType": "claude-code"
   }'`}</CodeBlock>
       </div>
 
@@ -188,9 +198,9 @@ export default function CreatingTasksPage() {
               [
                 "agentType",
                 "No",
-                'Agent type: "claude-code", "codex", or "copilot" (defaults to "claude-code")',
+                'Agent runtime: "claude-code", "codex", "copilot", "gemini", "cursor", "pi", "opencode" or "openclaw"',
               ],
-              ["priority", "No", "Integer priority (lower = higher, default 0)"],
+              ["priority", "No", "Integer priority from 1 to 1000 (lower = higher, default 100)"],
               ["metadata", "No", "Arbitrary JSON metadata for tracking"],
             ].map(([field, required, desc]) => (
               <tr key={field}>
@@ -203,37 +213,25 @@ export default function CreatingTasksPage() {
         </table>
       </div>
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">From Schedules</h2>
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">On a Schedule or Trigger</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Create recurring tasks with cron-based schedules. Useful for regular maintenance like
-        dependency updates, security audits, or documentation refreshes.
+        For recurring work — dependency updates, security audits, documentation refreshes — answer
+        When with a schedule (cron) or another trigger instead of Now. See{" "}
+        <Link href="/docs/guides/scheduled-tasks" className="text-primary-light hover:underline">
+          Scheduled Tasks
+        </Link>
+        .
       </p>
-      <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
-        <li>
-          Go to <strong className="text-text-heading">Schedules</strong> in the sidebar
-        </li>
-        <li>Create a schedule with a cron expression and task template</li>
-        <li>The schedule worker checks for due schedules and creates tasks automatically</li>
-      </ol>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Task Priority &amp; Ordering</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Tasks have an integer priority field where lower numbers mean higher priority. You can
-        reorder tasks in two ways:
+        Tasks have an integer priority field where lower numbers mean higher priority. To reorder
+        queued tasks, call{" "}
+        <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
+          POST /api/tasks/reorder
+        </code>{" "}
+        with an array of task IDs in the desired order.
       </p>
-      <ul className="mt-3 list-disc pl-5 space-y-1 text-[14px] text-text-muted">
-        <li>
-          <strong className="text-text-heading">Dashboard</strong> — drag-and-drop reordering in the
-          task list
-        </li>
-        <li>
-          <strong className="text-text-heading">API</strong> —{" "}
-          <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
-            POST /api/tasks/reorder
-          </code>{" "}
-          with an array of task IDs in desired order
-        </li>
-      </ul>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Bulk Operations</h2>
       <p className="mt-3 text-text-muted leading-relaxed">Manage multiple tasks at once:</p>
