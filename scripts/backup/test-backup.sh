@@ -21,7 +21,9 @@
 #     the same name: the same bytes or refused), the hold ends when released
 #     or at its deadline
 #   - the S3 target, through a stand-in `aws` command that keeps a directory
-#     (an empty prefix lists as no dumps, a missing bucket fails)
+#     (an empty prefix lists as no dumps, a missing bucket fails; a dump with
+#     no .sha256 restores "not compared", one whose .sha256 can't be read
+#     is refused)
 #
 #   scripts/backup/test-backup.sh --url postgres://user:pass@host:5432/postgres
 #       pg_dump, pg_restore and psql (16) on PATH; the URL a superuser's
@@ -451,7 +453,11 @@ svc="$1" cmd="$2"; shift 2
 [ "${1:-}" = --only-show-errors ] && shift
 case "$svc $cmd" in
   "s3 cp")
-    case "$1" in s3://*) [ -f "$(path "$1")" ] || { echo "404 $1" >&2; exit 1; }; cp "$(path "$1")" "$2" ;;
+    case "$1" in s3://*)
+        # FAKE_S3_FAIL=<text>: a read of a key containing it fails as a server error would.
+        case "$1" in *"${FAKE_S3_FAIL:-//none//}"*) echo "download failed: $1 to $2 An error occurred (500) when calling the GetObject operation: Internal Server Error" >&2; exit 1 ;; esac
+        [ -f "$(path "$1")" ] || { echo "fatal error: An error occurred (404) when calling the HeadObject operation: Key \"${1#s3://*/}\" does not exist" >&2; exit 1; }
+        cp "$(path "$1")" "$2" ;;
       *) mkdir -p "$(dirname "$(path "$2")")"; cp "$1" "$(path "$2")" ;; esac ;;
   "s3 ls")
     d="$(path "$1")"
@@ -542,6 +548,17 @@ s3job "$WORK/s7" db optio-backup-drill-1024101517 "$WORK/scratch4" OPTIO_RESTORE
 expect "s3: drill from the bucket" "$(status "$WORK/s7")" 0 || show "$WORK/s7"
 expect "s3: drill restored $S2" "$(line "$WORK/s7" OPTIO_RESTORE_DUMP)" "$S2"
 expect "s3: drill rows" "$(q "$(url_db "$ADMIN" "${P}_s3drill")" 'SELECT count(*) FROM users')" "$s3_people"
+# Its .sha256: missing from the bucket → restored "not compared"; there but
+# unreadable → the fetch stops rather than skip the comparison.
+s3job "$WORK/s7a" fetch optio-backup-restore-1024101522 "$WORK/scratch6" OPTIO_RESTORE_DUMP="$S2" FAKE_S3_FAIL=.sha256
+expect "s3: fetch whose .sha256 can't be read: refused" "$(status "$WORK/s7a")" 1 || show "$WORK/s7a"
+grep -q "couldn't read $S2.sha256" "$WORK/s7a" && pass "…saying so" || { fail "s3: .sha256 read failure not named"; show "$WORK/s7a"; }
+NOSUM=optio-20200105T000000Z.dump
+cp "$WORK/s3/optio-backups/staging/$S2" "$WORK/s3/optio-backups/staging/$NOSUM"
+s3job "$WORK/s7b" fetch optio-backup-restore-1024101523 "$WORK/scratch7" OPTIO_RESTORE_DUMP="$NOSUM"
+expect "s3: fetch of a dump with no .sha256 in the bucket" "$(status "$WORK/s7b")" 0 || show "$WORK/s7b"
+grep -q "has no .sha256 next to it: not compared" "$WORK/s7b" && pass "…restored not compared, saying so" || { fail "s3: no 'not compared' line"; show "$WORK/s7b"; }
+rm -f "$WORK/s3/optio-backups/staging/$NOSUM"
 s3job "$WORK/s8" fetch optio-backup-restore-1024101518 "$WORK/scratch5" OPTIO_RESTORE_DUMP=optio-29990101T000000Z.dump
 expect "s3: fetch of a dump that isn't there: refused" "$(status "$WORK/s8")" 1
 s3job "$WORK/s9" store optio-backup-restore-1024101518 "$WORK/scratch5"

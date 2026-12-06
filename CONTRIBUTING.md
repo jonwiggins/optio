@@ -39,7 +39,11 @@ docker save optio-agent:latest | docker exec -i desktop-control-plane ctr -n k8s
 ```
 apps/api/     Fastify API server + BullMQ workers
 apps/web/     Next.js web UI
-packages/     Shared libraries (types, runtime, adapters, providers)
+apps/cli/     The optio CLI and the Optio Local daemon
+apps/site/    The docs and marketing site (optio.host)
+apps/ios/     Native SwiftUI app
+apps/android/ Native Kotlin + Jetpack Compose app
+packages/     Shared libraries (types, runtime, adapters, providers, MCP bridge)
 helm/         Production Helm charts
 images/       Agent container Dockerfiles
 ```

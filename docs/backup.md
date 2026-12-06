@@ -123,7 +123,10 @@ backup process.
 
 Watch `kubectl -n optio get cronjobs,jobs` and job logs. Check storage capacity,
 PVC access modes, S3 connectivity, database permissions and the key if a job
-fails. A missing or damaged checksum is refused; a failed dump is not promoted
+fails. A dump whose checksum does not match, or whose checksum is there but
+can't be read (access, network, a server error), is refused. A dump with no
+checksum next to it is restored or copied, and the log says it was not
+compared. A failed dump is not promoted
 to a completed backup. For an external backup system, use `pg_dump -Fc` and
 retain the encryption key under the same policy.
 

@@ -79,13 +79,13 @@ The server scopes each kind the way its own endpoint does — workspace rows by 
 
 ## Surfaces
 
-Sidebar (v0.6): **Overview** · **Work** · **Reviews** · **Inbox** · **Library** — Prompts, Repos, Machines, Connections · **Insights** — Analytics, Costs, Activity, Cluster. (iOS: the Work tab, with All / Reviews / Inbox under it.)
+Sidebar (v0.6): **Overview** · **Work** · **Pull requests** · **Inbox** · **Library** — Prompts, Repos, Machines, Connections · **Insights** — Analytics, Usage, Activity, Cluster. (iOS: the Work tab, with All / Reviews / Inbox under it.)
 
 - **`/work`**, **`/work/new`** — the unified feed and the one creation form. `/tasks/new`, `/jobs/new`, `/agents/new`, and the v0.5 `/sessions/new` redirect here.
-- **`/reviews`**, **`/reviews/:id`** — code-review subtasks plus external PR reviews, with CI / review / merge tracking.
+- **`/reviews`** (Pull requests), **`/reviews/:id`** — every open PR / MR in the workspace's repos with the viewer's next action ([pull-requests.md](pull-requests.md)), plus Optio's own PR reviews.
 - **`/issues`** (Inbox) — GitHub / GitLab Issues across connected repos. "Assign to Optio" creates a `repo-task`.
 - **`/machines`** — where work runs: each paired Optio Local host with the work on it (live now, and set up to run there — grouped by the feed's `where.hostId`, `lib/work-places.ts`) and its directory allowlist, then the Optio pods' work grouped by repo, Jobs, and persistent agents.
-- Tasks and Local sessions share the canonical `/work/:id` detail page. A task URL follows its current attempt; `?session=<terminal-id>` opens an exact attempt, with earlier attempts available in the session picker. Legacy `/tasks/:id` and `/local/:id` bookmarks redirect, preserving the selected session, split panes, layout, and hash. Standalone Local sessions use their terminal id. Other detail pages still link back to `/work`: `/tasks/scheduled/:id`, `/jobs/:id`, `/jobs/:id/runs/:runId`, `/agents/:id`, `/sessions/:id` (pod sessions — the one place the word keeps its narrow meaning).
+- Tasks and Local sessions share the canonical `/work/:id` detail page. A task URL follows its current attempt; `?session=<terminal-id>` opens an exact attempt, with earlier attempts available in the session picker. Legacy `/tasks/:id` and `/local/:id` bookmarks redirect, preserving the selected session, split panes, layout, and hash. Standalone Local sessions use their terminal id. Pod sessions open at `/work/:id` too; legacy `/sessions/:id` bookmarks redirect there, preserving terminal panes and fragments. Other detail pages still link back to `/work`: `/tasks/scheduled/:id`, `/jobs/:id`, `/jobs/:id/runs/:runId`, `/agents/:id`.
 - The per-kind list pages are retired: `/tasks`, `/jobs`, `/tasks/scheduled`, `/agents`, `/local`, and the v0.5 `/sessions` redirect to the matching `/work?view=…`. Recurring work (scheduled Tasks, Jobs, Local Automations) each have a page about them (`/tasks/scheduled/:id`, `/jobs/:id`, `/local/automations/:id`: stats, triggers, prior runs) and are edited at `/work/:id/edit` — the New work form reopened on the saved row, with the kind locked.
 - Legacy `/tasks?tab=standalone|issues|prs` URLs redirect to `/work?view=recurring`, `/issues`, `/reviews`.
 

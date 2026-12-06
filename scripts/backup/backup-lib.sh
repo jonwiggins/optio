@@ -297,7 +297,25 @@ backup_download() {
     backup_die "couldn't copy $name"
   fi
   heartbeat_stop
-  if kc exec "$HOLD_POD" -c pvc -- cat "$BACKUP_POD_DIR/$name.sha256" >"$sums" 2>/dev/null && [ -s "$sums" ]; then
+  # Its .sha256: a dump without one is copied "not compared", but only when
+  # the volume says it isn't there. A failure to read one that is there (the
+  # exec, the connection) stops the copy rather than skip the comparison.
+  local has_sum
+  has_sum="$(kc exec "$HOLD_POD" -c pvc -- sh -c '[ -e "$1" ] && echo present || echo absent' sh "$BACKUP_POD_DIR/$name.sha256" 2>/dev/null || true)"
+  case "$has_sum" in
+    absent) ;;
+    present)
+      if ! kc exec "$HOLD_POD" -c pvc -- cat "$BACKUP_POD_DIR/$name.sha256" >"$sums" || [ ! -s "$sums" ]; then
+        rm -f "$part" "$sums"
+        rmdir "$private"
+        backup_die "couldn't read $name.sha256 from the backup volume: nothing was kept in $dir"
+      fi ;;
+    *)
+      rm -f "$part" "$sums"
+      rmdir "$private"
+      backup_die "couldn't tell whether $name has a .sha256 in the backup volume: nothing was kept in $dir" ;;
+  esac
+  if [ "$has_sum" = present ]; then
     if [ "$(cut -d' ' -f1 <"$sums")" != "$(sha256_of "$part")" ]; then
       rm -f "$part" "$sums"
       rmdir "$private"

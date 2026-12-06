@@ -90,7 +90,14 @@ pod_exec() {
       # the stand-in pod, including under the caller's ordinary umask.
       if [ -e "/proc/$$/fd/1" ]; then stat -Lc '%a' "/proc/$$/fd/1" >>"$FAKE/download-modes"; fi
       if [ -e "$FAKE/slow-copy" ]; then sleep 3; fi
+      # $FAKE/fail-sidecar: reading a .sha256 fails as a dropped connection would.
+      case "$path" in *.sha256) if [ -e "$FAKE/fail-sidecar" ]; then echo "error: unexpected EOF" >&2; return 1; fi ;; esac
       cat "$FAKE/vol/$path" ;;
+    "sh -c [ -e "*)
+      # Whether a file is there; $FAKE/fail-probe: the exec itself fails.
+      if [ -e "$FAKE/fail-probe" ]; then echo "error: unable to upgrade connection" >&2; return 1; fi
+      path="${5#/backup/}"
+      if [ -e "$FAKE/vol/$path" ]; then echo present; else echo absent; fi ;;
     "sh -c "*) path="${5#/backup/}"; cat >"$FAKE/vol/$path" ;;
     "touch "*)
       case "$2" in
@@ -346,6 +353,25 @@ run "$WORK/c3" "$SH" scripts/backup/backup-db.sh --namespace optio-staging --dow
 expect "backup-db --download: a copy that doesn't match its .sha256 → status 1" "$(st "$WORK/c3")" 1
 expect "…nothing kept here" "$(ls -A "$WORK/out3" 2>/dev/null | wc -l | tr -d ' ')" 0
 expect "…the copy job deleted all the same" "$(grep -c -- '-copy-' "$FAKE/deleted-jobs" 2>/dev/null)" 1
+
+# Its .sha256: not in the volume → copied "not compared"; there but
+# unreadable, or the check itself fails → refused, nothing kept.
+scenario
+rm -f "$FAKE/vol/$DUMP.sha256"
+run "$WORK/c3a" "$SH" scripts/backup/backup-db.sh --namespace optio-staging --download "$DUMP" --to "$WORK/out3a"
+expect "backup-db --download: a dump with no .sha256 → status 0" "$(st "$WORK/c3a")" 0 || cat "$WORK/c3a"
+grep -q "has no .sha256 there: not compared" "$WORK/c3a" && pass "…copied not compared, saying so" || fail "backup-db --download: no 'not compared' line"
+scenario
+touch "$FAKE/fail-sidecar"
+run "$WORK/c3b" "$SH" scripts/backup/backup-db.sh --namespace optio-staging --download "$DUMP" --to "$WORK/out3b"
+expect "backup-db --download: a .sha256 that can't be read → status 1" "$(st "$WORK/c3b")" 1
+grep -q "couldn't read $DUMP.sha256" "$WORK/c3b" && pass "…saying so" || fail "backup-db --download: read failure not named"
+expect "…nothing kept here" "$(ls -A "$WORK/out3b" 2>/dev/null | wc -l | tr -d ' ')" 0
+scenario
+touch "$FAKE/fail-probe"
+run "$WORK/c3c" "$SH" scripts/backup/backup-db.sh --namespace optio-staging --download "$DUMP" --to "$WORK/out3c"
+expect "backup-db --download: can't tell whether there is a .sha256 → status 1" "$(st "$WORK/c3c")" 1
+expect "…nothing kept here" "$(ls -A "$WORK/out3c" 2>/dev/null | wc -l | tr -d ' ')" 0
 
 scenario
 run "$WORK/c4" "$SH" scripts/backup/backup-db.sh --namespace optio-staging --download optio-20991231T000000Z.dump --to "$WORK/out4"
