@@ -39,6 +39,39 @@ backup_die() {
   exit 1
 }
 
+# The caller's stderr, for backup_shell_error: the command a shell error stops
+# may have its own stderr sent elsewhere (kc ... >/dev/null 2>&1). Kept on a
+# descriptor the caller didn't hand in (one may hold a lock), and not at all
+# when stderr is closed. (bash 3.2 has no {var}>&2.)
+BACKUP_STDERR=""
+if (: >&2); then
+  for backup_fd in 9 8 7 6 5 4 3; do
+    if ! (: >&"$backup_fd") 2>/dev/null; then
+      if eval "exec $backup_fd>&2"; then BACKUP_STDERR="$backup_fd"; fi
+      break
+    fi
+  done
+fi
+
+# backup_shell_error <status>: from an EXIT trap, with the $? it started with.
+# True (after saying so) when a shell error, not an exit, ended the script
+# with status 0: bash 3.2 runs the EXIT trap of a script that an expansion
+# error (an unbound variable under set -u) stopped with $? 0, and ends it
+# with the trap's status. The scripts end every way they mean to with exit,
+# and trap the signals that would end them otherwise (INT, TERM, HUP, PIPE:
+# a signal with no trap also enters the EXIT trap with $? 0).
+backup_shell_error() {
+  [ "$1" = 0 ] || return 1
+  case "$BASH_COMMAND" in exit | "exit "*) return 1 ;; esac
+  local msg="ERROR: stopped by a shell error (bash $BASH_VERSION) at: $BASH_COMMAND"
+  if [ -n "$BACKUP_STDERR" ]; then
+    { echo "$msg" >&"$BACKUP_STDERR"; } 2>/dev/null || true
+  else
+    echo "$msg" >&2 || true
+  fi
+  return 0
+}
+
 backup_kube() {
   KUBE_ARGS=()
   if [ -n "${KUBECONFIG_FILE:-}" ]; then KUBE_ARGS+=(--kubeconfig "$KUBECONFIG_FILE"); fi
@@ -49,13 +82,15 @@ backup_kube() {
 
 backup_env() {
   if [ -z "${NAMESPACE:-}" ]; then
-    NAMESPACE="$("$KUBECTL" "${KUBE_ARGS[@]}" config view --minify -o 'jsonpath={..namespace}')" || backup_die "cannot read the current kube context"
+    NAMESPACE="$("$KUBECTL" ${KUBE_ARGS[@]+"${KUBE_ARGS[@]}"} config view --minify -o 'jsonpath={..namespace}')" || backup_die "cannot read the current kube context"
     NAMESPACE="${NAMESPACE:-default}"
   fi
   RELEASE="${RELEASE:-$NAMESPACE}"
 }
 
-kc() { "$KUBECTL" "${KUBE_ARGS[@]}" -n "$NAMESPACE" "$@"; }
+# ${a[@]+"${a[@]}"}: an empty array under set -u is "unbound" to bash < 4.4
+# (macOS's /bin/bash is 3.2).
+kc() { "$KUBECTL" ${KUBE_ARGS[@]+"${KUBE_ARGS[@]}"} -n "$NAMESPACE" "$@"; }
 
 backup_cronjob() {
   CRONJOB="$RELEASE-backup"
@@ -65,7 +100,7 @@ backup_cronjob() {
 # A Job's name is at most 63 characters (it becomes a label).
 backup_job() {
   local kind="$1" dump="${2:-}" into="${3:-}" stamp
-  stamp="$(date -u +%m%d%H%M%S)${BASHPID}${RANDOM}"
+  stamp="$(date -u +%m%d%H%M%S)${BASHPID:-$$}${RANDOM}"
   JOB="$CRONJOB-$kind-$stamp"
   if [ "$kind" = restore ] && [ -n "${RESTORE_JOB:-}" ]; then JOB="$RESTORE_JOB"; fi
   [ "${#JOB}" -le 63 ] || backup_die "the job name $JOB is longer than 63 characters (a shorter release name)"
