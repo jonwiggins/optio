@@ -72,7 +72,7 @@ how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 | Browser, CLI, mobile apps → the public edge       | The operator's ingress controller or load balancer                           | Depends on the edge (docs/pq-readiness.md, "The public edge")                                 | Exposed unless the edge is hybrid    | Exposed |
 | iOS and Android apps → the server URL entered     | The platform's TLS (URLSession; OkHttp)                                      | Depends on the OS and the edge; both apps also accept plain `http://` URLs, which have no TLS | Exposed unless both ends are hybrid  | Exposed |
 | CLI and Optio Local daemon → the API              | The user's own Node (`engines.node` is `>=20`)                               | Hybrid needs a Node built on OpenSSL 3.5 or later, and a hybrid edge                          | Exposed unless both ends are hybrid  | Exposed |
-| API → services over `fetch`                       | Node.js bundled OpenSSL (3.5.9 in the pinned Node 26.13.1)                   | Hybrid when the peer offers it; classical otherwise                                           | Exposed only to classical-only peers | Exposed |
+| API → services over `fetch`                       | Node.js bundled OpenSSL (3.5 in the pinned Node, `.node-version`)            | Hybrid when the peer offers it; classical otherwise                                           | Exposed only to classical-only peers | Exposed |
 | API → kube-apiserver                              | `@kubernetes/client-node` on Node's TLS                                      | Hybrid on K8s >= 1.33                                                                         | None beyond the hybrid               | Exposed |
 | API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 16                                      | **Classical**: P-256 (`prime256v1`)                                                           | **Exposed**                          | Exposed |
 | API → in-cluster Redis                            | Node's TLS; the server is Redis 7 on OpenSSL 3.3                             | **Classical**: X25519                                                                         | **Exposed**                          | Exposed |
@@ -84,7 +84,7 @@ how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 - **Crypto abstraction layer**: `apps/api/src/services/crypto/signer.ts` defines `Signer` and `Verifier` interfaces with implementations: `Rs256Signer`, `HmacSha256Signer`, `HmacSha256Verifier`. `MlDsa65Signer` is a placeholder that throws; nothing constructs it (see [Crypto-agility](#crypto-agility)).
 - **Timing-safe comparison**: Used in session validation, WebSocket token lookup, webhook verification, and internal HMAC auth — all via `crypto.timingSafeEqual()`.
 - **Replay protection**: Both inbound GitHub webhooks (`tickets.ts`, 5-minute window) and internal pod auth (`hmac-auth-service.ts`, 5-minute window) validate timestamps to prevent replay attacks.
-- **No TLS group is pinned**: no code or chart setting restricts key-exchange groups or ciphers. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only raise the protocol floor.
+- **No TLS group is pinned**: no code or chart setting restricts key-exchange groups or ciphers. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only set the protocol floor.
 
 ---
 
@@ -301,12 +301,25 @@ is disabled; it would be a forgery exposure if the feature returned.
 
 ### Releases are unsigned
 
-Release images, the Helm chart and the offline kit carry no signature and no
-provenance attestation: the release and image workflows sign nothing. The offline kit's `offline/SHA256SUMS` is checked by
-`load-kit.sh`, but the file is not signed, so it shows damage and not
-substitution. Whoever installs Optio trusts the registry account and the TLS
-connection to it. This is a present-day gap, not a quantum one, and it is
-recorded here so the inventory does not read as "not applicable".
+Nothing Optio publishes carries a signature a consumer can verify against an
+identity. The release and image workflows have no signing or attestation
+step. What is and is not there, as inspected on the 0.26.11 release:
+
+- **Images**: no signature (no cosign `.sig` or `.att` tag next to the image
+  index). Each image index does carry BuildKit's default SLSA provenance
+  attestation, one per platform, which `docker/build-push-action` attaches
+  unasked (`docker buildx imagetools inspect <image> --format '{{json .Provenance}}'`
+  shows it). It is a plain in-toto statement, not signed: it describes the
+  build and authenticates nothing, because whoever could replace the image
+  could replace it too.
+- **Helm chart**: `helm package` and `helm push` with no provenance file. The
+  OCI artifact holds the chart archive and nothing else.
+- **Offline kit**: `offline/SHA256SUMS` is checked by `load-kit.sh`, but the
+  file is not signed, so it shows damage and not substitution.
+
+Whoever installs Optio trusts the registry account and the TLS connection to
+it. This is a present-day gap, not a quantum one, and it is recorded here so
+the inventory does not read as "not applicable".
 
 ### Context, December 2026
 
@@ -353,7 +366,7 @@ Each of these is closed; together they put the current state in place:
    it selects nothing in practice. `MlDsa65Signer` in
    `crypto/signer.ts` is a placeholder that throws. Node's crypto does have
    ML-DSA (`crypto.generateKeyPairSync("ml-dsa-65")`, `crypto.sign`, in the
-   pinned Node 26.13.1); the placeholder is unimplemented because no service
+   pinned Node); the placeholder is unimplemented because no service
    Optio signs for accepts an ML-DSA signature, not because Node lacks it.
 
 2. **Ciphertext versioning**: `secret-service.ts` already includes algorithm
@@ -409,7 +422,6 @@ const tls = require("tls");
 const targets = [
   { host: "api.anthropic.com", port: 443 },
   { host: "api.github.com", port: 443 },
-  { host: "kubernetes.default.svc", port: 443 },
 ];
 for (const t of targets) {
   const sock = tls.connect(t.port, t.host, { servername: t.host }, () => {
@@ -445,15 +457,16 @@ A hybrid handshake prints `Negotiated TLS1.3 group: X25519MLKEM768`; a
 classical one prints the group it fell back to, for example
 `Peer Temp Key: X25519, 253 bits` (what `api.github.com` answers today).
 
-### Check Postgres, Redis and the public edge
+### Check Postgres, Redis, Kubernetes and the public edge
 
-See [docs/pq-readiness.md](pq-readiness.md): a check for the `DATABASE_URL`
-and `REDIS_URL` the API runs with, and one for the deployment's public URL.
-
-### Check Kubernetes API PQ status
-
-See [docs/pq-readiness.md](pq-readiness.md) for the full verification procedure.
-On K8s >= 1.33, the expected key exchange group is `X25519MLKEM768`.
+`pq:smoke` reports the group each of the API's own TLS legs negotiates
+(`DATABASE_URL`, `REDIS_URL`, the Kubernetes API server), connecting the way
+the API does. The Kubernetes API server is not in the Node snippet above
+because its certificate is signed by the cluster's CA, which that snippet
+does not load: it would print an error, not a group. See
+[docs/pq-readiness.md](pq-readiness.md), "Verification", for `pq:smoke` and
+"The public edge" for the deployment's public URL. On K8s >= 1.33, the
+expected group for the API server is `X25519MLKEM768`.
 
 ### Check Envoy sidecar CA algorithm
 

@@ -7,7 +7,7 @@ Optio pins **Kubernetes >= 1.33** as the minimum supported version (enforced by 
 ## PQ status by network leg
 
 "Hybrid" is the TLS 1.3 group `X25519MLKEM768`. The Optio API runs on the
-pinned Node 26.13.1, whose bundled OpenSSL 3.5.9 offers that group by default,
+pinned Node (`.node-version`; 26.13.1 with OpenSSL 3.5.9 when this was measured), which offers that group by default,
 and no code or chart setting restricts groups, so a leg the API opens is
 hybrid whenever the server picks it. The "Today" column was measured on
 2026-12-05 with that Node and the chart's pinned images.
@@ -28,14 +28,15 @@ hybrid whenever the server picks it. The "Today" column was measured on
 | iOS / Android app → Optio API               | Depends on the OS and the edge               | Apple: iOS 26 advertises X25519MLKEM768 automatically ([122756](https://support.apple.com/en-us/122756)); the app's deployment target is iOS 17, and nothing earlier than 26 was measured. Android was not measured. Both apps accept plain `http://` server URLs, which have no TLS at all |
 
 Release images, the Helm chart and the offline kit are not signed
-(docs/cryptography.md, "Releases are unsigned"): the authenticity of a pulled
+(docs/cryptography.md, "Releases are unsigned", which also says what the
+images' unsigned provenance attestation is): the authenticity of a pulled
 image rests on the registry account and the TLS connection to the registry.
 
 ### Peers
 
-What each server chose when Node 26.13.1 offered the hybrid with default
-options, on 2026-12-05. Servers change; re-run the check in
-docs/cryptography.md section 6 rather than trusting this list.
+What each server chose when that Node offered the hybrid with default
+options, on 2026-12-05. Servers change; re-run it rather than trusting this
+list: `pq:smoke` takes hosts as arguments ([Verification](#verification)).
 
 | Group chosen                      | Hosts                                                                                                                                                                                                                                                                                                                                                                   |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -139,34 +140,14 @@ check against the public URL, which tests whatever answers first.
 
 ## Managed PostgreSQL and Redis
 
-The API offers the hybrid to whatever `DATABASE_URL` and `REDIS_URL` point at;
-the service picks. To see what the API's own Node negotiates with each, from
-inside the API pod (it reads the two URLs from the pod's environment, sends no
-credentials and prints none; certificate verification is off for the probe
-because only the group is read):
-
-```bash
-kubectl exec deploy/optio-api -n optio -- node -e '
-const net = require("net"), tls = require("tls");
-const report = (name, s) => (console.log(name, s.getProtocol(), s.getEphemeralKeyInfo().name), s.destroy());
-const opts = (u) => ({ servername: net.isIP(u.hostname) ? undefined : u.hostname, rejectUnauthorized: false });
-const pg = new URL(process.env.DATABASE_URL);
-const raw = net.connect(Number(pg.port || 5432), pg.hostname, () => raw.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47])));
-raw.once("data", (d) => {
-  if (String(d) !== "S") return console.log("PostgreSQL: no TLS"), raw.destroy();
-  const s = tls.connect({ socket: raw, ...opts(pg) }, () => report("PostgreSQL:", s));
-});
-const rd = new URL(process.env.REDIS_URL.split(",")[0]);
-if (rd.protocol !== "rediss:") console.log("Redis: no TLS");
-else {
-  const s = tls.connect({ host: rd.hostname, port: Number(rd.port || 6379), ...opts(rd) }, () => report("Redis:", s));
-}
-'
-```
-
-`PostgreSQL: TLSv1.3 X25519MLKEM768` is hybrid. The chart's own PostgreSQL 16
-prints `prime256v1` and its Redis prints `X25519`. In cluster mode the first
-seed node of `REDIS_URL` is probed.
+The API offers the hybrid to whatever `DATABASE_URL` and `REDIS_URL` point at,
+when they ask for TLS at all; the service picks the group. The check is
+`pq:smoke` ([Verification](#verification)): it connects the way the API does,
+so a `DATABASE_URL` whose `sslmode` leaves TLS off is reported as `TLS off`
+and not as a group, and every `REDIS_URL` entry is covered. Run it from a
+checkout against the service before deploying on it, or in the API pod
+afterwards. The chart's own PostgreSQL 16 reports `prime256v1` and its Redis
+`X25519`, both `classical`.
 
 What decides it on the server:
 
@@ -181,7 +162,7 @@ What decides it on the server:
   negotiates the hybrid. Whether a managed service lets you set it is the
   service's to say; we did not test any.
 - **Redis**: the TLS library the server is built with. We did not test a
-  managed Redis or ElastiCache; run the probe.
+  managed Redis or ElastiCache; run `pq:smoke` against yours.
 
 ## Verification
 
@@ -213,9 +194,8 @@ When `REDIS_URL` mixes `redis://` and `rediss://` entries the API uses TLS for a
 
 What keeps these legs from regressing in code is `apps/api/src/services/tls-defaults.test.ts`: it fails when the pinned Node stops negotiating `X25519MLKEM768` with itself, and when the TLS options built for Postgres (`parseSslConfig`) or Redis (`redisTlsOptions`), or the options `db/client.ts` and `redis-config.ts` construct their clients with, gain an `ecdhCurve`, `ciphers` or `maxVersion`. It does not see a Postgres or Redis client constructed somewhere else with its own TLS options, and neither does `pq:smoke`, which connects with the same built options: new TLS clients belong in those two modules.
 
-The check by hand, for the Kubernetes leg alone:
-
-From inside the Optio API pod on a K8s 1.33+ cluster:
+The check by hand, for the Kubernetes leg alone, from inside the Optio API pod
+on a K8s 1.33+ cluster (`pq:smoke` reports the same leg):
 
 ```bash
 kubectl exec deploy/optio-api -- node -e '
