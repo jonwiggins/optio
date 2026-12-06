@@ -48,33 +48,39 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
-# GitHub CLI
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-    | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
+# GitHub CLI. The keyring must hold exactly the signing keys GitHub lists in
+# https://github.com/cli/cli/blob/trunk/docs/install_linux.md (apt then checks
+# every package against it); a rotated key fails the build until it is reviewed.
+RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /tmp/gh.gpg \
+    && gpg_home="$(mktemp -d)" \
+    && GNUPGHOME="$gpg_home" gpg --show-keys --with-colons /tmp/gh.gpg \
+       | awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; p = 0 }' | sort > /tmp/gh.fpr \
+    && printf '%s\n' 2C6106201985B60E6C7AC87323F3D4EA75716059 7F38BBB59D064DBCB3D84D725612B36462313325 | diff - /tmp/gh.fpr \
+    && install -m 0644 /tmp/gh.gpg /usr/share/keyrings/githubcli-archive-keyring.gpg \
+    && rm -rf "$gpg_home" /tmp/gh.gpg /tmp/gh.fpr \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
     | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
     && apt-get update && apt-get install -y gh \
     && rm -rf /var/lib/apt/lists/*
 
-# GitLab CLI
+# GitLab CLI. SHA-256s from the release's checksums.txt; a new version needs both.
 ARG GLAB_VERSION=1.91.0
 RUN ARCH=$(dpkg --print-architecture) \
+    && case "$ARCH" in \
+        amd64) glab_sha256=8b02efce7e5ac77c371a5dd81cc577f209610ec92149de0f691f2daa774fb3a4 ;; \
+        arm64) glab_sha256=22ab99ced64c83dcceef9c18bf31c7f11f90500178c1969df4456c7132ea8b29 ;; \
+        *) echo "Unsupported glab architecture: $ARCH" >&2; exit 1 ;; \
+    esac \
     && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${ARCH}.deb" -o /tmp/glab.deb \
+    && echo "$glab_sha256  /tmp/glab.deb" | sha256sum -c - \
     && dpkg -i /tmp/glab.deb \
     && rm /tmp/glab.deb
 
 # AWS CLI v2 (used for AWS CodeCommit clone auth via `aws codecommit credential-helper`
-# and for `aws codecommit create-pull-request` from agents)
-RUN ARCH_RAW=$(dpkg --print-architecture) \
-    && case "$ARCH_RAW" in \
-         amd64) AWS_ARCH=x86_64 ;; \
-         arm64) AWS_ARCH=aarch64 ;; \
-         *) echo "Unsupported arch: $ARCH_RAW" && exit 1 ;; \
-       esac \
-    && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}.zip" -o /tmp/awscliv2.zip \
-    && unzip -q /tmp/awscliv2.zip -d /tmp \
-    && /tmp/aws/install \
-    && rm -rf /tmp/awscliv2.zip /tmp/aws
+# and for `aws codecommit create-pull-request` from agents): the latest release,
+# its signature checked against the AWS CLI Team key (images/tools/aws-cli.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/aws-cli.sh
 
 # Node.js 26.13.1, including the November 2026 security fixes.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -129,17 +135,26 @@ RUN case ",${AGENT_CLIS}," in *,all,*|*,copilot,*) npm install -g @github/copilo
 # `docker exec` / `kubectl exec` (not PID 1) on Linux kernel >= 7.0 — the config
 # Optio always runs agents in.
 # Upstream regression: https://github.com/oven-sh/bun/issues/31832 (Bun 1.3.12-1.3.14).
-# The install script pins via the VERSION env var; the OPENCODE_VERSION build-arg was
-# previously declared but never passed through, so `latest` was always installed.
 # TODO(#566): bump back to latest once upstream Bun ships a fix and opencode adopts it.
-# Best-effort: opencode.ai is a single point of failure for the install
-# script, so let the build succeed even when the upstream is briefly
-# unavailable (matches the @github/copilot and openclaw fallbacks).
+# The default ("script") fetches the release archive https://opencode.ai/install
+# would pick on a glibc host with AVX2, and checks it: OpenCode publishes no
+# checksums, so these SHA-256s are the digests GitHub records for the release
+# assets (matching the archives as downloaded); a new version needs both.
+# Best-effort: let the build succeed even when the upstream is briefly
+# unavailable (matches the @github/copilot and openclaw fallbacks); a
+# checksum mismatch leaves opencode out the same way.
 ARG OPENCODE_INSTALL_METHOD=script
 ARG OPENCODE_VERSION=1.14.20
-RUN case ",${AGENT_CLIS}," in *,all,*|*,opencode,*) if [ "$OPENCODE_INSTALL_METHOD" = npm ]; then npm install -g "opencode-ai@${OPENCODE_VERSION}"; else (curl -fsSL https://opencode.ai/install | VERSION="${OPENCODE_VERSION}" bash \
-  && mv /root/.opencode/bin/opencode /usr/local/bin/ \
-  && rm -rf /root/.opencode) \
+RUN case ",${AGENT_CLIS}," in *,all,*|*,opencode,*) if [ "$OPENCODE_INSTALL_METHOD" = npm ]; then npm install -g "opencode-ai@${OPENCODE_VERSION}"; else (case "$(dpkg --print-architecture)" in \
+      amd64) oc_arch=x64 oc_sha256=1707133022382ea8c8cc5bc47ab1db52fa206bd9baf8d3ad4d862b489dbb448f ;; \
+      arm64) oc_arch=arm64 oc_sha256=3ca509044e06b8e7dacf08de735addee400788f80729c333fbf4581d0f77b4d3 ;; \
+      *) false ;; \
+    esac \
+  && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${oc_arch}.tar.gz" -o /tmp/opencode.tar.gz \
+  && echo "$oc_sha256  /tmp/opencode.tar.gz" | sha256sum -c - \
+  && tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin opencode \
+  && chmod 755 /usr/local/bin/opencode \
+  && rm /tmp/opencode.tar.gz) \
   || echo "WARN: opencode install failed; opencode agent will not be available in this image"; fi ;; esac
 
 # Google Gemini CLI
