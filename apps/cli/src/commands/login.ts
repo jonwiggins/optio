@@ -8,9 +8,11 @@ export const loginCommand = new Command("login")
   .description("Authenticate with an Optio server")
   .option("--server <url>", "Server URL")
   .option("--provider <name>", "OAuth provider (github, google, gitlab)")
-  .action(async (opts) => {
+  .action(async (opts, cmd: Command) => {
     try {
-      const server = opts.server ?? process.env.OPTIO_SERVER;
+      // The root program defines --server too and takes the flag wherever it
+      // is written, so this command's own value is never set: read both.
+      const server = cmd.optsWithGlobals().server ?? process.env.OPTIO_SERVER;
       if (!server) {
         process.stderr.write(
           "Error: No server specified. Use --server <url> or set OPTIO_SERVER.\n",
