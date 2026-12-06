@@ -22,20 +22,27 @@ export function trustLoopbackTls(): Pick<tls.ConnectionOptions, "ca" | "checkSer
 
 export interface LoopbackServer {
   port: number;
+  /**
+   * What a server log would show for the connections so far: `end` for one
+   * the client closed in order, otherwise the error (a reset, a failed
+   * handshake).
+   */
+  log: string[];
   close(): Promise<void>;
 }
 
-function listening(server: net.Server): Promise<LoopbackServer> {
+function listening(server: net.Server, log: string[] = []): Promise<LoopbackServer> {
   const sockets = new Set<net.Socket>();
   server.on("connection", (s) => {
     sockets.add(s);
-    s.on("error", () => {});
+    s.on("error", (err) => log.push(`tcp error: ${err.message}`));
     s.on("close", () => sockets.delete(s));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       resolve({
         port: (server.address() as net.AddressInfo).port,
+        log,
         close: () =>
           new Promise<void>((done) => {
             for (const s of sockets) s.destroy();
@@ -56,9 +63,14 @@ function serverOptions(options: tls.TlsOptions): tls.TlsOptions {
 
 /** TLS from the first byte, with Node's defaults plus `options`. */
 export function startLoopbackTls(options: tls.TlsOptions = {}): Promise<LoopbackServer> {
-  const server = tls.createServer(serverOptions(options));
-  server.on("tlsClientError", () => {});
-  return listening(server);
+  const log: string[] = [];
+  const server = tls.createServer(serverOptions(options), (socket) => {
+    socket.on("error", (err) => log.push(`tls error: ${err.message}`));
+    socket.on("end", () => log.push("end"));
+    socket.resume();
+  });
+  server.on("tlsClientError", (err) => log.push(`handshake failed: ${err.message}`));
+  return listening(server, log);
 }
 
 /**
@@ -69,6 +81,7 @@ export function startLoopbackPostgres(
   answer: "S" | "N" | "E",
   options: tls.TlsOptions = {},
 ): Promise<LoopbackServer> {
+  const log: string[] = [];
   const context = tls.createSecureContext(serverOptions(options));
   const server = net.createServer((socket) => {
     socket.once("data", (request: Buffer) => {
@@ -77,12 +90,18 @@ export function startLoopbackPostgres(
         return;
       }
       socket.write(answer);
-      if (answer !== "S") return;
+      if (answer !== "S") {
+        socket.on("end", () => log.push("end"));
+        socket.resume();
+        return;
+      }
       const secure = new tls.TLSSocket(socket, { isServer: true, secureContext: context });
-      secure.on("error", () => {});
+      secure.on("error", (err) => log.push(`tls error: ${err.message}`));
+      secure.on("end", () => log.push("end"));
+      secure.resume();
     });
   });
-  return listening(server);
+  return listening(server, log);
 }
 
 /** A server that accepts connections and never says anything. */

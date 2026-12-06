@@ -116,7 +116,7 @@ describe("Postgres TLS options (parseSslConfig)", () => {
       status: "tls",
       protocol: "TLSv1.3",
       group: HYBRID,
-      hybrid: true,
+      verdict: "hybrid",
     });
   });
 });
@@ -163,7 +163,7 @@ describe("Redis TLS options (redis-config)", () => {
           status: "tls",
           protocol: "TLSv1.3",
           group: HYBRID,
-          hybrid: true,
+          verdict: "hybrid",
         });
       }
     },
@@ -176,4 +176,113 @@ describe("Redis TLS options (redis-config)", () => {
       { name: "redis", address: "localhost:6379", off: "redis:// URL" },
     ]);
   });
+});
+
+/**
+ * The same guard one step later: what the clients are actually constructed
+ * with. The drivers are replaced by recorders, so a restriction added where
+ * the options are passed (`db/client.ts`, the ioredis and BullMQ options in
+ * `redis-config.ts`) fails here even if the builders stay clean.
+ */
+describe("TLS options at the call sites", () => {
+  afterEach(() => {
+    vi.doUnmock("postgres");
+    vi.doUnmock("drizzle-orm/postgres-js");
+    vi.doUnmock("ioredis");
+  });
+
+  /** The TLS options a client would be given, on a loopback handshake. */
+  async function expectHybrid(
+    options: tls.ConnectionOptions,
+    port: number,
+    start: "tls" | "postgres",
+  ) {
+    for (const key of RESTRICTIONS) expect(options).not.toHaveProperty(key);
+    const { ca, checkServerIdentity } = trustLoopbackTls();
+    const result = await probeTlsLeg(
+      {
+        name: "call site",
+        host: "127.0.0.1",
+        port,
+        start,
+        options: { ...(options.ca ? {} : { ca }), ...options, checkServerIdentity },
+      },
+      10_000,
+    );
+    expect(result).toEqual({
+      status: "tls",
+      protocol: "TLSv1.3",
+      group: HYBRID,
+      verdict: "hybrid",
+    });
+  }
+
+  it("db/client.ts hands postgres-js an ssl option with no restriction", async () => {
+    const calls: Array<[string, { ssl?: tls.ConnectionOptions }]> = [];
+    vi.doMock("postgres", () => ({
+      default: (url: string, options: { ssl?: tls.ConnectionOptions }) => {
+        calls.push([url, options]);
+        return {};
+      },
+    }));
+    vi.doMock("drizzle-orm/postgres-js", () => ({ drizzle: () => ({}) }));
+    // The chart's DATABASE_URL shape.
+    vi.stubEnv(
+      "DATABASE_URL",
+      `postgres://optio:pw@db.internal:5432/optio?sslmode=verify-full&sslrootcert=${LOOPBACK_TLS_CERT_PATH}`,
+    );
+    vi.resetModules();
+    await import("../db/client.js");
+
+    expect(calls).toHaveLength(1);
+    const [url, options] = calls[0];
+    expect(url).not.toContain("sslmode");
+    expect(Object.keys(options)).toEqual(["ssl"]);
+    await expectHybrid(options.ssl!, postgres.port, "postgres");
+  });
+
+  it.each([
+    ["standalone", { REDIS_URL: "rediss://:pw@cache.internal:6379" }],
+    [
+      "cluster",
+      { REDIS_MODE: "cluster", REDIS_URL: "rediss://:pw@a.internal:6379,redis://b.internal:6379" },
+    ],
+  ])(
+    "redis-config (%s) hands ioredis and BullMQ a tls option with no restriction",
+    async (mode, env) => {
+      const constructed: unknown[][] = [];
+      vi.doMock("ioredis", async () => {
+        const { EventEmitter } = await import("node:events");
+        class Recorder extends EventEmitter {
+          constructor(...args: unknown[]) {
+            super();
+            constructed.push(args);
+          }
+        }
+        return { Redis: Recorder, Cluster: Recorder, default: Recorder };
+      });
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      vi.resetModules();
+      const config = await import("./redis-config.js");
+
+      config.createRedisClient({ connectionName: "test" });
+      const bullmq = config.getBullMQConnectionOptions();
+
+      type WithTls = {
+        tls?: tls.ConnectionOptions;
+        redisOptions?: { tls?: tls.ConnectionOptions };
+      };
+      const given: Array<tls.ConnectionOptions | undefined> = constructed.map((args) => {
+        const options = args[1] as WithTls;
+        return mode === "cluster" ? options.redisOptions?.tls : options.tls;
+      });
+      // Standalone BullMQ gets plain options and opens its own connections.
+      if (mode === "standalone") given.push((bullmq as WithTls).tls);
+      expect(given).toHaveLength(2);
+      for (const options of given) {
+        expect(options).toBeDefined();
+        await expectHybrid(options!, tlsServer.port, "tls");
+      }
+    },
+  );
 });

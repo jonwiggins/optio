@@ -263,13 +263,14 @@ describe("pq:smoke --require-hybrid and legs without TLS", () => {
   );
 
   it(
-    "does not fail, or count as hybrid, legs configured without TLS",
+    "does not fail, or count as hybrid, a leg configured without TLS next to a measured one",
     async () => {
       const run = await pqSmoke(
         {
           // No sslmode: the API connects in the clear, whatever the server offers.
           DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio`,
-          REDIS_URL: `redis://:${MARKER}@127.0.0.1:${tlsServer.port}`,
+          REDIS_URL: `rediss://:${MARKER}@127.0.0.1:${tlsServer.port}`,
+          REDIS_TLS_REJECT_UNAUTHORIZED: "false",
         },
         ["--require-hybrid"],
       );
@@ -277,11 +278,51 @@ describe("pq:smoke --require-hybrid and legs without TLS", () => {
         `· postgres  127.0.0.1:${postgresTls.port}  TLS off (no sslmode in DATABASE_URL that turns TLS on)`,
       ]);
       expect(line(run, "redis")).toEqual([
-        `· redis  127.0.0.1:${tlsServer.port}  TLS off (redis:// URL)`,
+        `✓ redis  127.0.0.1:${tlsServer.port}  TLSv1.3  X25519MLKEM768  hybrid`,
       ]);
-      expect(run.stdout).toContain("0 hybrid, 0 classical, 2 without TLS, 0 not measured");
+      expect(run.stdout).toContain("1 hybrid, 0 classical, 1 without TLS, 0 not measured");
       expect(run.code).toBe(0);
       expectNoLeak(run);
+    },
+    RUN_TIMEOUT,
+  );
+
+  it(
+    "fails when it measured nothing: no legs at all, or only legs configured without TLS",
+    async () => {
+      const NOTHING =
+        "FAILED: no TLS handshake was measured, so --require-hybrid has nothing to pass";
+
+      const none = await pqSmoke({}, ["--require-hybrid"]);
+      expect(none.stdout).toContain("not checked: postgres");
+      expect(none.stdout).toContain("not checked: redis");
+      expect(none.stdout).toContain("not checked: kubernetes");
+      expect(none.stdout).toContain(NOTHING);
+      expect(none.code).toBe(1);
+
+      const plaintext = {
+        DATABASE_URL: `postgres://optio:${MARKER}@127.0.0.1:${postgresTls.port}/optio`,
+        REDIS_URL: `redis://:${MARKER}@127.0.0.1:${tlsServer.port}`,
+      };
+      const allOff = await pqSmoke(plaintext, ["--require-hybrid"]);
+      expect(line(allOff, "postgres")).toEqual([
+        `· postgres  127.0.0.1:${postgresTls.port}  TLS off (no sslmode in DATABASE_URL that turns TLS on)`,
+      ]);
+      expect(line(allOff, "redis")).toEqual([
+        `· redis  127.0.0.1:${tlsServer.port}  TLS off (redis:// URL)`,
+      ]);
+      expect(allOff.stdout).toContain("0 hybrid, 0 classical, 2 without TLS, 0 not measured");
+      expect(allOff.stdout).toContain(NOTHING);
+      expect(allOff.code).toBe(1);
+      expectNoLeak(allOff);
+
+      // Without the flag it is a report, and a report of nothing is not a failure.
+      for (const env of [{}, plaintext]) {
+        const report = await pqSmoke(env);
+        expect(report.stdout).not.toContain("FAILED");
+        expect(report.code).toBe(0);
+        expectNoLeak(report);
+      }
     },
     RUN_TIMEOUT,
   );

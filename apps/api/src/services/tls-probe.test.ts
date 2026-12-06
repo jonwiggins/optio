@@ -9,7 +9,9 @@ import {
 import {
   describeResult,
   isHybridGroup,
+  classifyKeyExchange,
   legFails,
+  nothingMeasured,
   planHostLeg,
   planKubernetesLeg,
   planPostgresLeg,
@@ -59,7 +61,7 @@ describe("probeTlsLeg", () => {
       status: "tls",
       protocol: "TLSv1.3",
       group: "X25519MLKEM768",
-      hybrid: true,
+      verdict: "hybrid",
     });
     expect(describeResult(result)).toBe("TLSv1.3  X25519MLKEM768  hybrid");
   });
@@ -67,7 +69,12 @@ describe("probeTlsLeg", () => {
   it("reports a classical group when the server offers no hybrid", async () => {
     const server = await started(startLoopbackTls({ ecdhCurve: "X25519" }));
     const result = await probeTlsLeg(loopbackLeg(server.port), 5000);
-    expect(result).toEqual({ status: "tls", protocol: "TLSv1.3", group: "X25519", hybrid: false });
+    expect(result).toEqual({
+      status: "tls",
+      protocol: "TLSv1.3",
+      group: "X25519",
+      verdict: "classical",
+    });
     expect(describeResult(result)).toBe("TLSv1.3  X25519  classical");
   });
 
@@ -75,7 +82,10 @@ describe("probeTlsLeg", () => {
     const server = await started(startLoopbackTls());
     const leg = loopbackLeg(server.port);
     leg.options = { ...leg.options, ecdhCurve: "prime256v1" };
-    expect(await probeTlsLeg(leg, 5000)).toMatchObject({ group: "prime256v1", hybrid: false });
+    expect(await probeTlsLeg(leg, 5000)).toMatchObject({
+      group: "prime256v1",
+      verdict: "classical",
+    });
   });
 
   it("reports a handshake with no ephemeral key exchange as classical", async () => {
@@ -83,8 +93,42 @@ describe("probeTlsLeg", () => {
     const leg = loopbackLeg(server.port);
     leg.options = { ...leg.options, maxVersion: "TLSv1.2", ciphers: "AES256-GCM-SHA384" };
     const result = await probeTlsLeg(leg, 5000);
-    expect(result).toEqual({ status: "tls", protocol: "TLSv1.2", group: null, hybrid: false });
+    expect(result).toEqual({
+      status: "tls",
+      protocol: "TLSv1.2",
+      group: "no ephemeral key exchange",
+      verdict: "classical",
+    });
     expect(describeResult(result)).toBe("TLSv1.2  no ephemeral key exchange  classical");
+  });
+
+  it("names a TLS 1.2 finite-field DHE handshake, and calls it classical", async () => {
+    const server = await started(startLoopbackTls({ dhparam: "auto" }));
+    const leg = loopbackLeg(server.port);
+    leg.options = { ...leg.options, maxVersion: "TLSv1.2", ciphers: "DHE-RSA-AES256-GCM-SHA384" };
+    const result = await probeTlsLeg(leg, 5000);
+    expect(result).toEqual({
+      status: "tls",
+      protocol: "TLSv1.2",
+      group: "DHE (2048-bit finite field)",
+      verdict: "classical",
+    });
+    expect(describeResult(result)).toBe("TLSv1.2  DHE (2048-bit finite field)  classical");
+  });
+
+  it("finishes the handshake and closes in order: the server sees an end, no error", async () => {
+    const direct = await started(startLoopbackTls());
+    const postgres = await started(startLoopbackPostgres("S"));
+    const refusing = await started(startLoopbackPostgres("N"));
+    for (let i = 0; i < 5; i++) {
+      await probeTlsLeg(loopbackLeg(direct.port), 5000);
+      await probeTlsLeg(loopbackLeg(postgres.port, "postgres"), 5000);
+      await probeTlsLeg(loopbackLeg(refusing.port, "postgres"), 5000);
+    }
+    const ends = Array.from({ length: 5 }, () => "end");
+    expect(direct.log).toEqual(ends);
+    expect(postgres.log).toEqual(ends);
+    expect(refusing.log).toEqual(ends);
   });
 
   it("asks Postgres for TLS first and measures the upgraded connection", async () => {
@@ -92,14 +136,14 @@ describe("probeTlsLeg", () => {
     expect(await probeTlsLeg(loopbackLeg(hybrid.port, "postgres"), 5000)).toMatchObject({
       status: "tls",
       group: "X25519MLKEM768",
-      hybrid: true,
+      verdict: "hybrid",
     });
     // What PostgreSQL 16 does: one classical curve.
     const classical = await started(startLoopbackPostgres("S", { ecdhCurve: "prime256v1" }));
     expect(await probeTlsLeg(loopbackLeg(classical.port, "postgres"), 5000)).toMatchObject({
       status: "tls",
       group: "prime256v1",
-      hybrid: false,
+      verdict: "classical",
     });
   });
 
@@ -157,38 +201,70 @@ describe("probeTlsLeg", () => {
   });
 });
 
-describe("legFails", () => {
-  const hybrid: LegResult = {
+describe("legFails and nothingMeasured", () => {
+  const tlsResult = (group: string, verdict: "hybrid" | "classical" | "unknown"): LegResult => ({
     status: "tls",
     protocol: "TLSv1.3",
-    group: "X25519MLKEM768",
-    hybrid: true,
-  };
-  const classical: LegResult = {
-    status: "tls",
-    protocol: "TLSv1.3",
-    group: "X25519",
-    hybrid: false,
-  };
+    group,
+    verdict,
+  });
+  const hybrid = tlsResult("X25519MLKEM768", "hybrid");
+  const classical = tlsResult("X25519", "classical");
+  const unknown = tlsResult("group not reported by this Node", "unknown");
   const off: LegResult = { status: "off", reason: "redis:// URL" };
   const refused: LegResult = { status: "refused", reason: "the server refused the SSLRequest" };
   const error: LegResult = { status: "error", error: "timed out after 100ms" };
+  const all = [hybrid, classical, unknown, off, refused, error];
 
-  it("fails an unmeasured leg always, and a classical or refused one only when hybrid is required", () => {
-    expect([hybrid, classical, off, refused, error].map((r) => legFails(r, false))).toEqual([
-      false,
-      false,
-      false,
-      false,
-      true,
-    ]);
-    expect([hybrid, classical, off, refused, error].map((r) => legFails(r, true))).toEqual([
-      false,
-      true,
-      false,
-      true,
-      true,
-    ]);
+  it("fails an unmeasured leg always; a classical, unidentified or refused one when hybrid is required", () => {
+    expect(all.map((r) => legFails(r, false))).toEqual([false, false, false, false, false, true]);
+    expect(all.map((r) => legFails(r, true))).toEqual([false, true, true, false, true, true]);
+  });
+
+  it("says nothing was measured when no leg handshook", () => {
+    expect(nothingMeasured([])).toBe(true);
+    expect(nothingMeasured([off, off])).toBe(true);
+    expect(nothingMeasured([off, refused, error])).toBe(true);
+    expect(nothingMeasured([off, hybrid])).toBe(false);
+    expect(nothingMeasured([classical])).toBe(false);
+  });
+});
+
+describe("classifyKeyExchange", () => {
+  it("names a named group and judges it", () => {
+    expect(classifyKeyExchange("TLSv1.3", { type: "TLSGroup", name: "X25519MLKEM768" })).toEqual({
+      group: "X25519MLKEM768",
+      verdict: "hybrid",
+    });
+    expect(classifyKeyExchange("TLSv1.2", { type: "ECDH", name: "X25519", size: 253 })).toEqual({
+      group: "X25519",
+      verdict: "classical",
+    });
+  });
+
+  it("calls TLS 1.3 with no group name unknown, never hybrid or key-exchange-free", () => {
+    // What Node 24 returns for a TLS 1.3 handshake with a hybrid group.
+    for (const info of [{}, null, { type: undefined, name: undefined, size: undefined }]) {
+      expect(classifyKeyExchange("TLSv1.3", info)).toEqual({
+        group: "group not reported by this Node",
+        verdict: "unknown",
+      });
+    }
+  });
+
+  it("names finite-field DHE and static RSA under TLS 1.2 as classical", () => {
+    expect(classifyKeyExchange("TLSv1.2", { type: "DH", size: 2048 })).toEqual({
+      group: "DHE (2048-bit finite field)",
+      verdict: "classical",
+    });
+    expect(classifyKeyExchange("TLSv1.2", { type: "DH" })).toEqual({
+      group: "DHE (finite field)",
+      verdict: "classical",
+    });
+    expect(classifyKeyExchange("TLSv1.2", {})).toEqual({
+      group: "no ephemeral key exchange",
+      verdict: "classical",
+    });
   });
 });
 

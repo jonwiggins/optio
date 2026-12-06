@@ -45,8 +45,17 @@ export type PlannedLeg =
   | { name: string; address: string; off: string }
   | { name: string; address: string; invalid: string };
 
+/**
+ * `hybrid`: a hybrid post-quantum group. `classical`: anything else that was
+ * identified. `unknown`: TLS 1.3 was negotiated but this Node does not say
+ * with which group (before 26, `getEphemeralKeyInfo()` is empty for a hybrid
+ * group); it is never taken for hybrid.
+ */
+export type KeyExchangeVerdict = "hybrid" | "classical" | "unknown";
+
 export type LegResult =
-  | { status: "tls"; protocol: string; group: string | null; hybrid: boolean }
+  /** `group` is the group's name, or words for a handshake that has none to name. */
+  | { status: "tls"; protocol: string; group: string; verdict: KeyExchangeVerdict }
   /** Configured without TLS: nothing to measure, nothing expected. */
   | { status: "off"; reason: string }
   /** Configured for TLS, but the server would not start it. */
@@ -55,14 +64,23 @@ export type LegResult =
 
 /**
  * Whether a result fails the run. A leg that could not be measured always
- * does. With `requireHybrid`, so does a leg that used TLS with a classical
- * group and one that is configured for TLS and did not get it; a leg
- * configured without TLS never fails (and never counts as hybrid).
+ * does. With `requireHybrid`, so does a leg that used TLS without a hybrid
+ * group (classical, or not identified) and one that is configured for TLS
+ * and did not get it; a leg configured without TLS never fails (and never
+ * counts as hybrid).
  */
 export function legFails(result: LegResult, requireHybrid: boolean): boolean {
   if (result.status === "error") return true;
   if (result.status === "refused") return requireHybrid;
-  return result.status === "tls" && !result.hybrid && requireHybrid;
+  return result.status === "tls" && result.verdict !== "hybrid" && requireHybrid;
+}
+
+/**
+ * `--require-hybrid` with no TLS handshake to judge: every leg was absent or
+ * configured without TLS. A gate that measured nothing has not passed.
+ */
+export function nothingMeasured(results: readonly LegResult[]): boolean {
+  return !results.some((r) => r.status === "tls");
 }
 
 /**
@@ -217,13 +235,43 @@ export function redisConfigErrorText(err: unknown): string {
 }
 
 /**
- * The key-exchange group of a finished handshake, or null when there was no
- * ephemeral exchange (static RSA under TLS 1.2).
+ * The key-exchange group of a finished handshake, or null when the socket
+ * names none.
  */
 export function negotiatedGroup(socket: tls.TLSSocket): string | null {
   const info = socket.getEphemeralKeyInfo();
   return info && "name" in info && typeof info.name === "string" ? info.name : null;
 }
+
+/**
+ * What `getEphemeralKeyInfo()` says about a handshake, as a group label and
+ * a verdict. A named group is itself. Without a name: finite-field DHE
+ * (TLS 1.2) is classical; nothing at all means static RSA under TLS 1.2 or
+ * older, classical too, but under TLS 1.3, where every handshake has an
+ * ephemeral exchange, it means this Node cannot name the group.
+ */
+export function classifyKeyExchange(
+  protocol: string | null,
+  info: object | null,
+): { group: string; verdict: KeyExchangeVerdict } {
+  const { type, name, size } = (info ?? {}) as { type?: unknown; name?: unknown; size?: unknown };
+  if (typeof name === "string" && name) {
+    return { group: name, verdict: isHybridGroup(name) ? "hybrid" : "classical" };
+  }
+  if (type === "DH") {
+    return {
+      group: typeof size === "number" ? `DHE (${size}-bit finite field)` : "DHE (finite field)",
+      verdict: "classical",
+    };
+  }
+  if (protocol === "TLSv1.3") {
+    return { group: "group not reported by this Node", verdict: "unknown" };
+  }
+  return { group: "no ephemeral key exchange", verdict: "classical" };
+}
+
+/** How long a finished probe waits for the peer to close its side. */
+const CLOSE_GRACE_MS = 1000;
 
 /** Postgres `SSLRequest`: length 8, code 80877103. */
 const SSL_REQUEST = Buffer.from([0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
@@ -231,26 +279,51 @@ const SSL_REQUEST = Buffer.from([0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
 /**
  * Connect, handshake, report, close. Never rejects, and settles within
  * `timeoutMs` whatever the peer does.
+ *
+ * A measured connection is closed in order, not reset: the handshake is
+ * complete on both sides, then TLS close_notify and a TCP FIN, and the
+ * peer's own close is awaited (briefly), so the server has no failed
+ * handshake to log. Nothing else is ever sent: no startup packet, no
+ * request, no credentials. For Postgres that is what a client does when it
+ * gives up after SSL negotiation; the server reads end-of-stream where the
+ * startup packet would be and drops the connection without a log line (a
+ * Terminate message is only defined after startup, and would be read as a
+ * malformed startup packet).
  */
 export function probeTlsLeg(leg: TlsLeg, timeoutMs: number): Promise<LegResult> {
   return new Promise((resolve) => {
     let settled = false;
+    let measured: LegResult | undefined;
     let secure: tls.TLSSocket | undefined;
+    let grace: NodeJS.Timeout | undefined;
     const tcp = net.connect({ host: leg.host, port: leg.port });
 
     const finish = (result: LegResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
+      clearTimeout(grace);
       secure?.destroy();
       tcp.destroy();
       resolve(result);
     };
     const deadline = setTimeout(
-      () => finish({ status: "error", error: `timed out after ${timeoutMs}ms` }),
+      () => finish(measured ?? { status: "error", error: `timed out after ${timeoutMs}ms` }),
       timeoutMs,
     );
-    const fail = (err: unknown) => finish({ status: "error", error: errorText(err) });
+    // Once there is a result, nothing that happens while closing changes it.
+    const fail = (err: unknown) => finish(measured ?? { status: "error", error: errorText(err) });
+
+    /** Keep `result`, end `socket` in order, and settle when the peer has closed too. */
+    const closeWith = (result: LegResult, socket: net.Socket) => {
+      measured = result;
+      socket.once("close", () => finish(result));
+      grace = setTimeout(() => finish(result), CLOSE_GRACE_MS);
+      // Read what the peer still sends (session tickets, its close_notify):
+      // closing with unread data would reset the connection.
+      socket.resume();
+      socket.end();
+    };
 
     const handshake = () => {
       tcp.removeAllListeners("data");
@@ -266,16 +339,19 @@ export function probeTlsLeg(leg: TlsLeg, timeoutMs: number): Promise<LegResult> 
         fail(err);
         return;
       }
-      secure.once("error", fail);
-      secure.once("close", () => fail(new Error("closed during the TLS handshake")));
-      secure.once("secureConnect", () => {
-        const group = negotiatedGroup(secure!);
-        finish({
-          status: "tls",
-          protocol: secure!.getProtocol() ?? "unknown",
-          group,
-          hybrid: isHybridGroup(group),
-        });
+      const socket = secure;
+      socket.once("error", fail);
+      socket.once("close", () => fail(new Error("closed during the TLS handshake")));
+      socket.once("secureConnect", () => {
+        const protocol = socket.getProtocol();
+        closeWith(
+          {
+            status: "tls",
+            protocol: protocol ?? "unknown",
+            ...classifyKeyExchange(protocol, socket.getEphemeralKeyInfo()),
+          },
+          socket,
+        );
       });
     };
 
@@ -291,7 +367,7 @@ export function probeTlsLeg(leg: TlsLeg, timeoutMs: number): Promise<LegResult> 
         if (answer === "S") handshake();
         else if (answer === "N") {
           // Only planned when DATABASE_URL turns TLS on: the API could not connect.
-          finish({ status: "refused", reason: "the server refused the SSLRequest" });
+          closeWith({ status: "refused", reason: "the server refused the SSLRequest" }, tcp);
         } else fail(new Error("unexpected reply to the Postgres SSLRequest"));
       });
       tcp.write(SSL_REQUEST);
@@ -304,6 +380,5 @@ export function describeResult(result: LegResult): string {
   if (result.status === "off") return `TLS off (${result.reason})`;
   if (result.status === "refused") return `TLS required but not started (${result.reason})`;
   if (result.status === "error") return `error: ${result.error}`;
-  const group = result.group ?? "no ephemeral key exchange";
-  return `${result.protocol}  ${group}  ${result.hybrid ? "hybrid" : "classical"}`;
+  return `${result.protocol}  ${result.group}  ${result.verdict}`;
 }

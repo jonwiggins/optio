@@ -26,8 +26,12 @@
  *
  * Exit code 1 when a leg could not be measured, or, with `--require-hybrid`,
  * when a leg that used TLS negotiated a classical group or a leg configured
- * for TLS did not get it (Postgres refusing the SSLRequest). `--timeout=<ms>`
- * bounds each leg (default 10000). No authentication is attempted and
+ * for TLS did not get it (Postgres refusing the SSLRequest), or no leg used
+ * TLS at all (nothing was measured). A handshake whose group this Node
+ * cannot name (TLS 1.3 on a Node older than 26) is `unknown`, which is not
+ * hybrid. `--timeout=<ms>` bounds each leg (default 10000). A probed
+ * connection completes its handshake and is closed in order, so the server
+ * logs no failed handshake. No authentication is attempted and
  * nothing is written anywhere.
  */
 import "dotenv/config";
@@ -37,6 +41,7 @@ import {
   describeResult,
   fileErrorCode,
   legFails,
+  nothingMeasured,
   planHostLeg,
   planKubernetesLeg,
   planPostgresLeg,
@@ -139,11 +144,11 @@ async function main() {
 
   const nameWidth = Math.max(...planned.map((p) => p.name.length), 4);
   const addressWidth = Math.max(...planned.map((p) => p.address.length), 4);
-  const count = { hybrid: 0, classical: 0, off: 0, refused: 0, error: 0 };
+  const count = { hybrid: 0, classical: 0, unknown: 0, off: 0, refused: 0, error: 0 };
   let failed = 0;
   planned.forEach((p, i) => {
     const r = results[i]!;
-    const kind = r.status === "tls" ? (r.hybrid ? "hybrid" : "classical") : r.status;
+    const kind = r.status === "tls" ? r.verdict : r.status;
     count[kind]++;
     const fails = legFails(r, requireHybrid);
     if (fails) failed++;
@@ -155,12 +160,18 @@ async function main() {
   for (const s of skipped) console.log(`  · not checked: ${s}`);
 
   console.log(
-    `\n${count.hybrid} hybrid, ${count.classical} classical, ${count.off} without TLS, ` +
+    `\n${count.hybrid} hybrid, ${count.classical} classical, ` +
+      (count.unknown ? `${count.unknown} with an unidentified group, ` : "") +
+      `${count.off} without TLS, ` +
       (count.refused ? `${count.refused} refused TLS, ` : "") +
       `${count.error} not measured`,
   );
   if (failed) console.log(`${failed} leg(s) FAILED`);
-  process.exit(failed ? 1 : 0);
+  const empty = requireHybrid && nothingMeasured(results);
+  if (empty) {
+    console.log("FAILED: no TLS handshake was measured, so --require-hybrid has nothing to pass");
+  }
+  process.exit(failed || empty ? 1 : 0);
 }
 
 main().catch((err) => {
