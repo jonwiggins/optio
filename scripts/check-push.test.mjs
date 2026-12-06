@@ -121,7 +121,11 @@ test("an unknown change, or --full, runs everything CI runs", () => {
   assert.ok(has(all, "pnpm turbo typecheck") && !has(all, "--filter=..."));
   assert.ok(has(all, "pnpm turbo test") && !has(all, "--changed"));
   assert.ok(has(all, "check-swift-types") && has(all, "check-kotlin-types"));
-  assert.ok(has(all, "security:audit") && has(all, "npm audit --prefix images/pi"));
+  assert.ok(
+    has(all, "security:audit") &&
+      has(all, "npm audit --prefix images/pi") &&
+      has(all, "audit-openclaw-image.mjs"),
+  );
   assert.ok(has(all, "check-android.sh"));
   assert.ok(has(all, "check-infra.sh"));
   assert.ok(has(all, "@optio/api test:coverage") && has(all, "@optio/api test:e2e"));
