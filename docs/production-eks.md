@@ -45,6 +45,43 @@ the ingress's address for the per-client rate limits (the auth routes' 10 a
 minute among them). List only proxies: an address a client can reach the API
 from directly could then choose its own `X-Forwarded-For`.
 
+The TLS that browsers, the CLI and the mobile apps see ends at your ingress
+controller or load balancer, and the chart sets no TLS policy on it. On AWS the
+hybrid post-quantum key exchange (`X25519MLKEM768`) is on only under a security
+policy with `PQ` in its name: a listener created in the console defaults to
+`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, but one created any other way (the
+CLI, CloudFormation, the CDK, and the AWS Load Balancer Controller's
+`alb.ingress.kubernetes.io/ssl-policy` annotation) defaults to
+`ELBSecurityPolicy-2016-08`, which is not a PQ policy. Name the policy:
+
+```yaml
+ingress:
+  annotations:
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+```
+
+(`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` if the listener should stay TLS 1.3
+only: the policy above also accepts TLS 1.2, which is always classical.) An
+ALB also needs its own rule for `/api/internal/*`: the chart's block for that
+path is an ingress-nginx `server-snippet`, which only an ingress-nginx
+controller with snippet annotations allowed at the Critical risk level applies.
+
+An nginx-family controller needs OpenSSL 3.5 or later and a curve list left at
+`auto` or one that includes `X25519MLKEM768`. Then check the public URL from a
+machine with OpenSSL 3.5 or later:
+
+```bash
+HOST=optio.example.com
+openssl s_client -connect "$HOST:443" -servername "$HOST" -groups X25519MLKEM768 -brief </dev/null 2>&1 \
+  | grep -E 'Negotiated TLS1.3 group|alert'
+```
+
+`Negotiated TLS1.3 group: X25519MLKEM768` means the edge is hybrid; a handshake
+failure alert means it is not. `docs/pq-readiness.md` has the sources for the
+policy names, the nginx details, and `pq:smoke`, the check for the group your
+managed PostgreSQL and Redis negotiate with the API (a managed service decides
+that, not Optio; PostgreSQL 16 cannot be configured for the hybrid).
+
 Redis can be a single server (`externalRedis.mode: standalone`, the default) or a
 Redis Cluster (`externalRedis.mode: cluster`). **ElastiCache Serverless always runs
 in cluster mode**: set `mode: cluster`, use its TLS endpoint (`rediss://`) with an
@@ -85,7 +122,8 @@ continue to work. Restart the deployment after rotating an external Secret:
 Kubernetes does not refresh existing environment variables in running containers.
 
 Generate the encryption key once (`openssl rand -hex 32`) and back it up separately
-from the database. **Keep the same key across upgrades and restores**: replacing
+from the database. Use that output as it is (64 hex characters): any other value
+is treated as a passphrase and hashed into the key, and the API warns at startup. **Keep the same key across upgrades and restores**: replacing
 it makes saved credentials unreadable and invalidates pod credential-helper keys.
 Changing a value in the secret manager is not an encryption-key migration.
 

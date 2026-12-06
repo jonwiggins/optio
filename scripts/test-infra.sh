@@ -21,7 +21,9 @@ REDIS_PORT="${OPTIO_TEST_REDIS_PORT:-63790}"
 # cluster bus listens on port - 20000 (the default port + 10000 would overflow).
 REDIS_CLUSTER_PORT_BASE="${OPTIO_TEST_REDIS_CLUSTER_PORT_BASE:-63791}"
 PG_IMAGE="${OPTIO_TEST_PG_IMAGE:-postgres:16-alpine}"
-REDIS_IMAGE="${OPTIO_TEST_REDIS_IMAGE:-redis:7-alpine}"
+# The chart's Redis build (helm/optio/values.yaml; scripts/deployment-packaging.test.mjs
+# keeps them the same). An existing container keeps its image: `stop`, then `start`.
+REDIS_IMAGE="${OPTIO_TEST_REDIS_IMAGE:-redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}"
 
 ensure_container() {
   local name="$1"
