@@ -83,21 +83,33 @@ function warnKeyNotFullStrength(key: string): void {
   _warnedKeyNotFullStrength = true;
   const hex = /^[0-9a-f]+$/i;
   const trimmed = key.trim();
-  let form: "padded-hex" | "hex-wrong-length" | "passphrase";
+  let form: "padded-hex" | "hex-too-long" | "hex-wrong-length" | "passphrase";
   let what: string;
+  // Whether a full-strength key is the reason to change it, or only the documented form.
+  let weak = true;
   if (trimmed.length === 64 && hex.test(trimmed)) {
     form = "padded-hex";
+    weak = false;
     what =
       "is a 64-character hex key with whitespace around it (often a trailing newline), so it " +
       "is hashed with SHA-256 instead of being used as the key's 32 bytes. It is as strong as " +
       "intended, but removing the whitespace would change the key and make stored secrets " +
       "unreadable.";
+  } else if (hex.test(key) && key.length > 64) {
+    form = "hex-too-long";
+    weak = false;
+    what =
+      "is hexadecimal and longer than 64 characters (as `openssl rand -hex 64` makes), so it " +
+      "is not used as key bytes: it is hashed with SHA-256 to make the AES-256 key. That is " +
+      "not weak (a random value this long carries at least 256 bits), but it is not the " +
+      "documented form, and shortening it to 64 characters would change the key and make " +
+      "stored secrets unreadable.";
   } else if (hex.test(key)) {
     form = "hex-wrong-length";
     what =
-      "is hexadecimal but not 64 characters, so it is not used as key bytes: it is hashed " +
-      "with SHA-256 to make the AES-256 key, which is then no stronger than the value given " +
-      "(a truncated key, or one made with fewer than 32 random bytes).";
+      "is hexadecimal but shorter than 64 characters, so it is not used as key bytes: it is " +
+      "hashed with SHA-256 to make the AES-256 key, which is then no stronger than the value " +
+      "given (a truncated key, or one made with fewer than 32 random bytes).";
   } else {
     form = "passphrase";
     what =
@@ -109,7 +121,11 @@ function warnKeyNotFullStrength(key: string): void {
     logger.warn(
       { form },
       `OPTIO_ENCRYPTION_KEY ${what} Nothing has changed: stored secrets keep opening with ` +
-        "this value. To move to a full-strength key, generate one with `openssl rand -hex 32` " +
+        "this value. " +
+        (weak
+          ? "To move to a full-strength key, generate one with `openssl rand -hex 32` "
+          : "There is no need to change it; to move to the documented form anyway, generate a " +
+            "key with `openssl rand -hex 32` ") +
         'and follow "Rotating the encryption key" in docs/cryptography.md; replacing the ' +
         "value without that rotation makes every stored secret unreadable.",
     );

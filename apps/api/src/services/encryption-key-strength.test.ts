@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const warn = vi.hoisted(() => vi.fn());
@@ -57,7 +57,8 @@ describe("a key that is not 64 hex characters", () => {
       expect(text).not.toContain(trimmed.slice(i, i + 6));
     }
     if (key.length !== 64) expect(text).not.toMatch(new RegExp(`\\b${key.length}\\b`));
-    const digest = createHash("sha256").update(key).digest();
+    // The key the service derived from the value (its SHA-256, for every form here).
+    const digest = svc.currentEncryptionKey();
     expect(text).not.toContain(digest.toString("hex").slice(0, 8));
     expect(text).not.toContain(digest.toString("base64").slice(0, 8));
   });
@@ -67,10 +68,39 @@ describe("a key that is not 64 hex characters", () => {
     expect(logged()).toMatch(/passphrase/);
     warn.mockReset();
     (await underKey(SHORT_HEX)).validateEncryptionKey();
-    expect(logged()).toMatch(/hexadecimal but not 64 characters/);
+    expect(logged()).toMatch(/hexadecimal but shorter than 64 characters/);
+    expect(logged()).toMatch(/fewer than 32 random bytes/);
+    expect(logged()).toMatch(/move to a full-strength key/);
     warn.mockReset();
     (await underKey(PADDED)).validateEncryptionKey();
     expect(logged()).toMatch(/whitespace/);
+  });
+
+  it("does not call longer hex (openssl rand -hex 64) weak, and says changing it is a key change", async () => {
+    (await underKey(LONG_HEX)).validateEncryptionKey();
+    const text = logged();
+    expect(text).toMatch(/hexadecimal and longer than 64 characters/);
+    expect(text).toMatch(/not weak/);
+    expect(text).toMatch(/would change the key/);
+    expect(text).toMatch(/no need to change it/);
+    expect(text).not.toMatch(/truncated|fewer than 32|full-strength|no stronger/);
+    expect(warn.mock.calls[0]?.[0]).toEqual({ form: "hex-too-long" });
+  });
+
+  it("names the form coarsely in the log's fields", async () => {
+    const forms: unknown[] = [];
+    for (const key of [PASSPHRASE, SHORT_HEX, ODD_HEX, LONG_HEX, PADDED]) {
+      warn.mockReset();
+      (await underKey(key)).validateEncryptionKey();
+      forms.push(warn.mock.calls[0]?.[0]);
+    }
+    expect(forms).toEqual([
+      { form: "passphrase" },
+      { form: "hex-wrong-length" },
+      { form: "hex-wrong-length" },
+      { form: "hex-too-long" },
+      { form: "padded-hex" },
+    ]);
   });
 
   it("warns once per process, not per call", async () => {
@@ -156,12 +186,33 @@ describe("values sealed before the warning existed", () => {
     expect(svc.decrypt(blob, aad)).toBe(`sealed on main under a ${f.label} key`);
   });
 
-  it("reads a key to the same bytes as before: hex as itself, anything else hashed once", async () => {
+  it("reads a key to the same bytes as before: hex as itself", async () => {
     const svc = await underKey(PROPER);
     expect(svc.parseEncryptionKey(PROPER).equals(Buffer.from(PROPER, "hex"))).toBe(true);
-    for (const key of [PASSPHRASE, SHORT_HEX, ODD_HEX, LONG_HEX, PADDED]) {
-      const expected = createHash("sha256").update(key).digest();
-      expect(svc.parseEncryptionKey(key).equals(expected)).toBe(true);
-    }
+  });
+
+  /**
+   * Anything else is hashed once with SHA-256. The expected bytes are fixed
+   * here (base64), worked out by main's `parseEncryptionKey` before the warning
+   * existed, so the test does not recompute them with the code it checks.
+   */
+  const B = "0123456789abcdef";
+  it.each([
+    [
+      "a passphrase",
+      "correct horse battery staple",
+      "xLvLH77JnWW/WdhcjLYu4tuWPw/hBvSD2a+nO9Tjmoo=",
+    ],
+    ["hex that is too short", B.repeat(2), "PrG9Q5lH63YpmOVmzMLgmceREYsvQFecxPfaK1Bht/k="],
+    ["hex of an odd length", B.repeat(4).slice(1), "HiFNc7WTJr+Nmoxf5hV4i1W/aD4y5LZhgUScZEiap1E="],
+    ["hex that is too long", B.repeat(8), "syDoWXjbBRNAA6KRTuvd2NO4cmgY8uLGeeGJjHIVYqk="],
+    [
+      "a proper key with a trailing newline",
+      `${B.repeat(4)}\n`,
+      "aU/2C4+gjD3zvIrPed2E6p2lS2bPFZfZ7MS9bQLURsg=",
+    ],
+  ])("reads %s to the same bytes as before", async (_label, key, expected) => {
+    const svc = await underKey(PROPER);
+    expect(svc.parseEncryptionKey(key).toString("base64")).toBe(expected);
   });
 });
