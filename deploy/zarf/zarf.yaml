@@ -147,7 +147,7 @@ components:
       # The `dind` preset: the base plus a rootless Docker daemon.
       - optio.local/optio-agent-dind:0.1.0
       - docker.io/library/postgres:16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97
-      - docker.io/library/redis:7-alpine@sha256:6ba19c50b56777f5c11c58eff8ddb69d0d5f27ba131cffb63f180ccfd43c66af
+      - docker.io/library/redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
       - docker.io/library/busybox:1.36
       # Sidecar of repos with the secret proxy turned on.
       - docker.io/envoyproxy/envoy:v1.39.5
