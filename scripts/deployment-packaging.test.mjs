@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { X509Certificate, createPrivateKey } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -294,6 +295,107 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
     // Without TLS the server gets no arguments at all, whatever the curve says.
     assert.equal(postgresArgs(), undefined);
     assert.equal(postgresArgs("--set", "postgresql.tls.ecdhCurve=prime256v1"), undefined);
+  });
+  it("generates the Postgres and Redis certificates with RSA 4096 keys", () => {
+    const objects = render(
+      "--set",
+      "postgresql.tls.enabled=true",
+      "--set",
+      "redis.tls.enabled=true",
+    );
+    for (const name of ["optio-postgres-tls", "optio-redis-tls"]) {
+      const secret = objects.find((o) => o.kind === "Secret" && o.metadata.name === name);
+      const value = (key) =>
+        secret.stringData?.[key] ?? Buffer.from(secret.data[key], "base64").toString();
+      const ca = new X509Certificate(value("ca.crt"));
+      const cert = new X509Certificate(value("tls.crt"));
+      for (const c of [ca, cert]) {
+        assert.equal(c.publicKey.asymmetricKeyType, "rsa", name);
+        assert.equal(c.publicKey.asymmetricKeyDetails.modulusLength, 4096, name);
+      }
+      assert.ok(cert.verify(ca.publicKey), `${name}: server certificate signed by its CA`);
+      assert.ok(cert.checkPrivateKey(createPrivateKey(value("tls.key"))), name);
+    }
+  });
+  it("mounts postgresql.tls.existingSecret everywhere, as redis.tls's, and generates none", () => {
+    const tlsOn = ["--set", "postgresql.tls.enabled=true", "--set", "backup.enabled=true"];
+    const own = ["--set", "postgresql.tls.existingSecret=optio-pg-cert-manager"];
+    const secretVolumes = (objects) =>
+      objects.flatMap((o) =>
+        (o.spec?.template?.spec?.volumes ?? o.spec?.jobTemplate?.spec.template.spec.volumes ?? [])
+          .filter((v) => v.secret && /postgres-tls|pg-cert-manager/.test(v.secret.secretName))
+          .map((v) => `${o.kind}/${o.metadata.name}:${v.name}=${v.secret.secretName}`),
+      );
+    const consumers = (secretName) => [
+      `Deployment/optio-api:pg-ca=${secretName}`,
+      `Deployment/optio-postgres:tls-secret=${secretName}`,
+      `CronJob/optio-backup:pg-ca=${secretName}`,
+    ];
+    const generated = (objects) =>
+      objects.some((o) => o.kind === "Secret" && o.metadata.name === "optio-postgres-tls");
+    // By default, and with values kept from a release older than the setting.
+    for (const extra of [[], ["--set", "postgresql.tls.autoGenerateCert=null"], own]) {
+      const objects = render(...tlsOn, ...extra);
+      assert.ok(generated(objects));
+      assert.deepEqual(secretVolumes(objects).sort(), consumers("optio-postgres-tls").sort());
+    }
+    // As redis.tls.existingSecret: used once autoGenerateCert is false.
+    const objects = render(...tlsOn, ...own, "--set", "postgresql.tls.autoGenerateCert=false");
+    assert.ok(!generated(objects));
+    assert.deepEqual(secretVolumes(objects).sort(), consumers("optio-pg-cert-manager").sort());
+    const url = objects.find((o) => o.kind === "Secret" && o.metadata.name === "optio-config")
+      .stringData.DATABASE_URL;
+    assert.match(url, /sslmode=verify-full&sslrootcert=\/etc\/optio\/pg-ca\.crt$/);
+  });
+  it("refuses Postgres without a certificate, and keeps Redis's hand-made <release>-redis-tls", () => {
+    const pg = [
+      "--set",
+      "postgresql.tls.enabled=true",
+      "--set",
+      "postgresql.tls.autoGenerateCert=false",
+    ];
+    assert.match(renderFails(...pg), /postgresql\.tls\.existingSecret is required/);
+    assert.match(renderFails(...pg, "--set", "postgresql.tls.existingSecret="), /is required/);
+    // As on main: Redis with autoGenerateCert false and no existingSecret mounts a Secret of the
+    // generated name, made by hand, and renders none itself.
+    const objects = render(
+      "--set",
+      "redis.tls.enabled=true",
+      "--set",
+      "redis.tls.autoGenerateCert=false",
+    );
+    assert.ok(!objects.some((o) => o.kind === "Secret" && o.metadata.name === "optio-redis-tls"));
+    const redisVolumes = objects.flatMap((o) =>
+      (o.spec?.template?.spec?.volumes ?? [])
+        .filter((v) => v.secret && /redis-tls/.test(v.secret.secretName))
+        .map((v) => `${o.metadata.name}:${v.name}=${v.secret.secretName}`),
+    );
+    assert.deepEqual(redisVolumes.sort(), [
+      "optio-api:redis-tls-ca=optio-redis-tls",
+      "optio-redis:redis-tls=optio-redis-tls",
+    ]);
+  });
+  it("quotes postgresql.tls.existingSecret and redis.tls.existingSecret where they are mounted", () => {
+    const name = "own-cert\n  injected: true";
+    const file = join(temp(), "values.yaml");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        backup: { enabled: true },
+        postgresql: { tls: { autoGenerateCert: false, existingSecret: name } },
+        redis: { tls: { autoGenerateCert: false, existingSecret: name } },
+      }),
+    );
+    // --set: the suite's base arguments turn TLS off with --set, which beats --values.
+    const tlsOn = ["--set", "postgresql.tls.enabled=true", "--set", "redis.tls.enabled=true"];
+    const volumes = render("--values", file, ...tlsOn).flatMap(
+      (o) =>
+        o.spec?.template?.spec?.volumes ?? o.spec?.jobTemplate?.spec.template.spec.volumes ?? [],
+    );
+    const own = volumes.filter((v) => v.secret?.secretName === name);
+    // The Postgres server, the API's two CAs, the backup job, and Redis.
+    assert.equal(own.length, 5);
+    for (const v of own) assert.equal(v.secret.injected, undefined);
   });
   it("renders the substituted package without creating a Namespace", () => {
     const file = join(temp(), "values.yaml");

@@ -28,11 +28,11 @@ data:
   tls.key: {{ index $existing.data "tls.key" }}
   ca.crt: {{ index $existing.data "ca.crt" }}
 {{- else }}
-{{/* First install — generate a self-signed CA and server cert */}}
+{{/* First install — generate a self-signed CA and server cert (RSA 4096, as postgres-tls.yaml) */}}
 {{- $svcName := printf "%s-redis" .Release.Name }}
 {{- $svcFQDN := printf "%s-redis.%s.svc" .Release.Name .Values.namespace }}
-{{- $ca := genCA "optio-redis-ca" 3650 }}
-{{- $cert := genSignedCert $svcName nil (list $svcName $svcFQDN "localhost") 3650 $ca }}
+{{- $ca := genCAWithKey "optio-redis-ca" 3650 (genPrivateKey "rsa") }}
+{{- $cert := genSignedCertWithKey $svcName nil (list $svcName $svcFQDN "localhost") 3650 $ca (genPrivateKey "rsa") }}
 apiVersion: v1
 kind: Secret
 metadata:
