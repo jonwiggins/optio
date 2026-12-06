@@ -285,7 +285,9 @@ redis:
 
 The chart then generates nothing and mounts that Secret wherever it used its
 own: the server, the API's trust (`ca.crt`) and the backup job. PostgreSQL and
-Redis read their certificate at start, so restart them after a renewal.
+Redis read their certificate at start, so restart them after a renewal. Postgres
+refuses to render without `existingSecret`; Redis with an empty one mounts a
+Secret named `<release>-redis-tls`, which must then exist.
 
 **Rotating the generated ones** (new CA, new key; a short interruption while
 the pods restart). The release (`optio`), namespace (`optio`) and chart

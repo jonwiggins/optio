@@ -332,18 +332,33 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       .stringData.DATABASE_URL;
     assert.match(url, /sslmode=verify-full&sslrootcert=\/etc\/optio\/pg-ca\.crt$/);
   });
-  it("refuses to render without a certificate when autoGenerateCert is false", () => {
-    for (const [service, extra] of [
-      ["postgresql", ["--set", "postgresql.tls.enabled=true"]],
-      ["redis", ["--set", "redis.tls.enabled=true"]],
-    ]) {
-      const off = [...extra, "--set", `${service}.tls.autoGenerateCert=false`];
-      assert.match(
-        renderFails(...off),
-        new RegExp(`${service}\\.tls\\.existingSecret is required`),
-      );
-      assert.match(renderFails(...off, "--set", `${service}.tls.existingSecret=`), /is required/);
-    }
+  it("refuses Postgres without a certificate, and keeps Redis's hand-made <release>-redis-tls", () => {
+    const pg = [
+      "--set",
+      "postgresql.tls.enabled=true",
+      "--set",
+      "postgresql.tls.autoGenerateCert=false",
+    ];
+    assert.match(renderFails(...pg), /postgresql\.tls\.existingSecret is required/);
+    assert.match(renderFails(...pg, "--set", "postgresql.tls.existingSecret="), /is required/);
+    // As on main: Redis with autoGenerateCert false and no existingSecret mounts a Secret of the
+    // generated name, made by hand, and renders none itself.
+    const objects = render(
+      "--set",
+      "redis.tls.enabled=true",
+      "--set",
+      "redis.tls.autoGenerateCert=false",
+    );
+    assert.ok(!objects.some((o) => o.kind === "Secret" && o.metadata.name === "optio-redis-tls"));
+    const redisVolumes = objects.flatMap((o) =>
+      (o.spec?.template?.spec?.volumes ?? [])
+        .filter((v) => v.secret && /redis-tls/.test(v.secret.secretName))
+        .map((v) => `${o.metadata.name}:${v.name}=${v.secret.secretName}`),
+    );
+    assert.deepEqual(redisVolumes.sort(), [
+      "optio-api:redis-tls-ca=optio-redis-tls",
+      "optio-redis:redis-tls=optio-redis-tls",
+    ]);
   });
   it("quotes postgresql.tls.existingSecret and redis.tls.existingSecret where they are mounted", () => {
     const name = "own-cert\n  injected: true";

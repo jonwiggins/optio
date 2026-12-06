@@ -436,7 +436,8 @@ redis:
     # (e.g., cert-manager) and populate redis.tls.existingSecret.
     autoGenerateCert: true
     # Name of an existing TLS Secret (type kubernetes.io/tls with ca.crt key).
-    # Only used when autoGenerateCert is false.
+    # Only used when autoGenerateCert is false; left empty then, a Secret named
+    # <release>-redis-tls must exist.
     existingSecret: ""
   # Redis password authentication (requirepass). Strongly recommended alongside TLS.
   auth:
