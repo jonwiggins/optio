@@ -132,6 +132,10 @@ spec:
             - "ssl_key_file=/etc/postgres-tls/tls.key"
             - "-c"
             - "ssl_min_protocol_version=TLSv1.3"
+            {{- with .Values.postgresql.tls.ecdhCurve }}
+            - "-c"
+            - {{ printf "ssl_ecdh_curve=%s" . | quote }}
+            {{- end }}
           {{- end }}
           env:
             - name: POSTGRES_DB
