@@ -140,7 +140,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$VERSION" ]; then usage >&2; exit 2; fi
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<<"$VERSION"; then
   echo "Version must be a semantic version, e.g. 1.0.0 (got $VERSION)" >&2
   exit 2
 fi
