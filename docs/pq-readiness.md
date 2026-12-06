@@ -185,6 +185,36 @@ What decides it on the server:
 
 ## Verification
 
+`pq:smoke` (`apps/api/scripts/pq-smoke.ts`) handshakes with every TLS leg of the API's environment the way the API does and prints what each negotiated: Postgres (`DATABASE_URL`), Redis (`REDIS_URL`), the Kubernetes API server, and any hosts given as arguments.
+
+```bash
+# In the API pod: the legs of this deployment, plus two outside hosts
+kubectl exec -n optio deploy/optio-api -- tsx scripts/pq-smoke.ts api.github.com gitlab.com
+
+# From a checkout, against a managed database or cache before deploying on it
+DATABASE_URL='postgres://…?sslmode=verify-full' REDIS_URL='rediss://…' \
+  pnpm --filter @optio/api pq:smoke --require-hybrid
+```
+
+```
+PQ TLS smoke test (Node v26.13.1, OpenSSL 3.5.9), hybrid required
+  ✗ postgres    optio-postgres:5432        TLSv1.3  prime256v1  classical
+  ✗ redis       optio-redis:6379           TLSv1.3  X25519  classical
+  ✓ kubernetes  10.96.0.1:443              TLSv1.3  X25519MLKEM768  hybrid
+```
+
+Each line is a host and port (never a connection URL or a credential), the protocol, the key-exchange group, and `hybrid` or `classical`. A leg that does not use TLS (a `redis://` URL, a `DATABASE_URL` without an `sslmode`) prints `TLS off`: it is not counted as hybrid and not as a failure. The exit code is 1 when a leg could not be measured (unreachable, certificate not trusted, no answer within `--timeout=<ms>`, default 10000). With `--require-hybrid` it is also 1 when:
+
+- a leg that used TLS negotiated a classical group, or one this Node cannot name (`group not reported by this Node`, verdict `unknown`: before Node 26, `getEphemeralKeyInfo()` is empty for a hybrid group, so run the check on the Node the API runs on);
+- a leg configured for TLS did not get it (a Postgres that refuses TLS while `DATABASE_URL` asks for it prints `TLS required but not started`);
+- no TLS handshake was measured at all (no legs, or only legs configured without TLS): a check that measured nothing has not passed.
+
+When `REDIS_URL` mixes `redis://` and `rediss://` entries the API uses TLS for all of them, and so does the check. A setting it cannot use (a malformed `REDIS_URL`, a missing CA file) is one report line that names the setting and never quotes it. Each probe completes the handshake and closes the connection in order, so the server logs no failed handshake. It authenticates to nothing and writes nothing.
+
+What keeps these legs from regressing in code is `apps/api/src/services/tls-defaults.test.ts`: it fails when the pinned Node stops negotiating `X25519MLKEM768` with itself, and when the TLS options built for Postgres (`parseSslConfig`) or Redis (`redisTlsOptions`), or the options `db/client.ts` and `redis-config.ts` construct their clients with, gain an `ecdhCurve`, `ciphers` or `maxVersion`. It does not see a Postgres or Redis client constructed somewhere else with its own TLS options, and neither does `pq:smoke`, which connects with the same built options: new TLS clients belong in those two modules.
+
+The check by hand, for the Kubernetes leg alone:
+
 From inside the Optio API pod on a K8s 1.33+ cluster:
 
 ```bash
