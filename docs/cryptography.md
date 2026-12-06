@@ -67,17 +67,18 @@ is RSA or P-256, so the forgery column is "Exposed" throughout: no
 post-quantum certificate is in use anywhere. Which peer negotiates what, and
 how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 
-| Leg                                               | Negotiated by                                                                | Key exchange today                                                                            | HNDL                                 | Forgery |
-| ------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------ | ------- |
-| Browser, CLI, mobile apps → the public edge       | The operator's ingress controller or load balancer                           | Depends on the edge (docs/pq-readiness.md, "The public edge")                                 | Exposed unless the edge is hybrid    | Exposed |
-| iOS and Android apps → the server URL entered     | The platform's TLS (URLSession; OkHttp)                                      | Depends on the OS and the edge; both apps also accept plain `http://` URLs, which have no TLS | Exposed unless both ends are hybrid  | Exposed |
-| CLI and Optio Local daemon → the API              | The user's own Node (`engines.node` is `>=20`)                               | Hybrid needs a Node built on OpenSSL 3.5 or later, and a hybrid edge                          | Exposed unless both ends are hybrid  | Exposed |
-| API → services over `fetch`                       | Node.js bundled OpenSSL (3.5 in the pinned Node, `.node-version`)            | Hybrid when the peer offers it; classical otherwise                                           | Exposed only to classical-only peers | Exposed |
-| API → kube-apiserver                              | `@kubernetes/client-node` on Node's TLS                                      | Hybrid on K8s >= 1.33                                                                         | None beyond the hybrid               | Exposed |
-| API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 16                                      | **Classical**: P-384 (`secp384r1`) by default, `postgresql.tls.ecdhCurve`                     | **Exposed**                          | Exposed |
-| API → in-cluster Redis                            | Node's TLS; the server is Redis 7 on OpenSSL 3.3                             | **Classical**: X25519                                                                         | **Exposed**                          | Exposed |
-| API → managed Postgres / Redis                    | Node's TLS; the managed service                                              | Depends on the service                                                                        | Exposed unless the service is hybrid | Exposed |
-| git over HTTPS (agent pods, the API's skill sync) | The image's `git`, which links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL | **Classical** ECDHE                                                                           | **Exposed**                          | Exposed |
+| Leg                                               | Negotiated by                                                                | Key exchange today                                                                                                                         | HNDL                                                                        | Forgery |
+| ------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- | ------- |
+| Browser, CLI, mobile apps → the public edge       | The operator's ingress controller or load balancer                           | Depends on the edge (docs/pq-readiness.md, "The public edge")                                                                              | Exposed unless the edge is hybrid                                           | Exposed |
+| iOS and Android apps → the server URL entered     | The platform's TLS (URLSession; OkHttp)                                      | Depends on the OS and the edge; both apps also accept plain `http://` URLs, which have no TLS                                              | Exposed unless both ends are hybrid                                         | Exposed |
+| CLI and Optio Local daemon → the API              | The user's own Node (`engines.node` is `>=20`)                               | Hybrid needs a Node built on OpenSSL 3.5 or later, and a hybrid edge                                                                       | Exposed unless both ends are hybrid                                         | Exposed |
+| API → services over `fetch`                       | Node.js bundled OpenSSL (3.5 in the pinned Node, `.node-version`)            | Hybrid when the peer offers it; classical otherwise                                                                                        | Exposed only to classical-only peers                                        | Exposed |
+| API → kube-apiserver                              | `@kubernetes/client-node` on Node's TLS                                      | Hybrid on K8s >= 1.33                                                                                                                      | None beyond the hybrid                                                      | Exposed |
+| API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 16                                      | **Classical**: P-384 (`secp384r1`) by default, `postgresql.tls.ecdhCurve`                                                                  | **Exposed**                                                                 | Exposed |
+| API → in-cluster Redis                            | Node's TLS; the server is Redis 7 on OpenSSL 3.3                             | **Classical**: X25519                                                                                                                      | **Exposed**                                                                 | Exposed |
+| API → managed Postgres / Redis                    | Node's TLS; the managed service                                              | Depends on the service                                                                                                                     | Exposed unless the service is hybrid                                        | Exposed |
+| git over HTTPS (agent pods, the API's skill sync) | The image's `git`, which links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL | **Classical** ECDHE                                                                                                                        | **Exposed**                                                                 | Exposed |
+| Agent pod → model provider and other services     | Each harness's or tool's own TLS stack, not the API's Node                   | Varies by tool: OpenCode and `curl` offer classical groups only; the others measured offer the hybrid (docs/pq-readiness.md, "Agent pods") | **Exposed** for OpenCode and `curl`; otherwise only to classical-only peers | Exposed |
 
 ### Implementation notes
 
@@ -271,14 +272,22 @@ then cover it.
 Stated plainly, as measured on 2026-12-05 and, for the in-cluster Postgres,
 2026-12-06 (how: docs/pq-readiness.md):
 
-- **Hybrid**: the API to any peer that offers `X25519MLKEM768` (Anthropic,
-  OpenAI, Google, AWS, GitLab, Linear and others measured there), and the
-  API to kube-apiserver on K8s >= 1.33.
+- **Hybrid**: the API's own calls to any peer that offers `X25519MLKEM768`
+  (Anthropic, OpenAI, Google, AWS, GitLab, Linear and others measured there),
+  and the API to kube-apiserver on K8s >= 1.33. In agent pods, the tools that
+  offer the hybrid (Node, Claude Code, Codex, Gemini CLI, Copilot CLI,
+  `cursor-agent`, `gh`, `glab`, the AWS CLI) offer it too; what they then
+  negotiate with each peer was not measured per tool.
 - **Not hybrid, in the chart**: the in-cluster Postgres (P-384 by default,
   through `postgresql.tls.ecdhCurve`; P-256 on an install upgraded with
   `--reuse-values` that has not set the value) and the in-cluster Redis
-  (X25519). All three are classical.
-- **Not hybrid, in the images**: git over HTTPS, in agent pods and in the API.
+  (X25519). Each of those groups is classical.
+- **Not hybrid, in the images**: three things in the agent image offer
+  classical groups only, to every peer, including the providers listed as
+  hybrid above. They are git over HTTPS (also in the API image), OpenCode
+  (its calls to the model provider carry prompts, source and the model
+  credential) and `curl`. What each tool in an agent pod offers is in
+  docs/pq-readiness.md, "Agent pods".
 - **Not hybrid, at the peer**: GitHub (`api.github.com`, `github.com`,
   `codeload.github.com`, `ghcr.io`), Slack, Cursor, Pylon, PagerDuty,
   Microsoft Entra ID and the npm registry. Optio offers the hybrid; these
@@ -292,6 +301,7 @@ Stated plainly, as measured on 2026-12-05 and, for the in-cluster Postgres,
 | In-cluster Postgres key exchange (P-384)                | HNDL     | PostgreSQL 16's `ssl_ecdh_curve` takes one classical curve: set to `X25519MLKEM768` the server logs `ECDH: unrecognized curve name`. PostgreSQL 18 replaced it with `ssl_groups`, a list (docs/pq-readiness.md) |
 | In-cluster Redis key exchange (X25519)                  | HNDL     | The pinned `redis:7-alpine` image carries OpenSSL 3.3.7; ML-KEM arrived in OpenSSL 3.5                                                                                                                          |
 | git over HTTPS                                          | HNDL     | `git-remote-https` in the agent image (Ubuntu 24.04) and the API image (Debian bookworm) links `libcurl-gnutls`; to `gitlab.com`, which gives Node the hybrid, it negotiated classical ECDHE                    |
+| OpenCode and `curl` in agent pods                       | HNDL     | OpenCode's own TLS stack offers only `x25519`, `secp256r1` and `secp384r1`; `curl` uses the image's OpenSSL 3.0, which has no ML-KEM                                                                            |
 | Outbound TLS to classical-only peers (GitHub and above) | HNDL     | The peer's servers choose the group                                                                                                                                                                             |
 | Public edge                                             | HNDL     | Not hybrid unless the operator's ingress or load balancer is (docs/pq-readiness.md, "The public edge")                                                                                                          |
 | Codespaces pairing secret (X25519 sealed box)           | HNDL     | GitHub's API format                                                                                                                                                                                             |
@@ -384,13 +394,23 @@ Each of these is closed; together they put the current state in place:
 
 ### CNSA 2.0 (NSA Commercial National Security Algorithm Suite 2.0)
 
-| CNSA 2.0 requirement                    | Deadline           | Optio status                                                                                                                                      |
-| --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Prefer PQ algorithms for new software   | 2025               | Partial — symmetric crypto (AES-256, SHA-256, HMAC) is compliant; the signatures in section 1 (RSA, P-256) are classical and set by other parties |
-| Software/firmware signing: ML-DSA       | 2025               | Not met — releases are unsigned (section 4, "Releases are unsigned")                                                                              |
-| Web browsers/servers: ML-KEM + ML-DSA   | 2025               | Partial — TLS 1.3 with the ML-KEM hybrid on the legs listed in section 4; the others are classical, and every certificate is classical            |
-| Traditional public-key exclusive disuse | 2033               | Not met — classical public-key algorithms remain in every place listed under "Not PQ-safe today"                                                  |
-| Symmetric algorithms                    | No change required | Compliant — AES-256 and SHA-256/384 are CNSA 2.0 approved                                                                                         |
+| CNSA 2.0 requirement                    | Deadline           | Optio status                                                                                                                                                                         |
+| --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Prefer PQ algorithms for new software   | 2025               | Not met — AES-256 is in the suite; SHA-256, HMAC-SHA256 and the classical signatures in section 1 (RSA, P-256, set by other parties) are not                                         |
+| Software/firmware signing: ML-DSA       | 2025               | Not met — releases are unsigned (section 4, "Releases are unsigned")                                                                                                                 |
+| Web browsers/servers: ML-KEM + ML-DSA   | 2025               | Not met — the hybrid on the legs listed in section 4 is `X25519MLKEM768` (ML-KEM-768; the suite names ML-KEM-1024), the other legs are classical, and every certificate is classical |
+| Traditional public-key exclusive disuse | 2033               | Not met — classical public-key algorithms remain in every place listed under "Not PQ-safe today"                                                                                     |
+| Symmetric algorithms                    | No change required | Partial — AES-256 meets it. The hash does not: Optio uses SHA-256 (token hashes, key derivation, HMAC-SHA256, RS256), and the suite's hashes are SHA-384 and SHA-512                 |
+
+The suite, in the words of the NSA-authored TLS profile
+([draft-becker-cnsa2-tls-profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/)):
+"ML-DSA-87 and ML-KEM-1024 together with SHA-384, SHA-512, AES-256, LMS, and
+XMSS comprise the CNSA Suite 2.0." SHA-256 is not in that list. That is a
+compliance gap and not a quantum exposure: section 4 explains why SHA-256
+and HMAC-SHA256 keep about 128 bits of strength against a quantum computer.
+The requirement names and deadlines in the table are carried from the earlier
+version of this document and were not re-checked against NSA's own
+publication.
 
 ### FIPS 140-3
 

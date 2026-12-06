@@ -13,20 +13,21 @@ hybrid whenever the server picks it. The "Today" column was measured on
 2026-12-05 with that Node and the chart's pinned images (the in-cluster
 PostgreSQL row on 2026-12-06, with the arguments the chart now renders).
 
-| Leg                                         | Today                                        | Notes                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Optio API pod → kube-apiserver              | **Hybrid on K8s >= 1.33**                    | Go 1.24 enables X25519MLKEM768 automatically; measured against a v1.34.1 API server                                                                                                                                                                                                         |
-| kubelet → kube-apiserver                    | **PQ-hybrid on K8s >= 1.33**                 | Both sides are Go 1.24+ binaries                                                                                                                                                                                                                                                            |
-| kube-apiserver → etcd                       | **PQ-hybrid if etcd is built with Go 1.24+** | etcd v3.6+ ships with Go 1.24                                                                                                                                                                                                                                                               |
-| Browser, CLI, mobile apps → the public edge | Depends on the ingress or load balancer      | The chart sets no TLS policy on the Ingress. See [The public edge](#the-public-edge)                                                                                                                                                                                                        |
-| Ingress → Optio API / web                   | No TLS                                       | Plain HTTP on the cluster network, as is pod → API                                                                                                                                                                                                                                          |
-| Optio API → in-cluster PostgreSQL           | **Not hybrid: P-384**                        | Classical. PostgreSQL 16 takes one classical curve, set by `postgresql.tls.ecdhCurve`; a client that offers only the hybrid is refused. See [In-cluster PostgreSQL](#in-cluster-postgresql)                                                                                                 |
-| Optio API → in-cluster Redis                | **Not hybrid: X25519**                       | The pinned `redis:7-alpine` image has OpenSSL 3.3.7, which predates ML-KEM; a client that offers only the hybrid is refused                                                                                                                                                                 |
-| Optio API → managed PostgreSQL / Redis      | Depends on the service                       | See [Managed PostgreSQL and Redis](#managed-postgresql-and-redis)                                                                                                                                                                                                                           |
-| Optio API → other services                  | Hybrid where the peer offers it              | See [Peers](#peers)                                                                                                                                                                                                                                                                         |
-| git over HTTPS (agent pods, the API)        | **Not hybrid**                               | `git` in both images links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL. To `gitlab.com`, which gives Node the hybrid, it negotiated classical ECDHE                                                                                                                                       |
-| CLI / Optio Local daemon → Optio API        | Depends on the user's Node and the edge      | The CLI allows Node 20 and later; the hybrid needs a Node built on OpenSSL 3.5+ (`node -p process.versions.openssl`)                                                                                                                                                                        |
-| iOS / Android app → Optio API               | Depends on the OS and the edge               | Apple: iOS 26 advertises X25519MLKEM768 automatically ([122756](https://support.apple.com/en-us/122756)); the app's deployment target is iOS 17, and nothing earlier than 26 was measured. Android was not measured. Both apps accept plain `http://` server URLs, which have no TLS at all |
+| Leg                                           | Today                                        | Notes                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Optio API pod → kube-apiserver                | **Hybrid on K8s >= 1.33**                    | Go 1.24 enables X25519MLKEM768 automatically; measured against a v1.34.1 API server                                                                                                                                                                                                         |
+| kubelet → kube-apiserver                      | **PQ-hybrid on K8s >= 1.33**                 | Both sides are Go 1.24+ binaries                                                                                                                                                                                                                                                            |
+| kube-apiserver → etcd                         | **PQ-hybrid if etcd is built with Go 1.24+** | etcd v3.6+ ships with Go 1.24                                                                                                                                                                                                                                                               |
+| Browser, CLI, mobile apps → the public edge   | Depends on the ingress or load balancer      | The chart sets no TLS policy on the Ingress. See [The public edge](#the-public-edge)                                                                                                                                                                                                        |
+| Ingress → Optio API / web                     | No TLS                                       | Plain HTTP on the cluster network, as is pod → API                                                                                                                                                                                                                                          |
+| Optio API → in-cluster PostgreSQL             | **Not hybrid: P-384**                        | Classical. PostgreSQL 16 takes one classical curve, set by `postgresql.tls.ecdhCurve`; a client that offers only the hybrid is refused. See [In-cluster PostgreSQL](#in-cluster-postgresql)                                                                                                 |
+| Optio API → in-cluster Redis                  | **Not hybrid: X25519**                       | The pinned `redis:7-alpine` image has OpenSSL 3.3.7, which predates ML-KEM; a client that offers only the hybrid is refused                                                                                                                                                                 |
+| Optio API → managed PostgreSQL / Redis        | Depends on the service                       | See [Managed PostgreSQL and Redis](#managed-postgresql-and-redis)                                                                                                                                                                                                                           |
+| Optio API → other services                    | Hybrid where the peer offers it              | See [Peers](#peers)                                                                                                                                                                                                                                                                         |
+| git over HTTPS (agent pods, the API)          | **Not hybrid**                               | `git` in both images links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL. To `gitlab.com`, which gives Node the hybrid, it negotiated classical ECDHE                                                                                                                                       |
+| Agent pod → model provider and other services | Depends on the tool                          | Each harness and CLI in the pod brings its own TLS stack. OpenCode and `curl` offer classical groups only; the others measured offer the hybrid. See [Agent pods](#agent-pods)                                                                                                              |
+| CLI / Optio Local daemon → Optio API          | Depends on the user's Node and the edge      | The CLI allows Node 20 and later; the hybrid needs a Node built on OpenSSL 3.5+ (`node -p process.versions.openssl`)                                                                                                                                                                        |
+| iOS / Android app → Optio API                 | Depends on the OS and the edge               | Apple: iOS 26 advertises X25519MLKEM768 automatically ([122756](https://support.apple.com/en-us/122756)); the app's deployment target is iOS 17, and nothing earlier than 26 was measured. Android was not measured. Both apps accept plain `http://` server URLs, which have no TLS at all |
 
 Release images, the Helm chart and the offline kit are not signed
 (docs/cryptography.md, "Releases are unsigned", which also says what the
@@ -49,6 +50,37 @@ list: `pq:smoke` takes hosts as arguments ([Verification](#verification)).
 
 Nothing in Optio can change what a peer chooses. GitHub is the one that
 matters most: Git tokens and source cross it.
+
+### Agent pods
+
+An agent pod's traffic does not go through the API's Node. Each harness and
+CLI negotiates with its own TLS stack, and the harness → model provider leg
+carries prompts, source and the model credential. This is what each tool put
+in its ClientHello, read by a listener inside an agent container with no
+network (every name resolved to the listener, no handshake completed, dummy
+credentials). Measured 2026-12-06 in a locally built base agent image
+(`images/base.Dockerfile`, built 2026-11-22), whose harnesses are whatever
+was current at build time:
+
+| Tool (version in that image)          | Offers `X25519MLKEM768` with a key share | Groups offered                                                                                         |
+| ------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Node (26.13.1)                        | Yes                                      | `X25519MLKEM768`, `x25519`, `secp256r1`, `x448`, `secp384r1`, `secp521r1`, two `ffdhe`                 |
+| Claude Code (2.1.310)                 | Yes                                      | `X25519MLKEM768`, `x25519`, `secp256r1`, `secp384r1`                                                   |
+| Codex (0.170.0)                       | Yes                                      | As Claude Code, and as Node on some connections; it also ran `git`, below                              |
+| Gemini CLI (0.68.0)                   | Yes                                      | As Node                                                                                                |
+| Copilot CLI (1.0.103)                 | Yes                                      | As Node. Only its calls to `api.github.com` were seen; it did not get as far as a model request        |
+| `cursor-agent` (2026.11.17)           | Yes                                      | As Node, to `api2.cursor.sh`                                                                           |
+| `gh` (2.103.2), `glab` (1.91.0)       | Yes                                      | `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, then four classical curves                |
+| AWS CLI (2.38.6)                      | Yes                                      | As Node                                                                                                |
+| **OpenCode (1.14.20)**                | **No**                                   | `x25519`, `secp256r1`, `secp384r1` only, to `api.anthropic.com`, `models.dev` and `registry.npmjs.org` |
+| **`curl` (8.5.0, OpenSSL 3.0.13)**    | **No**                                   | `x25519` and other classical curves, `ffdhe`                                                           |
+| **`git` over HTTPS (2.43.0, GnuTLS)** | **No**                                   | `secp256r1`, `x25519` and other classical curves, `ffdhe`                                              |
+
+A tool that offers the hybrid gets it only from a peer that picks it
+([Peers](#peers), measured from Node; which group `api2.cursor.sh` picks was
+not measured). OpenCode, `curl` and `git` are classical to every peer,
+including the providers the Peers table lists as hybrid. Anything else an
+agent installs or runs in the pod brings its own stack and was not measured.
 
 ## The public edge
 
@@ -108,6 +140,18 @@ ingress:
   annotations:
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
 ```
+
+That policy accepts TLS 1.2 as well as TLS 1.3, and "a client that connects
+to a PQ policy with TLS 1.2 uses a classical key exchange group" (AWS, same
+page). If your listener is already on a TLS 1.3-only policy, the PQ policy
+that keeps it so is `ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`.
+
+The annotation is not all an ALB needs. The chart keeps `/api/internal/*`
+away from public traffic with an ingress-nginx annotation
+(`nginx.ingress.kubernetes.io/server-snippet` in
+`helm/optio/templates/ingress.yaml`), which only that controller reads: with
+any other controller, add an equivalent rule yourself (the `ingress:` comment
+in `values.yaml` says the same).
 
 For a listener that already exists, set its security policy to the same name
 and run the check above. (We have not run an ALB through this; the names and

@@ -60,6 +60,11 @@ ingress:
     alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
 ```
 
+(`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` if the listener should stay TLS 1.3
+only: the policy above also accepts TLS 1.2, which is always classical.) An
+ALB also needs its own rule for `/api/internal/*`: the chart blocks that path
+with an ingress-nginx annotation, which no other controller reads.
+
 An nginx-family controller needs OpenSSL 3.5 or later and a curve list left at
 `auto` or one that includes `X25519MLKEM768`. Then check the public URL from a
 machine with OpenSSL 3.5 or later:
