@@ -130,14 +130,22 @@ case "$1 ${2:-}" in
   "logs deploy/"*) echo "(the API's log)" ;;
   "get deploy/"*)
     case "$*" in
+      *annotations*api-stopped-before-restore*) cat "$FAKE/annotation-stopped" 2>/dev/null || true ;;
       *annotations*) cat "$FAKE/annotation" 2>/dev/null || true ;;
       *) cat "$FAKE/replicas" ;;
     esac ;;
   "annotate deploy/"*)
-    case "$3" in
-      *-) rm -f "$FAKE/annotation" ;;
-      *=*) echo "${3#*=}" >"$FAKE/annotation" ;;
-    esac ;;
+    for a in "${@:3}"; do
+      case "$a" in
+        --overwrite) ;;
+        *api-stopped-before-restore-) rm -f "$FAKE/annotation-stopped" ;;
+        *api-stopped-before-restore=*)
+          [ ! -e "$FAKE/fail-annotate-stopped" ] || exit 1
+          echo "${a#*=}" >"$FAKE/annotation-stopped" ;;
+        *-) rm -f "$FAKE/annotation" ;;
+        *=*) echo "${a#*=}" >"$FAKE/annotation" ;;
+      esac
+    done ;;
   "scale deploy/"*) all="$*"; r="${all##*--replicas=}"; echo "${r%% *}" >"$FAKE/replicas" ;;
   "wait --for=delete")
     case "$*" in
@@ -348,7 +356,40 @@ expect "restore-db drill: a job that restored nothing → status 1, no key check
 scenario
 echo 0 >"$FAKE/replicas"
 run "$WORK/r6" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes
-expect "restore-db: an API at 0 replicas comes back with 1" "$(cat "$FAKE/replicas")" 1
+expect "restore-db: an API at 0 replicas comes back with 1 after a restore that succeeded" "$(st "$WORK/r6") $(cat "$FAKE/replicas")" "0 1"
+expect "…started after the restore job, then the key checked" \
+  "$(order 'create job optio-staging-backup-restore-' 'scale deploy/optio-staging-api --replicas=1' 'check-encryption-key.ts --record-restore')" yes
+expect "…the notes removed" "$([ -e "$FAKE/annotation" ] && echo note)$([ -e "$FAKE/annotation-stopped" ] && echo stopped)" ""
+scenario
+echo 0 >"$FAKE/replicas"
+run "$WORK/r6b" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes --api-replicas 3
+expect "restore-db --api-replicas: a stopped API started at that count" "$(st "$WORK/r6b") $(cat "$FAKE/replicas")" "0 3"
+run "$WORK/r6c" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes --api-replicas 0
+expect "restore-db --api-replicas 0 → status 2" "$(st "$WORK/r6c")" 2
+
+# An API stopped before the restore (docs/postgres-18.md: the database is empty
+# until the restore) is never started by a restore that didn't happen.
+for failure in fail-restore restored-nothing no-dump; do
+  scenario
+  echo 0 >"$FAKE/replicas"
+  case "$failure" in
+    fail-restore) touch "$FAKE/fail-restore" ;;
+    restored-nothing) printf 'OPTIO_BACKUP_DUMP=%s\n' "$DUMP" >"$FAKE/log-restore" ;;
+    no-dump) printf 'optio-backup restore: ERROR: no dump optio-20991231T000000Z-pre-upgrade.dump\n' >"$FAKE/log-restore"; touch "$FAKE/fail-restore" ;;
+  esac
+  run "$WORK/r6-$failure" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes
+  expect "restore-db, API stopped before, $failure → status 1, the API still at 0" \
+    "$(st "$WORK/r6-$failure") $(cat "$FAKE/replicas") $(calls 'replicas=1')" "1 0 0"
+  grep -q "stays stopped" "$WORK/r6-$failure" && pass "…and says it stays stopped" || { fail "…stays-stopped message"; cat "$WORK/r6-$failure"; }
+  expect "…no key check, the notes and the ConfigMap removed" \
+    "$(calls 'check-encryption-key') $([ -e "$FAKE/annotation" ] && echo note)$([ -e "$FAKE/annotation-stopped" ] && echo stopped) $(calls 'delete configmap optio-staging-backup-live-restore')" "0  1"
+done
+scenario
+echo 0 >"$FAKE/replicas"
+touch "$FAKE/fail-annotate-stopped"
+run "$WORK/r6d" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes
+expect "restore-db, API stopped, its note can't be written → status 1, no restore job, still at 0" \
+  "$(st "$WORK/r6d") $(calls 'create job optio-staging-backup-restore-') $(cat "$FAKE/replicas")" "1 0 0"
 
 scenario
 run "$WORK/r7" scripts/backup/restore-db.sh --namespace optio-staging latest --into-database optio_drill
@@ -414,6 +455,27 @@ echo "$T4JOB" >>"$FAKE/deleted-jobs" # stopped by hand: kubectl delete job
 run "$WORK/t4b" scripts/backup/restore-db.sh --namespace optio-staging --finish "$T4JOB"
 expect "restore-db --finish of a deleted job → status 1, the API back at its replicas" "$(st "$WORK/t4b") $(cat "$FAKE/replicas")" "1 2"
 grep -q "No job $T4JOB" "$WORK/t4b" && pass "…saying the job isn't there" || fail "…no-job message"
+
+# The same with an API that was stopped before the restore: --finish starts it
+# only when the job restored, never after a failure or a job that is gone.
+for end in failed deleted restored; do
+  scenario
+  echo 0 >"$FAKE/replicas"
+  touch "$FAKE/hang-restore"
+  run "$WORK/t4s-$end" scripts/backup/restore-db.sh --namespace optio-staging "$DUMP" --yes --timeout 2
+  SJOB="$(restore_job)"
+  expect "restore-db, API stopped before, job still running at the timeout: noted for --finish" \
+    "$(cat "$FAKE/replicas") $(cat "$FAKE/annotation-stopped" 2>/dev/null)" "0 true"
+  rm "$FAKE/hang-restore"
+  case "$end" in
+    failed) touch "$FAKE/fail-restore"; want="1 0 0" ;;
+    deleted) echo "$SJOB" >>"$FAKE/deleted-jobs"; want="1 0 0" ;;
+    restored) want="0 1 1" ;;
+  esac
+  run "$WORK/t4s-$end-b" scripts/backup/restore-db.sh --namespace optio-staging --finish "$SJOB"
+  expect "restore-db --finish, API stopped before, job $end → status, replicas, key checks" \
+    "$(st "$WORK/t4s-$end-b") $(cat "$FAKE/replicas") $(calls 'check-encryption-key')" "$want" || cat "$WORK/t4s-$end-b"
+done
 
 scenario
 echo 0 >"$FAKE/replicas"

@@ -69,47 +69,78 @@ one's state:
   the deployment's first workspace, the founding workspace whose admins stand
   in for a deployment admin.
 
-The restore below starts the API itself, on the restored database: the API
-never serves the empty one.
+So nothing below starts the API until the restore has succeeded:
+`restore-db.sh` starts an API that was at zero only after a restore that
+succeeded, and leaves it at zero when the restore fails. Step 6 starts it
+through Helm only after the database is checked against what it held in
+step 1.
 
 Before you start:
 
 - Backups must be on (`backup.enabled: true`, [backup.md](backup.md)): the
   dump and the restore both run through the backup CronJob.
+- The backup scripts need **bash 4 or newer**. macOS's `/bin/bash` is 3.2,
+  where they currently exit without doing anything and without an error: use
+  a newer bash (for example Homebrew's) or run them from a Linux machine or
+  pod. The checks in steps 2, 5 and 6 stop the procedure if a script did
+  nothing.
+- If Argo CD, Flux or another GitOps controller manages the release, pause
+  its sync (or self-heal) for it until step 6: it would put the API's
+  replicas back while the database is empty.
 - The PostgreSQL volume keeps the old database next to the new one until you
   remove it, so it needs room for both.
 - Keep `OPTIO_ENCRYPTION_KEY` as it is.
 - Note the API's replica count (`api.replicas`, 1 by default): step 6 puts it
   back.
 
-The commands use the release `optio` in the namespace `optio` and the chart
-at `helm/optio`; put yours in. With another release name, the Deployments are
-`<release>-api` and `<release>-postgres` and the claim
-`<release>-postgres-data`, and the backup scripts need `--release <release>`.
+The commands use the release `optio` in the namespace `optio`, the chart at
+`helm/optio` and `/secure/backups` for the copies; put yours in. With another
+release name, the Deployments are `<release>-api` and `<release>-postgres`,
+the CronJob `<release>-backup`, the claim `<release>-postgres-data`, and the
+backup scripts need `--release <release>`. Run the steps in one shell: step 2
+sets `DUMP`.
 
-1. Stop the API:
+1. Stop the API and the scheduled backups, and note what the database holds:
 
    ```bash
    kubectl -n optio scale deploy/optio-api --replicas=0
    kubectl -n optio wait --for=delete pod -l app=optio-api --timeout=300s
+   kubectl -n optio patch cronjob optio-backup -p '{"spec":{"suspend":true}}'
+   kubectl -n optio exec deploy/optio-postgres -c postgres -- psql -U optio -d optio -Atc \
+     "select 'migrations', count(*) from drizzle.__drizzle_migrations union all select 'workspaces', count(*) from workspaces union all select 'secrets', count(*) from secrets" \
+     | tee /secure/backups/before-pg18.txt
    ```
 
-   Nothing writes to the database from here on, so the dump has everything.
-   With `api.autoscaling.enabled`, this holds too: an autoscaler does not
-   scale a Deployment that is at zero, and `helm upgrade` does not set its
-   replicas.
+   Nothing writes to the database from here on, so the dump has everything,
+   and the counts in `before-pg18.txt` are what the restored database must
+   show in step 6. With `api.autoscaling.enabled` the zero holds too: an
+   autoscaler does not scale a Deployment that is at zero, and `helm upgrade`
+   does not set its replicas. A suspended CronJob takes no scheduled dump of
+   the empty database (which would become `latest` and push older dumps out
+   of `backup.keep`); the dumps and restores below still run.
 
-2. Dump the database, and copy the dump off the cluster:
+2. Dump the database, copy the dump off the cluster, and keep its name:
 
    ```bash
-   scripts/backup/backup-db.sh --namespace optio --reason pre-upgrade --to /secure/backups
+   scripts/backup/backup-db.sh --namespace optio --reason pre-upgrade --to /secure/backups \
+     | tee /secure/backups/backup-pg18.log
+   DUMP="$(sed -n 's/^OPTIO_BACKUP_DUMP=//p' /secure/backups/backup-pg18.log)"
+   test -n "$DUMP" && ls -l "/secure/backups/$DUMP" && echo "dump: $DUMP"
    ```
 
-3. Switch to 18, keeping the API at zero:
+   If the last command prints nothing, there is no dump: stop here, and undo
+   step 1:
+
+   ```bash
+   kubectl -n optio patch cronjob optio-backup -p '{"spec":{"suspend":false}}'
+   kubectl -n optio scale deploy/optio-api --replicas=1
+   ```
+
+3. Switch to 18, keeping the API at zero and the backups suspended:
 
    ```bash
    helm upgrade optio helm/optio -n optio --reset-then-reuse-values \
-     --set postgresql.majorVersion=18 --set api.replicas=0
+     --set postgresql.majorVersion=18 --set api.replicas=0 --set backup.suspend=true
    kubectl -n optio get pods -l app=postgres
    # optio-postgres-…   0/1   Init:Error (or Init:CrashLoopBackOff)
    kubectl -n optio logs deploy/optio-postgres -c check-data-version
@@ -119,7 +150,8 @@ at `helm/optio`; put yours in. With another release name, the Deployments are
 
    PostgreSQL 18 refuses the 16 database and changes nothing (the init
    container `check-data-version`). Without `--set api.replicas=0`, the
-   upgrade would start the API again.
+   upgrade would start the API again; without `--set backup.suspend=true`, it
+   would resume the CronJob.
 
 4. Move the 16 database aside on the volume, and start 18 empty:
 
@@ -144,30 +176,43 @@ at `helm/optio`; put yours in. With another release name, the Deployments are
    another version's database again (you went back to 16, or restored a
    volume snapshot from before the switch), 18 refuses it as in step 3.
 
-5. Restore the dump into it:
+5. Check that the dump is on the backup volume, and restore it:
 
    ```bash
-   scripts/backup/restore-db.sh --namespace optio latest-pre-upgrade
+   scripts/backup/restore-db.sh --namespace optio --list | grep -F " $DUMP " && \
+   scripts/backup/restore-db.sh --namespace optio "$DUMP"
    ```
 
-   The job now runs PostgreSQL 18's `pg_restore`, which reads a dump made by 16. With the API at zero, the script restores, then starts the API at one
-   replica on the restored database and checks that the encryption key opens
-   the stored secrets. It keeps the (empty) database it replaced as
-   `optio_before_<time>`; drop it:
+   If the check prints nothing, the restore does not start: the dump is not
+   on the backup volume (or the script did nothing; see "bash 4" above). The job runs PostgreSQL 18's `pg_restore`, which reads a dump
+   made by 16. The API is at zero, so the script restores first; only if the
+   restore succeeds does it start the API (one replica) on the restored
+   database and check that the encryption key opens the stored secrets. If
+   the restore fails, the API stays at zero: fix the cause (the job's log is
+   printed) and run step 5 again. It keeps the (empty) database it replaced as
+   `optio_before_<time>` and prints the command that drops it; drop it:
 
    ```bash
    kubectl -n optio exec deploy/optio-postgres -c postgres -- \
      psql -U optio -d postgres -c 'DROP DATABASE "optio_before_<time>"'
    ```
 
-6. Put the API's replica count back in the release (yours, if not 1):
+6. Check the restored database against step 1, then put the API's replica
+   count (yours, if not 1) and the backups back in the release:
 
    ```bash
-   helm upgrade optio helm/optio -n optio --reset-then-reuse-values --set api.replicas=1
+   kubectl -n optio exec deploy/optio-postgres -c postgres -- psql -U optio -d optio -Atc \
+     "select 'migrations', count(*) from drizzle.__drizzle_migrations union all select 'workspaces', count(*) from workspaces union all select 'secrets', count(*) from secrets" \
+     | diff /secure/backups/before-pg18.txt - && \
+   helm upgrade optio helm/optio -n optio --reset-then-reuse-values \
+     --set api.replicas=1 --set backup.suspend=false
    ```
 
-   Until you do, the release still says `api.replicas=0`, and the next
-   `helm upgrade` would stop the API again.
+   `diff` prints nothing and `helm upgrade` runs only when the counts are the
+   ones step 1 noted; otherwise the database is not the one you dumped: do
+   not start the API, and restore again (step 5). Until the upgrade runs, the
+   release says `api.replicas=0` and `backup.suspend=true`: the next
+   `helm upgrade` would stop the API again. Resume GitOps sync now.
 
 7. Check the version and the key exchange:
 
@@ -178,10 +223,12 @@ at `helm/optio`; put yours in. With another release name, the Deployments are
    # Negotiated TLS1.3 group: X25519MLKEM768
    ```
 
-8. When you are sure you will not go back, remove the old database from the
-   volume:
+8. When you are sure you will not go back, and the dump is still kept, remove
+   the old database from the volume:
 
    ```bash
+   scripts/backup/restore-db.sh --namespace optio --list | grep -F " $DUMP " && \
+   ls -l "/secure/backups/$DUMP" && \
    kubectl -n optio exec deploy/optio-postgres -c postgres -- rm -rf /var/lib/postgresql/data/pgdata-16
    ```
 
@@ -249,15 +296,18 @@ and init scripts the chart renders (December 2026, PostgreSQL 18.7, OpenSSL
 - The API's migrations apply to an empty PostgreSQL 18 database, and the
   integration test tier passes against PostgreSQL 18.
 - The procedure above, every command as written (with the release and
-  namespace renamed), on a whole Optio release installed by `helm install` in
-  a scratch namespace: PostgreSQL 16 with the migrations, rows and secrets
-  sealed with the encryption key → `backup-db.sh` → `helm upgrade` to 18
-  refused by `check-data-version` → the move → `restore-db.sh` into 18 (the
-  API first started on the restored database; the key opens every secret)
-  → TLS group `X25519MLKEM768`. Then the way back to 16; a later switch to 18
-  on the 16 database, refused again with nothing moved; and the whole
-  procedure a second time with `api.autoscaling` on (the autoscaler leaves
-  the API at zero), ending with step 8.
+  namespace renamed, run with bash 5), on a whole Optio release installed by
+  `helm install` in a scratch namespace: PostgreSQL 16 with the migrations,
+  rows and secrets sealed with the encryption key → steps 1 to 8, ending with
+  PostgreSQL 18, the same counts, the key opening every secret, TLS group
+  `X25519MLKEM768` and the CronJob resumed. Along the way, the failures: the
+  step 5 check with a dump that is not there (no restore runs), a restore of
+  a dump that is not there (the job fails, the API stays at zero, also after
+  `--finish`), and the step 6 check on the empty database (`diff` fails,
+  `helm upgrade` does not run). An earlier pass covered the way back to 16,
+  a later switch to 18 on the 16 database (refused, nothing moved), and the
+  procedure with `api.autoscaling` on (the autoscaler leaves the API at
+  zero).
 - The check itself in the image's own shell (`dash`): a `PG_VERSION` that is
   empty, `18 `, ` 18`, or `18` with extra lines is refused.
 

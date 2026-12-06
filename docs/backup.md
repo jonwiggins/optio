@@ -75,8 +75,12 @@ A live restore stops the API and records its replicas on the Deployment. When
 the database account may create databases, the restore first builds a new
 database, swaps names and keeps the previous one as `<db>_before_<time>`.
 Otherwise it restores in one transaction. A failure starts the API on the
-unchanged database. A successful restore starts it at the recorded replica
-count, runs its migrations, verifies that the encryption key opens stored
+unchanged database, unless the API was already stopped (0 replicas) when the
+restore began: then it stays stopped, and only a restore that succeeded starts
+it (at 1 replica, or `--api-replicas <n>`), so an API stopped on purpose never
+serves the database the restore was meant to replace
+([postgres-18.md](postgres-18.md)). A successful restore starts it at the
+recorded replica count (or `--api-replicas`), runs its migrations, verifies that the encryption key opens stored
 credentials (`apps/api/scripts/check-encryption-key.ts`, run in the API pod)
 and records the restore in the action log as `database.restored`, with the
 dump's name and the kept database. `--yes` skips the confirmation for
