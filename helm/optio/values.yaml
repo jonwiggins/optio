@@ -495,7 +495,9 @@ backup:
     accessMode: ReadWriteOnce
   s3:
     # https://minio.example.com:9000 — its certificate must be one the AWS
-    # CLI image trusts. Empty: AWS's own endpoints.
+    # CLI image trusts. Empty: AWS's own endpoints. With an endpoint set, the
+    # AWS CLI sends checksums only where the API requires one (its default
+    # ones are refused by Google Cloud Storage's S3-compatible API).
     endpoint: ""
     bucket: ""
     prefix: "optio/"    # e.g. the environment's name; the dumps go under it

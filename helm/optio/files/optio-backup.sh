@@ -312,6 +312,13 @@ s3_setup() {
   style=path
   case "${OPTIO_BACKUP_S3_PATH_STYLE:-true}" in false | False | FALSE | 0) style=virtual ;; esac
   printf '[default]\nregion = %s\ns3 =\n    addressing_style = %s\n' "${OPTIO_BACKUP_S3_REGION:-us-east-1}" "$style" >"$AWS_CONFIG_FILE"
+  # A store that is not AWS: checksums only where the API requires one. The
+  # AWS CLI adds one to every upload by default, and some S3-compatible stores
+  # (Google Cloud Storage's XML API) refuse those requests with
+  # SignatureDoesNotMatch. A dump's integrity is its .sha256, checked on fetch.
+  if [ -n "${OPTIO_BACKUP_S3_ENDPOINT:-}" ]; then
+    printf 'request_checksum_calculation = when_required\nresponse_checksum_validation = when_required\n' >>"$AWS_CONFIG_FILE"
+  fi
   export AWS_CONFIG_FILE
   BUCKET="$OPTIO_BACKUP_S3_BUCKET"
   PREFIX="${OPTIO_BACKUP_S3_PREFIX:-}"

@@ -483,6 +483,11 @@ S1="$(line "$WORK/s2" OPTIO_BACKUP_DUMP)"
 expect "s3: location" "$(line "$WORK/s2" OPTIO_BACKUP_LOCATION)" "s3://optio-backups/staging/$S1"
 expect "s3: the endpoint used" "$(cat "$WORK/s3/.endpoint")" https://s3.example.test:9000
 grep -q 'addressing_style = path' "$WORK/tmp/optio-backup-aws-config" && pass "s3: path-style addressing" || fail "s3: addressing style"
+# A store that is not AWS (Google Cloud Storage's XML API, …) refuses the
+# checksums the AWS CLI adds to every upload by default (SignatureDoesNotMatch).
+grep -q '^request_checksum_calculation = when_required$' "$WORK/tmp/optio-backup-aws-config" &&
+  grep -q '^response_checksum_validation = when_required$' "$WORK/tmp/optio-backup-aws-config" &&
+  pass "s3: an endpoint of its own gets checksums only where the API requires them" || fail "s3: the AWS CLI's default checksums are sent to an endpoint that isn't AWS"
 for n in optio-20200101T000000Z.dump optio-20200102T000000Z.dump optio-20200101T000000Z-pre-upgrade.dump; do
   cp "$WORK/s3/optio-backups/staging/$S1" "$WORK/s3/optio-backups/staging/$n"
 done
@@ -500,6 +505,9 @@ s3job "$WORK/s5" fetch optio-backup-list-1024101516 "$WORK/scratch3"
 expect "s3: list" "$(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5")" 3
 s3job "$WORK/s5b" fetch optio-backup-list-1024101519 "$WORK/scratch3" OPTIO_BACKUP_S3_PREFIX=nothing-yet
 expect "s3: list of a prefix with nothing under it: no dumps" "$(status "$WORK/s5b") $(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5b")" "0 0" || show "$WORK/s5b"
+s3job "$WORK/s5e" fetch optio-backup-list-1024101522 "$WORK/scratch3" OPTIO_BACKUP_S3_ENDPOINT=
+expect "s3: list with no endpoint (AWS's own)" "$(status "$WORK/s5e") $(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5e")" "0 3" || show "$WORK/s5e"
+grep -q 'checksum' "$WORK/tmp/optio-backup-aws-config" && fail "s3: AWS's own endpoints lost the AWS CLI's default checksums" || pass "s3: AWS's own endpoints keep the AWS CLI's default checksums"
 s3job "$WORK/s5c" fetch optio-backup-list-1024101520 "$WORK/scratch3" OPTIO_BACKUP_S3_BUCKET=no-such-bucket
 expect "s3: list of a bucket that isn't there: fails" "$(status "$WORK/s5c")" 1
 s3job "$WORK/s5d" fetch optio-backup-copy-1024101521 "$WORK/scratch3"
