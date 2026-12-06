@@ -200,7 +200,9 @@ The base image also pins npm and Copilot to audited releases. Experimental
 OpenClaw remains on its Node 22 compatible release; `images/openclaw/package.json`
 and its lockfile override its MCP SDK, Undici and Zod dependencies to fixed
 versions. Audit that separate dependency tree with
-`npm audit --prefix images/openclaw --omit=dev` when updating the agent image.
+`node scripts/audit-openclaw-image.mjs` when updating the agent image (`npm audit`
+for `images/openclaw`, less the 20 node-tar advisories accepted for the `tar` 7.5.24
+pinned under OpenClaw; the script lists them and says when the exception goes).
 Pi also has a separate lockfile at `images/pi`, with its Undici dependency fixed;
 `npm audit --prefix images/pi --omit=dev` checks that tree. The `PI_VERSION` build
 argument still permits explicit overrides, which need their own validation.
