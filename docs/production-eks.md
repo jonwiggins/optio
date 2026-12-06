@@ -62,8 +62,9 @@ ingress:
 
 (`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` if the listener should stay TLS 1.3
 only: the policy above also accepts TLS 1.2, which is always classical.) An
-ALB also needs its own rule for `/api/internal/*`: the chart blocks that path
-with an ingress-nginx annotation, which no other controller reads.
+ALB also needs its own rule for `/api/internal/*`: the chart's block for that
+path is an ingress-nginx `server-snippet`, which only an ingress-nginx
+controller with snippet annotations allowed at the Critical risk level applies.
 
 An nginx-family controller needs OpenSSL 3.5 or later and a curve list left at
 `auto` or one that includes `X25519MLKEM768`. Then check the public URL from a
