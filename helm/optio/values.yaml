@@ -401,6 +401,13 @@ postgresql:
   # and the DATABASE_URL is configured with sslmode=verify-full.
   tls:
     enabled: true
+    # As redis.tls: set to false if providing certs externally (e.g.,
+    # cert-manager) and populate postgresql.tls.existingSecret.
+    autoGenerateCert: true
+    # Name of an existing Secret with tls.crt, tls.key and ca.crt, issued for
+    # <release>-postgres (and .<namespace>.svc.cluster.local). Only used when
+    # autoGenerateCert is false.
+    existingSecret: ""
     # The one elliptic curve the server uses for the TLS key exchange
     # (PostgreSQL's ssl_ecdh_curve). PostgreSQL's own default is prime256v1
     # (P-256); secp384r1 (P-384) is the stronger NIST curve. Both are classical
@@ -447,7 +454,8 @@ redis:
     # (e.g., cert-manager) and populate redis.tls.existingSecret.
     autoGenerateCert: true
     # Name of an existing TLS Secret (type kubernetes.io/tls with ca.crt key).
-    # Only used when autoGenerateCert is false.
+    # Only used when autoGenerateCert is false; left empty then, a Secret named
+    # <release>-redis-tls must exist.
     existingSecret: ""
   # Redis password authentication (requirepass). Strongly recommended alongside TLS.
   auth:

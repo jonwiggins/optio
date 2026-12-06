@@ -208,7 +208,7 @@ spec:
         {{- if .Values.postgresql.tls.enabled }}
         - name: tls-secret
           secret:
-            secretName: {{ .Release.Name }}-postgres-tls
+            secretName: {{ include "optio.postgresTlsSecret" . | quote }}
         - name: postgres-tls
           emptyDir:
             medium: Memory
