@@ -175,7 +175,7 @@ stop_drill() {
 finish() {
   local rc=$?
   if backup_shell_error "$rc"; then rc=1; fi
-  trap - INT TERM HUP
+  trap - INT TERM HUP PIPE
   if [ -n "$RUNNING_JOB" ] && kc get job "$RUNNING_JOB" >/dev/null 2>&1; then
     if [ -n "$INTO" ]; then stop_drill; else leave_restore_running; fi
     if [ "$rc" = 0 ]; then rc=1; fi
@@ -195,6 +195,7 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trap 'exit 141' PIPE
 
 backup_kube
 backup_env

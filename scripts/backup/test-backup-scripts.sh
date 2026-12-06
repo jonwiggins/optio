@@ -54,6 +54,8 @@ cat >"$WORK/bin/kubectl" <<'KUBECTL'
 #!/usr/bin/env bash
 # Records "kubectl <args>" in $FAKE/calls and answers from files in $FAKE.
 echo "kubectl $*" >>"$FAKE/calls"
+# The caller's descriptor 9 (a lock, say), when the scenario hands one in.
+if [ -e "$FAKE/fd9-probe" ]; then { echo "kubectl $*" >&9; } 2>/dev/null || true; fi
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -251,6 +253,35 @@ expect "backup-db: empty context namespace" "$(st "$WORK/default-ns")" 0
 grep -q -- '-n default create job default-backup-now-' "$FAKE/calls" && pass "backup-db: falls back to default namespace" || fail "backup-db: default namespace"
 
 # ── backup-db.sh ────────────────────────────────────────────────────────────
+# Stderr closed, or a descriptor the caller holds (9): the script runs, and
+# leaves the caller's descriptor to the commands it starts.
+scenario
+"$SH" scripts/backup/backup-db.sh --namespace optio-staging >"$WORK/closed-stderr" 2>&- </dev/null
+expect "backup-db with stderr closed: status, last line" "$? $(tail -n 1 "$WORK/closed-stderr")" "0 OPTIO_BACKUP_DUMP=$DUMP"
+scenario
+touch "$FAKE/fd9-probe"
+run "$WORK/fd9" "$SH" scripts/backup/backup-db.sh --namespace optio-staging 9>"$WORK/fd9-file"
+expect "backup-db with the caller's descriptor 9: status" "$(st "$WORK/fd9")" 0
+expect "…kubectl still has the caller's descriptor 9" "$(grep -c '^kubectl ' "$WORK/fd9-file")" "$(grep -c . "$FAKE/calls")"
+
+# Stopped while the dump runs (Ctrl-C, a cancelled pipeline, a closed
+# terminal or pipe): the signal's status, and not taken for a shell error.
+for sig in INT:130 TERM:143 HUP:129 PIPE:141; do
+  scenario
+  touch "$FAKE/hang-now"
+  set -m # a background job of a script ignores INT otherwise
+  "$SH" scripts/backup/backup-db.sh --namespace optio-staging --timeout 60 >"$WORK/sig-${sig%:*}" 2>&1 </dev/null &
+  pid=$!
+  set +m
+  n=0
+  while ! grep -q "create job optio-staging-backup-now-" "$FAKE/calls" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+  sleep 0.5
+  kill -"${sig%:*}" "$pid"
+  wait "$pid"
+  expect "backup-db stopped by SIG${sig%:*} → status ${sig#*:}" "$?" "${sig#*:}"
+  grep -q "shell error" "$WORK/sig-${sig%:*}" && fail "…called a shell error: $(cat "$WORK/sig-${sig%:*}")" || pass "…not called a shell error"
+done
+
 scenario
 rm "$FAKE/cronjob"
 run "$WORK/b0" "$SH" scripts/backup/backup-db.sh --namespace optio-staging

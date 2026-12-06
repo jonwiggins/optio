@@ -82,6 +82,11 @@ on_exit() {
   exit "$rc"
 }
 trap on_exit EXIT
+# Stopped (Ctrl-C, a cancelled pipeline, a closed terminal or pipe): through the EXIT trap.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 141' PIPE
 
 backup_kube
 backup_env
