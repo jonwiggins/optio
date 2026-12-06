@@ -270,16 +270,13 @@ struct UsageMedium: View {
         if let snapshot = entry.snapshot, !snapshot.providers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 UsageHeader(entry: entry)
-                // Claude can carry a third, per-model window; the medium widget has room
-                // for about four meters, so the first provider gives way first.
-                let budget = 4
-                let codexCount = snapshot.providers.dropFirst().reduce(0) { $0 + $1.windows.count }
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(snapshot.providers.enumerated()), id: \.element.id) { index, provider in
-                        let take = index == 0 ? max(2, budget - codexCount) : provider.windows.count
-                        VStack(alignment: .leading, spacing: 6) {
+                // Up to three windows a column (Claude's 5h, 7d and a per-model 7d):
+                // that is what the medium widget's height holds at every text size.
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(snapshot.providers) { provider in
+                        VStack(alignment: .leading, spacing: 5) {
                             Text(provider.name).font(.caption.weight(.semibold)).fixedSize()
-                            ForEach(provider.windows.prefix(take)) { w in
+                            ForEach(provider.windows.prefix(3)) { w in
                                 UsageMeter(window: w, now: entry.date)
                             }
                         }
@@ -295,17 +292,27 @@ struct UsageMedium: View {
     }
 }
 
-/// `5h        42%` over a thin bar, `resets in 2h 10m` under it.
+/// `5h · 3h 28m        42%` over a thin bar: two lines per window, so a column
+/// holds three of them (Claude's 5h, 7d and a per-model 7d) with room to spare.
 struct UsageMeter: View {
     let window: UsageGaugeWindow
     var now: Date = .now
 
     var body: some View {
         let color = UsageStyle.color(window.percent)
-        VStack(alignment: .leading, spacing: 2) {
+        let reset = UsageGauges.resetsIn(window.resetsAt, now: now)
+        VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(window.label).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.7)
+                // The reset clock goes first when the column is too narrow for both.
+                ViewThatFits(in: .horizontal) {
+                    if let reset {
+                        (Text(window.label).foregroundStyle(.secondary)
+                            + Text(" · \(reset)").foregroundStyle(.tertiary))
+                            .fixedSize()
+                    }
+                    Text(window.label).foregroundStyle(.secondary).fixedSize()
+                }
+                .font(.caption2.weight(.medium).monospacedDigit())
                 Spacer(minLength: 2)
                 Text("\(window.percent)%").font(.caption.weight(.semibold).monospacedDigit()).fixedSize()
             }
@@ -317,17 +324,9 @@ struct UsageMeter: View {
                 }
             }
             .frame(height: 4)
-            if let reset = UsageGauges.resetsIn(window.resetsAt, now: now) {
-                ViewThatFits(in: .horizontal) {
-                    Text("resets in \(reset)").fixedSize()
-                    Text(reset).fixedSize()
-                }
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(.tertiary)
-            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(window.label) window \(window.percent) percent used")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(window.label) window \(window.percent) percent used\(reset.map { ", resets in \($0)" } ?? "")")
     }
 }
 
