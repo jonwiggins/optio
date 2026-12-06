@@ -168,6 +168,16 @@ async function main() {
   const { dirname, join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const migrationsPath = join(dirname(fileURLToPath(import.meta.url)), "db", "migrations");
+  // The database may still be starting, or upgrading (docs/postgres-18.md).
+  const { waitForDatabase } = await import("./db/wait-for-database.js");
+  const { sql: rawSql } = await import("drizzle-orm");
+  await waitForDatabase(() => db.execute(rawSql`SELECT 1`), {
+    log: (attempt, err) =>
+      logger.warn(
+        { attempt, err: err instanceof Error ? err.message : String(err) },
+        "Database not reachable yet (starting, or PostgreSQL upgrading); retrying",
+      ),
+  });
   const applied = await migrateSafe(db, migrationsPath);
   logger.info({ applied }, "Database migrations applied");
   logger.info({ instanceId: INSTANCE_ID }, "API instance");

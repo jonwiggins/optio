@@ -21,7 +21,7 @@ chart now renders).
 | kube-apiserver → etcd                         | **PQ-hybrid if etcd is built with Go 1.24+** | etcd v3.6+ ships with Go 1.24                                                                                                                                                                                                                                                                   |
 | Browser, CLI, mobile apps → the public edge   | Depends on the ingress or load balancer      | The chart sets no TLS policy on the Ingress. See [The public edge](#the-public-edge)                                                                                                                                                                                                            |
 | Ingress → Optio API / web                     | No TLS                                       | Plain HTTP on the cluster network, as is pod → API                                                                                                                                                                                                                                              |
-| Optio API → in-cluster PostgreSQL             | **Not hybrid: P-384**                        | Classical. PostgreSQL 16 takes one classical curve, set by `postgresql.tls.ecdhCurve`; a client that offers only the hybrid is refused. See [In-cluster PostgreSQL](#in-cluster-postgresql)                                                                                                     |
+| Optio API → in-cluster PostgreSQL             | **Hybrid** (PostgreSQL 18, the default)      | PostgreSQL 18 with `ssl_groups=X25519MLKEM768:X25519:secp384r1` (`postgresql.tls.groups`). An install kept on 16 (`postgresql.majorVersion: "16"`, or upgraded with `--reuse-values`) is **classical: P-384**. See [In-cluster PostgreSQL](#in-cluster-postgresql)                              |
 | Optio API → in-cluster Redis                  | **Hybrid**                                   | The pinned Redis 7.4.12 on Alpine 3.22 (OpenSSL 3.5) picks it. An install upgraded with `--reuse-values` keeps its earlier image and a classical group (X25519 on the image pinned before); use `--reset-then-reuse-values` or set `redis.image.tag`. See [In-cluster Redis](#in-cluster-redis) |
 | Optio API → managed PostgreSQL / Redis        | Depends on the service                       | See [Managed PostgreSQL and Redis](#managed-postgresql-and-redis)                                                                                                                                                                                                                               |
 | Optio API → other services                    | Hybrid where the peer offers it              | See [Peers](#peers)                                                                                                                                                                                                                                                                             |
@@ -188,8 +188,8 @@ when they ask for TLS at all; the service picks the group. The check is
 so a `DATABASE_URL` whose `sslmode` leaves TLS off is reported as `TLS off`
 and not as a group, and every `REDIS_URL` entry is covered. Run it from a
 checkout against the service before deploying on it, or in the API pod
-afterwards. The chart's own PostgreSQL 16 reports `secp384r1` (`classical`)
-and its Redis `X25519MLKEM768` (`hybrid`).
+afterwards. The chart's own PostgreSQL reports `X25519MLKEM768` (`hybrid`) on 18,
+`secp384r1` (`classical`) on 16, and its Redis `X25519MLKEM768` (`hybrid`).
 
 What decides it on the server:
 
@@ -208,14 +208,16 @@ What decides it on the server:
 
 ## In-cluster PostgreSQL
 
-The chart's PostgreSQL 16 does its TLS 1.3 key exchange on the curve in `postgresql.tls.ecdhCurve` (PostgreSQL's `ssl_ecdh_curve`), by default `secp384r1` (P-384) instead of PostgreSQL's own default `prime256v1` (P-256). P-384 is still classical elliptic-curve Diffie-Hellman: it leaves P-256, but it is **not post-quantum** and does not protect traffic recorded today against a future quantum computer. PostgreSQL 16 takes exactly one curve there and refuses `X25519`, a list, or a hybrid name such as `X25519MLKEM768` (the server does not start); a hybrid group needs PostgreSQL 18, which the chart offers as an opt-in (`postgresql.majorVersion: "18"`, key exchange `X25519MLKEM768` with X25519 and P-384 fallbacks): see [postgres-18.md](postgres-18.md) before switching an install that has data.
+The chart's PostgreSQL is 18 by default (`postgresql.majorVersion: "18"`). It does its TLS 1.3 key exchange with the groups in `postgresql.tls.groups` (PostgreSQL 18's `ssl_groups`), by default `X25519MLKEM768:X25519:secp384r1`: the hybrid post-quantum group first, so the API (Node 26, OpenSSL 3.5), the migrations and the backup job get `X25519MLKEM768`, and a client without ML-KEM falls back to X25519 or P-384. PostgreSQL 18's own default (`X25519:prime256v1`) is classical; the chart's list is what makes this leg hybrid.
 
-An existing install gets the curve on `helm upgrade`: PostgreSQL restarts once on the same data, and every client (the API, migrations, the backup job) connects as before. `helm upgrade --reuse-values` keeps the old values and with them PostgreSQL's default curve; add `--set postgresql.tls.ecdhCurve=secp384r1`. To check:
+An install whose volume holds a PostgreSQL 16 database is upgraded to 18 on `helm upgrade`, by the pod itself (a dump with 16, a restore into a new 18 database; the 16 database is kept on the volume): see [postgres-18.md](postgres-18.md) for the downtime, the disk it needs, and how to go back. Two cases stay on 16 and stay **classical**: `postgresql.majorVersion: "16"` (the opt-out), and `helm upgrade --reuse-values`, which keeps the previous chart's values (no 18 image); use `--reset-then-reuse-values`. On 16 the exchange is on the one curve in `postgresql.tls.ecdhCurve` (PostgreSQL 16's `ssl_ecdh_curve`), by default `secp384r1` (P-384) instead of PostgreSQL's own default `prime256v1` (P-256): still classical elliptic-curve Diffie-Hellman, **not post-quantum**, with no protection for traffic recorded today against a future quantum computer. PostgreSQL 16 takes exactly one curve there and refuses `X25519`, a list, or a hybrid name such as `X25519MLKEM768` (the server does not start).
+
+To check:
 
 ```bash
-kubectl exec -n optio deploy/optio-postgres -- sh -c \
-  'echo | openssl s_client -starttls postgres -connect 127.0.0.1:5432 2>/dev/null | grep "Peer Temp Key"'
-# Peer Temp Key: ECDH, secp384r1, 384 bits
+kubectl exec -n optio deploy/optio-postgres -c postgres -- sh -c \
+  'echo | openssl s_client -starttls postgres -connect 127.0.0.1:5432 2>/dev/null | grep "Negotiated TLS1.3 group"'
+# Negotiated TLS1.3 group: X25519MLKEM768     (on 16: no such line; "Peer Temp Key: ECDH, secp384r1, 384 bits")
 ```
 
 ## In-cluster Redis
@@ -237,7 +239,7 @@ DATABASE_URL='postgres://…?sslmode=verify-full' REDIS_URL='rediss://…' \
 
 ```
 PQ TLS smoke test (Node v26.13.1, OpenSSL 3.5.9), hybrid required
-  ✗ postgres    optio-postgres:5432        TLSv1.3  secp384r1  classical
+  ✓ postgres    optio-postgres:5432        TLSv1.3  X25519MLKEM768  hybrid
   ✓ redis       optio-redis:6379           TLSv1.3  X25519MLKEM768  hybrid
   ✓ kubernetes  10.96.0.1:443              TLSv1.3  X25519MLKEM768  hybrid
 ```

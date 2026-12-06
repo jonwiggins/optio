@@ -365,17 +365,25 @@ configAsCode:
 # ──────────────────────────────────────────────────────────────────────────────
 postgresql:
   enabled: true
-  # The bundled PostgreSQL's major version: "16" (the default) or "18".
-  # "18" is opt-in: it runs image18 and can do its TLS key exchange with a
-  # hybrid post-quantum group (tls.groups). An install that already has data
-  # is NOT upgraded in place: PostgreSQL 18 refuses to start on the PostgreSQL
-  # 16 database until you have followed docs/postgres-18.md (dump, switch,
-  # restore). Leave it alone and nothing changes.
-  majorVersion: "16"
+  # The bundled PostgreSQL's major version: "18" (the default) or "16".
+  # 18 runs image18 and does its TLS key exchange with a hybrid post-quantum
+  # group (tls.groups). An install whose volume holds a PostgreSQL 16 database
+  # is upgraded on the first start of 18, by itself: dump with 16, restore
+  # into a new 18 database. It needs about twice the database's size free on
+  # the volume, keeps the 16 database (pgdata-16) and the dump on the volume
+  # until you remove them, and Optio is unavailable while it runs.
+  # docs/postgres-18.md has the details, the disk cost, and how to go back.
+  # "16" keeps PostgreSQL 16 and upgrades nothing.
+  # `helm upgrade --reuse-values` keeps the previous chart's values, which
+  # have no majorVersion: such a release stays on 16 (use
+  # --reset-then-reuse-values to take the new default).
+  majorVersion: "18"
+  # PostgreSQL 16: the server with majorVersion "16"; with "18", only the
+  # automatic upgrade's dump of a 16 database. Keep it a 16 image.
   image:
     repository: postgres
     tag: "16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
-  # The image when majorVersion is "18" (the backup job's too).
+  # PostgreSQL 18: the server with majorVersion "18" (the backup job's too).
   image18:
     repository: postgres
     tag: "18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
@@ -414,8 +422,9 @@ postgresql:
     # elliptic-curve Diffie-Hellman, not post-quantum. PostgreSQL 16 takes a
     # single curve here and cannot use X25519 or a hybrid group. Empty leaves
     # PostgreSQL's default. Changing it restarts PostgreSQL; no data changes.
+    # Read only with majorVersion "16".
     ecdhCurve: secp384r1
-    # With majorVersion "18", used instead of ecdhCurve: the groups the server
+    # With majorVersion "18" (the default), used instead of ecdhCurve: the groups the server
     # accepts for the TLS key exchange, most preferred first
     # (PostgreSQL 18's ssl_groups, a colon-separated list). X25519MLKEM768 is
     # the hybrid post-quantum group (X25519 with ML-KEM-768); X25519 and
@@ -557,9 +566,10 @@ backup:
     # The pod's scratch space for one dump between pg_dump and the upload.
     scratchSize: 20Gi
   # The image pg_dump and pg_restore come from; empty: the bundled
-  # PostgreSQL's image (postgresql.image, 16; postgresql.image18 with
-  # postgresql.majorVersion "18"). pg_dump refuses a server newer than itself:
-  # an external PostgreSQL newer than 16 needs that version's image here.
+  # PostgreSQL's image (postgresql.image18, 18; postgresql.image with
+  # postgresql.majorVersion "16"), and postgresql.image (16) for an external
+  # database. pg_dump refuses a server newer than itself: an external
+  # PostgreSQL newer than 16 needs that version's image here.
   image:
     repository: ""
     tag: ""

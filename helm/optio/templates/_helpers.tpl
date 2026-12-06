@@ -25,7 +25,9 @@ Database URL
 {{- end }}
 
 {{/*
-The bundled PostgreSQL's major version: "16" (the default) or "18".
+The bundled PostgreSQL's major version: "16" or "18". values.yaml says "18";
+a release whose values predate the key (`helm upgrade --reuse-values` from an
+older chart, whose values have no postgresql.image18) stays on "16".
 */}}
 {{- define "optio.postgresMajor" -}}
 {{- $major := toString (.Values.postgresql.majorVersion | default "16") -}}
@@ -33,6 +35,20 @@ The bundled PostgreSQL's major version: "16" (the default) or "18".
 {{- fail (printf "postgresql.majorVersion must be \"16\" or \"18\" (got %q)" $major) -}}
 {{- end -}}
 {{- $major -}}
+{{- end }}
+
+{{/*
+The superuser the bundled PostgreSQL's image makes, and its password: the
+server's env, and the upgrade init containers' (the same role and password).
+*/}}
+{{- define "optio.postgresServerEnv" -}}
+- name: POSTGRES_USER
+  value: {{ .Values.postgresql.auth.username }}
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-postgres-credentials
+      key: POSTGRES_PASSWORD
 {{- end }}
 
 {{/*

@@ -1,24 +1,38 @@
 # The bundled PostgreSQL's data-directory check (templates/postgres.yaml, the
-# init container check-data-version; docs/postgres-18.md). Run with `sh -c` in
-# PostgreSQL's own image, as its user, before PostgreSQL 18 starts. It only
-# reads: PostgreSQL 18 starts on an empty data directory or on a PostgreSQL 18
-# database, and on anything else the pod stops here with nothing changed.
-# Moving an older database aside is a step the operator runs by hand, once
-# (docs/postgres-18.md): no value makes the chart do it, so no value left
-# behind can make it happen again on a later start.
+# init container check-data-version; docs/postgres-18.md). Run with
+# `sh -c <this> check-data-version [<major>]` in the image the server runs, as
+# its user, just before the server starts. It only reads: the server starts on
+# an empty data directory or on a database of its own major version, and on
+# anything else the pod stops here with one explanation and nothing changed.
+# <major>, when given, is the version the release asks for (18): an image of
+# another version is refused too. The automatic upgrade from 16 runs before
+# this (postgres-upgrade-dump.sh, postgres-upgrade-restore.sh); what reaches
+# this check is what it would not upgrade.
 # shellcheck shell=sh
 set -eu
-want=18
+want="${1:-}"
 # Where the pod mounts the volume (the chart's tests point it at a directory).
 data="${OPTIO_PG_VOLUME:-/var/lib/postgresql/data}"
 dir="$data/pgdata"
+up="$data/pg-upgrade"
 image="$(postgres -V | sed -E 's/^[^0-9]*([0-9]+).*$/\1/')"
-if [ "$image" != "$want" ]; then
+if [ -n "$want" ] && [ "$image" != "$want" ]; then
   echo "optio: postgresql.majorVersion is $want, but this image is PostgreSQL $image (postgresql.image18). Not starting." >&2
   exit 1
 fi
-# No database: PostgreSQL makes a new one.
-[ -e "$dir/PG_VERSION" ] || exit 0
+if [ ! -e "$dir/PG_VERSION" ]; then
+  # No database. PostgreSQL makes a new one, unless an upgrade to 18 has moved
+  # the old one aside and not yet restored it: a new, empty database would
+  # then serve in its place.
+  if [ -e "$up/dump-16.sql" ] && [ ! -e "$up/done" ]; then
+    cat >&2 <<MSG
+optio: the upgrade to PostgreSQL 18 is unfinished: the PostgreSQL 16 database is in $data/pgdata-16 and its dump in $up/dump-16.sql.
+optio: Not starting PostgreSQL $image on an empty database; nothing was changed. Set postgresql.majorVersion to "18" (the default) to finish the upgrade, or see docs/postgres-18.md to go back to 16.
+MSG
+    exit 1
+  fi
+  exit 0
+fi
 # The file exactly as written (a trailing "x" keeps command substitution from
 # dropping newlines), less the one newline PostgreSQL ends it with.
 found="$(cat "$dir/PG_VERSION"; echo x)"
@@ -31,12 +45,21 @@ case "$found" in
     exit 1
     ;;
 esac
-[ "$found" != "$want" ] || exit 0
-cat >&2 <<MSG
-optio: this volume holds a PostgreSQL $found database ($dir).
-optio: PostgreSQL $want cannot open it, and the chart does not upgrade it in place.
-optio: Not starting; nothing was changed. Either set postgresql.majorVersion back to "$found",
-optio: or follow docs/postgres-18.md: with a dump taken and the API stopped, move this
-optio: database aside on the volume, start PostgreSQL $want empty and restore the dump into it.
+[ "$found" != "$image" ] || exit 0
+if [ "$found" = 16 ] && [ "$image" = 18 ]; then
+  cat >&2 <<MSG
+optio: this volume holds a PostgreSQL 16 database ($dir), and the automatic upgrade to 18 did not run: an earlier one finished ($up/done).
+optio: Not starting; nothing was changed. Set postgresql.majorVersion to "16" to run this database, or, to upgrade it again, move $up and $data/pgdata-18 (if there) off the volume's top level (docs/postgres-18.md).
 MSG
+elif [ "$found" = 16 ] || [ "$found" = 18 ]; then
+  cat >&2 <<MSG
+optio: this volume holds a PostgreSQL $found database ($dir), and this image is PostgreSQL $image.
+optio: Not starting; nothing was changed. Set postgresql.majorVersion to "$found" (docs/postgres-18.md).
+MSG
+else
+  cat >&2 <<MSG
+optio: this volume holds a PostgreSQL $found database ($dir), and this image is PostgreSQL $image.
+optio: Not starting; nothing was changed. The chart runs PostgreSQL 16 or 18: move this database's data with a dump (docs/postgres-18.md).
+MSG
+fi
 exit 1
