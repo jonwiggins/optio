@@ -1,10 +1,11 @@
 # hadolint rules for `pnpm check:infra` (scripts/check-infra.sh): Dockerfile.* and images/*.Dockerfile.
 ignored:
   # Version pinning of distro / language packages. The images pin what matters by digest
-  # (base images) and explicit ARGs (Claude Code, pnpm, npm, and the release archives checked
-  # by SHA-256: glab, the AWS CLI, OpenCode, Go, bun, uv, rustup — scripts/image-downloads.test.mjs);
-  # apt, pip, npm and apk packages are taken at the distro's or registry's current version on
-  # purpose, so a rebuild picks up their security fixes.
+  # (base images) and explicit versions (Claude Code, pnpm, npm, and release archives checked by
+  # SHA-256: glab, OpenCode, Go, uv, rustup); apt, pip, npm and apk packages, and the AWS CLI and
+  # bun (their vendor signatures verified against pinned keys, images/tools), are taken at the
+  # current version on purpose, so a rebuild picks up their security fixes
+  # (scripts/image-downloads.test.mjs checks every download).
   - DL3008 # apt-get install <pkg>=<version>
   - DL3013 # pip install <pkg>==<version>
   - DL3016 # npm install <pkg>@<version>

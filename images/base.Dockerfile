@@ -77,22 +77,10 @@ RUN ARCH=$(dpkg --print-architecture) \
     && rm /tmp/glab.deb
 
 # AWS CLI v2 (used for AWS CodeCommit clone auth via `aws codecommit credential-helper`
-# and for `aws codecommit create-pull-request` from agents). AWS publishes a PGP
-# signature per archive rather than checksums: these SHA-256s are of the
-# versioned archives whose .sig verified against the AWS CLI Team key
-# FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C (the AWS CLI install guide).
-ARG AWS_CLI_VERSION=2.43.3
-RUN ARCH_RAW=$(dpkg --print-architecture) \
-    && case "$ARCH_RAW" in \
-         amd64) AWS_ARCH=x86_64 aws_sha256=9308a3d27aa5f34985ed59ff79bfd29b5378d407eee9d507f86e8f8da5a17919 ;; \
-         arm64) AWS_ARCH=aarch64 aws_sha256=e73c277e4e1f3e374092915ab9eaff6622578fae64ea4bb27dbdf073acf20ca7 ;; \
-         *) echo "Unsupported arch: $ARCH_RAW" && exit 1 ;; \
-       esac \
-    && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_ARCH}-${AWS_CLI_VERSION}.zip" -o /tmp/awscliv2.zip \
-    && echo "$aws_sha256  /tmp/awscliv2.zip" | sha256sum -c - \
-    && unzip -q /tmp/awscliv2.zip -d /tmp \
-    && /tmp/aws/install \
-    && rm -rf /tmp/awscliv2.zip /tmp/aws
+# and for `aws codecommit create-pull-request` from agents): the latest release,
+# its signature checked against the AWS CLI Team key (images/tools/aws-cli.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/aws-cli.sh
 
 # Node.js 26.13.1, including the November 2026 security fixes.
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

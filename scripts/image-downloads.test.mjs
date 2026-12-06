@@ -1,6 +1,9 @@
-// Every download an image build makes is pinned and checked (the cryptography
-// audit's supply-chain item): a release archive or binary fetched with curl or
-// wget has its SHA-256 checked before it is used, an apt key its fingerprint,
+// Every download an image build makes is checked (the cryptography audit's
+// supply-chain item): a release archive or binary fetched with curl or wget,
+// in a Dockerfile or in the install scripts in images/tools, has its SHA-256
+// checked before it is used (a pinned one, or one from a signed checksum
+// file), or its signature verified against a pinned key fingerprint
+// (`gpg --assert-signer`); an apt key has its fingerprint compared,
 // npm installs name their versions (npm then checks the registry's integrity)
 // and pip installs take hashes. What deliberately tracks upstream is listed in
 // ALLOWED with the reason; an entry that no longer matches anything fails
@@ -24,6 +27,11 @@ const DOCKERFILES = [
     .sort()
     .map((f) => `images/${f}`),
 ];
+const SCRIPTS = readdirSync(join(root, "images/tools"))
+  .filter((f) => f.endsWith(".sh"))
+  .sort()
+  .map((f) => `images/tools/${f}`);
+const SOURCES = [...DOCKERFILES, ...SCRIPTS];
 
 // [file, a substring of the offending command, why it stays as it is].
 const ALLOWED = [
@@ -65,8 +73,20 @@ const ALLOWED = [
   ["images/dart.Dockerfile", "dart pub global activate", "the dart preset tracks current tools"],
 ];
 
-/** The RUN instructions of a Dockerfile, continuation lines joined. */
+/**
+ * The RUN instructions of a Dockerfile, continuation lines joined; a script is
+ * one "run": its commands, comments left out, joined with `;`.
+ */
 function runs(file) {
+  if (file.endsWith(".sh")) {
+    return [
+      read(file)
+        .replace(/\\\n/g, " ")
+        .split("\n")
+        .filter((l) => !/^\s*#/.test(l))
+        .join(" ; "),
+    ];
+  }
   const out = [];
   const lines = read(file).split("\n");
   for (let i = 0; i < lines.length; i++) {
@@ -80,15 +100,31 @@ function runs(file) {
   return out;
 }
 
+/** Whether a gpg command verifies <target> as signed by a pinned fingerprint. */
+function signed(run, target) {
+  const gpg = new RegExp(
+    `\\bgpg [^;&|]*--assert-signer ("?)(\\S+?)\\1 [^;&|]*--verify [^;&|]*"?${target}"?(?:\\s|$)`,
+  );
+  const m = gpg.exec(run);
+  if (!m) return false;
+  let fpr = m[2];
+  const v = /^\$\{?(\w+)\}?$/.exec(fpr);
+  if (v) fpr = new RegExp(`(?:^|[\\s;])${v[1]}=([0-9A-F]{40})(?=[\\s;]|$)`).exec(run)?.[1] ?? "";
+  return /^[0-9A-F]{40}$/.test(fpr);
+}
+
 /** Each command that fetches or installs something without a pin or check. */
 function findings(file, run) {
   const found = [];
   const add = (what, command) => found.push({ file, what, command: command.trim() });
-  // curl / wget: the bytes must land in a file whose SHA-256 is checked
-  // (`echo "<sum>  <file>" | sha256sum -c -`), or, for an apt key, whose
-  // fingerprints are compared (`gpg --show-keys ... <file>`).
+  // curl / wget (a URL or a variable among the arguments; an apt package list
+  // has neither): the bytes must land in a file whose SHA-256 is checked
+  // (`echo "<sum>  <file>" | sha256sum -c -`), whose signature is verified
+  // against a pinned fingerprint (`gpg --assert-signer <fingerprint> ...
+  // --verify ... <file>`), or, for an apt key, whose fingerprints are compared
+  // (`gpg --show-keys ... <file> | ... | diff -`).
   for (const m of run.matchAll(/\b(?:curl|wget)\s[^;&|]*?(?=&&|\|\||;|\||$)/g)) {
-    if (!/https?:\/\//.test(m[0])) continue;
+    if (!/https?:\/\/|\$/.test(m[0])) continue;
     const out = /\s(?:-o|-O|--output)\s+("?)(\S+?)\1(?:\s|$)/.exec(m[0]);
     if (!out) {
       add(
@@ -97,10 +133,13 @@ function findings(file, run) {
       );
       continue;
     }
+    if (out[2] === "/dev/null") continue;
     const target = out[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const sum = new RegExp(`echo "\\$\\w+  ${target}" \\| sha256sum -c -`);
     const key = new RegExp(`gpg --show-keys --with-colons ${target}\\b[\\s\\S]*?\\| diff - `);
-    if (!sum.test(run) && !key.test(run)) add("download without a checksum", m[0]);
+    if (!sum.test(run) && !key.test(run) && !signed(run, target)) {
+      add("download without a checksum", m[0]);
+    }
   }
   // npm install of named packages: each one with a version.
   for (const m of run.matchAll(/\bnpm (?:install|i)\s([^;&|)]*)/g)) {
@@ -133,7 +172,7 @@ const allowedBy = (f) =>
   ALLOWED.find(([file, part]) => file === f.file && f.command.includes(part));
 
 describe("image build downloads", () => {
-  const all = DOCKERFILES.flatMap((file) => runs(file).flatMap((run) => findings(file, run)));
+  const all = SOURCES.flatMap((file) => runs(file).flatMap((run) => findings(file, run)));
 
   it("pins and checks every download, except the listed exceptions", () => {
     const unexplained = all.filter((f) => !allowedBy(f));
@@ -151,9 +190,12 @@ describe("image build downloads", () => {
     assert.deepEqual(stale, []);
   });
 
-  it("checks one SHA-256 per platform the images are released for", () => {
-    for (const file of DOCKERFILES) {
-      for (const run of runs(file).filter((r) => /sha256sum -c/.test(r))) {
+  it("pins one SHA-256 per platform the images are released for", () => {
+    // (A checksum taken from a signed checksum file is not pinned here.)
+    for (const file of SOURCES) {
+      for (const run of runs(file).filter(
+        (r) => /sha256sum -c/.test(r) && !/--assert-signer/.test(r),
+      )) {
         const sums = [...run.matchAll(/\b(amd64|arm64|x86_64|aarch64)\)[^;]*?sha256=([0-9a-f]+)/g)];
         assert.ok(
           sums.length >= 2,
@@ -182,6 +224,30 @@ describe("image build downloads", () => {
       f('curl -fsSL "https://e.com/a.zip" -o /tmp/a.zip && echo "$s  /tmp/b.zip" | sha256sum -c -'),
       ["download without a checksum"],
     );
+    const fpr = "F3DCC08A8572C0749B3E18888EAB4D40A7B22B59";
+    assert.deepEqual(
+      f(
+        `curl -fsSL "$u" -o "$w/a.zip" ; gpg --batch --assert-signer ${fpr} --verify "$w/a.zip.sig" "$w/a.zip"`,
+      ),
+      [],
+    );
+    assert.deepEqual(
+      f(
+        `k=${fpr} ; curl -fsSL "$u.asc" -o "$w/s.asc" ; gpg --assert-signer "$k" --verify "$w/s.asc"`,
+      ),
+      [],
+    );
+    assert.deepEqual(f('curl -fsSL "$u" -o "$w/a.zip" ; gpg --verify "$w/a.zip.sig" "$w/a.zip"'), [
+      "download without a checksum",
+    ]);
+    assert.deepEqual(
+      f(
+        'curl -fsSL "$u" -o "$w/a.zip" ; gpg --assert-signer "$k" --verify "$w/a.zip.sig" "$w/a.zip"',
+      ),
+      ["download without a checksum"],
+    );
+    assert.deepEqual(f('curl -fsSL "$u" | sh'), ["downloads to stdout (piped, not checked)"]);
+    assert.deepEqual(f("apt-get install -y git curl wget jq unzip"), []);
     assert.deepEqual(f("npm install -g tsx && npm uninstall -g npm"), [
       "npm package tsx without a version",
     ]);
@@ -191,7 +257,11 @@ describe("image build downloads", () => {
     ]);
   });
 
-  it("keeps every RUN instruction syntactically valid", () => {
+  it("keeps every RUN instruction and install script syntactically valid", () => {
+    for (const file of SCRIPTS) {
+      const r = spawnSync("sh", ["-n", join(root, file)], { encoding: "utf8" });
+      assert.equal(r.status, 0, `${file}: ${r.stderr}`);
+    }
     for (const file of DOCKERFILES) {
       for (const run of runs(file)) {
         const r = spawnSync("sh", ["-n", "-c", run], { encoding: "utf8" });
