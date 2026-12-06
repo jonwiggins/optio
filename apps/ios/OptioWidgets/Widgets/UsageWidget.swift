@@ -147,13 +147,26 @@ private struct UsageHeader: View {
     }
 }
 
-/// The window closest to its cap as a ring: the percent inside, the provider and
-/// window under it, then when it resets.
+/// Claude and Codex side by side, or the one provider there is: each as a ring
+/// of its window closest to the cap (the percent inside), the provider and window
+/// under it, then when it resets.
 struct UsageSmall: View {
     let entry: UsageEntry
 
     var body: some View {
-        if let worst = entry.snapshot?.worst {
+        if let providers = entry.snapshot?.providers, providers.count >= 2 {
+            VStack(alignment: .leading, spacing: 4) {
+                UsageHeader(entry: entry)
+                Spacer(minLength: 0)
+                HStack(alignment: .top, spacing: 6) {
+                    ForEach(providers.prefix(2)) { p in
+                        if let w = p.worst { UsageRingColumn(provider: p, window: w, now: entry.date) }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if let worst = entry.snapshot?.worst {
             let color = UsageStyle.color(worst.window.percent)
             VStack(alignment: .leading, spacing: 4) {
                 UsageHeader(entry: entry)
@@ -193,6 +206,58 @@ struct UsageSmall: View {
             .accessibilityElement(children: .combine)
         } else {
             UsageMessage(entry: entry)
+        }
+    }
+}
+
+/// One provider in the small widget's pair: its worst window as a ring with the
+/// percent inside, then the provider, the window and when it resets, centred.
+struct UsageRingColumn: View {
+    let provider: UsageGaugeProvider
+    let window: UsageGaugeWindow
+    var now: Date = .now
+
+    var body: some View {
+        VStack(spacing: 3) {
+            UsageRing(percent: window.percent, lineWidth: 5)
+                .frame(width: 50, height: 50)
+            Text(provider.name)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            ViewThatFits(in: .horizontal) {
+                if let reset = UsageGauges.resetsIn(window.resetsAt, now: now) {
+                    Text("\(window.label) · \(reset)").fixedSize()
+                }
+                Text(window.label).fixedSize()
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(provider.name) \(window.label): \(window.percent) percent used\(UsageGauges.resetsIn(window.resetsAt, now: now).map { ", resets in \($0)" } ?? "")")
+    }
+}
+
+/// A ring filled to `percent` in its severity colour, the number inside.
+struct UsageRing: View {
+    let percent: Int
+    var lineWidth: CGFloat = 7
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.fill.secondary, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: CGFloat(percent) / 100)
+                .stroke(UsageStyle.color(percent), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .widgetAccentable()
+            Text("\(percent)%")
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+                .padding(.horizontal, lineWidth + 2)
         }
     }
 }
