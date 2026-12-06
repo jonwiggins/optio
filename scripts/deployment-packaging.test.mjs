@@ -212,6 +212,37 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
     );
     assert.equal(external.OPTIO_ENCRYPTION_KEY_PREVIOUS, undefined);
   });
+  it("sets the PostgreSQL TLS curve only while the chart's PostgreSQL TLS is on", () => {
+    const postgresArgs = (...extra) =>
+      render(...extra).find((o) => o.kind === "Deployment" && o.metadata.name === "optio-postgres")
+        .spec.template.spec.containers[0].args;
+    const settings = (args) => args.filter((_, i) => i % 2 === 1);
+    const tlsOn = ["--set", "postgresql.tls.enabled=true"];
+    const tlsFlags = [
+      "ssl=on",
+      "ssl_cert_file=/etc/postgres-tls/tls.crt",
+      "ssl_key_file=/etc/postgres-tls/tls.key",
+      "ssl_min_protocol_version=TLSv1.3",
+    ];
+    // Every setting is its own `-c <name>=<value>` pair.
+    const byDefault = postgresArgs(...tlsOn);
+    assert.deepEqual(
+      byDefault.filter((_, i) => i % 2 === 0),
+      Array(5).fill("-c"),
+    );
+    assert.deepEqual(settings(byDefault), [...tlsFlags, "ssl_ecdh_curve=secp384r1"]);
+    assert.deepEqual(
+      settings(postgresArgs(...tlsOn, "--set", "postgresql.tls.ecdhCurve=prime256v1")),
+      [...tlsFlags, "ssl_ecdh_curve=prime256v1"],
+    );
+    // Empty, or values kept from a release older than the setting (`--reuse-values`), leave
+    // PostgreSQL's own default.
+    for (const unset of ["postgresql.tls.ecdhCurve=", "postgresql.tls.ecdhCurve=null"])
+      assert.deepEqual(settings(postgresArgs(...tlsOn, "--set", unset)), tlsFlags);
+    // Without TLS the server gets no arguments at all, whatever the curve says.
+    assert.equal(postgresArgs(), undefined);
+    assert.equal(postgresArgs("--set", "postgresql.tls.ecdhCurve=prime256v1"), undefined);
+  });
   it("renders the substituted package without creating a Namespace", () => {
     const file = join(temp(), "values.yaml");
     writeFileSync(file, packageValues());
