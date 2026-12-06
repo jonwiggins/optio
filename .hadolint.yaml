@@ -1,9 +1,10 @@
 # hadolint rules for `pnpm check:infra` (scripts/check-infra.sh): Dockerfile.* and images/*.Dockerfile.
 ignored:
   # Version pinning of distro / language packages. The images pin what matters by digest
-  # (base images) and explicit ARGs (Claude Code, glab, Go, pnpm, npm); apt, pip, npm and apk
-  # packages are taken at the distro's or registry's current version on purpose, so a rebuild
-  # picks up their security fixes.
+  # (base images) and explicit ARGs (Claude Code, pnpm, npm, and the release archives checked
+  # by SHA-256: glab, the AWS CLI, OpenCode, Go, bun, uv, rustup — scripts/image-downloads.test.mjs);
+  # apt, pip, npm and apk packages are taken at the distro's or registry's current version on
+  # purpose, so a rebuild picks up their security fixes.
   - DL3008 # apt-get install <pkg>=<version>
   - DL3013 # pip install <pkg>==<version>
   - DL3016 # npm install <pkg>@<version>
@@ -11,8 +12,9 @@ ignored:
   # Pipes without `SHELL ["/bin/bash", "-o", "pipefail", "-c"]`. A SHELL instruction is part of
   # the image config, so one in images/base.Dockerfile would be inherited by every preset built
   # on it and by users' own Dockerfiles that start FROM an Optio image, changing how their RUN
-  # lines behave (and `cmd | grep -q` pipes would fail on SIGPIPE). The pipes here are
-  # `curl | sh` installers whose next step fails when curl did, and `echo | sha256sum -c`.
+  # lines behave (and `cmd | grep -q` pipes would fail on SIGPIPE). The pipes here are the
+  # Cursor `curl | bash` installer, whose next step fails when curl did, apt key fingerprint
+  # checks that end in `diff`, and `echo | sha256sum -c`.
   - DL4006
   # Advisory (info) rules the images deliberately don't follow.
   - DL3015 # --no-install-recommends: the presets install toolchains with their recommends

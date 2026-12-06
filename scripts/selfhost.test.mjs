@@ -28,6 +28,10 @@ pi() { :; }
 node() { printf 'node %s\\n' "$*"; }
 codex() { printf '%s\\n' --dangerously-bypass-approvals-and-sandbox; }
 readlink() { printf '/tmp/optio/cursor-agent\\n'; }
+dpkg() { printf 'amd64\\n'; }
+sha256sum() { cat >/dev/null; }
+tar() { :; }
+chmod() { :; }
 mv() { :; }; rm() { :; }; mkdir() { :; }; cp() { :; }; ln() { :; }
 `;
   const r = spawnSync("sh", ["-ec", stub + commands.join("\n")], {
@@ -49,7 +53,7 @@ describe("selfhost images", () => {
       "@google/gemini-cli",
       "openclaw",
       "https://cursor.com/install",
-      "https://opencode.ai/install",
+      "https://github.com/anomalyco/opencode/releases/download/v1.14.20/opencode-linux-x64.tar.gz",
     ])
       assert.ok(out.includes(pkg), pkg);
     assert.ok(!out.includes("@modelcontextprotocol/"));
@@ -73,7 +77,7 @@ describe("selfhost images", () => {
       "@github/copilot",
       "@google/gemini-cli",
       "https://cursor.com",
-      "https://opencode.ai",
+      "anomalyco/opencode",
     ])
       assert.ok(!out.includes(absent), absent);
   });
