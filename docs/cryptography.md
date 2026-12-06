@@ -87,6 +87,7 @@ how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 - **Replay protection**: Both inbound GitHub webhooks (`tickets.ts`, 5-minute window) and internal pod auth (`hmac-auth-service.ts`, 5-minute window) validate timestamps to prevent replay attacks.
 - **No TLS group is pinned on the API's side**: no code restricts the key-exchange groups or ciphers of a connection the API opens. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only set the protocol floor. The one group setting in the chart is on the server side of the in-cluster Postgres, next.
 - **In-cluster Postgres key exchange**: the chart starts PostgreSQL 16 with `ssl_ecdh_curve=secp384r1` (`postgresql.tls.ecdhCurve`), so the TLS 1.3 key exchange is P-384 rather than PostgreSQL's default P-256. That is still classical ECDH and **not PQ-safe**; PostgreSQL 16 cannot use a hybrid group. See [pq-readiness.md](pq-readiness.md#in-cluster-postgresql).
+- **In-cluster Redis key exchange**: the chart's Redis image (7.4.12 on Alpine 3.22, OpenSSL 3.5) negotiates the hybrid `X25519MLKEM768` with the API; Redis has no group setting, so the image's OpenSSL decides. See [pq-readiness.md](pq-readiness.md#in-cluster-redis).
 
 ---
 

@@ -406,7 +406,11 @@ redis:
   enabled: true
   image:
     repository: redis
-    tag: "7-alpine@sha256:6ba19c50b56777f5c11c58eff8ddb69d0d5f27ba131cffb63f180ccfd43c66af"
+    # Redis has no setting for TLS key-exchange groups: its OpenSSL's defaults
+    # decide. Alpine 3.22 carries OpenSSL 3.5, which accepts the hybrid
+    # post-quantum group the API offers (X25519MLKEM768); a 3.21 build
+    # negotiates X25519. Keep the base in the tag (docs/redis.md).
+    tag: "7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   # Kubernetes nodeSelector for Redis pods (opt-in).
   nodeSelector: {}
   resources:

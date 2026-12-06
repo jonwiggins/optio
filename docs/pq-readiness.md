@@ -221,6 +221,10 @@ kubectl exec -n optio deploy/optio-postgres -- sh -c \
 # Peer Temp Key: ECDH, secp384r1, 384 bits
 ```
 
+## In-cluster Redis
+
+Redis has no setting for TLS key-exchange groups; the OpenSSL it is linked to decides. The chart pins `redis:7.4.12-alpine3.22` by digest: Redis 7.4.12 on Alpine 3.22, whose OpenSSL 3.5 accepts the API's `X25519MLKEM768` key share, so this leg is hybrid. The same Redis on Alpine 3.21 (OpenSSL 3.3, the chart's image before) negotiates X25519. A client without ML-KEM (OpenSSL older than 3.5) still connects, on X25519 or a NIST curve. Upgrading and checking: [redis.md](redis.md#built-in-redis-image-and-tls-key-exchange). A managed or external Redis (`externalRedis.url`) negotiates whatever that service offers.
+
 ## Verification
 
 `pq:smoke` (`apps/api/scripts/pq-smoke.ts`) handshakes with every TLS leg of the API's environment the way the API does and prints what each negotiated: Postgres (`DATABASE_URL`), Redis (`REDIS_URL`), the Kubernetes API server, and any hosts given as arguments.
@@ -237,7 +241,7 @@ DATABASE_URL='postgres://…?sslmode=verify-full' REDIS_URL='rediss://…' \
 ```
 PQ TLS smoke test (Node v26.13.1, OpenSSL 3.5.9), hybrid required
   ✗ postgres    optio-postgres:5432        TLSv1.3  secp384r1  classical
-  ✗ redis       optio-redis:6379           TLSv1.3  X25519  classical
+  ✓ redis       optio-redis:6379           TLSv1.3  X25519MLKEM768  hybrid
   ✓ kubernetes  10.96.0.1:443              TLSv1.3  X25519MLKEM768  hybrid
 ```
 
