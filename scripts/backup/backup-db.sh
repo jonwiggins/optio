@@ -74,7 +74,14 @@ if [ -n "$TO" ] && [ -e "$TO" ] && [ ! -d "$TO" ]; then echo "--to names a file,
 . "$(dirname "$0")/backup-lib.sh"
 WORK="$(mktemp -d)"
 chmod 700 "$WORK"
-trap 'backup_cleanup; rm -rf "$WORK"' EXIT
+on_exit() {
+  local rc=$?
+  if backup_shell_error "$rc"; then rc=1; fi
+  backup_cleanup
+  rm -rf "$WORK"
+  exit "$rc"
+}
+trap on_exit EXIT
 
 backup_kube
 backup_env
@@ -119,3 +126,4 @@ echo "Dump: $DUMP ($(backup_value OPTIO_BACKUP_SIZE) bytes) at $(backup_value OP
 echo "Restore it: scripts/backup/restore-db.sh $TARGET $DUMP"
 if [ -n "$TO" ]; then copy_out "$DUMP"; fi
 echo "OPTIO_BACKUP_DUMP=$DUMP"
+exit 0
