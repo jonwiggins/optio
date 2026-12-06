@@ -240,7 +240,7 @@ questions:
     group: Images
   - variable: redis.image.tag
     label: Redis image tag
-    description: The package's is 7.4.11-alpine.
+    description: The package's is 7.4.12-alpine3.22.
     type: string
     group: Images
   - variable: agent.envoyProxy.image.tag

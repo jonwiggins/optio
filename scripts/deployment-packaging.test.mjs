@@ -83,6 +83,43 @@ describe("deployment package metadata", () => {
     assert.equal(values.postgresql.image, undefined);
     assert.equal(values.redis, undefined);
   });
+  it("pins one Redis build, on an Alpine whose OpenSSL has ML-KEM, everywhere it is named", () => {
+    // Redis has no setting for TLS groups: the image's OpenSSL decides whether the
+    // API's hybrid key share (X25519MLKEM768) is accepted. Alpine 3.22 is the first
+    // with OpenSSL 3.5, so the tag must name its base and every copy must be this build.
+    const { repository, tag } = chart.redis.image;
+    const shape = /^(\d+\.\d+\.\d+)-alpine(\d+\.\d+)@(sha256:[0-9a-f]{64})$/;
+    assert.match(tag, shape);
+    const [, version, alpine, digest] = shape.exec(tag);
+    const [major, minor] = alpine.split(".").map(Number);
+    assert.ok(major > 3 || (major === 3 && minor >= 22), `alpine${alpine} has no ML-KEM`);
+    const pinned = `docker.io/library/${repository}:${tag}`;
+    // The offline kit: the chart's default under its own tag, and the CI services' redis:7-alpine.
+    const kit = [
+      ...read("scripts/offline/make-kit.sh").matchAll(/^ {2}"base\/redis:(\S+) (\S+)"$/gm),
+    ];
+    assert.deepEqual(
+      kit.map(([, path, source]) => [path, source]),
+      [
+        [`${version}-alpine${alpine}`, pinned],
+        ["7-alpine", `docker.io/library/redis:7-alpine@${digest}`],
+      ],
+    );
+    // The names an operator copies for a mirror are the kit's.
+    assert.ok(read("docs/air-gapped.md").includes(`base/redis, tag: "${version}-alpine${alpine}"`));
+    const question = parse(read("helm/optio/questions.yaml")).questions.find(
+      (q) => q.variable === "redis.image.tag",
+    );
+    assert.ok(question.description.includes(`${version}-alpine${alpine}.`), question.description);
+    // The integration and e2e tiers (standalone and the three-master cluster) run on it too.
+    assert.match(
+      read("scripts/test-infra.sh"),
+      new RegExp(
+        `^REDIS_IMAGE="\\$\\{OPTIO_TEST_REDIS_IMAGE:-redis:${tag.replaceAll(".", "\\.")}\\}"$`,
+        "m",
+      ),
+    );
+  });
   it("declares substitutions and keeps Optio tags at the package version", () => {
     const text =
       read("deploy/zarf/values/optio.yaml") +

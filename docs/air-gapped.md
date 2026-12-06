@@ -24,7 +24,7 @@ agent:
 postgresql:
   image: { repository: registry.example.com/base/postgres, tag: "16.15" }
 redis:
-  image: { repository: registry.example.com/base/redis, tag: "7.4.11-alpine" }
+  image: { repository: registry.example.com/base/redis, tag: "7.4.12-alpine3.22" }
 ```
 
 Also mirror `agent.envoyProxy.image` when using the secret proxy and
