@@ -8,9 +8,10 @@ Optio pins **Kubernetes >= 1.33** as the minimum supported version (enforced by 
 
 "Hybrid" is the TLS 1.3 group `X25519MLKEM768`. The Optio API runs on the
 pinned Node (`.node-version`; 26.13.1 with OpenSSL 3.5.9 when this was measured), which offers that group by default,
-and no code or chart setting restricts groups, so a leg the API opens is
+and no code restricts the groups of a connection the API opens, so such a leg is
 hybrid whenever the server picks it. The "Today" column was measured on
-2026-12-05 with that Node and the chart's pinned images.
+2026-12-05 with that Node and the chart's pinned images (the in-cluster
+PostgreSQL row on 2026-12-06, with the arguments the chart now renders).
 
 | Leg                                         | Today                                        | Notes                                                                                                                                                                                                                                                                                       |
 | ------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,7 +20,7 @@ hybrid whenever the server picks it. The "Today" column was measured on
 | kube-apiserver → etcd                       | **PQ-hybrid if etcd is built with Go 1.24+** | etcd v3.6+ ships with Go 1.24                                                                                                                                                                                                                                                               |
 | Browser, CLI, mobile apps → the public edge | Depends on the ingress or load balancer      | The chart sets no TLS policy on the Ingress. See [The public edge](#the-public-edge)                                                                                                                                                                                                        |
 | Ingress → Optio API / web                   | No TLS                                       | Plain HTTP on the cluster network, as is pod → API                                                                                                                                                                                                                                          |
-| Optio API → in-cluster PostgreSQL           | **Not hybrid: P-256**                        | PostgreSQL 16 accepts one classical curve (`ssl_ecdh_curve`, default `prime256v1`); a client that offers only the hybrid is refused                                                                                                                                                         |
+| Optio API → in-cluster PostgreSQL           | **Not hybrid: P-384**                        | Classical. PostgreSQL 16 takes one classical curve, set by `postgresql.tls.ecdhCurve`; a client that offers only the hybrid is refused. See [In-cluster PostgreSQL](#in-cluster-postgresql)                                                                                                 |
 | Optio API → in-cluster Redis                | **Not hybrid: X25519**                       | The pinned `redis:7-alpine` image has OpenSSL 3.3.7, which predates ML-KEM; a client that offers only the hybrid is refused                                                                                                                                                                 |
 | Optio API → managed PostgreSQL / Redis      | Depends on the service                       | See [Managed PostgreSQL and Redis](#managed-postgresql-and-redis)                                                                                                                                                                                                                           |
 | Optio API → other services                  | Hybrid where the peer offers it              | See [Peers](#peers)                                                                                                                                                                                                                                                                         |
@@ -146,7 +147,7 @@ when they ask for TLS at all; the service picks the group. The check is
 so a `DATABASE_URL` whose `sslmode` leaves TLS off is reported as `TLS off`
 and not as a group, and every `REDIS_URL` entry is covered. Run it from a
 checkout against the service before deploying on it, or in the API pod
-afterwards. The chart's own PostgreSQL 16 reports `prime256v1` and its Redis
+afterwards. The chart's own PostgreSQL 16 reports `secp384r1` and its Redis
 `X25519`, both `classical`.
 
 What decides it on the server:
@@ -164,6 +165,18 @@ What decides it on the server:
 - **Redis**: the TLS library the server is built with. We did not test a
   managed Redis or ElastiCache; run `pq:smoke` against yours.
 
+## In-cluster PostgreSQL
+
+The chart's PostgreSQL 16 does its TLS 1.3 key exchange on the curve in `postgresql.tls.ecdhCurve` (PostgreSQL's `ssl_ecdh_curve`), by default `secp384r1` (P-384) instead of PostgreSQL's own default `prime256v1` (P-256). P-384 is still classical elliptic-curve Diffie-Hellman: it leaves P-256, but it is **not post-quantum** and does not protect traffic recorded today against a future quantum computer. PostgreSQL 16 takes exactly one curve there and refuses `X25519`, a list, or a hybrid name such as `X25519MLKEM768` (the server does not start); a hybrid group needs PostgreSQL 18.
+
+An existing install gets the curve on `helm upgrade`: PostgreSQL restarts once on the same data, and every client (the API, migrations, the backup job) connects as before. `helm upgrade --reuse-values` keeps the old values and with them PostgreSQL's default curve; add `--set postgresql.tls.ecdhCurve=secp384r1`. To check:
+
+```bash
+kubectl exec -n optio deploy/optio-postgres -- sh -c \
+  'echo | openssl s_client -starttls postgres -connect 127.0.0.1:5432 2>/dev/null | grep "Peer Temp Key"'
+# Peer Temp Key: ECDH, secp384r1, 384 bits
+```
+
 ## Verification
 
 `pq:smoke` (`apps/api/scripts/pq-smoke.ts`) handshakes with every TLS leg of the API's environment the way the API does and prints what each negotiated: Postgres (`DATABASE_URL`), Redis (`REDIS_URL`), the Kubernetes API server, and any hosts given as arguments.
@@ -179,7 +192,7 @@ DATABASE_URL='postgres://…?sslmode=verify-full' REDIS_URL='rediss://…' \
 
 ```
 PQ TLS smoke test (Node v26.13.1, OpenSSL 3.5.9), hybrid required
-  ✗ postgres    optio-postgres:5432        TLSv1.3  prime256v1  classical
+  ✗ postgres    optio-postgres:5432        TLSv1.3  secp384r1  classical
   ✗ redis       optio-redis:6379           TLSv1.3  X25519  classical
   ✓ kubernetes  10.96.0.1:443              TLSv1.3  X25519MLKEM768  hybrid
 ```

@@ -74,7 +74,7 @@ how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 | CLI and Optio Local daemon → the API              | The user's own Node (`engines.node` is `>=20`)                               | Hybrid needs a Node built on OpenSSL 3.5 or later, and a hybrid edge                          | Exposed unless both ends are hybrid  | Exposed |
 | API → services over `fetch`                       | Node.js bundled OpenSSL (3.5 in the pinned Node, `.node-version`)            | Hybrid when the peer offers it; classical otherwise                                           | Exposed only to classical-only peers | Exposed |
 | API → kube-apiserver                              | `@kubernetes/client-node` on Node's TLS                                      | Hybrid on K8s >= 1.33                                                                         | None beyond the hybrid               | Exposed |
-| API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 16                                      | **Classical**: P-256 (`prime256v1`)                                                           | **Exposed**                          | Exposed |
+| API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 16                                      | **Classical**: P-384 (`secp384r1`) by default, `postgresql.tls.ecdhCurve`                     | **Exposed**                          | Exposed |
 | API → in-cluster Redis                            | Node's TLS; the server is Redis 7 on OpenSSL 3.3                             | **Classical**: X25519                                                                         | **Exposed**                          | Exposed |
 | API → managed Postgres / Redis                    | Node's TLS; the managed service                                              | Depends on the service                                                                        | Exposed unless the service is hybrid | Exposed |
 | git over HTTPS (agent pods, the API's skill sync) | The image's `git`, which links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL | **Classical** ECDHE                                                                           | **Exposed**                          | Exposed |
@@ -84,7 +84,8 @@ how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
 - **Crypto abstraction layer**: `apps/api/src/services/crypto/signer.ts` defines `Signer` and `Verifier` interfaces with implementations: `Rs256Signer`, `HmacSha256Signer`, `HmacSha256Verifier`. `MlDsa65Signer` is a placeholder that throws; nothing constructs it (see [Crypto-agility](#crypto-agility)).
 - **Timing-safe comparison**: Used in session validation, WebSocket token lookup, webhook verification, and internal HMAC auth — all via `crypto.timingSafeEqual()`.
 - **Replay protection**: Both inbound GitHub webhooks (`tickets.ts`, 5-minute window) and internal pod auth (`hmac-auth-service.ts`, 5-minute window) validate timestamps to prevent replay attacks.
-- **No TLS group is pinned**: no code or chart setting restricts key-exchange groups or ciphers. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only set the protocol floor.
+- **No TLS group is pinned on the API's side**: no code restricts the key-exchange groups or ciphers of a connection the API opens. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only set the protocol floor. The one group setting in the chart is on the server side of the in-cluster Postgres, next.
+- **In-cluster Postgres key exchange**: the chart starts PostgreSQL 16 with `ssl_ecdh_curve=secp384r1` (`postgresql.tls.ecdhCurve`), so the TLS 1.3 key exchange is P-384 rather than PostgreSQL's default P-256. That is still classical ECDH and **not PQ-safe**; PostgreSQL 16 cannot use a hybrid group. See [pq-readiness.md](pq-readiness.md#in-cluster-postgresql).
 
 ---
 
@@ -267,13 +268,16 @@ then cover it.
 
 ### In transit: what is hybrid today
 
-Stated plainly, as measured on 2026-12-05 (how: docs/pq-readiness.md):
+Stated plainly, as measured on 2026-12-05 and, for the in-cluster Postgres,
+2026-12-06 (how: docs/pq-readiness.md):
 
 - **Hybrid**: the API to any peer that offers `X25519MLKEM768` (Anthropic,
   OpenAI, Google, AWS, GitLab, Linear and others measured there), and the
   API to kube-apiserver on K8s >= 1.33.
-- **Not hybrid, in the chart**: the in-cluster Postgres (P-256) and the
-  in-cluster Redis (X25519).
+- **Not hybrid, in the chart**: the in-cluster Postgres (P-384 by default,
+  through `postgresql.tls.ecdhCurve`; P-256 on an install upgraded with
+  `--reuse-values` that has not set the value) and the in-cluster Redis
+  (X25519). All three are classical.
 - **Not hybrid, in the images**: git over HTTPS, in agent pods and in the API.
 - **Not hybrid, at the peer**: GitHub (`api.github.com`, `github.com`,
   `codeload.github.com`, `ghcr.io`), Slack, Cursor, Pylon, PagerDuty,
@@ -285,7 +289,7 @@ Stated plainly, as measured on 2026-12-05 (how: docs/pq-readiness.md):
 
 | Primitive                                               | Exposure | Why it is not PQ-safe today                                                                                                                                                                                     |
 | ------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| In-cluster Postgres key exchange (P-256)                | HNDL     | PostgreSQL 16's `ssl_ecdh_curve` takes one classical curve: set to `X25519MLKEM768` the server logs `ECDH: unrecognized curve name`. PostgreSQL 18 replaced it with `ssl_groups`, a list (docs/pq-readiness.md) |
+| In-cluster Postgres key exchange (P-384)                | HNDL     | PostgreSQL 16's `ssl_ecdh_curve` takes one classical curve: set to `X25519MLKEM768` the server logs `ECDH: unrecognized curve name`. PostgreSQL 18 replaced it with `ssl_groups`, a list (docs/pq-readiness.md) |
 | In-cluster Redis key exchange (X25519)                  | HNDL     | The pinned `redis:7-alpine` image carries OpenSSL 3.3.7; ML-KEM arrived in OpenSSL 3.5                                                                                                                          |
 | git over HTTPS                                          | HNDL     | `git-remote-https` in the agent image (Ubuntu 24.04) and the API image (Debian bookworm) links `libcurl-gnutls`; to `gitlab.com`, which gives Node the hybrid, it negotiated classical ECDHE                    |
 | Outbound TLS to classical-only peers (GitHub and above) | HNDL     | The peer's servers choose the group                                                                                                                                                                             |

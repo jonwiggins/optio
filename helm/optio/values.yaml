@@ -390,6 +390,13 @@ postgresql:
   # and the DATABASE_URL is configured with sslmode=verify-full.
   tls:
     enabled: true
+    # The one elliptic curve the server uses for the TLS key exchange
+    # (PostgreSQL's ssl_ecdh_curve). PostgreSQL's own default is prime256v1
+    # (P-256); secp384r1 (P-384) is the stronger NIST curve. Both are classical
+    # elliptic-curve Diffie-Hellman, not post-quantum. PostgreSQL 16 takes a
+    # single curve here and cannot use X25519 or a hybrid group. Empty leaves
+    # PostgreSQL's default. Changing it restarts PostgreSQL; no data changes.
+    ecdhCurve: secp384r1
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Redis (built-in)
