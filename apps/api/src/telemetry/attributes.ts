@@ -26,3 +26,4 @@ export const METRIC_STATE_TRANSITIONS = "optio_state_transitions_total";
 export const METRIC_WORKER_JOB_DURATION = "optio_worker_job_duration_seconds";
 export const METRIC_POD_HEALTH_EVENTS = "optio_pod_health_events_total";
 export const METRIC_WEBHOOK_DELIVERIES = "optio_webhook_deliveries_total";
+export const METRIC_TLS_HANDSHAKES = "optio_tls_handshakes_total";
