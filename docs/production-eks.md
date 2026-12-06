@@ -122,7 +122,8 @@ continue to work. Restart the deployment after rotating an external Secret:
 Kubernetes does not refresh existing environment variables in running containers.
 
 Generate the encryption key once (`openssl rand -hex 32`) and back it up separately
-from the database. **Keep the same key across upgrades and restores**: replacing
+from the database. Use that output as it is (64 hex characters): any other value
+is treated as a passphrase and hashed into the key, and the API warns at startup. **Keep the same key across upgrades and restores**: replacing
 it makes saved credentials unreadable and invalidates pod credential-helper keys.
 Changing a value in the secret manager is not an encryption-key migration.
 
