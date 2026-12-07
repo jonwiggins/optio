@@ -63,7 +63,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash scripts/check-kotlin-types.sh
       # images/openclaw goes through scripts/audit-openclaw-image.mjs: npm audit with one accepted
-      # exception (20 node-tar advisories for the tar 7.5.24 pinned under OpenClaw; the script says why and
+      # exception (22 node-tar advisories for the tar 7.5.24 pinned under OpenClaw; the script says why and
       # when to remove it). The workspace and images/pi audits have no such exception.
       - name: Dependency security
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

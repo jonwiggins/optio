@@ -1,14 +1,14 @@
 // The dependency audit of the OpenClaw CLI the agent images install (images/openclaw).
 //
 // It is `npm audit --prefix images/openclaw --omit=dev --audit-level=low` with one accepted
-// exception, which npm itself cannot express (it has no ignore-by-advisory): the 20 node-tar
+// exception, which npm itself cannot express (it has no ignore-by-advisory): the 22 node-tar
 // advisories listed below, for tar 7.5.24 only.
 //
 // Why they are accepted (the maintainer's decision, December 2026):
 // - openclaw 2026.9.2 and its @openclaw/fs-safe 0.8.1 ask for tar 7.5.22 exactly; the image
 //   overrides that to 7.5.24, the last 7.x, which OpenClaw works on and which fixes the one
 //   advisory of this family that has a 7.x fix (GHSA-ph3c-p786-j4rp, not accepted here);
-// - no 7.x release fixes the 20 listed: 19 are fixed in 8.0.0, one (GHSA-7c32-79xj-j3jp) in 8.0.2;
+// - no 7.x release fixes the 22 listed: 21 are fixed in 8.0.0, one (GHSA-7c32-79xj-j3jp) in 8.0.2;
 // - tar 8 is a rewrite with another entry API, and overriding it under this OpenClaw breaks it
 //   (`openclaw backup verify` fails with "entry.concat is not a function");
 // - the OpenClaw releases that left Node 22 behind do not clear the audit either.
@@ -48,6 +48,11 @@ export const ACCEPTED_TAR_ADVISORIES = new Set([
   "GHSA-xm6h-2993-3ch9",
   "GHSA-9hmx-4f52-v64x",
   "GHSA-9239-v992-p74f",
+  // Published December 7, 2026, fixed in 8.0.0 and in no 7.x: crafted symlink linkpaths make the
+  // async extract's path reservation (getDirs) quadratic until the heap runs out. The same class
+  // as the ones above: reachable only when OpenClaw unpacks an archive from an untrusted source.
+  "GHSA-5qxq-cgm8-6j7r",
+  "GHSA-343g-5v7x-x325",
 ]);
 
 // The whole URL, so an id is never picked out of a longer one.

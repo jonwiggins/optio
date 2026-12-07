@@ -240,7 +240,7 @@ OpenClaw remains on its Node 22 compatible release; `images/openclaw/package.jso
 and its lockfile override its MCP SDK, Undici and Zod dependencies to fixed
 versions. Audit that separate dependency tree with
 `node scripts/audit-openclaw-image.mjs` when updating the agent image (`npm audit`
-for `images/openclaw`, less the 20 node-tar advisories accepted for the `tar` 7.5.24
+for `images/openclaw`, less the 22 node-tar advisories accepted for the `tar` 7.5.24
 pinned under OpenClaw; the script lists them and says when the exception goes).
 Pi also has a separate lockfile at `images/pi`, with its Undici dependency fixed;
 `npm audit --prefix images/pi --omit=dev` checks that tree. The `PI_VERSION` build
