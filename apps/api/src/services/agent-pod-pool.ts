@@ -188,15 +188,17 @@ export async function pickPod(
   if (opts.preferredPodId) {
     const preferred = await getPod(opts.preferredPodId);
     if (
-      preferred?.state === "ready" &&
+      preferred &&
       preferred.pool === pool &&
       preferred.poolKey === poolKey &&
       preferred.isolationKey === opts.isolationKey &&
-      preferred.activeCount < opts.maxAgentsPerPod &&
-      (await isRunning(preferred))
+      preferred.activeCount < opts.maxAgentsPerPod
     ) {
-      const taken = await take(preferred);
-      if (taken) return taken;
+      const healed = preferred.state === "error" ? await healErrorRow(preferred) : preferred;
+      if (healed?.state === "ready" && (await isRunning(healed))) {
+        const taken = await take(healed);
+        if (taken) return taken;
+      }
     }
   }
 
@@ -243,6 +245,8 @@ export async function pickPod(
       );
       await deletePod(pod.id);
     } else if (pod.state === "error") {
+      const healed = await healErrorRow(pod);
+      if (healed) return (await take(healed)) ?? pickAgain();
       if (pod.managedBy === "statefulset") {
         const restored = await restoreIfGone(pod);
         if (restored) return (await take(restored)) ?? pickAgain();
@@ -309,14 +313,33 @@ export async function pickPod(
   return (await take(created)) ?? pickAgain();
 }
 
+async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
+  if (pod.state !== "error" || !pod.podName) return null;
+  if (!(await isRunning(pod))) return null;
+  const [row] = await db
+    .update(agentPods)
+    .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
+    .where(eq(agentPods.id, pod.id))
+    .returning();
+  return row ?? null;
+}
+
 /** Block until a provisioning pod is ready (or failed, or gone). */
 async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<AgentPod> {
   const deadline = Date.now() + timeoutMs;
+  let healed = false;
   while (Date.now() < deadline) {
     const pod = await getPod(podId);
     if (!pod) throw new Error(`Pod record ${podId} disappeared`);
     if (pod.state === "ready" && pod.podName) return pod;
-    if (pod.state === "error") throw new Error(`Pod failed: ${pod.errorMessage}`);
+    if (pod.state === "error") {
+      if (!healed) {
+        healed = true;
+        const healedPod = await healErrorRow(pod);
+        if (healedPod) return healedPod;
+      }
+      throw new Error(`Pod failed: ${pod.errorMessage}`);
+    }
     await new Promise((r) => setTimeout(r, 2000));
   }
   throw new Error(`Timed out waiting for pod ${podId}`);

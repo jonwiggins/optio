@@ -89,7 +89,7 @@ describe("pickPod", () => {
   it("takes the least-loaded live pod, removing rows whose pod is gone or errored", async () => {
     const k = nextKey();
     const gone = await pod(k, { activeCount: 0, instanceIndex: 0, up: false });
-    const errored = await pod(k, { state: "error", instanceIndex: 1 });
+    const errored = await pod(k, { state: "error", instanceIndex: 1, up: false });
     const busy = await pod(k, { activeCount: 1, instanceIndex: 2 });
     const { create, created } = creator(k);
 
