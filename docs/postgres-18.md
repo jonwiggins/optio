@@ -116,9 +116,22 @@ cluster costs nothing.
 **While it runs, leave it alone**: no `helm rollback`, no
 `helm upgrade --atomic` / `--rollback-on-failure` with a timeout shorter than
 the upgrade, no `kubectl rollout undo`, no GitOps sync to an older revision,
-and no `kubectl delete pod --force`. None of these loses data (below), but
-each throws the work away or, for a forced delete, can let the next pod's
-init containers start while the old ones still run on the same volume.
+and no `kubectl delete pod --force`. These throw the work away, and the next
+start redoes it (below).
+
+A forced delete can leave the old pod's containers running through their
+grace period while the next pod starts on the same node and volume. Every
+upgrade container and the server itself hold one lock on the volume (`flock`
+on `.pg-upgrade.lock` at its root; the server holds it for its lifetime), so
+the new pod's containers wait for the old ones to stop (their log says so)
+and then carry on from where they left off. If the lock is still held after
+10 minutes, the waiting container stops with nothing changed and the pod
+restarts and waits again. The one case the lock cannot cover is the first
+upgrade itself: the previous chart's server does not take the lock, so
+**don't force-delete the previous chart's pod during the `helm upgrade` to
+this chart**. If it keeps running while the new pod dumps the database,
+whatever it writes after the dump is not in the 18 database (it is still in
+`pgdata-16`).
 
 ### Safe to interrupt
 
@@ -178,17 +191,19 @@ the data with a dump and a restore on a new volume instead
 All of these stop the pod before PostgreSQL starts, change nothing in
 `pgdata`, and name the fix in the init container's log:
 
-| Init container       | Log                                                                     | What to do                                                                                                                          |
-| -------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `upgrade-dump`       | `upgrading to PostgreSQL 18 needs about N MiB free on the volume …`     | Grow the volume (`postgresql.storage.size`, if its storage class can expand), or pin `majorVersion: "16"`.                          |
-| `upgrade-dump`       | `the dump failed (above; a full volume?) and was removed.`              | As above.                                                                                                                           |
-| `upgrade-restore`    | `restoring needs about N MiB free on the volume …`                      | As above.                                                                                                                           |
-| `upgrade-restore`    | `the restore failed (above).`                                           | "If the upgrade cannot finish".                                                                                                     |
-| `upgrade-dump`       | `… pgdata-16 already exists: not upgrading next to it.`                 | An earlier upgrade's copy is in the way: see "Upgrading again", or pin 16.                                                          |
-| `upgrade-dump`       | `postgresql.image is PostgreSQL N …`                                    | Set `postgresql.image` back to a 16 image (a custom image of another version: pin `majorVersion: "16"` to keep running it).         |
-| `check-image`        | `postgresql.majorVersion is 18, but postgresql.image18 is PostgreSQL N` | Set `postgresql.image18` to an 18 image. (It runs first, so an 18 image that cannot be pulled stops the pod before anything moves.) |
-| `check-data-version` | `this volume holds a PostgreSQL N database …, and this image is …`      | Set `postgresql.majorVersion` to the database's version.                                                                            |
-| `check-data-version` | `… the automatic upgrade to 18 did not run: an earlier one finished`    | You went back to 16 (below) and asked for 18 again: see "Upgrading again".                                                          |
+| Init container                     | Log                                                                     | What to do                                                                                                                          |
+| ---------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `upgrade-dump`                     | `upgrading to PostgreSQL 18 needs about N MiB free on the volume …`     | Grow the volume (`postgresql.storage.size`, if its storage class can expand), or pin `majorVersion: "16"`.                          |
+| `upgrade-dump`                     | `the dump failed (the error is above) and was removed.`                 | As above if the volume is full; otherwise "If the upgrade cannot finish".                                                           |
+| `upgrade-restore`                  | `restoring needs about N MiB free on the volume …`                      | As above.                                                                                                                           |
+| `upgrade-restore`                  | `the restore failed (above).`                                           | "If the upgrade cannot finish".                                                                                                     |
+| `upgrade-dump`                     | `… pgdata-16 already exists: not upgrading next to it.`                 | An earlier upgrade's copy is in the way: see "Upgrading again", or pin 16.                                                          |
+| `upgrade-dump`                     | `postgresql.image is PostgreSQL N …`                                    | Set `postgresql.image` back to a 16 image (a custom image of another version: pin `majorVersion: "16"` to keep running it).         |
+| `check-image`                      | `postgresql.majorVersion is 18, but postgresql.image18 is PostgreSQL N` | Set `postgresql.image18` to an 18 image. (It runs first, so an 18 image that cannot be pulled stops the pod before anything moves.) |
+| `check-data-version`               | `this volume holds a PostgreSQL N database …, and this image is …`      | Set `postgresql.majorVersion` to the database's version.                                                                            |
+| `check-data-version`               | `… the automatic upgrade to 18 did not run: an earlier one finished`    | You went back to 16 (below) and asked for 18 again: see "Upgrading again".                                                          |
+| `upgrade-dump` / `upgrade-restore` | `the temporary PostgreSQL N server did not accept connections …`        | The pod retries by itself; if it keeps failing, the server's log above it says why.                                                 |
+| `upgrade-*`, `postgres`            | `….pg-upgrade.lock is still held after 600s.`                           | Another pod still runs on this volume (a forced delete?): find it on the node and let it stop. The pod retries by itself.           |
 
 ### After the upgrade
 
