@@ -406,5 +406,92 @@ describe("mcp-server-service", () => {
       ).mcpServers["srv-ws-founding"];
       expect(founding.env.A).toBe("deployment-AWS_SECRET_ACCESS_KEY");
     });
+
+    it("emits an http entry for a transport http server", async () => {
+      vi.mocked(retrieveSecret).mockResolvedValue("tok-123");
+
+      const servers = [
+        {
+          id: "s-1",
+          name: "wiki",
+          transport: "http" as const,
+          url: "https://wiki.example.com/mcp",
+          headers: { Authorization: "Bearer ${{WIKI_TOKEN}}" },
+          command: null,
+          args: [],
+          env: null,
+          installCommand: null,
+          scope: "global",
+          repoUrl: null,
+          workspaceId: null,
+          enabled: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const result = await buildMcpJsonContent(servers, "https://github.com/o/r");
+      const parsed = JSON.parse(result);
+
+      expect(parsed.mcpServers["wiki"]).toEqual({
+        type: "http",
+        url: "https://wiki.example.com/mcp",
+        headers: { Authorization: "Bearer tok-123" },
+      });
+    });
+
+    it("omits headers for an http server without headers", async () => {
+      const servers = [
+        {
+          id: "s-1",
+          name: "wiki",
+          transport: "http" as const,
+          url: "https://wiki.example.com/mcp",
+          headers: null,
+          command: null,
+          args: [],
+          env: null,
+          installCommand: null,
+          scope: "global",
+          repoUrl: null,
+          workspaceId: null,
+          enabled: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const result = await buildMcpJsonContent(servers, "https://github.com/o/r");
+      const parsed = JSON.parse(result);
+
+      expect(parsed.mcpServers["wiki"]).toEqual({
+        type: "http",
+        url: "https://wiki.example.com/mcp",
+      });
+    });
+
+    it("treats a legacy row without transport as stdio", async () => {
+      const servers = [
+        {
+          id: "s-1",
+          name: "legacy",
+          command: "npx",
+          args: ["server"],
+          env: null,
+          installCommand: null,
+          scope: "global",
+          repoUrl: null,
+          workspaceId: null,
+          enabled: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const result = await buildMcpJsonContent(servers, "https://github.com/o/r");
+      const parsed = JSON.parse(result);
+
+      expect(parsed.mcpServers["legacy"]).toEqual({ command: "npx", args: ["server"] });
+    });
   });
 });

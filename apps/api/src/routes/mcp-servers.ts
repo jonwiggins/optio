@@ -22,13 +22,57 @@ const scopeQuerySchema = z
   })
   .describe("Query parameters for listing MCP servers");
 
+const STDIO_FIELDS = ["command", "args", "installCommand"] as const;
+const HTTP_FIELDS = ["url", "headers"] as const;
+
+function refineMcpTransport(value: Record<string, unknown>, ctx: z.RefinementCtx): void {
+  const transport = value.transport as string | undefined;
+  const hasHttp = value.url !== undefined || value.headers !== undefined || transport === "http";
+  const hasStdio = STDIO_FIELDS.some((f) => value[f] !== undefined);
+  if (hasHttp && hasStdio) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "an http MCP server (url, headers) cannot also have stdio fields (command, args, installCommand)",
+      path: ["command"],
+    });
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "a stdio MCP server (command, args, installCommand) cannot also have http fields (url, headers)",
+      path: ["url"],
+    });
+  }
+  if (transport === "http" && value.url === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message: "an http MCP server needs a url",
+      path: ["url"],
+    });
+  }
+  if (transport === "stdio" && value.url !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "a stdio MCP server (command, args, installCommand) cannot also have http fields (url, headers)",
+      path: ["url"],
+    });
+  }
+}
+
 const createMcpServerSchema = z
   .object({
     name: z.string().min(1),
-    command: z.string().min(1).describe("Executable command the MCP server runs"),
+    command: z.string().min(1).optional().describe("Executable command the MCP server runs"),
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).optional().describe("Environment variable bag"),
     installCommand: z.string().optional().describe("Optional install step to run once"),
+    transport: z.enum(["stdio", "http"]).optional(),
+    url: z.string().min(1).optional().describe("Streamable-HTTP endpoint (transport: http)"),
+    headers: z
+      .record(z.string())
+      .optional()
+      .describe("HTTP headers; values may be `${{SECRET_NAME}}` references"),
     repoUrl: z.string().optional().describe("Optional repo scope; empty means global"),
     enabled: z.boolean().optional(),
     owner: z
@@ -38,6 +82,19 @@ const createMcpServerSchema = z
         "Who it belongs to: the organization (`workspace`, the default) or the caller (`me`)",
       ),
   })
+  .refine((value) => {
+    const hasHttp =
+      value.url !== undefined || value.headers !== undefined || value.transport === "http";
+    const hasStdio = STDIO_FIELDS.some((f) => value[f as keyof typeof value] !== undefined);
+    if (hasHttp && !hasStdio && value.transport === "http" && value.url === undefined) {
+      return false;
+    }
+    if (hasHttp && hasStdio) return false;
+    if (value.transport === "stdio" && value.url !== undefined) return false;
+    if (hasHttp) return true;
+    return hasStdio && value.command !== undefined;
+  })
+  .superRefine(refineMcpTransport)
   .describe("Body for creating an MCP server");
 
 const updateMcpServerSchema = z
@@ -47,6 +104,9 @@ const updateMcpServerSchema = z
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).nullable().optional(),
     installCommand: z.string().nullable().optional(),
+    transport: z.enum(["stdio", "http"]).nullable().optional(),
+    url: z.string().min(1).nullable().optional(),
+    headers: z.record(z.string()).nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .describe("Partial update to an MCP server");
@@ -156,7 +216,7 @@ export async function mcpServerRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "mcp_server.create",
-        params: { name: req.body.name, command: req.body.command },
+        params: { name: req.body.name, command: req.body.command, url: req.body.url },
         result: { id: server.id },
         success: true,
       }).catch(() => {});
