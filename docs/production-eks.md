@@ -81,7 +81,7 @@ openssl s_client -connect "$HOST:443" -servername "$HOST" -groups X25519MLKEM768
 failure alert means it is not. `docs/pq-readiness.md` has the sources for the
 policy names, the nginx details, and `pq:smoke`, the check for the group your
 managed PostgreSQL and Redis negotiate with the API (a managed service decides
-that, not Optio; PostgreSQL 16 cannot be configured for the hybrid).
+that, not Optio; PostgreSQL 16 cannot be configured for the hybrid, 18 can).
 
 Redis can be a single server (`externalRedis.mode: standalone`, the default) or a
 Redis Cluster (`externalRedis.mode: cluster`). **ElastiCache Serverless always runs

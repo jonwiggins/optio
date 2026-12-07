@@ -66,6 +66,7 @@ NODE_IMAGE_REF="docker.io/library/node:26.13.1-bookworm@sha256:b7087bc4d973034b3
 # GitLab's major.minor: change these two lines and RUNNER_CHART_* below
 # together.
 THIRD_PARTY=(
+  "base/postgres:18.7 docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
   "base/postgres:16.15 docker.io/library/postgres:16.15@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
   "base/redis:7.4.12-alpine3.22 docker.io/library/redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   "base/busybox:1.36 docker.io/library/busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
