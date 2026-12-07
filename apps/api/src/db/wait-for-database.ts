@@ -7,7 +7,10 @@
  * the API in CrashLoopBackOff, whose back-off keeps it down for up to five
  * minutes after the database is back; waiting here starts it within seconds.
  * Only "not reachable yet" errors are waited out: a wrong password or a
- * missing database fails at once, as before.
+ * missing database fails at once, as before. The wait (9 minutes by default)
+ * stays inside the chart's startup probe (10 minutes, api.startupProbe), so a
+ * longer upgrade ends it with the database's error in the log and a restart,
+ * not a probe kill mid-wait.
  */
 
 /** Errors that mean the server is not there yet, or not taking connections yet. */
@@ -51,7 +54,7 @@ export interface WaitForDatabaseOptions {
 /** Calls `ping` until it succeeds; returns the number of failed attempts. */
 export async function waitForDatabase(
   ping: () => Promise<unknown>,
-  { timeoutMs = 15 * 60_000, log, sleep, now = Date.now }: WaitForDatabaseOptions,
+  { timeoutMs = 9 * 60_000, log, sleep, now = Date.now }: WaitForDatabaseOptions,
 ): Promise<number> {
   const wait = sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const deadline = now() + timeoutMs;

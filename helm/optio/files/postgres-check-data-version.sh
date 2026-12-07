@@ -21,13 +21,13 @@ if [ -n "$want" ] && [ "$image" != "$want" ]; then
   exit 1
 fi
 if [ ! -e "$dir/PG_VERSION" ]; then
-  # No database. PostgreSQL makes a new one, unless an upgrade to 18 has moved
-  # the old one aside and not yet restored it: a new, empty database would
-  # then serve in its place.
+  # No database. PostgreSQL makes a new one, unless an upgrade to 18 is
+  # under way: the upgrade never leaves pgdata empty, so something else
+  # emptied it, and a new, empty database must not serve in its place.
   if [ -e "$up/dump-16.sql" ] && [ ! -e "$up/done" ]; then
     cat >&2 <<MSG
-optio: the upgrade to PostgreSQL 18 is unfinished: the PostgreSQL 16 database is in $data/pgdata-16 and its dump in $up/dump-16.sql.
-optio: Not starting PostgreSQL $image on an empty database; nothing was changed. Set postgresql.majorVersion to "18" (the default) to finish the upgrade, or see docs/postgres-18.md to go back to 16.
+optio: pgdata is empty, but an upgrade to PostgreSQL 18 is under way ($up/dump-16.sql): the database should be in pgdata.
+optio: Not starting PostgreSQL $image on an empty database; nothing was changed. Look for it on the volume (pgdata-16, $up/pgdata-18) before anything else (docs/postgres-18.md, "If the upgrade cannot finish").
 MSG
     exit 1
   fi

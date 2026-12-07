@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -455,15 +455,40 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
 
     // The rendered init containers, run the way the pod runs them (`<shell> -c <script>
     // <name> …`), against a directory standing in for the volume, with stand-ins for
-    // PostgreSQL's programs and for the image's entrypoint functions.
+    // PostgreSQL's programs and for the image's entrypoint functions. Every command that
+    // changes the volume goes through a wrapper that counts it and, at FAKE_KILL_AT, kills
+    // the script with SIGKILL before it runs: a pod killed at that point.
     const fakes = () => {
       const dir = temp();
       const bin = (name, body) =>
         writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+      const step = [
+        'n=$(( $(cat "$FAKE_COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNTER"',
+        'if [ "$n" = "${FAKE_KILL_AT:-}" ]; then kill -9 "$(cat "$FAKE_PIDFILE")"; exit 137; fi',
+      ].join("\n");
+      for (const [name, real] of [
+        ["rm", "/bin/rm"],
+        ["mkdir", "/bin/mkdir"],
+        ["touch", "/usr/bin/touch"],
+        ["sync", "/bin/sync"],
+      ])
+        bin(name, `${step}\nexec ${real} "$@"`);
+      // GNU mv's -T and --exchange (renameat2 RENAME_EXCHANGE), on any system: one step.
+      bin(
+        "mv",
+        [
+          step,
+          'args=(); x=; for a; do case "$a" in -T) ;; --exchange) x=1 ;; *) args+=("$a") ;; esac; done',
+          '[ -n "$FAKE_NO_EXCHANGE" ] && [ -n "$x" ] && { echo "mv: cannot exchange: Invalid argument" >&2; exit 1; }',
+          'if [ -n "$x" ]; then t="${args[0]}.x$$"; /bin/mv "${args[0]}" "$t" && /bin/mv "${args[1]}" "${args[0]}" && /bin/mv "$t" "${args[1]}"; else /bin/mv "${args[@]}"; fi',
+        ].join("\n"),
+      );
+      bin("sha256sum", 'shasum -a 256 "$@"');
       bin("postgres", 'echo "postgres (PostgreSQL) $FAKE_PG.7 (Debian $FAKE_PG.7-1.pgdg13+5)"');
       bin(
         "pg_dumpall",
         [
+          step,
           'echo "--"; echo "CREATE ROLE optio;"; echo "ALTER ROLE optio WITH SUPERUSER PASSWORD \'h\';"',
           'echo "\\\\connect optio"; cat "$PGDATA/rows"',
           '[ -z "$FAIL_DUMP" ] || exit 1',
@@ -474,6 +499,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         "psql",
         [
           'case "$*" in *quote_ident*) echo optio; exit 0;; esac',
+          step,
           'cat > "$PGDATA/restored"',
           '[ -z "$FAIL_RESTORE" ] || exit 3',
         ].join("\n"),
@@ -485,18 +511,30 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         [
           'docker_setup_env() { : "${POSTGRES_USER:=postgres}"; }',
           'docker_create_db_directories() { mkdir -p "$PGDATA"; chmod 700 "$PGDATA"; }',
-          'docker_init_database_dir() { echo 18 > "$PGDATA/PG_VERSION"; }',
+          'docker_init_database_dir() { echo 18 > "$PGDATA/PG_VERSION"; mkdir -p "$PGDATA/global"; echo new > "$PGDATA/global/pg_control"; }',
           "pg_setup_hba_conf() { :; }",
-          'docker_temp_server_start() { echo "start $PGDATA" >> "$FAKE_LOG"; }',
-          'docker_temp_server_stop() { echo "stop $PGDATA" >> "$FAKE_LOG"; }',
+          'docker_temp_server_start() { echo "start $PGDATA $*" >> "$FAKE_LOG"; }',
+          // A clean stop writes a shutdown checkpoint into pg_control.
+          'docker_temp_server_stop() { echo "stop $PGDATA" >> "$FAKE_LOG"; echo "stopped $RANDOM" >> "$PGDATA/global/pg_control"; }',
         ].join("\n"),
       );
       return dir;
     };
+    const rendered = new Map();
+    const containerOf = (name, extra) => {
+      const key = JSON.stringify([name, extra]);
+      if (!rendered.has(key))
+        rendered.set(
+          key,
+          postgres(...extra).initContainers.find((c) => c.name === name),
+        );
+      return rendered.get(key);
+    };
     const run = (name, volume, { major, extra = [], env: more = {} } = {}) => {
-      const container = postgres(...extra).initContainers.find((c) => c.name === name);
-      const bin = fakes();
+      const container = containerOf(name, extra);
+      const bin = more.FAKE_BIN ?? fakes();
       const log = join(volume, "..", `${name}.log`);
+      const pidfile = join(volume, "..", "pid");
       const pg =
         major ??
         (name === "upgrade-dump"
@@ -504,9 +542,16 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
           : extra.includes("postgresql.majorVersion=16")
             ? "16"
             : "18");
-      const result = spawnSync(
-        container.command[0],
-        [...container.command.slice(1), ...container.args],
+      // `exec` keeps the PID the wrappers kill.
+      return spawnSync(
+        "bash",
+        [
+          "-c",
+          'echo $$ > "$FAKE_PIDFILE"; exec "$@"',
+          "launch",
+          ...container.command,
+          ...container.args,
+        ],
         {
           encoding: "utf8",
           env: {
@@ -517,11 +562,12 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
             POSTGRES_PASSWORD: "pw",
             FAKE_PG: pg,
             FAKE_LOG: log,
+            FAKE_PIDFILE: pidfile,
+            FAKE_COUNTER: join(volume, "..", "counter"),
             ...more,
           },
         },
       );
-      return result;
     };
     // A fresh directory per volume, inside its own parent (the runs' logs go beside it).
     const volumeWith = (version, content = `${version}\n`) => {
@@ -530,6 +576,8 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       if (version !== null) {
         writeFileSync(join(volume, "pgdata", "PG_VERSION"), content);
         writeFileSync(join(volume, "pgdata", "rows"), `a PostgreSQL ${version} database\n`);
+        mkdirSync(join(volume, "pgdata", "global"));
+        writeFileSync(join(volume, "pgdata", "global", "pg_control"), `control ${version}\n`);
       }
       return volume;
     };
@@ -564,34 +612,111 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       assert.deepEqual(snapshot(volume), before);
       return result;
     };
+    const steps = ["upgrade-dump", "upgrade-restore", "check-data-version"];
     const upgrade = (volume) => {
-      for (const name of ["upgrade-dump", "upgrade-restore", "check-data-version"])
-        ok(run(name, volume));
+      for (const name of steps) ok(run(name, volume));
     };
     const read16 = (volume, file) => readFileSync(join(volume, file), "utf8");
+    const has = (volume, file) => readdirSync(join(volume, dirname(file))).includes(basename(file));
+    // What the previous chart (v0.26.12: init-data-perms, then postgres:16's stock
+    // entrypoint, no check) does on this volume: initdb when pgdata has no PG_VERSION
+    // (an empty database served as the real one), otherwise start PostgreSQL 16 on what is
+    // there (it refuses another version's files itself).
+    const previousChart = (volume) => {
+      const file = join(volume, "pgdata", "PG_VERSION");
+      let version = "";
+      try {
+        version = readFileSync(file, "utf8").trim();
+      } catch {}
+      return version === "" ? "initdb" : version === "16" ? "serves 16" : `refuses ${version}`;
+    };
+    const restoredFrom = (rows) =>
+      `--\nALTER ROLE optio WITH SUPERUSER PASSWORD 'h';\n\\connect optio\n${rows}-- PostgreSQL database cluster dump complete\n`;
 
-    it("upgrades a 16 database: dumped by 16, restored into a new 18, the old one kept", () => {
+    it("upgrades a 16 database: dumped by 16, restored into a new 18, swapped in at once", () => {
       const volume = volumeWith(16);
       ok(run("upgrade-dump", volume));
-      // The 16 database is set aside whole, the dump complete, pgdata empty.
-      assert.equal(read16(volume, "pgdata-16/rows"), "a PostgreSQL 16 database\n");
-      assert.equal(read16(volume, "pgdata-16/PG_VERSION"), "16\n");
-      assert.deepEqual(readdirSync(join(volume, "pgdata")), []);
+      // pgdata is still the 16 database: only the dump is new.
+      assert.equal(read16(volume, "pgdata/rows"), "a PostgreSQL 16 database\n");
+      assert.equal(has(volume, "pgdata-16"), false);
       const dump = read16(volume, "pg-upgrade/dump-16.sql");
       assert.match(dump, /cluster dump complete\n$/);
       assert.equal(statSync(join(volume, "pg-upgrade", "dump-16.sql")).mode & 0o777, 0o600);
       ok(run("upgrade-restore", volume));
       assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
-      // The role initdb made is not created twice; everything else is restored, a line
-      // equal to it inside a database's data included.
+      // The role initdb made is not created twice; everything else is restored.
       assert.equal(read16(volume, "pgdata/restored"), dump.replace("CREATE ROLE optio;\n", ""));
-      assert.ok(statSync(join(volume, "pg-upgrade", "done")));
       assert.equal(read16(volume, "pgdata-16/rows"), "a PostgreSQL 16 database\n");
-      assert.ok(statSync(join(volume, "pg-upgrade", "dump-16.sql")));
+      assert.ok(statSync(join(volume, "pg-upgrade", "done")));
+      assert.equal(has(volume, "pg-upgrade/pgdata-18"), false);
+      // Both temporary servers keep failed statements out of the log; the restore bounds WAL.
+      const logs = ["upgrade-dump", "upgrade-restore"].map((n) =>
+        readFileSync(join(volume, "..", `${n}.log`), "utf8"),
+      );
+      for (const log of logs) assert.match(log, /^start .* -c log_min_error_statement=panic/m);
+      assert.match(logs[1], /-c max_wal_size=256MB/);
       ok(run("check-data-version", volume));
       // Every later start: nothing to do, nothing changed.
-      for (const name of ["upgrade-dump", "upgrade-restore", "check-data-version"])
-        unchanged(name, volume);
+      for (const name of steps) unchanged(name, volume);
+    });
+
+    it("never leaves pgdata for the previous chart to initdb, killed at any step", () => {
+      // Each kill point: the pod start (dump, restore, check) killed at the Nth command
+      // that changes the volume; the previous chart started on what is left (a rollback),
+      // with and without it writing to the 16 database it serves; then this chart again.
+      let points = 0;
+      for (let at = 1; at < 200 && !points; at++) {
+        for (const rollbackWrites of [false, true]) {
+          const volume = volumeWith(16);
+          const bin = fakes();
+          let killed = false;
+          for (const name of steps) {
+            const result = run(name, volume, { env: { FAKE_BIN: bin, FAKE_KILL_AT: String(at) } });
+            if (result.signal === "SIGKILL") {
+              killed = true;
+              break;
+            }
+            ok(result);
+          }
+          let rows = "a PostgreSQL 16 database\n";
+          const previous = previousChart(volume);
+          assert.notEqual(previous, "initdb", `killed at step ${at}`);
+          if (!killed) {
+            // Past the last kill point: the upgrade finished in one go.
+            points = at - 1;
+          } else if (previous === "serves 16") {
+            assert.equal(read16(volume, "pgdata/rows"), rows, `killed at step ${at}`);
+            if (rollbackWrites) {
+              rows += "written during the rollback\n";
+              writeFileSync(join(volume, "pgdata", "rows"), rows);
+              writeFileSync(join(volume, "pgdata", "global", "pg_control"), "ran again\n");
+            }
+          } else assert.equal(previous, "refuses 18", `killed at step ${at}`);
+          // The next start of this chart finishes the upgrade, with every write.
+          for (const name of steps) ok(run(name, volume, { env: { FAKE_BIN: bin } }));
+          assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
+          assert.equal(read16(volume, "pgdata/restored"), restoredFrom(rows), `killed at ${at}`);
+          assert.equal(read16(volume, "pgdata-16/rows"), rows);
+          assert.deepEqual(readdirSync(volume).sort(), ["pg-upgrade", "pgdata", "pgdata-16"]);
+          if (!killed) break;
+        }
+      }
+      // The dump, the restore and the swap each have their kill points.
+      assert.ok(points >= 10, `only ${points} kill points`);
+    });
+
+    it("throws away a dump the 16 database moved on from, and the 18 made from it", () => {
+      const volume = volumeWith(16);
+      ok(run("upgrade-dump", volume));
+      // Restored, but not swapped in (here: no exchange); then the previous chart ran 16.
+      assert.notEqual(run("upgrade-restore", volume, { env: { FAKE_NO_EXCHANGE: "1" } }).status, 0);
+      assert.ok(statSync(join(volume, "pg-upgrade", "staged")));
+      const rows = "a PostgreSQL 16 database\nwritten during the rollback\n";
+      writeFileSync(join(volume, "pgdata", "rows"), rows);
+      writeFileSync(join(volume, "pgdata", "global", "pg_control"), "ran again\n");
+      upgrade(volume);
+      assert.equal(read16(volume, "pgdata/restored"), restoredFrom(rows));
+      assert.equal(read16(volume, "pgdata-16/rows"), rows);
     });
 
     it("skips its own CREATE ROLE only in the roles section", () => {
@@ -604,93 +729,61 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
 
     it("does nothing on a new volume or an 18 database", () => {
       for (const volume of [volumeWith(null), volumeWith(18)])
-        for (const name of ["upgrade-dump", "upgrade-restore", "check-data-version"])
-          unchanged(name, volume);
+        for (const name of steps) unchanged(name, volume);
     });
 
-    it("killed mid-dump, leaves the 16 database as it was and dumps it again", () => {
+    it("a failed dump or restore leaves the 16 database to run, and nothing holding its space", () => {
       const volume = volumeWith(16);
-      const pgdata = snapshot(join(volume, "pgdata"));
-      const killed = run("upgrade-dump", volume, { env: { FAIL_DUMP: "1" } });
-      assert.notEqual(killed.status, 0);
+      let pgdata = snapshot(join(volume, "pgdata"));
+      const dumped = run("upgrade-dump", volume, { env: { FAIL_DUMP: "1" } });
+      assert.notEqual(dumped.status, 0);
       assert.deepEqual(snapshot(join(volume, "pgdata")), pgdata);
-      assert.deepEqual(readdirSync(join(volume, "pg-upgrade")).sort(), [
-        "dump-16.sql.partial",
-        "role",
-      ]);
-      // A dump that does not end as complete is not taken either.
-      assert.equal(readdirSync(volume).includes("pgdata-16"), false);
-      // upgrade-restore has no dump to restore; a 16 database never meets 18.
-      unchanged("upgrade-restore", volume);
-      refuses("check-data-version", volume, /holds a PostgreSQL 16 database/);
+      assert.equal(has(volume, "pg-upgrade/dump-16.sql.partial"), false);
+      assert.equal(has(volume, "pg-upgrade/dump-16.sql"), false);
+      // Pinned to 16, it starts on its database.
+      ok(run("check-data-version", volume, { extra: pg16 }));
+      ok(run("upgrade-dump", volume));
+      // (The dump's clean stop wrote a checkpoint into pg_control, as PostgreSQL does.)
+      pgdata = snapshot(join(volume, "pgdata"));
+      const restored = run("upgrade-restore", volume, { env: { FAIL_RESTORE: "1" } });
+      assert.notEqual(restored.status, 0);
+      assert.match(restored.stderr, /pgdata is still the PostgreSQL 16 database, unchanged/);
+      assert.match(restored.stderr, /If the upgrade cannot finish/);
+      assert.deepEqual(snapshot(join(volume, "pgdata")), pgdata);
+      assert.equal(has(volume, "pg-upgrade/pgdata-18"), false);
+      ok(run("check-data-version", volume, { extra: pg16 }));
+      // 18 again: the dump still matches the database, the restore runs again.
       upgrade(volume);
       assert.equal(read16(volume, "pgdata-16/rows"), "a PostgreSQL 16 database\n");
-      assert.deepEqual(readdirSync(join(volume, "pg-upgrade")).sort(), [
-        "done",
-        "dump-16.sql",
-        "role",
-        "staged",
-      ]);
-    });
-
-    it("killed mid-restore, keeps the 16 database and the dump, and never serves an empty 18", () => {
-      const volume = volumeWith(16);
-      ok(run("upgrade-dump", volume));
-      const kept = {
-        old: snapshot(join(volume, "pgdata-16")),
-        dump: read16(volume, "pg-upgrade/dump-16.sql"),
-      };
-      const killed = run("upgrade-restore", volume, { env: { FAIL_RESTORE: "1" } });
-      assert.notEqual(killed.status, 0);
-      assert.deepEqual(readdirSync(join(volume, "pgdata")), []);
-      assert.equal(readdirSync(join(volume, "pg-upgrade")).includes("staged"), false);
-      // Pinned back to 16 now, PostgreSQL 16 would make a new, empty database: refused.
-      refuses("check-data-version", volume, /upgrade to PostgreSQL 18 is unfinished/, {
-        extra: pg16,
-      });
-      // Run again, the half-restored cluster is made again from the dump.
-      ok(run("upgrade-restore", volume));
-      assert.equal(
-        read16(volume, "pgdata/restored"),
-        kept.dump.replace("CREATE ROLE optio;\n", ""),
+      // A dump left by a killed run is removed on any start, before PostgreSQL starts.
+      const perms = postgres(...pg16).initContainers.find((c) => c.name === "init-data-perms");
+      assert.match(
+        perms.args[0],
+        /rm -f \/var\/lib\/postgresql\/data\/pg-upgrade\/dump-16\.sql\.partial/,
       );
-      assert.deepEqual(snapshot(join(volume, "pgdata-16")), kept.old);
-      assert.equal(read16(volume, "pg-upgrade/dump-16.sql"), kept.dump);
-      ok(run("check-data-version", volume));
     });
 
-    it("killed after the restore, moves the restored cluster into place without restoring again", () => {
+    it("stops, with the 16 database in place, on a file system that cannot exchange", () => {
       const volume = volumeWith(16);
       ok(run("upgrade-dump", volume));
-      ok(run("upgrade-restore", volume));
-      // As if killed after `staged`, before the move: the restored cluster in pg-upgrade.
-      const up = join(volume, "pg-upgrade");
-      rmSync(join(up, "done"));
-      spawnSync("mv", [join(volume, "pgdata"), join(up, "pgdata-18")]);
-      mkdirSync(join(volume, "pgdata"), { mode: 0o700 });
-      const log = join(volume, "..", "upgrade-restore.log");
-      rmSync(log, { force: true });
-      ok(run("upgrade-restore", volume));
-      assert.equal(readdirSync(volume).includes("pgdata"), true);
-      assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
-      assert.equal(readdirSync(up).includes("pgdata-18"), false);
-      assert.ok(statSync(join(up, "done")));
-      assert.throws(() => statSync(log), "no server was started");
-      // After the move, before `done`: only `done` is written.
-      rmSync(join(up, "done"));
-      ok(run("upgrade-restore", volume));
-      assert.ok(statSync(join(up, "done")));
+      const pgdata = snapshot(join(volume, "pgdata"));
+      const result = run("upgrade-restore", volume, { env: { FAKE_NO_EXCHANGE: "1" } });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /cannot exchange two directories atomically/);
+      assert.deepEqual(snapshot(join(volume, "pgdata")), pgdata);
+      assert.equal(previousChart(volume), "serves 16");
+      ok(run("check-data-version", volume, { extra: pg16 }));
     });
 
-    it("refuses to dump without room for the dump and the new database", () => {
+    it("refuses to dump without room for the dump, the new database and its WAL", () => {
       const volume = volumeWith(16);
       const result = refuses("upgrade-dump", volume, /needs about \d+ MiB free on the volume/, {
-        env: { FAKE_FREE_KB: "1000" },
+        env: { FAKE_FREE_KB: String(512 * 1024) },
       });
       assert.match(result.stderr, /postgresql\.majorVersion to "16"/);
     });
 
-    it("refuses to dump over an earlier pgdata-16, or with an image that is not 16", () => {
+    it("refuses to dump next to an earlier pgdata-16, or with an image that is not 16", () => {
       const volume = volumeWith(16);
       mkdirSync(join(volume, "pgdata-16"));
       writeFileSync(join(volume, "pgdata-16", "earlier"), "kept");
@@ -698,16 +791,9 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       refuses("upgrade-dump", volumeWith(16), /postgresql\.image is PostgreSQL 18/, {
         major: "18",
       });
-      refuses(
-        "upgrade-restore",
-        (() => {
-          const v = volumeWith(16);
-          ok(run("upgrade-dump", v));
-          return v;
-        })(),
-        /postgresql\.image18 is PostgreSQL 16/,
-        { major: "16" },
-      );
+      const dumped = volumeWith(16);
+      ok(run("upgrade-dump", dumped));
+      refuses("upgrade-restore", dumped, /postgresql\.image18 is PostgreSQL 16/, { major: "16" });
     });
 
     it("upgrades once: a 16 database put back after a finished upgrade is refused, not upgraded", () => {
@@ -741,11 +827,22 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       return (volume) =>
         spawnSync("sh", ["-c", command[2].replace(/^cd \/data/, 'cd "$VOLUME"')], {
           encoding: "utf8",
-          env: { PATH: process.env.PATH, VOLUME: volume },
+          // GNU mv's -T and --exchange, as in the postgres:18 image the doc runs it in.
+          env: {
+            PATH: `${fakes()}:${process.env.PATH}`,
+            VOLUME: volume,
+            FAKE_COUNTER: join(volume, "..", "counter"),
+          },
         });
     };
 
     it("never starts a server on another version's database, and only reads", () => {
+      // An empty pgdata while an upgrade is under way: neither version makes a new database.
+      const emptied = volumeWith(null);
+      mkdirSync(join(emptied, "pg-upgrade"));
+      writeFileSync(join(emptied, "pg-upgrade", "dump-16.sql"), "-- a dump\n");
+      for (const extra of [[], pg16])
+        refuses("check-data-version", emptied, /pgdata is empty, but an upgrade/, { extra });
       // 18's data on a pinned 16.
       refuses("check-data-version", volumeWith(18), /Set postgresql\.majorVersion to "18"/, {
         extra: pg16,

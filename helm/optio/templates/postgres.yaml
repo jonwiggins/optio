@@ -92,6 +92,9 @@ spec:
           args:
             - |
               mkdir -p /var/lib/postgresql/data/pgdata
+              # An upgrade dump that did not finish is never used again
+              # (docs/postgres-18.md); it must not hold the volume's space.
+              rm -f /var/lib/postgresql/data/pg-upgrade/dump-16.sql.partial
               chown -R 999:999 /var/lib/postgresql/data
               chmod 700 /var/lib/postgresql/data/pgdata
           volumeMounts:

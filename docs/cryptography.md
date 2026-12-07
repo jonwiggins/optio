@@ -224,6 +224,11 @@ What rotation does not do:
   is only usable with the key it was made with: keep the old key with the
   dumps made before the rotation, or expire those dumps, and take a fresh
   backup afterwards.
+- **What the PostgreSQL 18 upgrade kept** (docs/postgres-18.md): the old
+  PostgreSQL 16 database (`pgdata-16`) and its dump
+  (`pg-upgrade/dump-16.sql`) on the database's volume hold the secrets
+  sealed under the key of the time and every role's password hash. Remove
+  them ("After the upgrade" there) when you rotate, if you have not already.
 
 For developers: a feature that stores a new sealed column adds one entry to
 `ENCRYPTED_COLUMNS` in `encrypted-columns.ts` (the same AAD its service
