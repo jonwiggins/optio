@@ -278,9 +278,9 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
   });
   it("sets the PostgreSQL 16 TLS curve only while the chart's PostgreSQL TLS is on", () => {
     const postgresArgs = (...extra) =>
-      render("--set", "postgresql.majorVersion=16", ...extra).find(
-        (o) => o.kind === "Deployment" && o.metadata.name === "optio-postgres",
-      ).spec.template.spec.containers[0].args;
+      render("--set", "postgresql.majorVersion=16", ...extra)
+        .find((o) => o.kind === "Deployment" && o.metadata.name === "optio-postgres")
+        .spec.template.spec.containers[0].args.slice(3);
     const settings = (args) => args.filter((_, i) => i % 2 === 1);
     const tlsOn = ["--set", "postgresql.tls.enabled=true"];
     const tlsFlags = [
@@ -304,15 +304,16 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
     // PostgreSQL's own default.
     for (const unset of ["postgresql.tls.ecdhCurve=", "postgresql.tls.ecdhCurve=null"])
       assert.deepEqual(settings(postgresArgs(...tlsOn, "--set", unset)), tlsFlags);
-    // Without TLS the server gets no arguments at all, whatever the curve says.
-    assert.equal(postgresArgs(), undefined);
-    assert.equal(postgresArgs("--set", "postgresql.tls.ecdhCurve=prime256v1"), undefined);
+    // Without TLS the server gets no settings at all, whatever the curve says.
+    assert.deepEqual(postgresArgs(), []);
+    assert.deepEqual(postgresArgs("--set", "postgresql.tls.ecdhCurve=prime256v1"), []);
   });
   describe("the bundled PostgreSQL's major version", () => {
     const postgres = (...extra) =>
       render(...extra).find((o) => o.kind === "Deployment" && o.metadata.name === "optio-postgres")
         .spec.template.spec;
-    const settings = (spec) => spec.containers[0].args.filter((_, i) => i % 2 === 1);
+    // The server's arguments after its start script's (files/postgres-server.sh).
+    const settings = (spec) => spec.containers[0].args.slice(3).filter((_, i) => i % 2 === 1);
     const names = (spec) => spec.initContainers.map((c) => c.name);
     const imageOf = (config) => `${config.repository}:${config.tag}`;
     const tlsOn = ["--set", "postgresql.tls.enabled=true"];
@@ -362,7 +363,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         [...tlsFlags, "ssl_groups=X25519MLKEM768"],
       );
       assert.deepEqual(settings(postgres(...tlsOn, "--set", "postgresql.tls.groups=")), tlsFlags);
-      assert.equal(postgres().containers[0].args, undefined);
+      assert.deepEqual(postgres().containers[0].args.slice(1), ["postgres-server", "postgres"]);
       // The backup job dumps with the server's version (pg_dump 16 refuses an 18 server),
       // unless it has an image of its own or the database is not the chart's.
       assert.equal(backupImage(), image);
@@ -432,6 +433,15 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         "check-data-version",
         "18",
       ]);
+      // The server, 18 or 16, starts through the script that takes the volume's lock.
+      for (const s of [spec, postgres(...tlsOn, ...pg16)]) {
+        assert.deepEqual(s.containers[0].command, ["bash", "-c"]);
+        assert.deepEqual(s.containers[0].args.slice(0, 3), [
+          read("helm/optio/files/postgres-server.sh"),
+          "postgres-server",
+          "postgres",
+        ]);
+      }
       // The same superuser and password as the server; the same volume, mount and data
       // directory as 16's server.
       const serverEnv = server.env.filter(
@@ -517,6 +527,14 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         ].join("\n"),
       );
       bin("vacuumdb", "exit 0");
+      bin("pg_isready", '[ -z "${FAKE_NOT_READY:-}" ]');
+      bin("pg_ctl", 'echo "pg_ctl $*" >> "$FAKE_LOG"');
+      // The image's entrypoint as the server runs it: says what it was given, then runs
+      // (with the descriptors it was started with) until killed.
+      bin(
+        "server-entrypoint",
+        'echo "server $*" >> "$FAKE_LOG"; echo up; exec sleep "${FAKE_SERVER_SECONDS:-30}"',
+      );
       bin("df", 'echo header; echo "x 0 0 ${FAKE_FREE_KB:-99999999} 0% /v"');
       writeFileSync(
         join(dir, "entrypoint.sh"),
@@ -538,7 +556,9 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       if (!rendered.has(key))
         rendered.set(
           key,
-          postgres(...extra).initContainers.find((c) => c.name === name),
+          [...postgres(...extra).initContainers, ...postgres(...extra).containers].find(
+            (c) => c.name === name,
+          ),
         );
       return rendered.get(key);
     };
@@ -855,7 +875,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         try {
           const before = snapshot(volume);
           const started = Date.now();
-          const result = await runAsync(name, volume, { env: { OPTIO_PG_UPGRADE_LOCK_WAIT: "1" } });
+          const result = await runAsync(name, volume, { env: { OPTIO_PG_LOCK_WAIT: "1" } });
           assert.equal(result.status, 1, result.stderr);
           assert.match(result.stderr, /waiting up to 1s for it to stop/);
           assert.match(result.stderr, /still held after 1s\. Not starting; nothing was changed/);
@@ -873,6 +893,81 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         /\( flock -n 9 && rm -f [^)]*dump-16\.sql\.partial \)\s*\\?\s*9>> \/var\/lib\/postgresql\/data\/\.pg-upgrade\.lock/,
       );
     });
+
+    it("waits for its temporary server on the socket, and says so when it does not come up", () => {
+      const notReady = { FAKE_NOT_READY: "1", OPTIO_PG_READY_WAIT: "1" };
+      const volume = volumeWith(16);
+      const pgdata = snapshot(join(volume, "pgdata"));
+      const dumped = run("upgrade-dump", volume, { env: notReady });
+      assert.equal(dumped.status, 1, dumped.stderr);
+      assert.match(
+        dumped.stderr,
+        /temporary PostgreSQL 16 server did not accept connections on its Unix socket within 1s/,
+      );
+      assert.match(dumped.stderr, /Not dumping; pgdata is still the PostgreSQL 16 database/);
+      assert.doesNotMatch(dumped.stderr, /the dump failed/);
+      assert.deepEqual(snapshot(join(volume, "pgdata")), pgdata);
+      assert.equal(has(volume, "pg-upgrade/dump-16.sql"), false);
+      assert.equal(has(volume, "pg-upgrade/dump-16.sql.partial"), false);
+      ok(run("upgrade-dump", volume));
+      const before = snapshot(join(volume, "pgdata"));
+      const restored = run("upgrade-restore", volume, { env: notReady });
+      assert.equal(restored.status, 1, restored.stderr);
+      assert.match(restored.stderr, /temporary PostgreSQL 18 server did not accept connections/);
+      assert.match(restored.stderr, /Not restoring; the half-made cluster was removed/);
+      assert.deepEqual(snapshot(join(volume, "pgdata")), before);
+      assert.equal(has(volume, "pg-upgrade/pgdata-18"), false);
+      // Up the next time: the upgrade finishes.
+      ok(run("upgrade-restore", volume));
+      assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
+    });
+
+    it("never starts a second server, or an upgrade, while a server runs on the volume", async () => {
+      for (const extra of [[], pg16]) {
+        const volume = volumeWith(16);
+        const bin = fakes();
+        const env = { FAKE_BIN: bin, OPTIO_PG_ENTRYPOINT: join(bin, "server-entrypoint") };
+        // A force-deleted pod's server, still running.
+        const { cmd, args, env: full } = run.prepare("postgres", volume, { extra, env });
+        const server = spawn(cmd, args, { env: full });
+        await new Promise((resolve) => server.stdout.once("data", resolve));
+        try {
+          const log = readFileSync(join(volume, "..", "postgres.log"), "utf8");
+          assert.match(log, /^server postgres( -c \S+)*$/m);
+          const waitOne = { ...env, OPTIO_PG_LOCK_WAIT: "1" };
+          const before = snapshot(volume);
+          for (const name of ["postgres", ...(extra.length ? [] : ["upgrade-dump"])]) {
+            const result = await runAsync(name, volume, { extra, env: waitOne });
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, /holds .*\.pg-upgrade\.lock: waiting up to 1s/);
+            assert.match(result.stderr, /still held after 1s\. Not starting/);
+          }
+          assert.deepEqual(snapshot(volume), before);
+          // init-data-perms leaves a partial dump to whoever holds the lock.
+          mkdirSync(join(volume, "pg-upgrade"), { recursive: true });
+          writeFileSync(join(volume, "pg-upgrade", "dump-16.sql.partial"), "half");
+          const cleanup = () =>
+            spawnSync("sh", ["-c", partialCleanup(volume)], {
+              encoding: "utf8",
+              env: { PATH: `${bin}:${process.env.PATH}` },
+            });
+          cleanup();
+          assert.equal(has(volume, "pg-upgrade/dump-16.sql.partial"), true);
+          server.kill("SIGKILL");
+          await new Promise((resolve) => server.once("close", resolve));
+          cleanup();
+          assert.equal(has(volume, "pg-upgrade/dump-16.sql.partial"), false);
+        } finally {
+          server.kill("SIGKILL");
+        }
+      }
+    });
+    // init-data-perms' removal of a killed dump's partial file, pointed at a stand-in volume.
+    const partialCleanup = (volume) => {
+      const script = postgres().initContainers.find((c) => c.name === "init-data-perms").args[0];
+      const cleanup = script.match(/\( flock -n 9[^\n]*\n?[^\n]*\.pg-upgrade\.lock/)[0];
+      return cleanup.replaceAll("/var/lib/postgresql/data", volume);
+    };
 
     it("stops, with the 16 database in place, on a file system that cannot exchange", () => {
       const volume = volumeWith(16);

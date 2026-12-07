@@ -221,8 +221,15 @@ spec:
             capabilities:
               drop:
                 - ALL
-          {{- if .Values.postgresql.tls.enabled }}
+          # The image's entrypoint, once this pod holds the volume's lock
+          # (files/postgres-server.sh): never two servers on one volume.
+          command: ['bash', '-c']
           args:
+            - |
+{{ .Files.Get "files/postgres-server.sh" | indent 14 }}
+            - postgres-server
+            - postgres
+          {{- if .Values.postgresql.tls.enabled }}
             - "-c"
             - "ssl=on"
             - "-c"

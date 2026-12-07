@@ -27,6 +27,20 @@ data="${OPTIO_PG_VOLUME:-/var/lib/postgresql/data}"
 dir="$data/pgdata"
 up="$data/pg-upgrade"
 say() { printf 'optio: upgrade-dump: %s\n' "$*" >&2; }
+# pg_ctl's wait has been seen to return before the server accepted
+# connections after a kill (a postmaster.pid left behind by the killed
+# server): wait for the server on its Unix socket before using it.
+ready() {
+  local wait="${OPTIO_PG_READY_WAIT:-120}" i=0
+  until pg_isready -q --username "$POSTGRES_USER" --dbname postgres; do
+    i=$((i + 1))
+    if [ "$i" -ge "$wait" ]; then
+      say "the temporary PostgreSQL $1 server did not accept connections on its Unix socket within ${wait}s of starting (its log is above)."
+      return 1
+    fi
+    sleep 1
+  done
+}
 # One upgrade container at a time on this volume. Two can overlap: a pod
 # deleted with --force leaves its containers running (bash as PID 1 ignores
 # SIGTERM) while its replacement starts on the same node with the same
@@ -34,7 +48,7 @@ say() { printf 'optio: upgrade-dump: %s\n' "$*" >&2; }
 # .pg-upgrade.lock at the volume's root, and hold it until they exit (a kill
 # releases it); the other waits for it, then decides everything again.
 lock() {
-  local wait="${OPTIO_PG_UPGRADE_LOCK_WAIT:-600}"
+  local wait="${OPTIO_PG_LOCK_WAIT:-600}"
   exec 9>> "$data/.pg-upgrade.lock"
   flock -n 9 && return 0
   say "another upgrade container (a pod deleted with --force, still running?) holds $data/.pg-upgrade.lock: waiting up to ${wait}s for it to stop."
@@ -91,7 +105,7 @@ fi
 mkdir -p "$up"
 # A dump that fails (a full disk, a killed server) is removed: it is never
 # used, and must not hold the space PostgreSQL 16 needs if pinned back.
-trap 'rm -f "$up/dump-16.sql.partial"; say "the dump failed (above; a full volume?) and was removed. pgdata is still the PostgreSQL 16 database, unchanged: set postgresql.majorVersion to \"16\" to run it, and grow the volume before upgrading (docs/postgres-18.md, \"If the upgrade cannot finish\")."' ERR
+trap 'rm -f "$up/dump-16.sql.partial"; say "the dump failed (the error is above) and was removed. pgdata is still the PostgreSQL 16 database, unchanged: set postgresql.majorVersion to \"16\" to run it, and if the volume is full, grow it before upgrading (docs/postgres-18.md, \"If the upgrade cannot finish\")."' ERR
 say "upgrading the PostgreSQL 16 database in $dir to 18: dumping it to $up/dump-16.sql ($((used / 1024)) MiB on disk)."
 # The image's own entrypoint functions: the same socket-only server its
 # initialization uses (listen_addresses='').
@@ -103,6 +117,11 @@ export PGPASSWORD="${PGPASSWORD:-$POSTGRES_PASSWORD}"
 # A statement that fails is never written to the log (role statements carry
 # password hashes).
 docker_temp_server_start -c log_min_error_statement=panic 9>&-
+if ! ready 16; then
+  rm -f "$up/dump-16.sql.partial"
+  say "Not dumping; pgdata is still the PostgreSQL 16 database, unchanged. The pod restarts and tries again; to run 16 meanwhile, set postgresql.majorVersion to \"16\" (docs/postgres-18.md, \"If the upgrade cannot finish\")."
+  exit 1
+fi
 # The role the dump is taken as exists in any new cluster already (initdb
 # makes it): the restore skips its one CREATE ROLE.
 psql -X -At --no-password --username "$POSTGRES_USER" --dbname postgres \
