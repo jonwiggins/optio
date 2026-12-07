@@ -28,7 +28,7 @@ coil = "3.6.3"
 markdownRenderer = "0.46.0"
 okhttp = "5.5.1"
 termux = "v0.118.1"
-vico = "3.3.1"
+vico = "3.4.0"
 # Push: Firebase Messaging; :app applies the google-services plugin only when app/google-services.json exists
 firebaseBom = "35.2.0"
 googleServices = "4.6.0"
@@ -41,7 +41,7 @@ androidxTestRunner = "1.7.0"
 androidxTestUiautomator = "2.4.1"
 junit4 = "4.13.2"
 robolectric = "4.18.1"
-roborazzi = "1.79.0"
+roborazzi = "1.80.0"
 turbine = "1.2.1"
 
 [libraries]
