@@ -29,6 +29,22 @@ dir="$data/pgdata"
 up="$data/pg-upgrade"
 stage="$up/pgdata-18"
 say() { printf 'optio: upgrade-restore: %s\n' "$*" >&2; }
+# One upgrade container at a time on this volume. Two can overlap: a pod
+# deleted with --force leaves its containers running (bash as PID 1 ignores
+# SIGTERM) while its replacement starts on the same node with the same
+# volume. upgrade-dump and upgrade-restore take the same lock, flock(1) on
+# .pg-upgrade.lock at the volume's root, and hold it until they exit (a kill
+# releases it); the other waits for it, then decides everything again.
+lock() {
+  local wait="${OPTIO_PG_UPGRADE_LOCK_WAIT:-600}"
+  exec 9>> "$data/.pg-upgrade.lock"
+  flock -n 9 && return 0
+  say "another upgrade container (a pod deleted with --force, still running?) holds $data/.pg-upgrade.lock: waiting up to ${wait}s for it to stop."
+  if ! flock -w "$wait" 9; then
+    say "$data/.pg-upgrade.lock is still held after ${wait}s. Not starting; nothing was changed. The pod restarts and tries again; if this repeats, find the container holding it (kubectl get pods -A -o wide on this node) (docs/postgres-18.md)."
+    exit 1
+  fi
+}
 version() { cat "$1/PG_VERSION" 2> /dev/null || true; }
 finish() {
   sync
@@ -37,6 +53,9 @@ finish() {
   say "done: PostgreSQL 18 starts on the restored database. The 16 database ($data/pgdata-16) and the dump ($up/dump-16.sql) stay on the volume until you remove them (docs/postgres-18.md)."
 }
 
+[ ! -e "$up/done" ] || exit 0
+[ -e "$up/dump-16.sql" ] || exit 0
+lock
 [ ! -e "$up/done" ] || exit 0
 [ -e "$up/dump-16.sql" ] || exit 0
 # Swapped, then killed: pgdata is the restored 18 database.
@@ -93,7 +112,7 @@ else
   # The WAL a restore writes stays near max_wal_size (upgrade-dump counted
   # it), and a statement that fails is never written to the log (role
   # statements carry password hashes).
-  docker_temp_server_start -c max_wal_size=256MB -c log_min_error_statement=panic
+  docker_temp_server_start -c max_wal_size=256MB -c log_min_error_statement=panic 9>&-
   # initdb made the role the dump was taken as: skip its CREATE ROLE (in the
   # roles section, before the first \connect); its ALTER ROLE still sets its
   # attributes and password. Any other error stops the restore; psql reports

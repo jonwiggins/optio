@@ -465,6 +465,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       const step = [
         'n=$(( $(cat "$FAKE_COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNTER"',
         'if [ "$n" = "${FAKE_KILL_AT:-}" ]; then kill -9 "$(cat "$FAKE_PIDFILE")"; exit 137; fi',
+        '[ -z "${FAKE_SLOW:-}" ] || sleep "$FAKE_SLOW"',
       ].join("\n");
       for (const [name, real] of [
         ["rm", "/bin/rm"],
@@ -484,6 +485,17 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         ].join("\n"),
       );
       bin("sha256sum", 'shasum -a 256 "$@"');
+      // util-linux flock (both PostgreSQL images have it), where the system has none
+      // (macOS): `flock -n FD` and `flock -w SECONDS FD`, flock(2) on the shell's own
+      // descriptor, so the lock is the shell's until it exits, as with the real one.
+      if (spawnSync("sh", ["-c", "command -v flock"]).status !== 0)
+        bin(
+          "flock",
+          [
+            'w=0; [ "$1" = -n ] && shift; [ "$1" = -w ] && { w=$2; shift 2; }',
+            'exec perl -MFcntl=:flock -e \'open(my $f, ">&=", $ARGV[1]) or exit 1; if (!$ARGV[0]) { exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1) } $SIG{ALRM} = sub { exit 1 }; alarm $ARGV[0]; exit(flock($f, LOCK_EX) ? 0 : 1)\' "$w" "$1"',
+          ].join("\n"),
+        );
       bin("postgres", 'echo "postgres (PostgreSQL) $FAKE_PG.7 (Debian $FAKE_PG.7-1.pgdg13+5)"');
       bin(
         "pg_dumpall",
@@ -530,7 +542,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
         );
       return rendered.get(key);
     };
-    const run = (name, volume, { major, extra = [], env: more = {} } = {}) => {
+    const prepare = (name, volume, { major, extra = [], env: more = {} } = {}) => {
       const container = containerOf(name, extra);
       const bin = more.FAKE_BIN ?? fakes();
       const log = join(volume, "..", `${name}.log`);
@@ -543,32 +555,34 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
             ? "16"
             : "18");
       // `exec` keeps the PID the wrappers kill.
-      return spawnSync(
-        "bash",
-        [
+      return {
+        cmd: "bash",
+        args: [
           "-c",
           'echo $$ > "$FAKE_PIDFILE"; exec "$@"',
           "launch",
           ...container.command,
           ...container.args,
         ],
-        {
-          encoding: "utf8",
-          env: {
-            PATH: `${bin}:${process.env.PATH}`,
-            OPTIO_PG_VOLUME: volume,
-            OPTIO_PG_ENTRYPOINT: join(bin, "entrypoint.sh"),
-            POSTGRES_USER: "optio",
-            POSTGRES_PASSWORD: "pw",
-            FAKE_PG: pg,
-            FAKE_LOG: log,
-            FAKE_PIDFILE: pidfile,
-            FAKE_COUNTER: join(volume, "..", "counter"),
-            ...more,
-          },
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          OPTIO_PG_VOLUME: volume,
+          OPTIO_PG_ENTRYPOINT: join(bin, "entrypoint.sh"),
+          POSTGRES_USER: "optio",
+          POSTGRES_PASSWORD: "pw",
+          FAKE_PG: pg,
+          FAKE_LOG: log,
+          FAKE_PIDFILE: pidfile,
+          FAKE_COUNTER: join(volume, "..", "counter"),
+          ...more,
         },
-      );
+      };
     };
+    const run = (name, volume, options) => {
+      const { cmd, args, env } = prepare(name, volume, options);
+      return spawnSync(cmd, args, { encoding: "utf8", env });
+    };
+    run.prepare = prepare;
     // A fresh directory per volume, inside its own parent (the runs' logs go beside it).
     const volumeWith = (version, content = `${version}\n`) => {
       const volume = join(temp(), "volume");
@@ -586,6 +600,8 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       const out = {};
       const walk = (dir, prefix) => {
         for (const name of readdirSync(dir).sort()) {
+          // The upgrade lock (empty; any upgrade container makes it).
+          if (dir === volume && name === ".pg-upgrade.lock") continue;
           const path = join(dir, name);
           if (statSync(path).isDirectory()) {
             out[`${prefix}${name}/`] = statSync(path).mode & 0o777;
@@ -697,7 +713,12 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
           assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
           assert.equal(read16(volume, "pgdata/restored"), restoredFrom(rows), `killed at ${at}`);
           assert.equal(read16(volume, "pgdata-16/rows"), rows);
-          assert.deepEqual(readdirSync(volume).sort(), ["pg-upgrade", "pgdata", "pgdata-16"]);
+          assert.deepEqual(readdirSync(volume).sort(), [
+            ".pg-upgrade.lock",
+            "pg-upgrade",
+            "pgdata",
+            "pgdata-16",
+          ]);
           if (!killed) break;
         }
       }
@@ -763,6 +784,96 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       );
     });
 
+    // Two pods' init containers on one volume at once: a pod deleted with --force whose
+    // containers still run (bash as PID 1 ignores SIGTERM), and its replacement on the
+    // same node. Every step that changes the volume is slowed so that they overlap.
+    const runAsync = (name, volume, options) =>
+      new Promise((resolve) => {
+        const { env: more = {} } = options ?? {};
+        const result = run.prepare(name, volume, options);
+        const child = spawn(result.cmd, result.args, { env: { ...result.env, ...more } });
+        let stderr = "";
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("close", (status, signal) => resolve({ status, signal, stderr }));
+      });
+    const holdLock = (volume) => {
+      const holder = spawn(
+        "bash",
+        [
+          "-c",
+          'exec 9>> "$1/.pg-upgrade.lock"; flock -n 9 || exit 1; echo held; sleep 30',
+          "hold",
+          volume,
+        ],
+        { env: { PATH: `${fakes()}:${process.env.PATH}` } },
+      );
+      return new Promise((resolve) => holder.stdout.once("data", () => resolve(holder)));
+    };
+
+    it("runs one upgrade container at a time: two pods on one volume finish one upgrade", async () => {
+      // Both pods from the start at once; the second while the first restores (it
+      // finds the dump made, and waits); both already dumped, restoring at once.
+      for (const [first, delay] of [
+        ["upgrade-dump", 0],
+        ["upgrade-dump", 400],
+        ["upgrade-restore", 0],
+      ]) {
+        const volume = volumeWith(16);
+        if (first === "upgrade-restore") ok(run("upgrade-dump", volume));
+        const pod = async (tag, wait) => {
+          await new Promise((r) => setTimeout(r, wait));
+          const env = { FAKE_SLOW: "0.05", FAKE_PIDFILE: join(volume, "..", `pid-${tag}`) };
+          const out = [];
+          for (const name of steps.slice(steps.indexOf(first)))
+            out.push(await runAsync(name, volume, { env }));
+          return out;
+        };
+        const [a, b] = await Promise.all([pod("a", 0), pod("b", delay)]);
+        for (const r of [...a, ...b]) assert.equal(r.status, 0, r.stderr);
+        assert.match(
+          [...a, ...b].map((r) => r.stderr).join(""),
+          /holds .*\.pg-upgrade\.lock: waiting up to 600s/,
+        );
+        assert.equal(read16(volume, "pgdata/PG_VERSION"), "18\n");
+        assert.equal(read16(volume, "pgdata-16/rows"), "a PostgreSQL 16 database\n");
+        assert.ok(has(volume, "pg-upgrade/done"));
+        assert.equal(has(volume, "pg-upgrade/pgdata-18"), false);
+        // Restored once, from the one dump.
+        const log = readFileSync(join(volume, "..", "upgrade-restore.log"), "utf8");
+        assert.equal(log.match(/^start /gm).length, 1);
+      }
+    });
+
+    it("waits for the upgrade lock only so long, then stops with nothing changed", async () => {
+      for (const [name, prepare] of [
+        ["upgrade-dump", () => {}],
+        ["upgrade-restore", (v) => ok(run("upgrade-dump", v))],
+      ]) {
+        const volume = volumeWith(16);
+        prepare(volume);
+        const holder = await holdLock(volume);
+        try {
+          const before = snapshot(volume);
+          const started = Date.now();
+          const result = await runAsync(name, volume, { env: { OPTIO_PG_UPGRADE_LOCK_WAIT: "1" } });
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stderr, /waiting up to 1s for it to stop/);
+          assert.match(result.stderr, /still held after 1s\. Not starting; nothing was changed/);
+          assert.ok(Date.now() - started < 10000);
+          assert.deepEqual(snapshot(volume), before);
+        } finally {
+          holder.kill("SIGKILL");
+        }
+      }
+      // The init container that removes a killed dump's partial file leaves it to the
+      // upgrade container holding the lock.
+      const perms = postgres().initContainers.find((c) => c.name === "init-data-perms");
+      assert.match(
+        perms.args[0],
+        /\( flock -n 9 && rm -f [^)]*dump-16\.sql\.partial \)\s*\\?\s*9>> \/var\/lib\/postgresql\/data\/\.pg-upgrade\.lock/,
+      );
+    });
+
     it("stops, with the 16 database in place, on a file system that cannot exchange", () => {
       const volume = volumeWith(16);
       ok(run("upgrade-dump", volume));
@@ -802,7 +913,12 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       // The way back in docs/postgres-18.md, run as written.
       const back = docBack()(volume);
       assert.equal(back.status, 0, back.stderr);
-      assert.deepEqual(readdirSync(volume).sort(), ["pg-upgrade", "pgdata", "pgdata-18"]);
+      assert.deepEqual(readdirSync(volume).sort(), [
+        ".pg-upgrade.lock",
+        "pg-upgrade",
+        "pgdata",
+        "pgdata-18",
+      ]);
       assert.equal(read16(volume, "pgdata/rows"), "a PostgreSQL 16 database\n");
       ok(run("check-data-version", volume, { extra: pg16 }));
       // The release says 18 again: nothing is dumped or moved, and 18 refuses.

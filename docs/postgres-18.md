@@ -117,8 +117,13 @@ cluster costs nothing.
 `helm upgrade --atomic` / `--rollback-on-failure` with a timeout shorter than
 the upgrade, no `kubectl rollout undo`, no GitOps sync to an older revision,
 and no `kubectl delete pod --force`. None of these loses data (below), but
-each throws the work away or, for a forced delete, can let the next pod's
-init containers start while the old ones still run on the same volume.
+each throws the work away. A forced delete can leave the old pod's init
+container running while the next pod starts on the same volume: the two
+upgrade containers take one lock (`flock` on `.pg-upgrade.lock` at the
+volume's root), so the new one waits for the old one to stop (its log says
+so) and then carries on from where it left off. If the lock is still held
+after 10 minutes it stops with nothing changed, and the pod restarts and
+waits again.
 
 ### Safe to interrupt
 
