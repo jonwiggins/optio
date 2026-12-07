@@ -67,7 +67,7 @@ function buildInitScript(): string {
   return [
     "set -e",
     "mkdir -p /workspace/runs",
-    "touch /workspace/.ready",
+    'touch "/workspace/.ready-$(hostname)"',
     "echo '[optio] Workflow pod ready'",
     KEEP_POD_ALIVE,
   ].join("\n");

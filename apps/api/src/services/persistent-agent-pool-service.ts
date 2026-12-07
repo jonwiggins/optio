@@ -211,7 +211,7 @@ function buildInitScript(): string {
   return [
     "set -e",
     "mkdir -p /workspace/turns",
-    "touch /workspace/.ready",
+    'touch "/workspace/.ready-$(hostname)"',
     "echo '[optio] Persistent agent pod ready'",
     KEEP_POD_ALIVE,
   ].join("\n");

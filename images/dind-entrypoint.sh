@@ -3,7 +3,7 @@ set -e
 
 # /workspace outlives the pod: drop the previous boot's readiness marker before
 # the wait for dockerd, not only when repo-init.sh starts (see there).
-rm -f /workspace/.ready
+rm -f "/workspace/.ready-$(hostname)"
 
 # CA bundle for TLS-inspecting networks (Helm dockerInDocker.caCert, mounted
 # read-only). Installing it needs root, so only the privileged pod can.

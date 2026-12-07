@@ -7,7 +7,9 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // A repo pod's init (scripts/repo-init.sh; images/dind-entrypoint.sh in front of it on a
-// Docker-in-Docker pod) and the readiness marker a run waits for, /workspace/.ready.
+// Docker-in-Docker pod) and the readiness marker a run waits for, /workspace/.ready-<hostname>.
+// The hostname suffix keeps a pod's marker apart from another pod's when /workspace is shared
+// between pod instances.
 //
 // These run the checkout's own scripts as a container's entrypoint, in an agent image, on a
 // /workspace volume that outlives the container the way a pod's per-ordinal volume outlives
@@ -65,9 +67,10 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
     .find((line) => line.startsWith("PATH="))
     ?.slice("PATH=".length);
 
+  const hostnameOf = (container) => ok("exec", container, "hostname").trim();
   /** The gate a run's start script waits on (`taskSetupLines`), as one exec into the pod. */
   const gate = (container) =>
-    docker("exec", container, "sh", "-c", "[ -f /workspace/.ready ]").status;
+    docker("exec", container, "sh", "-c", '[ -f "/workspace/.ready-$(hostname)" ]').status;
   const running = (container) =>
     ok("inspect", "--format", "{{.State.Running}}", container) === "true";
   const logs = (container) => {
@@ -183,6 +186,57 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
     ok("exec", pod, "touch", "/tmp/optio-test-release");
     await until("this boot's own marker", pod, () => gate(pod) === 0);
     assert.match(logs(pod), /Reusing preserved checkout/);
+  });
+
+  it("shared /workspace: another pod's marker does not pass a pod's gate", async () => {
+    const volume = `${id}-shared`;
+    ok("volume", "create", volume);
+    volumes.push(volume);
+    ok(
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "-v",
+      `${volume}:/workspace`,
+      "--entrypoint",
+      "bash",
+      image,
+      "-c",
+      [
+        "set -e",
+        "git init -q -b main /workspace/.seed",
+        "cd /workspace/.seed",
+        "git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m seed",
+      ].join("\n"),
+    );
+    const first = boot("shared-boot1", volume, { entrypoint: "/opt/optio/repo-init.sh" });
+    await until("the first pod's own marker", first, () => gate(first) === 0);
+    const firstHostname = hostnameOf(first);
+    assert.equal(
+      docker("exec", first, "sh", "-c", `[ -f "/workspace/.ready-${firstHostname}" ]`).status,
+      0,
+    );
+    const second = boot("shared-boot2", volume, {
+      entrypoint: "/opt/optio/repo-init.sh",
+      env: { OPTIO_EXTRA_PACKAGES: "jq" },
+      stubs: { sudo: slowStep("sudo") },
+    });
+    await until(
+      "the second pod's package install",
+      second,
+      () => docker("exec", second, "test", "-f", "/tmp/optio-test-reached-sudo").status === 0,
+    );
+    assert.ok(running(second));
+    assert.equal(
+      gate(second),
+      1,
+      "the gate passed on the other pod's marker, before this pod's init finished",
+    );
+    ok("exec", second, "touch", "/tmp/optio-test-release");
+    await until("the second pod's own marker", second, () => gate(second) === 0);
+    const secondHostname = hostnameOf(second);
+    assert.notEqual(firstHostname, secondHostname);
   });
 
   it("dind-entrypoint.sh: a run's gate does not pass while the next boot waits for dockerd", async () => {

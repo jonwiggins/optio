@@ -158,8 +158,8 @@ export async function createLegacySessionChat(
     const script = [
       "set -e",
       // Wait for repo to be ready
-      "for i in $(seq 1 30); do [ -f /workspace/.ready ] && break; sleep 1; done",
-      '[ -f /workspace/.ready ] || { echo "Repo not ready"; exit 1; }',
+      'for i in $(seq 1 30); do [ -f "/workspace/.ready-$(hostname)" ] && break; sleep 1; done',
+      '[ -f "/workspace/.ready-$(hostname)" ] || { echo "Repo not ready"; exit 1; }',
       `cd ${shellQuote(worktreePath)}`,
       // Set auth env vars for the Claude process
       ...Object.entries(authEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),

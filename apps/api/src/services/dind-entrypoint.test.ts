@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ENTRYPOINT = fileURLToPath(new URL("../../../../images/dind-entrypoint.sh", import.meta.url));
+const POD_NAME = "dind-test-pod";
+const OTHER_POD_NAME = "other-test-pod";
 
 let root: string;
 
@@ -61,6 +63,7 @@ function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; c
     if (opts.uid !== 0) stub("cp", 'echo "cp: Permission denied" >&2; exit 1');
   }
   stub("id", `echo ${opts.uid}`);
+  stub("hostname", `echo ${POD_NAME}`);
   stub("dockerd", `echo "$@" > "${root}/dockerd.args"`);
   // dockerd is started in the background: "ready" only once it has run.
   stub(
@@ -92,7 +95,8 @@ beforeEach(() => {
   for (const dir of ["bin", "opt", "run", "log", "tmp", "workspace", "procsys"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  writeFileSync(join(root, "workspace", ".ready"), "");
+  writeFileSync(join(root, "workspace", `.ready-${POD_NAME}`), "");
+  writeFileSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`), "");
   writeFileSync(
     join(root, "opt", "repo-init.sh"),
     `#!/bin/bash\necho "$@" > "${root}/repo-init.ran"\n`,
@@ -110,7 +114,13 @@ describe("dind-entrypoint.sh: base pod (gate off, uid 1001)", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Continuing without Docker");
     expect(repoInitRan()).toBe("arg1\n");
-    expect(existsSync(join(root, "workspace", ".ready"))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(false);
+  });
+
+  it("clears only this pod's marker when /workspace is shared", () => {
+    run({ uid: 1001, dockerStarts: false });
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`))).toBe(true);
   });
 
   it("starts dockerd as before: fuse-overlayfs, no rootless config, no stub", () => {

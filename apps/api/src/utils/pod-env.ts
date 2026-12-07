@@ -321,8 +321,8 @@ export function buildPooledStartScript(input: {
     "set -e",
     ...buildEnvExports(input.env),
     ...(input.label ? [`echo "[optio] Waiting for ${what} to be ready..."`] : []),
-    `for i in $(seq 1 120); do [ -f /workspace/.ready ] && break; sleep 1; done`,
-    `[ -f /workspace/.ready ] || { echo "[optio] ERROR: ${what} not ready after 120s"; exit 1; }`,
+    `for i in $(seq 1 120); do [ -f "/workspace/.ready-$(hostname)" ] && break; sleep 1; done`,
+    `[ -f "/workspace/.ready-$(hostname)" ] || { echo "[optio] ERROR: ${what} not ready after 120s"; exit 1; }`,
     ...(input.label ? [`echo "[optio] ${what[0].toUpperCase()}${what.slice(1)} ready"`] : []),
     // The lock is held by the start exec only while it sets up: the
     // supervisor's pid file is what says a run is live, and only when its
