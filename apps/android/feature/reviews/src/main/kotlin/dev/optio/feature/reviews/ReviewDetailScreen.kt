@@ -86,6 +86,7 @@ import dev.optio.core.ui.auth.Roles
 import dev.optio.core.ui.components.Brand
 import dev.optio.core.ui.components.BrandMark
 import dev.optio.core.ui.components.ChatComposer
+import dev.optio.core.ui.components.ComposerDraft
 import dev.optio.core.ui.components.ConfirmDialog
 import dev.optio.core.ui.components.DetailHeader
 import dev.optio.core.ui.components.DetailTabs
@@ -146,6 +147,8 @@ internal class ReviewDetailActions(
     val onSubmit: () -> Unit = {},
     val onMerge: () -> Unit = {},
     val onSendChat: suspend (String) -> Boolean = { true },
+    /** The chat composer's draft, owned by the ViewModel so a send outlives recreation. */
+    val chatDraft: ComposerDraft? = null,
 )
 
 /**
@@ -210,6 +213,7 @@ internal fun ReviewDetailScreen(reviewId: String) {
             onSubmit = model::submit,
             onMerge = { mergeDialog = true },
             onSendChat = model::sendChat,
+            chatDraft = model.chatDraft,
         ),
     )
     if (cancelDialog) {
@@ -269,6 +273,7 @@ internal fun ReviewDetailContent(
                     onSend = actions.onSendChat,
                     placeholder = "Ask the reviewer…",
                     enabled = !ui.busy.chatSending,
+                    draft = actions.chatDraft,
                 )
             }
         },

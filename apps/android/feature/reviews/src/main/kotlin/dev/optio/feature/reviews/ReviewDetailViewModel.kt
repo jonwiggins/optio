@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.optio.core.model.PrReviewFileComment
 import dev.optio.core.network.ApiClient
 import dev.optio.core.network.WebSocketClient
+import dev.optio.core.ui.components.ComposerDraft
 import dev.optio.core.ui.state.LoadState
 import dev.optio.core.ui.state.failed
 import java.time.Instant
@@ -111,6 +112,12 @@ internal class ReviewDetailViewModel(
 
     private val _events = Channel<ScreenEvent>(Channel.BUFFERED)
     val events: Flow<ScreenEvent> = _events.receiveAsFlow()
+
+    /**
+     * The chat composer's draft. Its send runs in this ViewModel's scope, so rotating mid-send
+     * neither cancels the clear nor restores a message the POST delivered.
+     */
+    val chatDraft = ComposerDraft(viewModelScope)
 
     /** The agent's logs: history of the latest run, then live lines. */
     val logs = RunLogStream(

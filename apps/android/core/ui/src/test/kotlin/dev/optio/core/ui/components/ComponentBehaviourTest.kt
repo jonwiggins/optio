@@ -8,6 +8,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +47,7 @@ import dev.optio.core.ui.usage.ObservesUsage
 import dev.optio.core.ui.usage.UsageStore
 import dev.optio.core.ui.usage.rememberUsageStore
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -165,6 +168,34 @@ class ComponentBehaviourTest {
         compose.waitForIdle()
         assertEquals(listOf("once"), sent)
         compose.onNodeWithTag("composer-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+
+    /**
+     * Rotation / recreation mid-send: the composer leaves the composition, but a draft its owner
+     * (a ViewModel) holds still clears once the send is delivered, instead of coming back.
+     */
+    @Test
+    fun aHoistedDraftClearsAfterTheComposerLeavesMidSend() {
+        val release = CompletableDeferred<Boolean>()
+        var shown by mutableStateOf(true)
+        lateinit var draft: ComposerDraft
+        compose.setContent {
+            val owner = rememberCoroutineScope()
+            draft = remember { ComposerDraft(owner) }
+            OptioTheme { if (shown) ChatComposer(onSend = { release.await() }, draft = draft) }
+        }
+        compose.onNodeWithTag("composer-field").performTextInput("delivered")
+        compose.onNodeWithTag("composer-send").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(draft.sending) }
+        shown = false
+        compose.waitForIdle()
+        release.complete(true)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals("", draft.text)
+            assertFalse(draft.sending)
+        }
     }
 
     @Test
