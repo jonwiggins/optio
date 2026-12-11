@@ -14,7 +14,7 @@ import {
 import { getRedisClient } from "./event-bus.js";
 import { redisDeleteKeys, redisScanKeys } from "./redis-config.js";
 import { codexModelsFor } from "./local-host-service.js";
-import { retrieveSecret } from "./secret-service.js";
+import { retrieveSecretWithFallback } from "./secret-service.js";
 import { guardedFetch } from "../utils/outbound-url.js";
 
 /** Cache TTL for live-probed model lists. ~1h matches the task spec. */
@@ -394,11 +394,13 @@ async function probeProviderOptions(
   }
 
   // Look up a configured credential for the probe (first candidate that
-  // resolves wins). None found → baseline only.
+  // resolves wins). None found → baseline only. The lookup is the one a pod
+  // run signs its agent in with: the deployment's secrets have no workspace,
+  // so filtering them by the caller's would never find one.
   let credential: ProbeCredential | null = null;
   for (const candidate of probeConfig.secretCandidates) {
     try {
-      const value = await retrieveSecret(candidate.name, "global", opts.workspaceId ?? undefined);
+      const value = await retrieveSecretWithFallback(candidate.name, "global", opts.workspaceId);
       if (value) {
         credential = { value, kind: candidate.kind };
         break;
@@ -421,7 +423,7 @@ async function probeProviderOptions(
   if (probeConfig.baseUrlSecret && credential.kind === "api-key") {
     try {
       baseUrl = normalizeBaseUrl(
-        await retrieveSecret(probeConfig.baseUrlSecret, "global", opts.workspaceId ?? undefined),
+        await retrieveSecretWithFallback(probeConfig.baseUrlSecret, "global", opts.workspaceId),
       );
     } catch {
       // Not configured — probe the provider directly.
