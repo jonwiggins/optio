@@ -397,6 +397,7 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
     {
       schema: {
         operationId: "listPodSessionSubagents",
+        summary: "List subagents for a pod session",
         tags: ["Sessions"],
         params: IdParamsSchema,
         response: { 200: z.object({ agents: z.array(subagentSchema) }), 404: ErrorResponseSchema },
@@ -415,6 +416,7 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
     {
       schema: {
         operationId: "getPodSubagentHistory",
+        summary: "Read a pod subagent transcript",
         tags: ["Sessions"],
         params: subagentHistoryParams,
         querystring: subagentHistoryQuery,

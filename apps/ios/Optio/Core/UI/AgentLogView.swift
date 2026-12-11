@@ -117,9 +117,9 @@ struct AgentLogView: View {
         .safeAreaInset(edge: .top, alignment: .leading) {
             if !batches.isEmpty {
                 Button { showSubagents = true } label: { Label("Subagents (\(Set(batches.map { $0.agent.id }).count))", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .subagentInspector(isPresented: $showSubagents) { SubagentInspector(batches: batches) }
             }
         }
-        .inspector(isPresented: $showSubagents) { SubagentInspector(batches: batches) }
         .onChange(of: pinned) { _, atEnd in
             // Away from the end the window stops sliding, so rows don't leave
             // from under the reader; back at the end it follows the log again.

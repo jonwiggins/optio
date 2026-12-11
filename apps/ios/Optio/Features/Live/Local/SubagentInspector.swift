@@ -3,6 +3,26 @@ import SwiftUI
 private struct SubagentList: Decodable { let agents: [SessionSubagent]; let backfilling: Bool? }
 private struct SubagentPage: Decodable { let entries: [LocalTranscriptEntry] }
 
+private struct SubagentPresentation: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Binding var presented: Bool
+    let inspector: () -> SubagentInspector
+
+    func body(content: Content) -> some View {
+        if sizeClass == .regular {
+            content.inspector(isPresented: $presented, content: inspector)
+        } else {
+            content.sheet(isPresented: $presented, content: inspector)
+        }
+    }
+}
+
+extension View {
+    func subagentInspector(isPresented: Binding<Bool>, content: @escaping () -> SubagentInspector) -> some View {
+        modifier(SubagentPresentation(presented: isPresented, inspector: content))
+    }
+}
+
 /// Local sessions page history from the machine's persisted rows. Pod runs
 /// carry the same snapshots and numbered entries on their existing log stream.
 struct SubagentInspector: View {

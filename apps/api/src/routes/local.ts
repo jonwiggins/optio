@@ -649,6 +649,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
     "/api/local/terminals/:id/subagents",
     {
       schema: {
+        operationId: "listLocalSessionSubagents",
+        summary: "List subagents for a Local session",
+        tags: ["Local"],
         params: z.object({ id: z.string().uuid() }),
         response: {
           200: z.object({ agents: z.array(subagentSchema), backfilling: z.boolean() }),
@@ -672,6 +675,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
     "/api/local/terminals/:id/subagents/:agentId",
     {
       schema: {
+        operationId: "getLocalSubagentHistory",
+        summary: "Read a Local subagent transcript",
+        tags: ["Local"],
         params: subagentHistoryParams,
         querystring: subagentHistoryQuery,
         response: {

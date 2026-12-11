@@ -108,7 +108,7 @@ struct SessionDetailView: View {
             Button("Save") { Task { await rename(renameText) } }
             Button("Cancel", role: .cancel) {}
         }
-        .inspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/sessions/\(sessionId)/subagents") }
+        .subagentInspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/sessions/\(sessionId)/subagents") }
         .sheet(isPresented: $showPRs) {
             NavigationStack {
                 prList

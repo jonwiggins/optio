@@ -25,7 +25,7 @@ final class LocalSessionFacesUITests: XCTestCase {
         let history = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "History")).firstMatch
         XCTAssertTrue(history.waitForExistence(timeout: 10))
         history.tap()
-        let session = app.staticTexts[title].firstMatch
+        let session = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         session.tap()
         let menu = app.buttons["session-menu"].firstMatch
