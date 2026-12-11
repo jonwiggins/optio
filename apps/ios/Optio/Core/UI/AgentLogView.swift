@@ -26,6 +26,7 @@ struct AgentLogView: View {
 
     /// The reader is at the end: new entries scroll into view. Once they scroll
     /// up to read back, a live log stops pulling them down.
+    @State private var showSubagents = false
     @State private var pinned = true
     @State private var jumpRequest = 0
     @State private var identity = TranscriptIdentity()
@@ -45,6 +46,8 @@ struct AgentLogView: View {
     var body: some View {
         // Derive from this render's entries: reconnects and optimistic echo
         // replacement can shrink the array, invalidating cached block indices.
+        let batches = self.entries.compactMap(SubagentInspector.batch)
+        let entries = batches.isEmpty ? self.entries : self.entries.filter { $0.metadata?["subagent"] == nil && $0.metadata?["frame"]?["batch"] == nil }
         let origin = identity.origin(for: entries)
         let blocks = foldSteps ? AgentLogFold.blocks(entries) : entries.indices.map(AgentLogBlock.entry)
         let tailStart = blocks.count > Self.window ? blocks[blocks.count - Self.window].id + origin : Int.min
@@ -110,6 +113,12 @@ struct AgentLogView: View {
                 }
             }
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: pinned)
+        }
+        .safeAreaInset(edge: .top, alignment: .leading) {
+            if !batches.isEmpty {
+                Button { showSubagents = true } label: { Label("Subagents (\(Set(batches.map { $0.agent.id }).count))", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .subagentInspector(isPresented: $showSubagents) { SubagentInspector(batches: batches) }
+            }
         }
         .onChange(of: pinned) { _, atEnd in
             // Away from the end the window stops sliding, so rows don't leave

@@ -104,6 +104,7 @@ export function SessionChat({
   return (
     <div className="h-full flex flex-col">
       <LogViewer
+        subagentOwner={sessionId}
         embedded
         externalLogs={{
           logs: session.logs,

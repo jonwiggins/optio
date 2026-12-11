@@ -5,6 +5,7 @@
  * that belongs to the authenticated user; the instance it lands on becomes
  * the host's owner (local-relay.ts `claimHost`). See docs/optio-local.md.
  */
+import { storeSubagent } from "../services/local-subagent-service.js";
 import { deliverLimitsResult } from "../services/local-limits-service.js";
 import type { FastifyInstance } from "fastify";
 import type { LocalDaemonMessage } from "@optio/shared";
@@ -122,6 +123,7 @@ export async function localDaemonWs(app: FastifyInstance) {
         relay.registerDaemon(host.id, host.userId, socket, {
           claudeCredentials: msg.claudeCredentials === true,
           transcriptBackfill: msg.transcriptBackfill === true,
+          subagentBackfill: msg.subagentBackfill === true,
           manageDirs: msg.manageDirs === true,
           modelProviders: msg.modelProviders === true,
           refreshLimits: msg.refreshLimits === true,
@@ -225,6 +227,9 @@ export async function localDaemonWs(app: FastifyInstance) {
           return;
         case "usage":
           await terminalService.handleUsage(hostId, msg.terminalId, msg.usage);
+          return;
+        case "subagent":
+          await storeSubagent(hostId, msg.terminalId, msg.batch);
           return;
         case "transcript":
           await terminalService.handleTranscript(hostId, msg.terminalId, msg.entries);

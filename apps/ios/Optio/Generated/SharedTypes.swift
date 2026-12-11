@@ -4485,7 +4485,107 @@ public struct LocalTranscriptEntry: Codable, Hashable, Sendable {
     }
 }
 
+/// A native Claude or Codex child, scoped to one Optio session.
+public struct SessionSubagent: Codable, Hashable, Sendable {
+    public enum Runtime: String, Codable, Hashable, Sendable, CaseIterable {
+        case claude = "claude"
+        case codex = "codex"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [Runtime] = [.claude, .codex]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Runtime(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public enum Status: String, Codable, Hashable, Sendable, CaseIterable {
+        case running = "running"
+        case completed = "completed"
+        case interrupted = "interrupted"
+        case failed = "failed"
+        case unknownValue = "unknown"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [Status] = [.running, .completed, .interrupted, .failed, .unknownValue]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Status(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public let id: String
+    public let parentId: String?
+    public let runtime: Runtime
+    public let name: String
+    public let status: Status
+    public let startedAt: String?
+    public let lastActivityAt: String?
+    public let entryCount: Double
+    public let toolCalls: Double
+    public let usage: AnyCodable?
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case parentId = "parentId"
+        case runtime = "runtime"
+        case name = "name"
+        case status = "status"
+        case startedAt = "startedAt"
+        case lastActivityAt = "lastActivityAt"
+        case entryCount = "entryCount"
+        case toolCalls = "toolCalls"
+        case usage = "usage"
+    }
+
+    public init(
+        id: String,
+        parentId: String? = nil,
+        runtime: Runtime,
+        name: String,
+        status: Status,
+        startedAt: String? = nil,
+        lastActivityAt: String? = nil,
+        entryCount: Double,
+        toolCalls: Double,
+        usage: AnyCodable? = nil
+    ) {
+        self.id = id
+        self.parentId = parentId
+        self.runtime = runtime
+        self.name = name
+        self.status = status
+        self.startedAt = startedAt
+        self.lastActivityAt = lastActivityAt
+        self.entryCount = entryCount
+        self.toolCalls = toolCalls
+        self.usage = usage
+    }
+}
+
+/// Summary snapshot plus newly appended history, numbered independently per child.
+public struct SubagentBatch: Codable, Hashable, Sendable {
+    public let agent: SessionSubagent
+    public let entries: [LocalTranscriptEntry]
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case entries = "entries"
+    }
+
+    public init(agent: SessionSubagent, entries: [LocalTranscriptEntry]) {
+        self.agent = agent
+        self.entries = entries
+    }
+}
+
 public struct LocalTerminal: Codable, Hashable, Sendable {
+    /// In session lists, the number of recorded native child agents.
+    public let subagentCount: Double?
     public let id: String
     public let hostId: String
     /// Null only in auth-disabled dev installs.
@@ -4550,6 +4650,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
     public let endedAt: String?
 
     private enum CodingKeys: String, CodingKey {
+        case subagentCount = "subagentCount"
         case id = "id"
         case hostId = "hostId"
         case userId = "userId"
@@ -4592,6 +4693,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
     }
 
     public init(
+        subagentCount: Double? = nil,
         id: String,
         hostId: String,
         userId: String? = nil,
@@ -4632,6 +4734,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
         startedAt: String? = nil,
         endedAt: String? = nil
     ) {
+        self.subagentCount = subagentCount
         self.id = id
         self.hostId = hostId
         self.userId = userId
@@ -4809,6 +4912,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     case preview(PreviewPayload)
     case links(LinksPayload)
     case usage(UsagePayload)
+    case subagent(SubagentPayload)
     case transcript(TranscriptPayload)
     case transcriptBackfill(TranscriptBackfillPayload)
     case session(SessionPayload)
@@ -4830,6 +4934,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let claudeCredentials: Bool?
         /// The daemon answers `transcript-request` (reads a finished session's conversation off disk).
         public let transcriptBackfill: Bool?
+        public let subagentBackfill: Bool?
         /// The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio).
         public let manageDirs: Bool?
         /// The daemon runs agents through a model provider (`spec.provider`).
@@ -4850,6 +4955,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case terminals = "terminals"
             case claudeCredentials = "claudeCredentials"
             case transcriptBackfill = "transcriptBackfill"
+            case subagentBackfill = "subagentBackfill"
             case manageDirs = "manageDirs"
             case modelProviders = "modelProviders"
             case awsProfiles = "awsProfiles"
@@ -4864,6 +4970,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             terminals: [LocalDaemonTerminalSync],
             claudeCredentials: Bool? = nil,
             transcriptBackfill: Bool? = nil,
+            subagentBackfill: Bool? = nil,
             manageDirs: Bool? = nil,
             modelProviders: Bool? = nil,
             awsProfiles: [String]? = nil,
@@ -4876,6 +4983,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.terminals = terminals
             self.claudeCredentials = claudeCredentials
             self.transcriptBackfill = transcriptBackfill
+            self.subagentBackfill = subagentBackfill
             self.manageDirs = manageDirs
             self.modelProviders = modelProviders
             self.awsProfiles = awsProfiles
@@ -5110,6 +5218,21 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         }
     }
 
+    public struct SubagentPayload: Codable, Hashable, Sendable {
+        public let terminalId: String
+        public let batch: SubagentBatch
+
+        private enum CodingKeys: String, CodingKey {
+            case terminalId = "terminalId"
+            case batch = "batch"
+        }
+
+        public init(terminalId: String, batch: SubagentBatch) {
+            self.terminalId = terminalId
+            self.batch = batch
+        }
+    }
+
     public struct TranscriptPayload: Codable, Hashable, Sendable {
         public let terminalId: String
         public let entries: [LocalTranscriptEntry]
@@ -5126,6 +5249,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptBackfillPayload: Codable, Hashable, Sendable {
+        public let subagent: SubagentBatch?
         public let requestId: String
         public let terminalId: String
         public let entries: [LocalTranscriptEntry]
@@ -5133,6 +5257,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let error: String?
 
         private enum CodingKeys: String, CodingKey {
+            case subagent = "subagent"
             case requestId = "requestId"
             case terminalId = "terminalId"
             case entries = "entries"
@@ -5141,12 +5266,14 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            subagent: SubagentBatch? = nil,
             requestId: String,
             terminalId: String,
             entries: [LocalTranscriptEntry],
             done: Bool,
             error: String? = nil
         ) {
+            self.subagent = subagent
             self.requestId = requestId
             self.terminalId = terminalId
             self.entries = entries
@@ -5269,6 +5396,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case "preview": self = .preview(try PreviewPayload(from: decoder))
         case "links": self = .links(try LinksPayload(from: decoder))
         case "usage": self = .usage(try UsagePayload(from: decoder))
+        case "subagent": self = .subagent(try SubagentPayload(from: decoder))
         case "transcript": self = .transcript(try TranscriptPayload(from: decoder))
         case "transcript-backfill": self = .transcriptBackfill(try TranscriptBackfillPayload(from: decoder))
         case "session": self = .session(try SessionPayload(from: decoder))
@@ -5335,6 +5463,10 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case .usage(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("usage", forKey: .type)
+            try payload.encode(to: encoder)
+        case .subagent(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("subagent", forKey: .type)
             try payload.encode(to: encoder)
         case .transcript(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -5522,6 +5654,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptRequestPayload: Codable, Hashable, Sendable {
+        public let subagentsOnly: Bool?
         public let requestId: String
         public let terminalId: String
         public let agent: LocalAgentKind
@@ -5530,6 +5663,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         public let prompt: String?
 
         private enum CodingKeys: String, CodingKey {
+            case subagentsOnly = "subagentsOnly"
             case requestId = "requestId"
             case terminalId = "terminalId"
             case agent = "agent"
@@ -5538,12 +5672,14 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            subagentsOnly: Bool? = nil,
             requestId: String,
             terminalId: String,
             agent: LocalAgentKind,
             agentSessionId: String,
             prompt: String? = nil
         ) {
+            self.subagentsOnly = subagentsOnly
             self.requestId = requestId
             self.terminalId = terminalId
             self.agent = agent

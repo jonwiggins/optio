@@ -611,7 +611,17 @@ describe("the shared front end", { timeout: PROGRAM_TIMEOUT_MS }, () => {
     const settingsWarning =
       "src/types/sign-in.ts: AnySignInSettings: irregular union; emitted as JsonElement";
     expect(warnings.filter((warning) => warning === settingsWarning)).toEqual([settingsWarning]);
-    expect(warnings.filter((warning) => warning !== settingsWarning)).toHaveLength(8);
+    // "unknown" is a recorded lifecycle state. A future server value must still decode
+    // to the generator's separate enum fallback.
+    const statusWarning =
+      'src/types/local.ts: status: raw value "unknown" collides with the `UNKNOWN` fallback; emitted as `UNKNOWN_VALUE`';
+    expect(warnings.filter((warning) => warning === statusWarning)).toEqual([statusWarning]);
+    const child = block(kotlin, "SessionSubagent");
+    expect(child).toContain('UNKNOWN_VALUE("unknown")');
+    expect(child).toContain('UNKNOWN("__unknown__")');
+    expect(
+      warnings.filter((warning) => warning !== settingsWarning && warning !== statusWarning),
+    ).toHaveLength(8);
     expect(kotlin).toContain("typealias AnySignInSettings = JsonElement");
     expect(block(kotlin, "SamlSettings")).toContain("val linkByEmail: Boolean? = null");
     expect(block(kotlin, "GiteaSettings")).toContain("val linkByEmail: Boolean? = null");

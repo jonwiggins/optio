@@ -177,6 +177,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 {children}
               </main>
             </div>
+            <div id="subagent-pane-slot" className="min-w-0 shrink-0 empty:hidden" />
           </div>
         </div>
       )}
