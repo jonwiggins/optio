@@ -718,6 +718,13 @@ export async function listControllerSessions(
       runtime: (s.spec as { agent?: string }).agent,
       runTarget: "local",
       canMessage: p.access === "manage" && s.state === "running" && s.spec.kind === "agent",
+      // The UI's "Resume chat" (control_session action=resume).
+      canResume:
+        p.access === "manage" &&
+        s.state === "exited" &&
+        s.spec.kind === "agent" &&
+        ["claude-code", "codex"].includes(String((s.spec as { agent?: string }).agent)) &&
+        !!s.agentSessionId,
       messageTool: "optio_send_session_message",
       href: `/work/${s.id}`,
       createdAt: s.createdAt,

@@ -452,4 +452,81 @@ describe("Controller session pagination and controls", () => {
       await s.close();
     }
   });
+  it("resumes a finished Local agent session as a new terminal, once, and refuses what the UI can't resume", async () => {
+    const s = await setup();
+    try {
+      const terminal = await local(s.p);
+      // The machine still offers the directory the session ran in.
+      await db
+        .update(localHosts)
+        .set({ dirs: [{ path: "/tmp" }] })
+        .where(eq(localHosts.id, terminal.hostId));
+      await db
+        .update(localTerminals)
+        .set({ state: "exited", agentSessionId: "codex-session-1", title: "Fix the login" })
+        .where(eq(localTerminals.id, terminal.id));
+      // Before: a finished session only rejects input; resume is how to continue it.
+      await expect(sendControllerSessionMessage(s.p, terminal.id, "hi")).rejects.toMatchObject({
+        status: 409,
+      });
+      expect((await listControllerSessions(s.p, { id: terminal.id }))[0]).toMatchObject({
+        canMessage: false,
+        canResume: true,
+      });
+      await expect(
+        controlControllerSession({ ...s.p, access: "read" }, terminal.id, "resume"),
+      ).rejects.toMatchObject({ status: 403 });
+      const first = await controlControllerSession(s.p, terminal.id, "resume");
+      expect(first).toMatchObject({ accepted: true, reused: false });
+      const resumedId = (first as { resumedId: string }).resumedId;
+      expect(resumedId).not.toBe(terminal.id);
+      const [resumed] = await db
+        .select()
+        .from(localTerminals)
+        .where(eq(localTerminals.id, resumedId));
+      expect(resumed).toMatchObject({
+        hostId: terminal.hostId,
+        dir: terminal.dir,
+        userId: s.p.actor.userId,
+        resumedFromTerminalId: terminal.id,
+        title: "Fix the login",
+      });
+      expect(resumed.spec).toMatchObject({
+        kind: "agent",
+        agent: "codex",
+        resumeSessionId: "codex-session-1",
+      });
+      // A second request while the resume is unfinished reuses it.
+      expect(await controlControllerSession(s.p, terminal.id, "resume")).toMatchObject({
+        resumedId,
+        reused: true,
+      });
+      // Nothing to resume: no reported session id, a shell, a pod session, someone else's.
+      const noId = await local(s.p);
+      await db
+        .update(localTerminals)
+        .set({ state: "exited" })
+        .where(eq(localTerminals.id, noId.id));
+      await expect(controlControllerSession(s.p, noId.id, "resume")).rejects.toMatchObject({
+        status: 409,
+      });
+      const shell = await local(s.p, "shell");
+      await expect(controlControllerSession(s.p, shell.id, "resume")).rejects.toMatchObject({
+        status: 409,
+      });
+      await expect(controlControllerSession(s.p, s.target.id, "resume")).rejects.toMatchObject({
+        status: 409,
+      });
+      const foreign = await local({ ...s.p, actor: { ...s.p.actor, userId: s.other.id } });
+      await db
+        .update(localTerminals)
+        .set({ state: "exited", agentSessionId: "theirs" })
+        .where(eq(localTerminals.id, foreign.id));
+      await expect(controlControllerSession(s.p, foreign.id, "resume")).rejects.toMatchObject({
+        status: 404,
+      });
+    } finally {
+      await s.close();
+    }
+  });
 });
