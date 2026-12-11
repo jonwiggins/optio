@@ -10,6 +10,7 @@ export * from "./utils/state-machine.js";
 export * from "./utils/normalize-repo-url.js";
 export * from "./utils/extract-work-links.js";
 export * from "./utils/work-link-status.js";
+export * from "./utils/check-conclusion.js";
 export * from "./utils/agent-usage.js";
 export * from "./utils/transcript-source.js";
 export * from "./utils/codex-questions.js";

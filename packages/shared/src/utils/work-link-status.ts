@@ -1,5 +1,6 @@
 import type { CICheck, Review } from "../types/git-platform.js";
 import type { WorkLink } from "./extract-work-links.js";
+import { summarizeCheckOutcomes } from "./check-conclusion.js";
 
 /**
  * Where a PR / ticket a session touches stands, looked up at its host so a
@@ -29,13 +30,12 @@ export interface WorkLinkStatus {
 /** How many URLs one status request may carry. */
 export const MAX_WORK_LINK_STATUS_URLS = 50;
 
-/** Roll a PR's check runs up into one word. */
+/**
+ * Roll a PR's check runs up into one word (`classifyCheckConclusion`): one
+ * failed check makes it failing even while others still run.
+ */
 export function summarizeChecks(checks: CICheck[]): WorkLinkChecks {
-  if (checks.length === 0) return "none";
-  if (checks.some((c) => c.conclusion === "failure" || c.conclusion === "cancelled"))
-    return "failing";
-  if (checks.some((c) => c.status !== "completed")) return "pending";
-  return "passing";
+  return summarizeCheckOutcomes(checks, { failEarly: true });
 }
 
 /**
