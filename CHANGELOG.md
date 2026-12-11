@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iOS: the Optio Agent composer clears after a send, and pod session chat no longer shows each message twice (the app sent request ids in upper case and the server echoes them in lower case). Local sessions can be resumed (**Resume chat**) and renamed, and pod sessions renamed, from the app as on the web; a live update of a Local session no longer drops some of its fields (#936).
 - The CLI bundle built into the API image (`scripts/build-cli-tarball.sh`, and so `docker build -f Dockerfile.api`) builds again after the move to xterm.js 6: the serialize and Unicode 11 addons are imported by name (#947).
 
+### Fixed
+
+- A repo pod whose creator went away while it waited for the pod (an API restart or rollout mid-create) no longer keeps every run of the repo in `provisioning` forever, retrying "Timed out waiting for pod" every two minutes while the pod runs unused. Its pod record, still provisioning and never named after `OPTIO_STALE_PROVISIONING_MS` (10 min), is provisioned again under the same id: the StatefulSet and its running pod are found again and the record is marked ready. The record is not removed, so the pod's workspace is kept as before.
+
 ## [0.26.12] - 2026-12-06
 
 ### Security

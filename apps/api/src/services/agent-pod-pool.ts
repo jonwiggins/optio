@@ -49,6 +49,30 @@ export function provisioningAbandoned(
 }
 
 /**
+ * Whether a StatefulSet pod's row is a creation its creator abandoned: still
+ * `provisioning`, never named, and untouched for STALE_PROVISIONING_MS. A
+ * live creator names the row once its wait for the pod ends (ready when the
+ * pod runs, failed when the wait times out, OPTIO_POD_READY_TIMEOUT_MS); one
+ * that died in between — an API restart mid-create — leaves it like this for
+ * good, and every pick would wait on it and time out. Unlike a bare pod's,
+ * the row is not removed (its workspace outlives the pod): it is provisioned
+ * again under the same id (`restore.recreate`), which finds the StatefulSet
+ * and its running pod. Measured from `updatedAt`, so a recreate that is
+ * itself still waiting is not second-guessed.
+ */
+export function statefulSetCreationAbandoned(
+  pod: Pick<AgentPod, "state" | "updatedAt" | "managedBy" | "podName">,
+  now = Date.now(),
+): boolean {
+  return (
+    pod.state === "provisioning" &&
+    pod.managedBy === "statefulset" &&
+    !pod.podName &&
+    now - pod.updatedAt.getTime() > STALE_PROVISIONING_MS
+  );
+}
+
+/**
  * Waits for another job's pod to finish provisioning — at most until the
  * row would count as abandoned (and never longer than `timeoutMs`). Null
  * when it timed out and the row is abandoned by now: the caller removes it
@@ -162,8 +186,17 @@ export async function pickPod(
   const pickAgain = () => pickPod(pool, poolKey, opts, 0);
   // The pod again, under the same row, when its StatefulSet no longer exists;
   // null (nothing done) when it exists, can't be checked, or is being created.
+  // Also when its creator went away before naming the row: the StatefulSet
+  // may well exist then, its pod running, but nobody will ever mark it ready.
   const restoreIfGone = async (pod: AgentPod): Promise<AgentPod | null> => {
     if (!opts.restore || pod.managedBy !== "statefulset") return null;
+    if (statefulSetCreationAbandoned(pod)) {
+      logger.warn(
+        { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
+        "Pod's creator went away before naming it; provisioning it again under the same row",
+      );
+      return opts.restore.recreate(pod);
+    }
     const beingCreated =
       pod.state === "provisioning" &&
       !pod.podName &&

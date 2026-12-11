@@ -754,3 +754,90 @@ describe("when the cluster can't say whether the StatefulSet exists, the row is 
     expect(cluster.ensured).toEqual([first.statefulSetName]);
   }, 30_000);
 });
+
+describe("a row whose creator went away before naming it", () => {
+  /**
+   * The creator inserts its row, creates the StatefulSet and dies while it
+   * waits for the pod (an API rollout mid-create): the row stays
+   * provisioning with no pod name, and the pod comes up without it.
+   */
+  async function creatorDiesWaitingForThePod(repo: string) {
+    let release!: () => void;
+    cluster.podWait = () => new Promise<void>((resolve) => (release = resolve));
+    const creator = pick(repo);
+    creator.catch(() => {});
+    const row = await waitForRow(repo);
+    await until(() => cluster.sets.has(row.statefulSetName!), "the StatefulSet was never created");
+    await until(() => release !== undefined, "the creator never waited for its pod");
+    cluster.podWait = null;
+    controllerStartsReplicas(row.statefulSetName!);
+    return { row, creator, release: () => release() };
+  }
+
+  /** Nobody has touched the row for `ms`. */
+  async function untouched(podId: string, ms: number) {
+    const then = new Date(Date.now() - ms);
+    await db
+      .update(agentPods)
+      .set({ createdAt: then, updatedAt: then })
+      .where(eq(agentPods.id, podId));
+  }
+
+  it("is provisioned again under the same row once it is stale, and takes the running pod", async () => {
+    const repo = nextRepo();
+    const { row } = await creatorDiesWaitingForThePod(repo);
+    expect(await onlyRow(repo)).toMatchObject({
+      id: row.id,
+      state: "provisioning",
+      podName: null,
+    });
+    await untouched(row.id, podPool.STALE_PROVISIONING_MS + 60_000);
+
+    const started = Date.now();
+    const picked = await pick(repo);
+
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(picked).toMatchObject({
+      id: row.id,
+      state: "ready",
+      podName: `${row.statefulSetName}-0`,
+    });
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+    expect((await onlyRow(repo)).id).toBe(row.id);
+  }, 20_000);
+
+  it("is waited on while its creator may still be waiting for the pod", async () => {
+    const repo = nextRepo();
+    const { row, creator, release } = await creatorDiesWaitingForThePod(repo);
+    // Younger than STALE_PROVISIONING_MS: a live creator's wait can still end.
+    await untouched(row.id, 60_000);
+    cluster.ensured.length = 0;
+
+    const second = pick(repo);
+    expect(await stillWaiting(second)).toBe(true);
+    expect(cluster.ensured).toEqual([]);
+
+    release();
+    expect((await creator).id).toBe(row.id);
+    expect((await second).id).toBe(row.id);
+    expect(cluster.ensured).toEqual([]);
+  }, 30_000);
+
+  it("only a never-named StatefulSet row counts as abandoned", () => {
+    const old = new Date(Date.now() - podPool.STALE_PROVISIONING_MS - 1_000);
+    const row = {
+      state: "provisioning",
+      managedBy: "statefulset",
+      podName: null,
+      updatedAt: old,
+    } as const;
+    expect(podPool.statefulSetCreationAbandoned(row)).toBe(true);
+    // A named row is the health sweep's to put back in service.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, podName: "optio-repo-x-0" })).toBe(false);
+    // A recreate under way touched the row just now.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, updatedAt: new Date() })).toBe(false);
+    expect(podPool.statefulSetCreationAbandoned({ ...row, state: "error" })).toBe(false);
+    // A bare pod's row has its own rule (provisioningAbandoned): removed, not remade.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, managedBy: "bare-pod" })).toBe(false);
+  });
+});
