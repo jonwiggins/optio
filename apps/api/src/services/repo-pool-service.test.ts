@@ -51,6 +51,8 @@ vi.mock("../db/schema.js", () => ({
     state: "state",
     worktreeState: "worktreeState",
     lastPodId: "lastPodId",
+    attachLeaseUntil: "attachLeaseUntil",
+    lastActivityAt: "lastActivityAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -568,22 +570,30 @@ describe("reconcileActiveTaskCounts", () => {
     );
   });
 
-  it("counts only running/provisioning tasks that record a pod, grouped by pod", async () => {
+  it("counts running/provisioning or attached and active tasks that record a pod, grouped by pod", async () => {
     (db as any).groupBy.mockResolvedValueOnce([
       { podId: "pod-1", n: 2 },
       { podId: "pod-2", n: 1 },
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    const result = await reconcileActiveTaskCounts();
+    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
+    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
     expect(result).toBe(0);
 
     const filter = vi
       .mocked(sql)
       .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
     expect(filter).toBeDefined();
-    expect(filter!.slice(1)).toEqual(["state", "lastPodId"]); // tasks.state, tasks.lastPodId
+    expect(filter!.slice(1)).toEqual([
+      "lastPodId",
+      "state",
+      "attachLeaseUntil",
+      "lastActivityAt",
+      120_000,
+    ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
+    expect(filter![0].join("?")).toContain("> now()");
     expect((db as any).groupBy).toHaveBeenCalledWith("lastPodId");
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
       "repo",
