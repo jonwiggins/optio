@@ -173,6 +173,13 @@ export async function controlControllerSession(
         409,
         "Only Local agent sessions can be resumed. Start new work for an ended pod session.",
       );
+    // Only a finished session, as in every UI: resuming a live one would put a
+    // second agent process on the same conversation.
+    if (target.row.state !== "exited")
+      throw new ControllerError(
+        409,
+        "Only a finished session can be resumed. Message it with send_session_message while it runs.",
+      );
     const { resumeTerminal } = await import("./local-terminal-service.js");
     let resumed: Awaited<ReturnType<typeof resumeTerminal>>;
     try {

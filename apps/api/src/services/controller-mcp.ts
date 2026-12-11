@@ -560,7 +560,7 @@ export function createControllerMcp(
   if (principal.run?.sessionId)
     tool(
       "control_session",
-      "Interrupt, end or resume one of your interactive sessions, or cancel a queued pod message by its requestId. Cannot control your own session. Ending a Local session stops its terminal. resume reopens a finished (or still open) Local Claude Code / Codex session as a new interactive terminal that continues the agent's own conversation; it returns resumedId, the session to message and read from then on (an unfinished resume is reused, never duplicated). Ended pod sessions cannot be resumed.",
+      "Interrupt, end or resume one of your interactive sessions, or cancel a queued pod message by its requestId. Cannot control your own session. Ending a Local session stops its terminal. resume reopens a finished Local Claude Code / Codex session as a new interactive terminal that continues the agent's own conversation; it returns resumedId, the session to message and read from then on (an unfinished resume is reused, never duplicated). Ended pod sessions cannot be resumed.",
       {
         id,
         action: z.enum(["interrupt", "end", "cancel_queued", "resume"]),

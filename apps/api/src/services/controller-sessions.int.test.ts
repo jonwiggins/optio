@@ -501,6 +501,16 @@ describe("Controller session pagination and controls", () => {
         resumedId,
         reused: true,
       });
+      // A live session is messaged, never forked into a second agent process.
+      const running = await local(s.p);
+      await db
+        .update(localTerminals)
+        .set({ agentSessionId: "codex-session-2" })
+        .where(eq(localTerminals.id, running.id));
+      await expect(controlControllerSession(s.p, running.id, "resume")).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining("finished"),
+      });
       // Nothing to resume: no reported session id, a shell, a pod session, someone else's.
       const noId = await local(s.p);
       await db
