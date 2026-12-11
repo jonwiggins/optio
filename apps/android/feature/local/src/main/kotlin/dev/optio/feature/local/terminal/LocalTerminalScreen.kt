@@ -194,7 +194,7 @@ internal class TerminalActions(
     val onBack: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onChooseView: (LocalSessionView) -> Unit = {},
-    val onSend: suspend (String) -> Unit = {},
+    val onSend: suspend (String) -> Boolean = { true },
     val onComposerFocused: () -> Unit = {},
     val onClaim: () -> Unit = {},
     val onReconnect: () -> Unit = {},

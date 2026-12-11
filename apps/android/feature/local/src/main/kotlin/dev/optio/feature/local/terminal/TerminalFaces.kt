@@ -196,7 +196,7 @@ internal fun TranscriptFace(
     entries: List<LocalTranscriptEntry>,
     canSend: Boolean,
     autofocus: Boolean,
-    onSend: suspend (String) -> Unit,
+    onSend: suspend (String) -> Boolean,
     onComposerFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {

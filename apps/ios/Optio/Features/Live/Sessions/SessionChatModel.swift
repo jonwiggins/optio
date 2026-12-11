@@ -226,14 +226,18 @@ final class SessionChatModel {
         return ["type": "message", "content": text, "requestId": id]
     }
 
-    func send(_ text: String) async {
-        guard let ws, let frame = prepareSend(text) else { return }
+    /// Whether the frame was written to the socket; a failure shows as `error`.
+    @discardableResult
+    func send(_ text: String) async -> Bool {
+        guard let ws, let frame = prepareSend(text) else { return false }
         do {
             try await ws.send(json: frame)
+            return true
         } catch {
             self.error = error.userMessage
             status = .disconnected
             markUnconfirmed()
+            return false
         }
     }
 

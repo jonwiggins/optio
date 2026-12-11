@@ -53,14 +53,17 @@ import kotlinx.coroutines.launch
 /**
  * The message field + send button pinned under a chat or log (iOS `ChatComposer`): a capsule field
  * on a quiet fill that grows to six lines, and an accent circular send button that spins while
- * [onSend] runs. [onSend] receives the trimmed text; the field clears as soon as it is sent.
+ * [onSend] runs. [onSend] receives the trimmed text and returns whether it was sent: the text stays
+ * in the field until then, so a failed send (network error, 4xx/5xx, closed socket) never loses it
+ * (the screen shows the error its usual way). See [remainingAfterSend] for what typing during the
+ * send leaves behind.
  * [autofocus] raises the keyboard on first composition (deep links with `compose=1`). Pads itself
  * for the keyboard and navigation bar ([windowInsets]); place it in a Scaffold's `bottomBar`.
  * Test tags: `composer-field`, `composer-send`.
  */
 @Composable
 fun ChatComposer(
-    onSend: suspend (String) -> Unit,
+    onSend: suspend (String) -> Boolean,
     modifier: Modifier = Modifier,
     placeholder: String = "Message",
     enabled: Boolean = true,
@@ -79,17 +82,19 @@ fun ChatComposer(
     LaunchedEffect(autofocus) { if (autofocus) runCatching { focus.requestFocus() } }
 
     fun send() {
-        val message = text.trim()
+        val typed = text
+        val message = typed.trim()
         if (message.isEmpty() || sending) return
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         sending = true
-        text = ""
         scope.launch {
-            try {
-                onSend(message)
-            } finally {
-                sending = false
-            }
+            val sent =
+                try {
+                    onSend(message)
+                } finally {
+                    sending = false
+                }
+            if (sent) text = remainingAfterSend(typed, text)
         }
     }
 
@@ -148,3 +153,13 @@ fun ChatComposer(
         }
     }
 }
+
+/**
+ * What stays in the composer once [sent] (the field as it was when Send was pressed) was delivered
+ * and the field now holds [now]. The field stays editable while a send is in flight: if it still
+ * starts with what was sent, only what was typed after it stays; if the sent words themselves were
+ * edited, nothing is removed, since those edits are the person's. A failed send leaves the field as
+ * it is.
+ */
+fun remainingAfterSend(sent: String, now: String): String =
+    if (now.startsWith(sent)) now.substring(sent.length).trimStart() else now

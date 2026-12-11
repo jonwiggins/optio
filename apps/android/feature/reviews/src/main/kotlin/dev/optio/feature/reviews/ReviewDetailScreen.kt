@@ -145,7 +145,7 @@ internal class ReviewDetailActions(
     val onSave: () -> Unit = {},
     val onSubmit: () -> Unit = {},
     val onMerge: () -> Unit = {},
-    val onSendChat: suspend (String) -> Unit = {},
+    val onSendChat: suspend (String) -> Boolean = { true },
 )
 
 /**
