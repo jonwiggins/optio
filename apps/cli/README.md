@@ -1,7 +1,7 @@
 # @optio/cli
 
 Terminal-first client for the Optio API. Ships as a standalone `optio` command
-(Node >= 20).
+(Node >= 22.12).
 
 ## Install
 

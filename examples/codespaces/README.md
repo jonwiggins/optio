@@ -8,7 +8,7 @@ Codespaces").
 ```
 codespaces/
   .devcontainer/
-    devcontainer.json   # Node.js 20, git, the agent CLIs; runs optio-pair.sh on every start
+    devcontainer.json   # Node.js 24, git, the agent CLIs; runs optio-pair.sh on every start
     optio-pair.sh       # reads the codespace's pairing secret and runs Optio's start script
   README.md
 ```
