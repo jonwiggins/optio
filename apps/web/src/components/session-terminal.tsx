@@ -3,12 +3,17 @@
 import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { installTouchWheel } from "@/lib/terminal-touch";
+import { installWheel } from "@/lib/terminal-wheel";
 import { installTerminalLinks } from "@/lib/terminal-links";
 import { installTerminalClipboard } from "@/lib/terminal-clipboard";
 import { createTerminal } from "@/lib/xterm-setup";
 import "@xterm/xterm/css/xterm.css";
 import { createPodLinkScanner } from "@optio/shared";
-import { isShiftEnter, SHIFT_ENTER_SEQUENCE } from "@/components/local/conn-state";
+import {
+  altArrowSequence,
+  isShiftEnter,
+  SHIFT_ENTER_SEQUENCE,
+} from "@/components/local/conn-state";
 import type { WorkLink } from "@optio/shared";
 import { getWsBaseUrl } from "@/lib/ws-client.js";
 
@@ -43,6 +48,7 @@ export function SessionTerminal({
     const uninstallClipboard = installTerminalClipboard(term, containerRef.current);
     const container = containerRef.current;
     const uninstallTouchScroll = installTouchWheel(term, container);
+    const uninstallWheel = installWheel(term, container);
     let opened = false;
     const fit = () => {
       if (disposed || !opened || !container.clientWidth || !container.clientHeight) return;
@@ -79,6 +85,13 @@ export function SessionTerminal({
       setHasSelection(!!selectionRef.current.trim());
     });
     term.attachCustomKeyEventHandler((event) => {
+      // ⌥←/⌥→ and Alt+arrows as they were before xterm.js 6 (altArrowSequence).
+      const arrow = altArrowSequence(event);
+      if (arrow !== null) {
+        event.preventDefault();
+        term.input(arrow, true);
+        return false;
+      }
       if (!isShiftEnter(event)) return true;
       if (ws?.readyState === WebSocket.OPEN) ws.send(SHIFT_ENTER_SEQUENCE);
       return false;
@@ -145,6 +158,7 @@ export function SessionTerminal({
       clearTimeout(scanTimer);
       uninstallClipboard();
       uninstallTouchScroll();
+      uninstallWheel();
       resizeObserver.disconnect();
       ws.close();
       term.dispose();
@@ -169,7 +183,7 @@ export function SessionTerminal({
           </button>
         </div>
       )}
-      <div ref={containerRef} className="flex-1 min-h-0" />
+      <div ref={containerRef} className="session-xterm flex-1 min-h-0" />
     </div>
   );
 }
