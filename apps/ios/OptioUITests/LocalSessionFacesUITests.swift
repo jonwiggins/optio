@@ -12,18 +12,23 @@ final class LocalSessionFacesUITests: XCTestCase {
     func testOpenRecordedSubagent() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["OPTIO_UITEST_SERVER_URL"], let token = env["OPTIO_UITEST_TOKEN"],
-              let terminal = env["OPTIO_UITEST_TERMINAL_ID"], let child = env["OPTIO_UITEST_SUBAGENT_NAME"] else {
+              let title = env["OPTIO_UITEST_TERMINAL_TITLE"], let child = env["OPTIO_UITEST_SUBAGENT_NAME"] else {
             throw XCTSkip("requires a recorded Local subagent")
         }
         let app = XCUIApplication()
         app.launchEnvironment["OPTIO_DEV_SERVER_URL"] = url
         app.launchEnvironment["OPTIO_DEV_TOKEN"] = token
-        app.launchEnvironment["OPTIO_DEV_OPEN_URL"] = "optio://local/\(terminal)"
         app.launch()
+        let work = app.tabBars.buttons["Work"]
+        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        work.tap()
+        let history = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "History")).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        let session = app.staticTexts[title].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
         let menu = app.buttons["session-menu"].firstMatch
-        if !menu.waitForExistence(timeout: 10) {
-            XCUIDevice.shared.system.open(URL(string: "optio://local/\(terminal)")!)
-        }
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
         app.buttons["Subagents"].firstMatch.tap()
