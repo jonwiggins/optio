@@ -10,7 +10,7 @@
 
 <!-- How was this tested? -->
 
-- [ ] `pnpm check:push` passes (every check CI runs, sized to the change; `pnpm lint` and `pnpm knip` are the quick local checks)
+- [ ] `pnpm check:push` passes (the fast checks CI runs, sized to the change; PR CI runs the integration, API e2e and browser suites, and must be green before merge)
 
 ## Related
 

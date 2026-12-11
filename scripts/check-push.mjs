@@ -4,8 +4,15 @@
 //   pnpm check:push      the commits about to be pushed; writes the receipt the pre-push hook
 //                        (`--verify`) reads, so an idle SSH timeout can't discard a long run
 //   pnpm check:changed   the same selection for the working tree while you work; no receipt
-//   --full               CI parity: every suite, nothing narrowed (what a push to main runs)
+//   --main (--heavy)     also the slow server suites (integration, API e2e, browser e2e) the
+//                        change reaches: what a push to main or a tag needs
+//   --full               CI parity: every suite, nothing narrowed
 //   --plan               print what would run and why, run nothing
+//
+// Two modes. Light (the default) runs the fast checks and leaves the server suites to PR CI,
+// which runs them in parallel and must pass on the exact head SHA before anything merges; its
+// receipt lets only feature branches be pushed. Heavy (--main, --heavy, --full) runs them here
+// too; its receipt also lets main and tags be pushed, which no PR CI stands in front of.
 //
 // Selection: changed-surfaces.mjs decides which slow suites a change can reach (the same rules
 // CI's `changes` job uses to skip them); plan() then narrows the test tiers to the packages
@@ -47,6 +54,25 @@ export function snapshot(root) {
 
 const same = (a, b) => a?.head === b.head && a?.files === b.files;
 
+/** The gate's mode for the command-line flags: "light", "heavy" (--main, --heavy) or "full". */
+export function modeFor(args) {
+  const flags = new Set(args);
+  if (flags.has("--full")) return "full";
+  if (flags.has("--main") || flags.has("--heavy")) return "heavy";
+  return "light";
+}
+
+// Receipts that ran the server suites. A receipt with no mode (or an unknown one) counts as light.
+const HEAVY_MODES = new Set(["heavy", "full"]);
+
+/**
+ * Whether pushing to `remoteRef` may rest on a light receipt: a branch other than main, whose
+ * merge PR CI gates. main, tags and any other kind of ref need the heavy receipt.
+ */
+export function lightRefOk(remoteRef) {
+  return remoteRef.startsWith("refs/heads/") && remoteRef !== "refs/heads/main";
+}
+
 export function verify(root) {
   let receipt;
   try {
@@ -59,19 +85,34 @@ export function verify(root) {
       "Commit, files, or Node environment changed since verification. Run pnpm check:push again.",
     );
   }
+  return receipt;
 }
 
+/**
+ * The pre-push hook: stdin has one `<local ref> <local sha> <remote ref> <remote sha>` line per
+ * ref being pushed. Every pushed commit must be the verified checkout, and a light receipt
+ * covers the push only when every ref it updates is a feature branch.
+ */
 export function verifyUpdates(root, input) {
-  verify(root);
+  const receipt = verify(root);
   const head = git(root, "rev-parse", "HEAD");
+  const needHeavy = [];
   for (const line of input.trim().split("\n").filter(Boolean)) {
-    const [, sha] = line.split(/\s+/);
+    const [, sha, remoteRef = ""] = line.split(/\s+/);
     if (/^0+$/.test(sha)) continue; // deleting a remote ref
     if (git(root, "rev-parse", `${sha}^{commit}`) !== head) {
       throw new Error(
         "Push includes a commit other than the verified checkout. Check out and verify that commit first.",
       );
     }
+    if (!lightRefOk(remoteRef)) needHeavy.push(remoteRef);
+  }
+  if (needHeavy.length && !HEAVY_MODES.has(receipt.mode)) {
+    throw new Error(
+      `Pushing ${needHeavy.join(", ")} needs the full gate, and this checkout was verified in light ` +
+        "mode (feature branches only, the server suites left to PR CI). " +
+        "Run pnpm check:push --main, then git push.",
+    );
   }
 }
 
@@ -176,9 +217,13 @@ const API_TEST_FILE = /^apps\/api\/src\/.*\.test\.ts$/;
 /**
  * What to run for a change: two groups of commands (each group's commands run at once, the
  * second group after the first), and what was skipped, with the reason. `files` null (unknown
- * change, or --full) means everything CI runs.
+ * change, or --full) means everything CI runs. `heavy` false (light mode) leaves the server
+ * suites — API integration, API e2e, browser e2e — to PR CI, and says which it left.
  */
-export function plan(files, { base = null, root = process.cwd(), webPorts = null } = {}) {
+export function plan(
+  files,
+  { base = null, root = process.cwd(), webPorts = null, heavy = true } = {},
+) {
   const any = (rules) => files === null || files.some((f) => rules.some((r) => r.test(f)));
   const reach = surfaces(files);
   const global = any(GLOBAL);
@@ -188,6 +233,9 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
   const fast = [];
   const slow = [];
   const skipped = [];
+  // The server suites: run in heavy mode, named as left to PR CI in light mode.
+  const leftToCi = [];
+  const server = (name, command) => (heavy ? slow.push(command) : leftToCi.push(name));
 
   // The gate's own tests, always (a second). The other scripts/ tests need the self-hosting
   // toolchain (Docker, Syft, Trivy) and run in CI's Test job, not here.
@@ -238,6 +286,8 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
   if (any(INFRA)) fast.push(["bash", "scripts/check-infra.sh"]);
   else skipped.push("infra lint (no shell script, Dockerfile or chart changed)");
 
+  // Android stays in light mode: it needs no Docker or database (what made the heavy run queue
+  // behind other agents), and it is the only local check that Kotlin and Compose code builds.
   if (reach.android) slow.push(["bash", "scripts/check-android.sh"]);
   else skipped.push("Android (apps/android unchanged)");
 
@@ -251,7 +301,7 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
     apiFiles.every((f) => API_TEST_FILE.test(f));
   if (reach.api) {
     if (since && !any(API_WIDE))
-      slow.push([
+      server("API integration", [
         "pnpm",
         "--filter",
         "@optio/api",
@@ -264,14 +314,14 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
         since,
         "--passWithNoTests",
       ]);
-    else slow.push(["pnpm", "--filter", "@optio/api", "test:coverage"]);
+    else server("API integration", ["pnpm", "--filter", "@optio/api", "test:coverage"]);
     if (apiTestsOnly) skipped.push("API e2e (only API test files changed)");
-    else slow.push(["pnpm", "--filter", "@optio/api", "test:e2e"]);
+    else server("API e2e", ["pnpm", "--filter", "@optio/api", "test:e2e"]);
   } else skipped.push("API integration and e2e (apps/api unchanged)");
 
   if (reach.web && !(apiTestsOnly && !files.some((f) => /^apps\/web\//.test(f))))
     // On ports of its own, so another worktree's stack (or a leftover one) is never in the way.
-    slow.push([
+    server("web e2e", [
       ...(webPorts
         ? ["env", `OPTIO_E2E_API_PORT=${webPorts.api}`, `OPTIO_E2E_WEB_PORT=${webPorts.web}`]
         : []),
@@ -281,6 +331,11 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
       "test:e2e",
     ]);
   else skipped.push("web e2e (apps/web and the API's runtime unchanged)");
+
+  if (leftToCi.length)
+    skipped.push(
+      `${leftToCi.join(", ")} (light mode: left to PR CI; pnpm check:push --main runs them here)`,
+    );
 
   return { groups: [fast, slow].filter((g) => g.length), skipped };
 }
@@ -298,7 +353,12 @@ export function freePort() {
   });
 }
 
-function describe(base, files, { groups, skipped }) {
+function describe(base, files, { groups, skipped }, mode) {
+  console.log(
+    mode === "light"
+      ? "Light mode: the receipt covers feature branches; main and tags need pnpm check:push --main."
+      : `${mode === "full" ? "Full" : "Heavy"} mode: the receipt covers any push, main and tags included.`,
+  );
   if (files === null) console.log("Running everything CI runs (no base to narrow to, or --full).");
   else {
     const shown =
@@ -335,8 +395,11 @@ function runCommands(root, commands) {
   }
 }
 
-/** Run the commands and, when every one passes, write the receipt the pre-push hook reads. */
-export function runChecks(root, commands) {
+/**
+ * Run the commands and, when every one passes, write the receipt the pre-push hook reads,
+ * recording the mode it was made in (light covers feature branches only).
+ */
+export function runChecks(root, commands, { mode = "light" } = {}) {
   // A receipt validates committed work, not edits that happen to be left unstaged.
   git(root, "diff", "--quiet", "HEAD", "--");
   const before = snapshot(root);
@@ -345,8 +408,12 @@ export function runChecks(root, commands) {
   runCommands(root, commands);
   if (!same(before, snapshot(root)))
     throw new Error("Files changed during checks; commit the changes and rerun pnpm check:push.");
-  writeFileSync(receiptPath(root), `${JSON.stringify(before)}\n`);
-  console.log(`Push checks passed for ${before.head}. You can now git push.`);
+  writeFileSync(receiptPath(root), `${JSON.stringify({ ...before, mode })}\n`);
+  console.log(
+    mode === "light"
+      ? `Push checks (light) passed for ${before.head}. You can now push a feature branch.`
+      : `Push checks (${mode}) passed for ${before.head}. You can now git push.`,
+  );
 }
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -355,12 +422,13 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     const flags = new Set(process.argv.slice(2));
     if (flags.has("--verify")) verifyUpdates(root, readFileSync(0, "utf8"));
     else {
+      const mode = modeFor(flags);
       const workingTree = flags.has("--working-tree");
-      const base = flags.has("--full") ? null : diffBase(root, { workingTree });
+      const base = mode === "full" ? null : diffBase(root, { workingTree });
       const files = changedSince(root, base, { workingTree });
       const webPorts = { api: await freePort(), web: await freePort() };
-      const selection = plan(files, { base, root, webPorts });
-      describe(base, files, selection);
+      const selection = plan(files, { base, root, webPorts, heavy: mode !== "light" });
+      describe(base, files, selection, mode);
       if (!flags.has("--plan")) {
         // Commands that share no state run at once: each group is one step, logs in .git/optio-check-logs.
         const commands = selection.groups.map((group) => [
@@ -369,7 +437,7 @@ if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
           JSON.stringify(group),
         ]);
         if (workingTree) runCommands(root, commands);
-        else runChecks(root, commands);
+        else runChecks(root, commands, { mode });
       }
     }
   } catch (error) {
