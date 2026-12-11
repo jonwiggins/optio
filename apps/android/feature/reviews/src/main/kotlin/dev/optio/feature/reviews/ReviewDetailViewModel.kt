@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.optio.core.model.PrReviewFileComment
 import dev.optio.core.network.ApiClient
 import dev.optio.core.network.WebSocketClient
+import dev.optio.core.ui.components.ComposerDraft
 import dev.optio.core.ui.state.LoadState
 import dev.optio.core.ui.state.failed
 import java.time.Instant
@@ -111,6 +112,12 @@ internal class ReviewDetailViewModel(
 
     private val _events = Channel<ScreenEvent>(Channel.BUFFERED)
     val events: Flow<ScreenEvent> = _events.receiveAsFlow()
+
+    /**
+     * The chat composer's draft. Its send runs in this ViewModel's scope, so rotating mid-send
+     * neither cancels the clear nor restores a message the POST delivered.
+     */
+    val chatDraft = ComposerDraft(viewModelScope)
 
     /** The agent's logs: history of the latest run, then live lines. */
     val logs = RunLogStream(
@@ -357,11 +364,10 @@ internal class ReviewDetailViewModel(
      * every 3 s until the assistant answers (or 5 min pass), like the web. Returns once the message
      * is posted; the send survives the caller leaving.
      */
-    suspend fun sendChat(text: String) {
-        viewModelScope.launch { postChat(text) }.join()
-    }
+    /** True once the reviewer got the message (the POST resolved); a failure is shown as a toast. */
+    suspend fun sendChat(text: String): Boolean = viewModelScope.async { postChat(text) }.await()
 
-    private suspend fun postChat(text: String) {
+    private suspend fun postChat(text: String): Boolean {
         val localId = LOCAL_PREFIX + UUID.randomUUID()
         val start = clock()
         val repliesBefore = knownReplies
@@ -372,12 +378,14 @@ internal class ReviewDetailViewModel(
             setStatus(localId, UserMessage.Status.SENT)
             chatPollJob?.cancel()
             chatPollJob = viewModelScope.launch { awaitReply(start, repliesBefore) }
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             setStatus(localId, UserMessage.Status.FAILED)
             _busy.update { it.copy(chatSending = false) }
             _events.send(ScreenEvent.Failure(e))
+            return false
         }
     }
 

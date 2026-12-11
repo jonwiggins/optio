@@ -1,6 +1,6 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindPodFields } from "./dind-pod.js";
+import { dindPodEnv, dindRepoPodFields } from "./dind-pod.js";
 import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
@@ -34,7 +34,7 @@ import {
   PROXIED_SECRET_ENV_VARS,
   type SecretProxySecrets,
 } from "./envoy-sidecar.js";
-import { parseIntEnv } from "@optio/shared";
+import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
@@ -412,7 +412,7 @@ spec:
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       volumes,
@@ -429,17 +429,10 @@ spec:
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
-      // Docker-in-Docker (rootless): user namespace isolation + minimal capabilities + tmpfs
-      // Uses rootless Docker (runc + fuse-overlayfs) so SYS_ADMIN is NOT required.
-      // SYS_CHROOT is the only extra capability needed for rootless container runtimes.
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -467,6 +460,7 @@ spec:
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -475,22 +469,25 @@ spec:
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        // Patch the configMap volume to use the actual ConfigMap name
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          // Patch the configMap volume to use the actual ConfigMap name
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       // Strip raw secret values from the agent container env
       for (const key of PROXIED_SECRET_ENV_VARS) {
@@ -638,7 +635,7 @@ async function createRepoPodViaStatefulSet(
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       cpuRequest: resources?.cpuRequest,
@@ -654,14 +651,10 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -685,6 +678,7 @@ async function createRepoPodViaStatefulSet(
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -693,21 +687,24 @@ async function createRepoPodViaStatefulSet(
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       for (const key of PROXIED_SECRET_ENV_VARS) {
         delete spec.env[key];
@@ -1486,17 +1483,29 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
 
 /**
  * Reconcile each repo pod's active count (`agent_pods.active_count`) to match
- * actual running/provisioning tasks.
+ * the tasks and reviews whose agents are using it.
  *
  * The stored counter can drift if the worker process is killed before the finally
  * block decrements it. This function resets each pod's counter to the real count
- * of tasks in running/provisioning state that reference that pod via lastPodId.
+ * of tasks that reference that pod via lastPodId and are running/provisioning
+ * or still have an instance streaming an agent that is active (a PR-state task
+ * can). The lease renews on a timer, so activity is what lets a hung agent's
+ * pod be reaped.
  */
 export async function reconcileActiveTaskCounts(): Promise<number> {
+  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
   const rows = await db
     .select({ podId: tasks.lastPodId, n: sql<number>`count(*)::int` })
     .from(tasks)
-    .where(sql`${tasks.state} IN ('running', 'provisioning') AND ${tasks.lastPodId} IS NOT NULL`)
+    .where(
+      sql`${tasks.lastPodId} IS NOT NULL AND (
+        ${tasks.state} IN ('running', 'provisioning')
+        OR (
+          ${tasks.attachLeaseUntil} > now()
+          AND ${tasks.lastActivityAt} > now() - ${stallThresholdMs} * interval '1 millisecond'
+        )
+      )`,
+    )
     .groupBy(tasks.lastPodId);
   const reviews = await db
     .select({ podId: prReviewRuns.podId, n: sql<number>`count(*)::int` })

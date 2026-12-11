@@ -36,10 +36,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         id: setup
-      - name: Turbo cache
+      # Turbo replays typecheck of untouched packages; Prettier's cache (content hashes, not
+      # mtimes, so it survives a fresh checkout) skips files already checked: 20 s to 3 s.
+      - name: Turbo and Prettier caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .turbo/cache
+          path: |
+            .turbo/cache
+            node_modules/.cache/prettier
           key: turbo-checks-${{ github.sha }}
           restore-keys: turbo-checks-
       # Each check runs even when an earlier one failed, so one run reports every problem.
@@ -63,7 +67,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: bash scripts/check-kotlin-types.sh
       # images/openclaw goes through scripts/audit-openclaw-image.mjs: npm audit with one accepted
-      # exception (20 node-tar advisories for the tar 7.5.24 pinned under OpenClaw; the script says why and
+      # exception (22 node-tar advisories for the tar 7.5.24 pinned under OpenClaw; the script says why and
       # when to remove it). The workspace and images/pi audits have no such exception.
       - name: Dependency security
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -114,9 +118,8 @@ jobs:
           pnpm --filter @optio/api openapi:lint
           pnpm --filter @optio/api openapi:types
           cd apps/api && npx tsc --noEmit --target es2022 --module esnext --moduleResolution bundler openapi.generated.d.ts
-      - name: Build web
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: cd apps/web && npx next build
+      # The web app's production build (with Next's own lint and type checks) is in the Web E2E
+      # job's first shard, which runs whenever a change can reach the web app.
       - name: Build site
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: cd apps/site && npx next build
@@ -241,9 +244,10 @@ jobs:
       - uses: ./.github/actions/setup
       - id: surfaces
         run: node scripts/changed-surfaces.mjs "$BASE_SHA"
-      - if: steps.surfaces.outputs.api == 'true'
+      # The API's server suite: not for a change that is only API unit or integration tests.
+      - if: steps.surfaces.outputs.e2e == 'true'
         run: bash scripts/test-infra.sh start
-      - if: steps.surfaces.outputs.api == 'true'
+      - if: steps.surfaces.outputs.e2e == 'true'
         run: pnpm --filter @optio/api test:e2e --shard=${{ matrix.shard }}/2
 
   web-e2e:
@@ -279,8 +283,12 @@ jobs:
       - name: Install Playwright Chromium and Firefox
         if: steps.surfaces.outputs.web == 'true' && steps.browsers.outputs.cache-hit != 'true'
         run: cd apps/web && npx playwright install chromium firefox
+      # Every shard builds the same app; only the first runs next build's own lint and type
+      # checks (13 s), which are this workflow's one production build of the web app.
       - if: steps.surfaces.outputs.web == 'true'
         run: pnpm --filter @optio/web test:e2e --shard=${{ matrix.shard }}/3
+        env:
+          OPTIO_NEXT_SKIP_BUILD_CHECKS: ${{ matrix.shard != 1 && '1' || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

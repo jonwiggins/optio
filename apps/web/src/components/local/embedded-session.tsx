@@ -1,5 +1,7 @@
 "use client";
 
+import { LocalSubagents } from "../subagent-inspector";
+
 import { isWaitingOnYou } from "./session-order";
 import { terminalWorkHref } from "@/lib/work-href";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -243,6 +245,7 @@ export function EmbeddedLocalSession({
           <span className="hidden md:inline-flex">
             <WorkLinkBadges links={links} size="xs" max={3} />
           </span>
+          <LocalSubagents key={terminal.id} terminalId={terminal.id} live={!isDead} />
           <SessionUsageChip usage={terminal.usage} collapsible className="hidden sm:inline-flex" />
           {canShowChat(terminal, hasTranscript) && view && (
             <SessionViewToggle view={view} onChange={setViewChoice} />
@@ -296,7 +299,11 @@ export function EmbeddedLocalSession({
         ) : view === "transcript" ? (
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex-1 min-h-0">
-              <TranscriptView entries={transcript.entries} live={!isDead} />
+              <TranscriptView
+                runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+                entries={transcript.entries}
+                live={!isDead}
+              />
             </div>
             {terminal.state === "running" && (
               <LocalChatComposer

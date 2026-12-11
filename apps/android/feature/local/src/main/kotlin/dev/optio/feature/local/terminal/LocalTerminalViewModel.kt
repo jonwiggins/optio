@@ -467,9 +467,10 @@ class LocalTerminalViewModel(
 
     /**
      * The Transcript composer: the message plus Enter, over the stream when it's connected, else the
-     * REST fallback. Never claims the grid (the Terminal face isn't in use).
+     * REST fallback. Never claims the grid (the Terminal face isn't in use). True once the frame was
+     * queued on the socket or the POST resolved; a failure is shown and the composer keeps the text.
      */
-    suspend fun sendToAgent(text: String) {
+    suspend fun sendToAgent(text: String): Boolean {
         val payload = text + "\r"
         val stream = _stream.value
         if (stream == null || !stream.sendInput(payload)) {
@@ -479,7 +480,7 @@ class LocalTerminalViewModel(
                 throw e
             } catch (e: Exception) {
                 eventChannel.send(Event.Failed(e, "send the message"))
-                return
+                return false
             }
         }
         // The daemon flushes the transcript on the agent's prompt hook; fetch it a moment later.
@@ -487,6 +488,7 @@ class LocalTerminalViewModel(
             delay(TRANSCRIPT_NUDGE)
             transcript.poke()
         }
+        return true
     }
 
     private suspend fun toast(message: String) {

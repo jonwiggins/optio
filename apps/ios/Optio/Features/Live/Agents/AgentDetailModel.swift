@@ -87,15 +87,19 @@ final class AgentDetailModel {
 
     // MARK: Actions
 
-    func send(_ body: String) async {
+    /// Whether the message was accepted (the POST resolved); a failure is shown as `actionError`.
+    @discardableResult
+    func send(_ body: String) async -> Bool {
         do {
             try await api.sendPersistentAgentMessage(agentId, body: body)
-            actionError = nil
-            await refreshAgent()
-            await refreshMessages()
         } catch {
             actionError = error
+            return false
         }
+        actionError = nil
+        await refreshAgent()
+        await refreshMessages()
+        return true
     }
 
     func control(_ intent: PersistentAgentControlIntent) async {

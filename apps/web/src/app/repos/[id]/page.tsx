@@ -717,10 +717,13 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                   <span className="text-sm">Enable Docker-in-Docker</span>
                   <p className="text-[10px] text-text-muted/60 mt-0.5">
                     Allow agents to run <code>docker build</code> and <code>docker run</code> inside
-                    pods. Uses rootless Docker with K8s user namespace isolation (
-                    <code>hostUsers: false</code>) and minimal capabilities (SYS_CHROOT only)
-                    &mdash; no privileged mode needed. Requires workspace admin opt-in via{" "}
-                    <code>allowDockerInDocker</code>.
+                    pods, in a K8s user namespace (<code>hostUsers: false</code>). Requires
+                    workspace admin opt-in via <code>allowDockerInDocker</code>. By default the pod
+                    gets SYS_CHROOT only, and on many clusters Docker does not start there (the pod
+                    then runs without it). When the deployment sets{" "}
+                    <code>dockerInDocker.privileged</code>, the pod runs dockerd as root inside its
+                    user namespace (SYS_ADMIN, NET_ADMIN, unconfined seccomp), which Optio refuses
+                    to start unless the cluster really isolates it.
                   </p>
                 </div>
               </label>

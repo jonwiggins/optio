@@ -20,6 +20,8 @@ import {
 } from "@kubernetes/client-node";
 import { Writable, PassThrough } from "node:stream";
 import {
+  assertStoredUserNamespace,
+  assertUserNamespaceForPrivileges,
   describeError,
   parseIntEnv,
   type ContainerSpec,
@@ -54,8 +56,9 @@ const POD_READY_POLL_MS = 1_000;
 /**
  * Capabilities that are permitted to be added to container security contexts.
  * Any capability not in this set will be rejected during pod creation.
- * Dangerous capabilities like SYS_ADMIN are intentionally excluded to prevent
- * privilege escalation.
+ * SYS_ADMIN and SYS_PTRACE (the privileged Docker-in-Docker pod's) are
+ * accepted only in a pod with its own user namespace (`hostUsers: false`):
+ * `assertUserNamespaceForPrivileges` refuses them anywhere else.
  */
 export const ALLOWED_CAPABILITIES = new Set([
   "AUDIT_WRITE",
@@ -72,7 +75,9 @@ export const ALLOWED_CAPABILITIES = new Set([
   "SETGID",
   "SETPCAP",
   "SETUID",
+  "SYS_ADMIN",
   "SYS_CHROOT",
+  "SYS_PTRACE",
 ]);
 
 /**
@@ -96,6 +101,9 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
   }
 
   async create(spec: ContainerSpec): Promise<ContainerHandle> {
+    // uid 0, SYS_ADMIN / SYS_PTRACE and Unconfined profiles only ever go into
+    // a pod with its own user namespace, and only if the API server keeps it.
+    const needsUserNamespace = assertUserNamespaceForPrivileges(spec);
     await this.ensureNamespace();
 
     const podName =
@@ -229,7 +237,13 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
 
       secCtx.capabilities = caps;
       secCtx.allowPrivilegeEscalation = false;
-      secCtx.seccompProfile = { type: "RuntimeDefault" };
+      secCtx.seccompProfile = { type: spec.seccompProfile ?? "RuntimeDefault" };
+      if (spec.runAsUser !== undefined) {
+        secCtx.runAsUser = spec.runAsUser;
+      }
+      if (spec.appArmorProfile) {
+        secCtx.appArmorProfile = { type: spec.appArmorProfile };
+      }
       container.securityContext = secCtx;
     }
 
@@ -313,6 +327,20 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
     });
 
     const uid = created.metadata?.uid ?? podName;
+
+    // The create response is the object as stored. An API server without
+    // user namespaces drops hostUsers silently; such a pod would run its
+    // privileges as root on the node, so it is deleted before it is used.
+    // (Its userns-guard init container keeps the main container from
+    // starting meanwhile, and catches a kubelet that ignores the field.)
+    if (needsUserNamespace) {
+      try {
+        assertStoredUserNamespace(created.spec, `Pod "${podName}"`);
+      } catch (err) {
+        await this.destroy({ id: uid, name: podName }).catch(() => {});
+        throw err;
+      }
+    }
 
     // Wait for the pod to reach Running state
     await this.waitForPodRunning(podName);

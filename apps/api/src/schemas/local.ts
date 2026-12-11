@@ -190,6 +190,7 @@ export const LocalTranscriptEntrySchema = z
 
 export const LocalTerminalSchema = z
   .object({
+    subagentCount: z.number().int().nonnegative().optional(),
     id: z.string(),
     hostId: z.string(),
     userId: z.string().nullable(),

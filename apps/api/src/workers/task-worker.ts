@@ -1,3 +1,4 @@
+import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
@@ -1654,6 +1655,7 @@ export function buildAgentCommand(
         // In this mode the -p positional arg is ignored, so we intentionally use
         // the boolean --print flag and deliver the initial prompt to stdin from
         // the task worker (see writeInitialClaudeMessage).
+        observeSubagents("claude"),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
         `  --input-format stream-json \\`,
@@ -1671,6 +1673,7 @@ export function buildAgentCommand(
           : "";
       return [
         `echo "[optio] Running OpenAI Codex${appServerFlag ? " (app-server)" : ""}..."`,
+        observeSubagents("codex"),
         ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex

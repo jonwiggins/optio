@@ -51,6 +51,8 @@ vi.mock("../db/schema.js", () => ({
     state: "state",
     worktreeState: "worktreeState",
     lastPodId: "lastPodId",
+    attachLeaseUntil: "attachLeaseUntil",
+    lastActivityAt: "lastActivityAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -568,22 +570,30 @@ describe("reconcileActiveTaskCounts", () => {
     );
   });
 
-  it("counts only running/provisioning tasks that record a pod, grouped by pod", async () => {
+  it("counts running/provisioning or attached and active tasks that record a pod, grouped by pod", async () => {
     (db as any).groupBy.mockResolvedValueOnce([
       { podId: "pod-1", n: 2 },
       { podId: "pod-2", n: 1 },
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    const result = await reconcileActiveTaskCounts();
+    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
+    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
     expect(result).toBe(0);
 
     const filter = vi
       .mocked(sql)
       .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
     expect(filter).toBeDefined();
-    expect(filter!.slice(1)).toEqual(["state", "lastPodId"]); // tasks.state, tasks.lastPodId
+    expect(filter!.slice(1)).toEqual([
+      "lastPodId",
+      "state",
+      "attachLeaseUntil",
+      "lastActivityAt",
+      120_000,
+    ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
+    expect(filter![0].join("?")).toContain("> now()");
     expect((db as any).groupBy).toHaveBeenCalledWith("lastPodId");
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
       "repo",
@@ -718,13 +728,64 @@ describe("getOrCreateRepoPod — DinD admission check", () => {
     expect(pod.state).toBe("ready");
     expect(mockRuntimeCreate).toHaveBeenCalled();
 
-    // Verify the ContainerSpec passed to create uses SYS_CHROOT, not SYS_ADMIN
+    // A workspace admin's opt-in alone gives the base DinD pod: SYS_CHROOT
+    // in a user namespace, never the privileged spec (OPTIO_DIND_PRIVILEGED).
     const spec = mockRuntimeCreate.mock.calls[0][0];
     expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
     expect(spec.capabilities).not.toContain("SYS_ADMIN");
     expect(spec.capabilities).not.toContain("NET_ADMIN");
     expect(spec.hostUsers).toBe(false);
+    expect(spec.runAsUser).toBeUndefined();
+    expect(spec.seccompProfile).toBeUndefined();
+    expect(spec.appArmorProfile).toBeUndefined();
     expect(spec.tmpfsMounts).toEqual([{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }]);
+  });
+
+  it("gives the privileged DinD spec only when the deployment allows it", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.capabilities).toEqual(
+        expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+      );
+      expect(spec.hostUsers).toBe(false);
+      expect(spec.runAsUser).toBe(0);
+      expect(spec.seccompProfile).toBe("Unconfined");
+      expect(spec.appArmorProfile).toBe("Unconfined");
+      expect(spec.tmpfsMounts).toEqual(
+        expect.arrayContaining([
+          { mountPath: "/var/lib/docker", sizeLimit: "10Gi" },
+          { mountPath: "/var/run" },
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
+  });
+
+  it("still refuses DinD with the deployment gate on but the workspace opt-in off", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: false }] });
+
+      await expect(
+        getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+          dockerInDocker: true,
+          workspaceId: "ws-1",
+        }),
+      ).rejects.toThrow("workspace admin opt-in");
+      expect(mockRuntimeCreate).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("does not add DinD capabilities when dockerInDocker is false", async () => {

@@ -376,7 +376,7 @@ class ComponentGalleryTest : ScreenshotTest() {
                     MessageBubble(MessageRole.SYSTEM, "Turn 12 finished · natural halt")
                     MessageBubble(MessageRole.USER, "Ship it", meta = "Sending…", pending = true)
                 }
-                ChatComposer(onSend = {}, placeholder = "Message Release Captain")
+                ChatComposer(onSend = { true }, placeholder = "Message Release Captain")
             }
         }
     }

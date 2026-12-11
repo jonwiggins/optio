@@ -19,6 +19,7 @@ import { addToSplit, parseSplit, splitHref, MAX_PANES } from "./split-state";
 import { nextNeedsYou, isFinishedSession, isWaitingOnYou } from "./session-order";
 import { useSessionOrder } from "./use-session-order";
 import { LocalSessionIcon } from "./session-icon";
+import { SubagentRailGroup } from "../subagent-navigation";
 import { SessionRailScroll } from "./session-rail-scroll";
 import { SessionRailHeader } from "./session-rail-header";
 import { ConfirmPopover } from "@/components/ui/confirm-popover";
@@ -499,6 +500,18 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                         <WorkLinkBadges links={links} size="xs" max={2} className="mt-1.5" />
                       )}
                     </div>
+                    {(active ||
+                      t.subagentCount > 0 ||
+                      (t.subagentCount == null && t.spec?.kind === "agent")) && (
+                      <SubagentRailGroup
+                        owner={t.id}
+                        active={active || inSplit}
+                        href={terminalWorkHref(t)}
+                        count={t.subagentCount}
+                        local
+                        onNavigate={onNavigate}
+                      />
+                    )}
                     {active && splitChildren.length > 0 && (
                       <div
                         className="ml-5 mr-1 mt-1 mb-2 border-l border-primary/25 pl-2"
