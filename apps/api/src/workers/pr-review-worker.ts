@@ -751,6 +751,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     hold,
     consumedBytes: input.claim.consumedBytes,
     log,
+    stopAfterTurn: true,
     parse: (line) => parseEvent(line, runId),
     derive: (line) => digest.push(line),
     async onSession(sessionId) {

@@ -71,6 +71,8 @@ export const CLUSTER_ENV: Record<string, string> = {
   OPTIO_PR_WATCH_INTERVAL: "600000",
   // An agent whose result nobody streamed yet waits this long for its EOF.
   OPTIO_FAKE_EOF_TIMEOUT_MS: "120000",
+  // An agent that outlives its turn ([[mock:linger]]) is stopped after 3 s.
+  OPTIO_TURN_EXIT_GRACE_MS: "3000",
   // Fake pods start at once: a pod row still provisioning after 15 s was
   // abandoned by a server that died creating it (case 3 can kill one then).
   OPTIO_STALE_PROVISIONING_MS: "15000",
