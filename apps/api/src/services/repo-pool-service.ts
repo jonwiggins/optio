@@ -1,6 +1,6 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindPodFields } from "./dind-pod.js";
+import { dindPodEnv, dindRepoPodFields } from "./dind-pod.js";
 import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
@@ -412,7 +412,7 @@ spec:
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       volumes,
@@ -429,17 +429,10 @@ spec:
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
-      // Docker-in-Docker (rootless): user namespace isolation + minimal capabilities + tmpfs
-      // Uses rootless Docker (runc + fuse-overlayfs) so SYS_ADMIN is NOT required.
-      // SYS_CHROOT is the only extra capability needed for rootless container runtimes.
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -467,6 +460,7 @@ spec:
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -475,22 +469,25 @@ spec:
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        // Patch the configMap volume to use the actual ConfigMap name
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          // Patch the configMap volume to use the actual ConfigMap name
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       // Strip raw secret values from the agent container env
       for (const key of PROXIED_SECRET_ENV_VARS) {
@@ -638,7 +635,7 @@ async function createRepoPodViaStatefulSet(
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       cpuRequest: resources?.cpuRequest,
@@ -654,14 +651,10 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -685,6 +678,7 @@ async function createRepoPodViaStatefulSet(
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -693,21 +687,24 @@ async function createRepoPodViaStatefulSet(
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       for (const key of PROXIED_SECRET_ENV_VARS) {
         delete spec.env[key];

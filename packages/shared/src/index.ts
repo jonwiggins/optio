@@ -15,6 +15,7 @@ export * from "./utils/transcript-source.js";
 export * from "./utils/codex-questions.js";
 export * from "./utils/dag.js";
 export * from "./utils/k8s-resources.js";
+export * from "./utils/pod-privilege.js";
 export * from "./constants.js";
 export * from "./prompt-template.js";
 export * from "./work-traceability.js";

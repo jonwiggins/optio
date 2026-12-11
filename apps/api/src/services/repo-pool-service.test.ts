@@ -728,13 +728,64 @@ describe("getOrCreateRepoPod — DinD admission check", () => {
     expect(pod.state).toBe("ready");
     expect(mockRuntimeCreate).toHaveBeenCalled();
 
-    // Verify the ContainerSpec passed to create uses SYS_CHROOT, not SYS_ADMIN
+    // A workspace admin's opt-in alone gives the base DinD pod: SYS_CHROOT
+    // in a user namespace, never the privileged spec (OPTIO_DIND_PRIVILEGED).
     const spec = mockRuntimeCreate.mock.calls[0][0];
     expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
     expect(spec.capabilities).not.toContain("SYS_ADMIN");
     expect(spec.capabilities).not.toContain("NET_ADMIN");
     expect(spec.hostUsers).toBe(false);
+    expect(spec.runAsUser).toBeUndefined();
+    expect(spec.seccompProfile).toBeUndefined();
+    expect(spec.appArmorProfile).toBeUndefined();
     expect(spec.tmpfsMounts).toEqual([{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }]);
+  });
+
+  it("gives the privileged DinD spec only when the deployment allows it", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.capabilities).toEqual(
+        expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+      );
+      expect(spec.hostUsers).toBe(false);
+      expect(spec.runAsUser).toBe(0);
+      expect(spec.seccompProfile).toBe("Unconfined");
+      expect(spec.appArmorProfile).toBe("Unconfined");
+      expect(spec.tmpfsMounts).toEqual(
+        expect.arrayContaining([
+          { mountPath: "/var/lib/docker", sizeLimit: "10Gi" },
+          { mountPath: "/var/run" },
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
+  });
+
+  it("still refuses DinD with the deployment gate on but the workspace opt-in off", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: false }] });
+
+      await expect(
+        getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+          dockerInDocker: true,
+          workspaceId: "ws-1",
+        }),
+      ).rejects.toThrow("workspace admin opt-in");
+      expect(mockRuntimeCreate).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("does not add DinD capabilities when dockerInDocker is false", async () => {

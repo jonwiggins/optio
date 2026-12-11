@@ -220,6 +220,48 @@ For mutually untrusted tenants, use separate clusters/accounts or an independent
 validated sandbox runtime. See [Kubernetes multi-tenancy](https://kubernetes.io/docs/concepts/security/multi-tenancy/)
 and [AWS tenant isolation guidance](https://docs.aws.amazon.com/eks/latest/best-practices/tenant-isolation.html).
 
+### Docker-in-Docker repo pods
+
+A repo with `dockerInDocker` gets a repo pod that runs dockerd, if its
+workspace allows it (`allowDockerInDocker`, set by a workspace admin). What
+that pod may do depends on one deployment setting, `dockerInDocker.privileged`
+(the API's `OPTIO_DIND_PRIVILEGED`), which no one in the app can change:
+
+- **Off (default)**: the base spec, SYS_CHROOT in a pod user namespace
+  (`hostUsers: false`). This is all a workspace admin's opt-in can grant.
+- **On**: the spec rootful dockerd needs: uid 0, Docker's default capabilities
+  plus `SYS_ADMIN`, `SYS_PTRACE` and `NET_ADMIN`, Unconfined seccomp and
+  AppArmor, tmpfs `/var/lib/docker` and `/var/run`. These are root on the node
+  unless the pod has its own user namespace, so turn it on only on a cluster
+  that runs pods in user namespaces: Kubernetes 1.33 or later (or 1.30+ with the
+  `UserNamespacesSupport` feature gate on the API server and kubelets), nodes
+  whose kernel and container runtime support them (Linux 6.3+, containerd 2.0+
+  or CRI-O 1.25+), and no admission policy that strips `hostUsers`. A namespace
+  enforcing the baseline Pod Security Standard rejects these pods.
+
+Optio does not take the cluster's word for it. With the gate on, each DinD pod
+is checked three times: the runtime refuses the privileged fields on any spec
+without `hostUsers: false`; it reads back the object the API server stored (the
+Pod, or the StatefulSet, which is created at zero replicas so that no pod exists
+until it has been read back) and deletes it if the field was dropped, failing
+the run with "does not honour pod user namespaces"; and the pod's `userns-guard`
+init container reads its uid map and refuses to start the pod when uid 0 in it
+is uid 0 on the node, which catches a kubelet that ignored the field.
+
+StatefulSets use `OnDelete` updates: after turning the gate off, delete running
+DinD repo pods (or let them go idle) so they come back with the base spec.
+`dockerInDocker.caCert` (a PEM bundle) is installed into privileged DinD pods
+for TLS-inspecting networks (the base pod runs as `agent` and cannot install it).
+
+The two modes behave differently when dockerd does not come up: the base pod
+goes on without Docker, so the repo's tasks still run; the privileged pod fails
+and restarts, since it exists to run dockerd. In the privileged pod agents run
+as uid 0 inside the user namespace, with `IS_SANDBOX=1` (Claude Code refuses to
+skip its permission checks as root without it) and `HOME=/home/agent`. Without
+a writable `/proc/sys` (the runtime may refuse a fresh procfs mount), dockerd
+runs with `--ip-forward=false` and its containers' networking is limited;
+`docker run -p` port publishing does not work in that pod.
+
 ## Upgrade and recovery behavior
 
 Pin matching API, web and agent image versions. Back up PostgreSQL, encryption

@@ -31,3 +31,5 @@ CONTRIBUTING.md
 values.production.yaml
 # Chart development files
 ci/
+# Chart tests and their fixtures
+tests/

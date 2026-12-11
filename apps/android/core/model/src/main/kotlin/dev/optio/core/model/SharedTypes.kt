@@ -808,6 +808,12 @@ data class ContainerSpec(
     val preStop: List<String>? = null,
     /** Kubernetes service account name for the pod (for workload identity). */
     val serviceAccountName: String? = null,
+    /** UID the main container runs as. */
+    val runAsUser: Double? = null,
+    /** Seccomp profile for the main container. */
+    val seccompProfile: String? = null,
+    /** AppArmor profile for the main container. */
+    val appArmorProfile: String? = null,
 ) {
     @Serializable(with = ImagePullPolicy.Companion::class)
     enum class ImagePullPolicy(override val raw: String) : RawEnum {

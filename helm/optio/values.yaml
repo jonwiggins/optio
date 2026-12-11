@@ -176,6 +176,24 @@ optio:
 # GITLAB_, OIDC_ISSUER_URL/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET).
 existingSecrets: {}
 
+# Docker-in-Docker repo pods (a repo's `dockerInDocker`, allowed per workspace
+# by a workspace admin's `allowDockerInDocker`).
+dockerInDocker:
+  # Off (default): DinD pods get the base spec, SYS_CHROOT in a pod user
+  # namespace. On: they get the spec that runs rootful dockerd (uid 0, Docker's
+  # default capabilities plus SYS_ADMIN / SYS_PTRACE / NET_ADMIN, Unconfined
+  # seccomp and AppArmor), which is kept off the node only by the pod's user
+  # namespace (hostUsers: false). Turn it on only on a cluster that runs pods
+  # in user namespaces (Kubernetes 1.33+, a container runtime with support,
+  # not dropped by an admission policy). Optio checks anyway: it refuses a pod
+  # whose stored spec lost hostUsers: false, and each such pod has an init
+  # container that refuses to start it in the node's user namespace.
+  # Sets OPTIO_DIND_PRIVILEGED on the API. See docs/production-eks.md.
+  privileged: false
+  # Behind TLS-inspecting networks put the PEM CA here so registry pulls don't
+  # die at x509 (dind-entrypoint.sh installs it). Empty = no ConfigMap, no CA volume.
+  caCert: ""
+
 agent:
   # Separate identity from the API's Kubernetes administrator service account.
   # Attach an EKS Pod Identity/IRSA role here only when agents need AWS access.
