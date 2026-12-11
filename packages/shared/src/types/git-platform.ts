@@ -35,7 +35,18 @@ export interface PullRequest {
 export interface CICheck {
   name: string;
   status: "queued" | "in_progress" | "completed";
-  conclusion: "success" | "failure" | "skipped" | "cancelled" | null;
+  /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
+  conclusion:
+    | "success"
+    | "neutral"
+    | "skipped"
+    | "failure"
+    | "cancelled"
+    | "timed_out"
+    | "action_required"
+    | "startup_failure"
+    | "stale"
+    | null;
 }
 
 export interface Review {

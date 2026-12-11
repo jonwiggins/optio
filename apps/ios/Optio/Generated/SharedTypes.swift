@@ -3414,13 +3414,18 @@ public struct CICheck: Codable, Hashable, Sendable {
 
     public enum Conclusion: String, Codable, Hashable, Sendable, CaseIterable {
         case success = "success"
-        case failure = "failure"
+        case neutral = "neutral"
         case skipped = "skipped"
+        case failure = "failure"
         case cancelled = "cancelled"
+        case timedOut = "timed_out"
+        case actionRequired = "action_required"
+        case startupFailure = "startup_failure"
+        case stale = "stale"
         /// Fallback for raw values this client does not know about yet.
         case unknown = "__unknown__"
 
-        public static let allCases: [Conclusion] = [.success, .failure, .skipped, .cancelled]
+        public static let allCases: [Conclusion] = [.success, .neutral, .skipped, .failure, .cancelled, .timedOut, .actionRequired, .startupFailure, .stale]
 
         public init(from decoder: any Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
@@ -3430,6 +3435,7 @@ public struct CICheck: Codable, Hashable, Sendable {
 
     public let name: String
     public let status: Status
+    /// GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`.
     public let conclusion: Conclusion?
 
     private enum CodingKeys: String, CodingKey {

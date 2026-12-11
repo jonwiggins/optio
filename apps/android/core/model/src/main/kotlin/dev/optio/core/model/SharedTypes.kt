@@ -1454,6 +1454,7 @@ data class PullRequest(
 data class CICheck(
     val name: String,
     val status: Status,
+    /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
     val conclusion: Conclusion? = null,
 ) {
     @Serializable(with = Status.Companion::class)
@@ -1470,9 +1471,14 @@ data class CICheck(
     @Serializable(with = Conclusion.Companion::class)
     enum class Conclusion(override val raw: String) : RawEnum {
         SUCCESS("success"),
-        FAILURE("failure"),
+        NEUTRAL("neutral"),
         SKIPPED("skipped"),
+        FAILURE("failure"),
         CANCELLED("cancelled"),
+        TIMED_OUT("timed_out"),
+        ACTION_REQUIRED("action_required"),
+        STARTUP_FAILURE("startup_failure"),
+        STALE("stale"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");
 
