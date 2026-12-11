@@ -402,7 +402,9 @@ describe("Optio Local across API instances", () => {
   });
 
   it("(g) two hellos for one host on A and B at once: exactly one survives, never zero (×20)", async () => {
-    for (let i = 0; i < 20; i++) {
+    // Twenty hosts at once, not one after another: each pair races for its own host, and the
+    // 1.6 s wait below is paid once instead of twenty times (38 s to a few).
+    const iteration = async (i: number) => {
       const hostId = await registerHost(0, `scale-g-${i}`);
       const onA = new FakeDaemon(wsBase(0));
       const onB = new FakeDaemon(wsBase(1));
@@ -421,9 +423,14 @@ describe("Optio Local across API instances", () => {
       const open = [onA, onB].filter((d) => d.closeInfo === null);
       expect(open, `iteration ${i}`).toHaveLength(1);
       expect([onA, onB].find((d) => d.closeInfo)!.closeInfo!.code).toBe(4000);
-      expect(await everyLive((j) => onlineOn(j, hostId))).toEqual([true, true, true]);
+      expect(await everyLive((j) => onlineOn(j, hostId)), `iteration ${i}`).toEqual([
+        true,
+        true,
+        true,
+      ]);
       open[0].close();
-    }
+    };
+    await Promise.all(Array.from({ length: 20 }, (_, i) => iteration(i)));
   });
 
   // Last: it kills server 0.
