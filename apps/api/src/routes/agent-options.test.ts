@@ -3,11 +3,18 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import type { FastifyInstance } from "fastify";
 
 const mockGetProviderOptions = vi.fn();
-const mockInvalidateProviderCache = vi.fn();
+const mockIsDeploymentAdmin = vi.fn();
+const mockHasDeploymentAdmin = vi.fn();
+const mockIsFoundingWorkspaceAdmin = vi.fn();
 
 vi.mock("../services/agent-options-service.js", () => ({
   getProviderOptions: (...args: unknown[]) => mockGetProviderOptions(...args),
-  invalidateProviderCache: (...args: unknown[]) => mockInvalidateProviderCache(...args),
+}));
+
+vi.mock("../services/sign-in-config-service.js", () => ({
+  isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),
+  hasDeploymentAdmin: (...args: unknown[]) => mockHasDeploymentAdmin(...args),
+  isFoundingWorkspaceAdmin: (...args: unknown[]) => mockIsFoundingWorkspaceAdmin(...args),
 }));
 
 vi.mock("../services/oauth/index.js", () => ({
@@ -15,6 +22,21 @@ vi.mock("../services/oauth/index.js", () => ({
 }));
 
 import { agentOptionsRoutes } from "./agent-options.js";
+
+const BASELINE_RESULT = {
+  catalog: {
+    provider: "anthropic",
+    models: [],
+    aliases: {},
+    options: [],
+    liveRefreshSupported: true,
+    label: "Claude Code",
+    modelField: "claudeModel",
+  },
+  source: "baseline",
+  cached: false,
+  refreshedAt: null,
+};
 
 async function buildTestApp(): Promise<FastifyInstance> {
   return buildRouteTestApp(agentOptionsRoutes);
@@ -103,7 +125,6 @@ describe("GET /api/agents/:provider/options", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(mockInvalidateProviderCache).toHaveBeenCalledWith("anthropic");
     expect(mockGetProviderOptions).toHaveBeenCalledWith("anthropic", {
       workspaceId: "ws-1",
       forceRefresh: true,
@@ -120,21 +141,13 @@ describe("GET /api/agents/:provider/options", () => {
     expect(mockGetProviderOptions).not.toHaveBeenCalled();
   });
 
-  it("surfaces the live-probe error when the fallback kicked in", async () => {
+  it("surfaces the generic live-probe error when the fallback kicked in", async () => {
+    mockIsDeploymentAdmin.mockResolvedValue(false);
+    mockHasDeploymentAdmin.mockResolvedValue(true);
     mockGetProviderOptions.mockResolvedValue({
-      catalog: {
-        provider: "anthropic",
-        models: [],
-        aliases: {},
-        options: [],
-        liveRefreshSupported: true,
-        label: "Claude Code",
-        modelField: "claudeModel",
-      },
-      source: "baseline",
-      cached: false,
-      refreshedAt: null,
-      error: "Anthropic /v1/models returned 401",
+      ...BASELINE_RESULT,
+      error: "Couldn't reach the model provider",
+      errorDetail: "blocked: llm-gateway.internal.example resolves to a private address",
     });
 
     const res = await app.inject({
@@ -143,8 +156,45 @@ describe("GET /api/agents/:provider/options", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().error).toBe("Anthropic /v1/models returned 401");
+    expect(res.json().error).toBe("Couldn't reach the model provider");
+    expect(res.json().errorDetail).toBeUndefined();
+    expect(res.body).not.toContain("llm-gateway.internal.example");
   });
+
+  it("gives a deployment admin the probe's own error", async () => {
+    mockIsDeploymentAdmin.mockResolvedValue(true);
+    mockGetProviderOptions.mockResolvedValue({
+      ...BASELINE_RESULT,
+      error: "Couldn't reach the model provider",
+      errorDetail: "blocked: llm-gateway.internal.example resolves to a private address",
+    });
+
+    const res = await app.inject({ method: "GET", url: "/api/agents/anthropic/options" });
+
+    expect(res.json().error).toBe("Couldn't reach the model provider");
+    expect(res.json().errorDetail).toContain("llm-gateway.internal.example");
+  });
+
+  it.each(["viewer", "member"] as const)(
+    "serves a %s who asks for refresh=true the ordinary answer, without forcing a probe",
+    async (workspaceRole) => {
+      const roleApp = await buildRouteTestApp(agentOptionsRoutes, {
+        user: { id: "user-2", workspaceId: "ws-1", workspaceRole },
+      });
+      mockGetProviderOptions.mockResolvedValue(BASELINE_RESULT);
+
+      const res = await roleApp.inject({
+        method: "GET",
+        url: "/api/agents/anthropic/options?refresh=true",
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(mockGetProviderOptions).toHaveBeenCalledWith(
+        "anthropic",
+        expect.objectContaining({ forceRefresh: false }),
+      );
+    },
+  );
 
   it("asks for one machine's Codex list and says where it came from", async () => {
     mockGetProviderOptions.mockResolvedValue({
@@ -192,7 +242,7 @@ describe("POST /api/agents/:provider/options/refresh", () => {
     app = await buildTestApp();
   });
 
-  it("invalidates the cache and reprobes", async () => {
+  it("reprobes, bypassing the cache", async () => {
     mockGetProviderOptions.mockResolvedValue({
       catalog: {
         provider: "gemini",
@@ -214,7 +264,6 @@ describe("POST /api/agents/:provider/options/refresh", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(mockInvalidateProviderCache).toHaveBeenCalledWith("gemini");
     expect(mockGetProviderOptions).toHaveBeenCalledWith("gemini", {
       workspaceId: "ws-1",
       forceRefresh: true,
