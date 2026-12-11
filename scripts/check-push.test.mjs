@@ -284,6 +284,18 @@ test("light mode leaves the server suites to PR CI and keeps everything else", (
   assert.ok(!docs.skipped.some((s) => s.includes("light mode")));
 });
 
+test("heavy mode reads the e2e and web surfaces: API test files alone reach no server", () => {
+  const tests = plan(["apps/api/src/services/a.test.ts", "apps/api/src/b.int.test.ts"], { base });
+  assert.ok(has(tests, "vitest.integration.config.ts"));
+  assert.ok(!has(tests, "test:e2e"));
+  assert.ok(tests.skipped.includes("API e2e (only API test files changed)"));
+  assert.ok(tests.skipped.some((s) => s.startsWith("web e2e")));
+  // The API's own e2e files run its e2e suite, not the browser's.
+  const e2e = plan(["apps/api/e2e/repo-task.e2e.test.ts"], { base });
+  assert.ok(has(e2e, "@optio/api test:e2e"));
+  assert.ok(!has(e2e, "@optio/web"));
+});
+
 test("a docs change formats that file and type-checks what reaches it, nothing more", (t) => {
   const { root } = repo(t);
   mkdirSync(join(root, "docs"));
