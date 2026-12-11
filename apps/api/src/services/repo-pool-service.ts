@@ -1,6 +1,6 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindPodFields, dindCaVolume } from "./dind-pod.js";
+import { dindRepoPodFields } from "./dind-pod.js";
 import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
@@ -429,14 +429,10 @@ spec:
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-            ...(process.env.OPTIO_DIND_CA_CONFIGMAP
-              ? dindCaVolume(process.env.OPTIO_DIND_CA_CONFIGMAP)
-              : {}),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -464,6 +460,7 @@ spec:
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -472,22 +469,25 @@ spec:
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        // Patch the configMap volume to use the actual ConfigMap name
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          // Patch the configMap volume to use the actual ConfigMap name
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       // Strip raw secret values from the agent container env
       for (const key of PROXIED_SECRET_ENV_VARS) {
@@ -651,14 +651,10 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-            ...(process.env.OPTIO_DIND_CA_CONFIGMAP
-              ? dindCaVolume(process.env.OPTIO_DIND_CA_CONFIGMAP)
-              : {}),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -682,6 +678,7 @@ async function createRepoPodViaStatefulSet(
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -690,21 +687,24 @@ async function createRepoPodViaStatefulSet(
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       for (const key of PROXIED_SECRET_ENV_VARS) {
         delete spec.env[key];

@@ -228,13 +228,59 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (bare pod)", () => {
     expect(spec.command).toEqual(DIND_POD_COMMAND);
     expect(spec.command.join(" ")).toContain("/opt/optio/dind-entrypoint.sh");
     expect(spec.preStop).toEqual(DIND_PRE_STOP);
+    // A workspace admin's opt-in alone: the base DinD pod, no guard needed.
     expect(spec.hostUsers).toBe(false);
-    expect(spec.capabilities).toEqual(
-      expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
-    );
-    expect(spec.runAsUser).toBe(0);
-    expect(spec.seccompProfile).toBe("Unconfined");
-    expect(spec.appArmorProfile).toBe("Unconfined");
+    expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
+    expect(spec.runAsUser).toBeUndefined();
+    expect(spec.seccompProfile).toBeUndefined();
+    expect(spec.appArmorProfile).toBeUndefined();
+    expect(spec.initContainers).toBeUndefined();
+  });
+
+  it("with OPTIO_DIND_PRIVILEGED: the privileged spec and the user-namespace guard", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.hostUsers).toBe(false);
+      expect(spec.capabilities).toEqual(
+        expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+      );
+      expect(spec.runAsUser).toBe(0);
+      expect(spec.seccompProfile).toBe("Unconfined");
+      expect(spec.appArmorProfile).toBe("Unconfined");
+      expect(spec.initContainers).toEqual([
+        { raw: expect.objectContaining({ name: "userns-guard", image: spec.image }) },
+      ]);
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
+  });
+
+  it.each(["false", "1", "yes", ""])("OPTIO_DIND_PRIVILEGED=%j is not the gate", async (value) => {
+    process.env.OPTIO_DIND_PRIVILEGED = value;
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
+      expect(spec.runAsUser).toBeUndefined();
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("leaves a non-DinD pod's command and lifecycle unchanged", async () => {
@@ -324,6 +370,34 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (StatefulSet)", () => {
 
     expect(stsSpec().command).toEqual(DIND_POD_COMMAND);
     expect(stsSpec().preStop).toEqual(DIND_PRE_STOP);
+  });
+
+  it("a workspace admin alone gets the base spec; the deployment gate adds the privileged one", async () => {
+    provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+    await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+      dockerInDocker: true,
+      workspaceId: "ws-1",
+    });
+    expect(stsSpec().capabilities).toEqual(["SYS_CHROOT"]);
+    expect(stsSpec().runAsUser).toBeUndefined();
+    expect(stsSpec().seccompProfile).toBeUndefined();
+
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      workloadManager.ensureStatefulSet.mockClear();
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+      expect(stsSpec().runAsUser).toBe(0);
+      expect(stsSpec().capabilities).toEqual(expect.arrayContaining(["SYS_ADMIN"]));
+      expect(stsSpec().initContainers).toEqual([
+        { raw: expect.objectContaining({ name: "userns-guard" }) },
+      ]);
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("leaves a non-DinD pod's command and lifecycle unchanged", async () => {

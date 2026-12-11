@@ -382,14 +382,89 @@ describe("KubernetesContainerRuntime", () => {
       );
     });
 
-    it("allows all capabilities in the ALLOWED_CAPABILITIES set", async () => {
-      const spec = baseSpec({ capabilities: [...ALLOWED_CAPABILITIES] });
+    it("allows all capabilities in the ALLOWED_CAPABILITIES set (in a user namespace)", async () => {
+      const spec = baseSpec({ capabilities: [...ALLOWED_CAPABILITIES], hostUsers: false });
+      mockCoreApi.createNamespacedPod.mockResolvedValue({
+        metadata: { uid: "uid-abc", name: "optio-task-task-123" },
+        spec: { hostUsers: false },
+      });
 
       await runtime.create(spec);
 
       const container = mockCoreApi.createNamespacedPod.mock.calls[0][0].body.spec.containers[0];
       expect(container.securityContext.capabilities.drop).toEqual(["ALL"]);
       expect(container.securityContext.capabilities.add).toEqual([...ALLOWED_CAPABILITIES]);
+    });
+
+    describe("user-namespace-only privileges (privileged Docker-in-Docker)", () => {
+      const privileged = {
+        runAsUser: 0,
+        capabilities: ["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"],
+        seccompProfile: "Unconfined",
+        appArmorProfile: "Unconfined",
+      };
+
+      it.each([
+        ["SYS_ADMIN", { capabilities: ["SYS_ADMIN"] }],
+        ["SYS_PTRACE", { capabilities: ["SYS_PTRACE"] }],
+        ["runAsUser 0", { runAsUser: 0 }],
+        ["seccomp Unconfined", { seccompProfile: "Unconfined" }],
+        ["AppArmor Unconfined", { appArmorProfile: "Unconfined" }],
+      ])("refuses %s without hostUsers: false, before creating anything", async (what, fields) => {
+        await expect(runtime.create(baseSpec(fields))).rejects.toThrow(
+          `asks for ${what} without a user namespace`,
+        );
+        await expect(runtime.create(baseSpec({ ...fields, hostUsers: true }))).rejects.toThrow(
+          "without a user namespace",
+        );
+        expect(mockCoreApi.createNamespacedPod).not.toHaveBeenCalled();
+      });
+
+      it("creates the pod when the API server keeps hostUsers: false", async () => {
+        mockCoreApi.createNamespacedPod.mockResolvedValue({
+          metadata: { uid: "uid-abc", name: "p" },
+          spec: { hostUsers: false },
+        });
+
+        await runtime.create(baseSpec({ ...privileged, hostUsers: false, name: "p" }));
+
+        const body = mockCoreApi.createNamespacedPod.mock.calls[0][0].body;
+        expect(body.spec.hostUsers).toBe(false);
+        const sc = body.spec.containers[0].securityContext;
+        expect(sc.runAsUser).toBe(0);
+        expect(sc.seccompProfile).toEqual({ type: "Unconfined" });
+        expect(sc.appArmorProfile).toEqual({ type: "Unconfined" });
+        expect(mockCoreApi.deleteNamespacedPod).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["unset", {}],
+        ["true", { hostUsers: true }],
+      ])("deletes the pod and fails when hostUsers came back %s", async (_label, storedSpec) => {
+        mockCoreApi.createNamespacedPod.mockResolvedValue({
+          metadata: { uid: "uid-abc", name: "p" },
+          spec: storedSpec,
+        });
+        mockCoreApi.deleteNamespacedPod.mockResolvedValue({});
+
+        await expect(
+          runtime.create(baseSpec({ ...privileged, hostUsers: false, name: "p" })),
+        ).rejects.toThrow("does not honour pod user namespaces");
+
+        expect(mockCoreApi.deleteNamespacedPod).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "p", namespace: "test-ns" }),
+        );
+        // Never waited on, so never handed to a caller to exec into.
+        expect(mockCoreApi.readNamespacedPodStatus).not.toHaveBeenCalled();
+      });
+
+      it("does not read back an ordinary pod's hostUsers", async () => {
+        // The legacy DinD pod (SYS_CHROOT in a user namespace) and every
+        // non-DinD pod are created as before, whatever the response says.
+        await runtime.create(baseSpec({ capabilities: ["SYS_CHROOT"], hostUsers: false }));
+        await runtime.create(baseSpec());
+        expect(mockCoreApi.deleteNamespacedPod).not.toHaveBeenCalled();
+      });
     });
 
     it("rejects host path mounts by default (empty allowlist)", async () => {

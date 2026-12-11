@@ -33,3 +33,28 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OPTIO_DIND_CA_CONFIGMAP
+  - it: leaves the privileged DinD spec off by default
+    set:
+      auth.disabled: true
+      encryption.key: test-encryption-key-for-tests
+    template: api-deployment.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPTIO_DIND_PRIVILEGED
+            value: "false"
+  - it: sets OPTIO_DIND_PRIVILEGED when dockerInDocker.privileged is on
+    set:
+      auth.disabled: true
+      encryption.key: test-encryption-key-for-tests
+      dockerInDocker.privileged: true
+    template: api-deployment.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPTIO_DIND_PRIVILEGED
+            value: "true"
