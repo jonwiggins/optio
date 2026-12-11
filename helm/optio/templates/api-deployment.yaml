@@ -146,8 +146,10 @@ spec:
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-redis-auth
-                  key: REDIS_PASSWORD
+                  {{- include "optio.redisPasswordSecret" . | nindent 18 }}
+            {{- end }}
+            {{- with include "optio.pgPasswordEnv" . }}
+            {{- . | nindent 12 }}
             {{- end }}
             - name: OPTIO_STATEFULSET_ENABLED
               value: {{ .Values.agent.statefulSet.enabled | quote }}

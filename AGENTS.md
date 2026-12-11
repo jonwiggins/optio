@@ -340,6 +340,7 @@ Key `values.yaml` settings:
 
 - Image defaults point to GHCR (`ghcr.io/jonwiggins/optio-*`). Set `agent.image.prefix` to `optio-` for local dev
 - `postgresql.enabled` / `redis.enabled` — set to `false` for managed services; use `existingSecrets.DATABASE_URL` / `existingSecrets.REDIS_URL` references (or inline `externalDatabase.url` / `externalRedis.url`)
+- `postgresql.auth.existingSecret` / `redis.auth.existingSecret` (+ `existingSecretKey`) — the built-in databases' passwords from a Secret the chart doesn't render, for installs rendered with `helm template`; `DATABASE_URL` then carries no password and the API and backup job read `PGPASSWORD`
 - `encryption.key` — **required** unless supplied with `existingSecrets.OPTIO_ENCRYPTION_KEY`; generate with `openssl rand -hex 32`
 - `existingSecrets` — environment variable names mapped to `{ name, key }` references, including database, Redis, encryption and OAuth configuration
 - `serviceAccount.name` / `serviceAccount.annotations` — API/web identity with control-plane RBAC; `agent.serviceAccount.*` is a separate workload identity with no API RBAC or automounted Kubernetes token
