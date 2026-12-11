@@ -25,6 +25,11 @@ vi.mock("./event-bus.js", () => ({
   }),
 }));
 
+const mockLogWarn = vi.fn();
+vi.mock("../logger.js", () => ({
+  logger: { warn: (...args: unknown[]) => mockLogWarn(...args), info: vi.fn(), error: vi.fn() },
+}));
+
 const mockCodexModelsFor = vi.fn();
 vi.mock("./local-host-service.js", () => ({
   codexModelsFor: (...args: unknown[]) => mockCodexModelsFor(...args),
@@ -232,8 +237,35 @@ describe("getProviderOptions", () => {
     const result = await getProviderOptions("anthropic");
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(result.source).toBe("baseline");
-    expect(result.error).toMatch(/^blocked: /);
-    expect(result.error).not.toContain("gateway-key");
+    expect(result.error).toBe("Couldn't reach the model provider");
+    expect(result.errorDetail).toMatch(/^blocked: /);
+    expect(result.errorDetail).not.toContain("gateway-key");
+  });
+
+  it("keeps the gateway out of a failed probe's error, logging the detail instead", async () => {
+    mockRetrieveSecret.mockImplementation((name: unknown) => {
+      if (name === "ANTHROPIC_API_KEY") return Promise.resolve("gateway-key");
+      if (name === "ANTHROPIC_BASE_URL")
+        return Promise.resolve("https://llm-gateway.corp.example.com/anthropic");
+      return Promise.reject(new Error("Secret not found"));
+    });
+    globalThis.fetch = vi
+      .fn()
+      .mockRejectedValue(
+        new TypeError(
+          "fetch failed: getaddrinfo ENOTFOUND https://llm-gateway.corp.example.com/anthropic/v1/models",
+        ),
+      );
+
+    const result = await getProviderOptions("anthropic", { workspaceId: "ws-1" });
+    expect(result.source).toBe("baseline");
+    expect(result.error).toBe("Couldn't reach the model provider");
+    expect(result.error).not.toContain("llm-gateway.corp.example.com");
+    expect(result.errorDetail).toContain("llm-gateway.corp.example.com");
+    expect(mockLogWarn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(mockLogWarn.mock.calls[0]);
+    expect(logged).toContain("llm-gateway.corp.example.com");
+    expect(logged).not.toContain("gateway-key");
   });
 
   it("refuses to follow a redirect from the gateway", async () => {
@@ -274,7 +306,7 @@ describe("getProviderOptions", () => {
 
     const result = await getProviderOptions("anthropic");
     expect(result.source).toBe("baseline");
-    expect(result.error).toMatch(/timed out/);
+    expect(result.errorDetail).toMatch(/timed out/);
     expect(fetchSpy.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -351,6 +383,26 @@ describe("getProviderOptions", () => {
     expect(result.catalog.models.some((m) => m.id === "cached-id")).toBe(false);
   });
 
+  it("probes one credential on demand at most once per window, serving the cache otherwise", async () => {
+    mockRetrieveSecret.mockResolvedValueOnce("sk-ant-xxx");
+    // Another forced refresh of this credential holds the slot.
+    mockRedisSet.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(args.includes("NX") ? null : "OK"),
+    );
+    mockRedisGet.mockResolvedValueOnce(
+      JSON.stringify({ ids: ["cached-id"], refreshedAt: 1700000000 }),
+    );
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy;
+
+    const result = await getProviderOptions("anthropic", { forceRefresh: true });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.cached).toBe(true);
+    expect(result.catalog.models.some((m) => m.id === "cached-id")).toBe(true);
+    const slot = mockRedisSet.mock.calls.find((c) => c.includes("NX"));
+    expect(slot?.[0]).toMatch(/^optio:agent-options:anthropic:[0-9a-f]{16}:forced$/);
+  });
+
   it("falls back to baseline when the upstream probe fails", async () => {
     mockRetrieveSecret.mockResolvedValueOnce("sk-ant-xxx");
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -361,7 +413,8 @@ describe("getProviderOptions", () => {
 
     const result = await getProviderOptions("anthropic");
     expect(result.source).toBe("baseline");
-    expect(result.error).toMatch(/401/);
+    expect(result.error).toBe("Couldn't reach the model provider");
+    expect(result.errorDetail).toMatch(/401/);
   });
 
   it("strips the `models/` prefix from gemini ids", async () => {

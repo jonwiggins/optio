@@ -12,16 +12,33 @@ import {
   type AgentType,
 } from "@optio/shared";
 import { getRedisClient } from "./event-bus.js";
-import { redisDeleteKeys, redisScanKeys } from "./redis-config.js";
 import { codexModelsFor } from "./local-host-service.js";
 import { retrieveSecretWithFallback } from "./secret-service.js";
 import { guardedFetch } from "../utils/outbound-url.js";
+import { logger } from "../logger.js";
 
 /** Cache TTL for live-probed model lists. ~1h matches the task spec. */
 const CACHE_TTL_SECONDS = 60 * 60;
 
 /** Redis key prefix for cached live model lists. */
 const CACHE_KEY_PREFIX = "optio:agent-options";
+
+/**
+ * How often one credential may be probed on demand. A forced refresh inside
+ * this window serves the ordinary (cached) result instead. The cache and the
+ * window are both keyed on the credential, not the caller, so every workspace
+ * that falls back to the deployment's credential shares one budget: a refresh
+ * moments after another one would fetch the same list anyway.
+ */
+const FORCE_REFRESH_INTERVAL_SECONDS = 30;
+
+/**
+ * What callers see when a live probe fails. The probe's own message can name
+ * the gateway (`ANTHROPIC_BASE_URL` is a secret, possibly the deployment's),
+ * so it goes to the API log and to `errorDetail`, which only the route's
+ * deployment admins receive.
+ */
+const PROBE_ERROR_MESSAGE = "Couldn't reach the model provider";
 
 /**
  * Credential used for an upstream list-models probe. `api-key` is sent in the
@@ -263,8 +280,13 @@ export interface ProviderOptionsResult {
   cached: boolean;
   /** Unix seconds when the cache entry was refreshed, or null when baseline-only. */
   refreshedAt: number | null;
-  /** User-visible error if the live probe failed (cache-miss fallback to baseline). */
+  /** User-visible error if the live probe failed (cache-miss fallback to baseline): always `PROBE_ERROR_MESSAGE`. */
   error?: string;
+  /**
+   * The probe's own error message (may name the gateway host). Never hand it
+   * to an ordinary caller: the route passes it to deployment admins only.
+   */
+  errorDetail?: string;
   /** Where a machine-reported list came from ("Codex on MacBook-Pro"), when one was merged. */
   liveFrom?: string;
 }
@@ -272,7 +294,11 @@ export interface ProviderOptionsResult {
 interface GetOptions {
   /** Workspace scope for secret resolution. */
   workspaceId?: string | null;
-  /** If true, skip the Redis cache and always probe upstream. */
+  /**
+   * If true, skip the Redis cache and probe upstream — at most once per
+   * credential every `FORCE_REFRESH_INTERVAL_SECONDS`; a refresh inside that
+   * window is served like an ordinary request. Callers gate who may ask.
+   */
   forceRefresh?: boolean;
   /**
    * OpenAI (Codex): merge the model catalog these machines' daemons read
@@ -433,7 +459,7 @@ async function probeProviderOptions(
   // The base URL is part of the cache key, so switching gateways refreshes the list.
   const keyHash = hashKey(baseUrl ? `${baseUrl}\n${credential.value}` : credential.value);
 
-  if (!opts.forceRefresh) {
+  if (!opts.forceRefresh || !(await claimForcedProbe(provider, keyHash))) {
     const cached = await readLiveModelsFromCache(provider, keyHash);
     if (cached) {
       return {
@@ -455,14 +481,39 @@ async function probeProviderOptions(
       refreshedAt,
     };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const detail = err instanceof Error ? err.message : String(err);
+    // The message comes from the fetch / outbound guard / our own status line:
+    // it can name the gateway, never the credential (that is in a header).
+    logger.warn({ provider, err: detail }, "Live model list probe failed; serving the baseline");
     return {
       catalog: baseline,
       source: "baseline",
       cached: false,
       refreshedAt: null,
-      error,
+      error: PROBE_ERROR_MESSAGE,
+      errorDetail: detail,
     };
+  }
+}
+
+/**
+ * Take this credential's forced-probe slot for the next
+ * `FORCE_REFRESH_INTERVAL_SECONDS`. False when another forced refresh took it
+ * (serve the ordinary result); true when Redis can't say, so a Redis outage
+ * doesn't break an admin's Refresh button.
+ */
+async function claimForcedProbe(provider: AgentProviderId, keyHash: string): Promise<boolean> {
+  try {
+    const taken = await getRedisClient().set(
+      `${buildCacheKey(provider, keyHash)}:forced`,
+      "1",
+      "EX",
+      FORCE_REFRESH_INTERVAL_SECONDS,
+      "NX",
+    );
+    return taken === "OK";
+  } catch {
+    return true;
   }
 }
 
@@ -507,19 +558,5 @@ export async function modelBelongsToAgent(
     return Object.hasOwn(catalog.aliases, model) || catalog.models.some((m) => m.id === model);
   } catch {
     return false;
-  }
-}
-
-/** Invalidate the cached list for a provider across every tracked API-key hash. */
-export async function invalidateProviderCache(provider: AgentProviderId): Promise<void> {
-  const redis = getRedisClient();
-  try {
-    // The cache keys carry no hash tag (one per provider + key hash), so
-    // scan and delete per node / per key — a plain multi-key DEL would be a
-    // CROSSSLOT error in cluster mode.
-    const toDelete = await redisScanKeys(redis, `${CACHE_KEY_PREFIX}:${provider}:*`);
-    await redisDeleteKeys(redis, toDelete);
-  } catch {
-    // Cache invalidation failures are non-fatal.
   }
 }

@@ -2301,6 +2301,8 @@ export const api = {
       cached: boolean;
       refreshedAt: number | null;
       error?: string;
+      /** The probe's own error (can name the gateway): deployment admins only. */
+      errorDetail?: string;
       /** Where a machine-reported list came from ("Codex on MacBook-Pro"). */
       liveFrom?: string;
       catalog: unknown;
