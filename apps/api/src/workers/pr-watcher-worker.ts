@@ -20,14 +20,24 @@ import { underPollerLease } from "../services/poller-lease.js";
 
 const bullmqOpts = getBullMQOptions();
 
-/** Determine overall CI check status from GitHub check runs. */
+const PASSING_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
+
+/**
+ * Determine overall CI check status from GitHub check runs. `success`,
+ * `skipped` and `neutral` count as passing; every other conclusion (`failure`,
+ * `cancelled`, `timed_out`, `action_required`, `startup_failure`, `stale`)
+ * counts as failing. `neutral` passes as it does on GitHub, where a `neutral`
+ * required check does not block a merge: scanners such as Wiz report it for
+ * "findings, not blocking", which must not end a run in
+ * ci_failing_needs_attention.
+ */
 export function determineCheckStatus(
   checkRuns: { status: string; conclusion: string | null }[],
 ): "none" | "pending" | "passing" | "failing" {
   if (checkRuns.length === 0) return "none";
   const allComplete = checkRuns.every((r) => r.status === "completed");
   const allSuccess = checkRuns.every(
-    (r) => r.conclusion === "success" || r.conclusion === "skipped",
+    (r) => r.conclusion !== null && PASSING_CONCLUSIONS.has(r.conclusion),
   );
   if (!allComplete) return "pending";
   if (allSuccess) return "passing";
