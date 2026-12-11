@@ -1,4 +1,4 @@
-package dev.optio.feature.local.transcript
+package dev.optio.core.ui.log
 
 import dev.optio.core.model.LocalTranscriptEntry
 import dev.optio.core.model.LocalTranscriptKind

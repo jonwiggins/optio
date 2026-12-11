@@ -1,4 +1,8 @@
-import { subagentSchema } from "../schemas/subagent.js";
+import {
+  subagentHistoryParams,
+  subagentHistoryQuery,
+  subagentSchema,
+} from "../schemas/subagent.js";
 import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
@@ -668,11 +672,8 @@ export async function localRoutes(rawApp: FastifyInstance) {
     "/api/local/terminals/:id/subagents/:agentId",
     {
       schema: {
-        params: z.object({ id: z.string().uuid(), agentId: z.string().max(120) }),
-        querystring: z.object({
-          after: z.coerce.number().int().nonnegative().default(0),
-          limit: z.coerce.number().int().positive().max(2000).default(250),
-        }),
+        params: subagentHistoryParams,
+        querystring: subagentHistoryQuery,
         response: {
           200: z.object({ entries: z.array(LocalTranscriptEntrySchema) }),
           404: ErrorResponseSchema,

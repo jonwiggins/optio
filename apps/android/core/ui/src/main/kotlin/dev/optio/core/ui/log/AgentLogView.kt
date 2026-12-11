@@ -109,7 +109,10 @@ fun AgentLogView(
     if (showChildren) {
         val agents = batches.associate { it.agent.id to it.agent }.values.toList()
         SubagentInspector(agents, null, { showChildren = false }) { agent ->
-            SubagentHistory(batches.filter { it.agent.id == agent.id }.flatMap { it.entries }.distinctBy { it.seq }.sortedBy { it.seq })
+            val entries = remember(batches, agent.id) {
+                batches.filter { it.agent.id == agent.id }.flatMap { it.entries }.distinctBy { it.seq }.sortedBy { it.seq }
+            }
+            AgentLogView(LocalTranscriptLog.entries(entries, agent.id), autoScroll = false)
         }
     }
     if (batches.isNotEmpty()) {

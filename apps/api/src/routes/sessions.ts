@@ -1,4 +1,9 @@
-import { subagentSchema } from "../schemas/subagent.js";
+import {
+  subagentHistoryParams,
+  subagentHistoryQuery,
+  subagentSchema,
+} from "../schemas/subagent.js";
+import { LocalTranscriptEntrySchema } from "../schemas/local.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -402,6 +407,35 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
       if (!session || !(await canJoinSession("pod", session, req.user)))
         return reply.status(404).send({ error: "Session not found" });
       return { agents: await sessionService.listSessionSubagents(session.id) };
+    },
+  );
+
+  app.get(
+    "/api/sessions/:id/subagents/:agentId",
+    {
+      schema: {
+        operationId: "getPodSubagentHistory",
+        tags: ["Sessions"],
+        params: subagentHistoryParams,
+        querystring: subagentHistoryQuery,
+        response: {
+          200: z.object({ entries: z.array(LocalTranscriptEntrySchema) }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const session = await sessionService.getSession(req.params.id);
+      if (!session || !(await canJoinSession("pod", session, req.user)))
+        return reply.status(404).send({ error: "Session not found" });
+      return {
+        entries: await sessionService.sessionSubagentHistory(
+          session.id,
+          req.params.agentId,
+          req.query.after,
+          req.query.limit,
+        ),
+      };
     },
   );
 

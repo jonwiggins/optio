@@ -299,7 +299,11 @@ export function EmbeddedLocalSession({
         ) : view === "transcript" ? (
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex-1 min-h-0">
-              <TranscriptView entries={transcript.entries} live={!isDead} />
+              <TranscriptView
+                runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+                entries={transcript.entries}
+                live={!isDead}
+              />
             </div>
             {terminal.state === "running" && (
               <LocalChatComposer

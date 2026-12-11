@@ -227,12 +227,19 @@ export function SubagentInspector({
   );
 }
 
-export function ChildTranscript({ entries }: { entries: LocalTranscriptEntry[] }) {
+export function ChildTranscript({
+  entries,
+  runtime,
+}: {
+  entries: LocalTranscriptEntry[];
+  runtime: SessionSubagent["runtime"];
+}) {
   if (!entries.length)
     return <p className="text-sm text-text-muted">No child transcript has been recorded.</p>;
   return (
     <div className="h-full min-h-0 overflow-hidden">
       <TranscriptView
+        runtime={runtime === "claude" ? "claude-code" : "codex"}
         entries={
           entries[0]?.role === "user" && !entries[0].source
             ? [{ ...entries[0], source: "prompt" }, ...entries.slice(1)]
@@ -275,7 +282,7 @@ function LocalHistory({ terminalId, agent }: { terminalId: string; agent: Sessio
     <>
       {error && <button onClick={() => setRetry((r) => r + 1)}>Retry loading history</button>}
       {entries.length || !agent.entryCount ? (
-        <ChildTranscript entries={entries} />
+        <ChildTranscript runtime={agent.runtime} entries={entries} />
       ) : (
         !error && <p>Loading history…</p>
       )}

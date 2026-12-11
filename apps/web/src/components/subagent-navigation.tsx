@@ -26,7 +26,7 @@ export function useSubagentSelection() {
   const params = new URLSearchParams(search);
   return { id: params.get("subagents"), owner: params.get("childOf") };
 }
-export function subagentHref(base: string, owner: string, id: string | null) {
+function subagentHref(base: string, owner: string, id: string | null) {
   const url = new URL(base, window.location.origin);
   if (id) {
     url.searchParams.set("subagents", id);

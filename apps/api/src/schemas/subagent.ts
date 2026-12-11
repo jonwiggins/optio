@@ -41,3 +41,13 @@ export const subagentBatchSchema = z.object({
     )
     .max(40),
 });
+
+/** Local and pod inspectors use the same child cursor and page size. */
+export const subagentHistoryParams = z.object({
+  id: z.string().uuid(),
+  agentId: subagentSchema.shape.id,
+});
+export const subagentHistoryQuery = z.object({
+  after: z.coerce.number().int().nonnegative().default(0),
+  limit: z.coerce.number().int().positive().max(2000).default(250),
+});

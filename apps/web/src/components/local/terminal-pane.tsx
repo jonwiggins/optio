@@ -843,7 +843,12 @@ export function TerminalPane({
         ) : view === "transcript" ? (
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex-1 min-h-0">
-              <TranscriptView entries={transcript.entries} live={!isDead} compact={compact} />
+              <TranscriptView
+                runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+                entries={transcript.entries}
+                live={!isDead}
+                compact={compact}
+              />
             </div>
             {terminal.state === "running" && (
               <LocalChatComposer

@@ -10,6 +10,27 @@ final class SessionChatModelTests: XCTestCase {
         return model
     }
 
+    func testInspectorRecognizesLiveAndReplayedChildHistory() throws {
+        let model = ready()
+        let batch: [String: Any] = [
+            "agent": ["id": "reader", "runtime": "codex", "name": "Read palette", "status": "completed", "entryCount": 1, "toolCalls": 0],
+            "entries": [["seq": 1, "kind": "text", "role": "assistant", "text": "Indigo", "isError": false]]
+        ]
+        func send(metadata: [String: Any], catchUp: Bool) {
+            model.handle(.json(["type": "chat_event", "catchUp": catchUp, "event": [
+                "taskId": "session", "timestamp": "2026-12-11T17:00:00Z", "type": "system",
+                "content": "Subagent", "metadata": metadata
+            ]]))
+        }
+        send(metadata: ["subagent": batch], catchUp: false)
+        let live = try XCTUnwrap(model.logEntries.compactMap(SubagentInspector.batch).first)
+        XCTAssertEqual(live.entries.first?.text, "Indigo")
+        model.handle(.opened)
+        send(metadata: ["frame": ["type": "subagent", "batch": batch]], catchUp: true)
+        model.handle(.json(["type": "history_done", "count": 1]))
+        XCTAssertEqual(model.logEntries.compactMap(SubagentInspector.batch), [live])
+    }
+
     func testSendAppearsImmediatelyAndEchoKeepsOneBubble() throws {
         let model = ready()
         let frame = try XCTUnwrap(model.prepareSend("  Hello\nworld  "))

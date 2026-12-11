@@ -1,5 +1,7 @@
 package dev.optio.feature.local.transcript
 
+import dev.optio.core.ui.log.CodexQuestions
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll

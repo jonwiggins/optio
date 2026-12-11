@@ -1,9 +1,8 @@
 package dev.optio.core.ui.log
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import dev.optio.core.ui.components.AgentMark
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,7 +10,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import dev.optio.core.model.LocalTranscriptEntry
 import dev.optio.core.model.SessionSubagent
 import kotlinx.serialization.json.*
 
@@ -22,7 +20,7 @@ fun SubagentInspector(
     onClose: () -> Unit,
     history: @Composable (SessionSubagent) -> Unit,
 ) {
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     val agent = agents.find { it.id == selected } ?: agents.firstOrNull()
     Popup(alignment = Alignment.CenterEnd, onDismissRequest = onClose, properties = PopupProperties(focusable = true)) {
@@ -34,7 +32,11 @@ fun SubagentInspector(
                 }
                 if (agent != null) {
                     Box {
-                        TextButton(onClick = { menu = true }) { Text(agent.name) }
+                        TextButton(onClick = { menu = true }) {
+                            AgentMark(runtime = if (agent.runtime == SessionSubagent.Runtime.CLAUDE) "claude-code" else "codex", contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(agent.name)
+                        }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             agents.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { selected = a.id; menu = false }) }
                         }
@@ -42,32 +44,19 @@ fun SubagentInspector(
                     Text("${agent.runtime.raw} · ${agent.status.raw} · ${agent.toolCalls.toInt()} tool calls")
                     agent.parentId?.let { id -> Text("Parent: ${agents.find { it.id == id }?.name ?: id}") }
                     val u = agent.usage as? JsonObject
+                    var showUsage by rememberSaveable { mutableStateOf(false) }
                     if (u != null) {
+                        TextButton(onClick = { showUsage = !showUsage }) { Text(if (showUsage) "Hide usage" else "Usage details") }
+                    }
+                    if (showUsage && u != null) {
                         Text("${u["model"]?.jsonPrimitive?.contentOrNull ?: "Model unavailable"} · ${u["turns"]} API calls")
                         Text("${u["inputTokens"]} input · ${u["outputTokens"]} output")
                         Text("${u["cacheReadTokens"]} cache read · ${u["cacheWriteTokens"]} cache write")
                         Text(u["costUsd"]?.jsonPrimitive?.doubleOrNull?.let { "Estimated cost $%.4f".format(it) } ?: "Estimated cost unavailable")
-                    } else Text("Usage unavailable")
+                    } else if (u == null) Text("Usage unavailable")
                     HorizontalDivider()
                     key(agent.id) { history(agent) }
                 } else Text(message ?: "No subagents recorded")
-            }
-        }
-    }
-}
-
-@Composable
-fun SubagentHistory(entries: List<LocalTranscriptEntry>) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(entries, key = { it.seq }) { entry ->
-            Column {
-                Text(entry.toolName ?: entry.kind.raw.replace('_', ' '), style = MaterialTheme.typography.labelSmall)
-                SelectionContainer { Text(entry.text) }
-                entry.detail?.let { detail ->
-                    var open by remember { mutableStateOf(false) }
-                    TextButton(onClick = { open = !open }) { Text(if (open) "Hide input" else "Show input") }
-                    if (open) SelectionContainer { Text(detail) }
-                }
             }
         }
     }

@@ -53,7 +53,7 @@ struct LocalTerminalScreen: View {
             if let terminal { details(terminal) }
         }
         .toolbar { toolbar }
-        .inspector(isPresented: $showSubagents) { SubagentInspector(terminalId: terminalId) }
+        .inspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/local/terminals/\(terminalId)/subagents") }
         .task {
             await load()
             pollTask?.cancel()

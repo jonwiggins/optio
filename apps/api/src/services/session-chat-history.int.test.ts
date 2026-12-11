@@ -86,7 +86,8 @@ describe("a long session's history", () => {
 });
 
 it("returns the newest snapshot of each child in the requested pod session", async () => {
-  const { listSessionSubagents } = await import("./interactive-session-service.js");
+  const { listSessionSubagents, sessionSubagentHistory } =
+    await import("./interactive-session-service.js");
   const [first, other] = await db
     .insert(interactiveSessions)
     .values(
@@ -119,5 +120,35 @@ it("returns the newest snapshot of each child in the requested pod session", asy
       logType: "info",
       metadata: { frame: { type: "subagent", batch: { agent: snapshot, entries: [] } } },
     });
+  const entry = {
+    seq: 1,
+    role: "assistant",
+    kind: "text",
+    text: "first",
+    detail: null,
+    toolName: null,
+    toolUseId: null,
+    isError: false,
+    at: null,
+  };
+  for (const [sessionId, entries] of [
+    [first.id, [entry, { ...entry, seq: 2, text: "second" }]],
+    [other.id, [{ ...entry, seq: 3, text: "private to other session" }]],
+    [first.id, [entry]],
+  ] as const) {
+    await appendSessionChatEvent({
+      sessionId,
+      content: "Subagent",
+      logType: "system",
+      metadata: {
+        frame: { type: "subagent", batch: { agent: { ...agent, status: "completed" }, entries } },
+      },
+    });
+  }
+  expect(await sessionSubagentHistory(first.id, agent.id, 0, 1)).toEqual([entry]);
+  expect(await sessionSubagentHistory(first.id, agent.id, 1, 250)).toEqual([
+    { ...entry, seq: 2, text: "second" },
+  ]);
+  expect(await sessionSubagentHistory(first.id, "missing", 0, 250)).toEqual([]);
   expect(await listSessionSubagents(first.id)).toEqual([{ ...agent, status: "completed" }]);
 });

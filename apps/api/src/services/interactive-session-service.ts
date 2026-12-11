@@ -19,6 +19,7 @@ import {
   shellQuote,
   type PresetImageId,
   type WorkSettings,
+  type LocalTranscriptEntry,
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
@@ -479,6 +480,26 @@ export async function listSessionSubagents(sessionId: string) {
     .where(and(eq(sessionChatEvents.sessionId, sessionId), sql`${id} is not null`))
     .orderBy(id, desc(sessionChatEvents.seq));
   return rows.map((row) => row.summary);
+}
+
+/** Read only this child's retained entries, even after the parent socket closes. */
+export async function sessionSubagentHistory(
+  sessionId: string,
+  agentId: string,
+  after: number,
+  limit: number,
+) {
+  const rows = await db.execute<{ entry: LocalTranscriptEntry }>(sql`
+    select distinct on ((entry->>'seq')::int) entry
+    from ${sessionChatEvents}
+    cross join lateral jsonb_array_elements(${sessionChatEvents.metadata} #> '{frame,batch,entries}') as entry
+    where ${sessionChatEvents.sessionId} = ${sessionId}
+      and ${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}' = ${agentId}
+      and (entry->>'seq')::int > ${after}
+    order by (entry->>'seq')::int, ${sessionChatEvents.seq}
+    limit ${limit}
+  `);
+  return rows.map((row) => row.entry);
 }
 
 /**

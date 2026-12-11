@@ -19,6 +19,7 @@ struct SessionDetailView: View {
     @State private var terminal: SessionTerminalController?
     @State private var section: Section = .chat
     @State private var showPRs = false
+    @State private var showSubagents = false
     @State private var confirmEnd = false
     @State private var ending = false
     @State private var showRename = false
@@ -80,6 +81,7 @@ struct SessionDetailView: View {
                             SessionViewToggle(view: section == .chat ? .transcript : .screen) { section = $0 == .transcript ? .chat : .terminal }
                             Divider()
                         }
+                        subagentsButton
                         Button { showPRs = true } label: {
                             Label(prs.isEmpty ? "Pull requests" : "Pull requests (\(prs.count))", systemImage: "arrow.triangle.pull")
                         }
@@ -90,9 +92,12 @@ struct SessionDetailView: View {
                     } label: { Label("More", systemImage: "ellipsis") }
                     .accessibilityIdentifier("session-menu")
                 }
-            } else if session != nil, canRename {
+            } else if session != nil {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu { renameButton } label: { Label("More", systemImage: "ellipsis") }
+                    Menu {
+                        subagentsButton
+                        if canRename { renameButton }
+                    } label: { Label("More", systemImage: "ellipsis") }
                         .accessibilityIdentifier("session-menu")
                 }
             }
@@ -103,6 +108,7 @@ struct SessionDetailView: View {
             Button("Save") { Task { await rename(renameText) } }
             Button("Cancel", role: .cancel) {}
         }
+        .inspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/sessions/\(sessionId)/subagents") }
         .sheet(isPresented: $showPRs) {
             NavigationStack {
                 prList
@@ -138,6 +144,11 @@ struct SessionDetailView: View {
         guard let s = session else { return "Session" }
         if let name = s.title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         return s.branch.isEmpty ? "Session \(s.id.prefix(8))" : s.branch
+    }
+
+    private var subagentsButton: some View {
+        Button { showSubagents = true } label: { Label("Subagents", systemImage: "point.3.connected.trianglepath.dotted") }
+            .accessibilityIdentifier("session-subagents")
     }
 
     private var renameButton: some View {

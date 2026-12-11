@@ -426,6 +426,7 @@ export function LogViewer({
             agents={childAgents}
             history={(agent) => (
               <ChildTranscript
+                runtime={agent.runtime}
                 entries={Array.from(children.get(agent.id)!.entries.values()).sort(
                   (a, b) => a.seq - b.seq,
                 )}

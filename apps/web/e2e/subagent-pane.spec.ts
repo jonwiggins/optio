@@ -19,8 +19,29 @@ test("opens a child from the session tree, keeps its parent visible, and restore
     isError: false,
     at: null,
   } as const;
+  const transcript = (reply: string) => [
+    { ...entry, text: "Reading the palette." },
+    {
+      ...entry,
+      seq: 2,
+      kind: "tool_use" as const,
+      toolName: "Shell",
+      toolUseId: "read",
+      text: "cat palette.txt",
+      detail: "palette.txt",
+    },
+    {
+      ...entry,
+      seq: 3,
+      kind: "tool_result" as const,
+      role: "tool" as const,
+      toolUseId: "read",
+      text: "Indigo",
+    },
+    { ...entry, seq: 4, text: reply },
+  ];
   try {
-    session.send({ type: "transcript", entries: [{ ...entry, text: "Parent conversation" }] });
+    session.send({ type: "transcript", entries: transcript("Parent conversation") });
     for (const [id, name] of [
       ["reader", "Read the palette"],
       ["checker", "Check the colors"],
@@ -34,11 +55,11 @@ test("opens a child from the session tree, keeps its parent visible, and restore
           status: "completed",
           startedAt: null,
           lastActivityAt: null,
-          toolCalls: 0,
-          entryCount: 1,
+          toolCalls: 1,
+          entryCount: 4,
           usage: null,
         },
-        entries: [{ ...entry, text: name + " result" }],
+        entries: transcript(name + " result"),
       };
       session.send({ type: "subagent", batch });
     }
@@ -54,6 +75,17 @@ test("opens a child from the session tree, keeps its parent visible, and restore
     await expect(pane).toContainText("Check the colors result");
     await expect(page.getByText("Parent conversation", { exact: true })).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    for (const view of [page.getByRole("main"), pane]) {
+      const steps = view.locator('[data-role="steps"]');
+      await steps.getByRole("button", { name: "1 tool call · 1 message" }).click();
+      const message = steps.locator('[data-role="assistant"]');
+      await expect(message).toContainText("Reading the palette.");
+      await expect(message.locator("svg")).toHaveCount(0);
+      expect((await message.boundingBox())!.x).toBeGreaterThan((await steps.boundingBox())!.x);
+      await steps.getByRole("button", { name: /Shell/ }).click();
+      await expect(steps.getByText("Indigo", { exact: true })).toBeVisible();
+    }
+    await expect(pane.locator('[data-role="assistant"] > span svg path')).toHaveCount(1);
     await pane.getByLabel("Usage details", { exact: true }).click();
     await expect(pane.getByText("Uncached input")).toBeVisible();
     await page.reload();

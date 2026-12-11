@@ -84,7 +84,7 @@ import dev.optio.feature.local.model.LocalSessionView
 import dev.optio.feature.local.model.LocalSessionViewRule
 import dev.optio.feature.local.stream.LocalTerminalStream
 import dev.optio.feature.local.transcript.CodexQuestionCards
-import dev.optio.feature.local.transcript.LocalTranscriptLog
+import dev.optio.core.ui.log.LocalTranscriptLog
 import dev.optio.feature.local.ui.optioIsDark
 import java.time.Instant
 import java.time.ZoneId
