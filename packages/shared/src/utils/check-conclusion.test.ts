@@ -31,9 +31,10 @@ describe("classifyCheckConclusion", () => {
     [null, "IN_PROGRESS", "pending"],
     [null, "waiting", "pending"],
     ["failure", "in_progress", "pending"],
-    // No status: the conclusion decides, and none is pending.
-    ["success", undefined, "passing"],
-    ["timed_out", undefined, "failing"],
+    // No status: pending, whatever the conclusion.
+    ["success", undefined, "pending"],
+    ["success", null, "pending"],
+    ["timed_out", undefined, "pending"],
     [null, undefined, "pending"],
     [undefined, null, "pending"],
   ])("%s / %s is %s", (conclusion, status, expected) => {

@@ -26,17 +26,14 @@ const PASSING = new Set(["success", "neutral", "skipped"]);
 
 /**
  * Classify one check from its conclusion and status (either case). A check
- * whose status is not `completed` is pending, whatever its conclusion says;
- * a completed check passes only with a passing conclusion. With no status
- * given, a check with no conclusion is pending.
+ * whose status is missing or not `completed` is pending, whatever its
+ * conclusion says; a completed check passes only with a passing conclusion.
  */
 export function classifyCheckConclusion(
   conclusion: string | null | undefined,
   status?: string | null,
 ): CheckOutcome {
-  if (status != null ? status.toLowerCase() !== "completed" : conclusion == null) {
-    return "pending";
-  }
+  if (status == null || status.toLowerCase() !== "completed") return "pending";
   return conclusion != null && PASSING.has(conclusion.toLowerCase()) ? "passing" : "failing";
 }
 
