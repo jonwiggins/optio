@@ -31,6 +31,15 @@ export async function detectRepoConfig(repoUrl: string): Promise<DetectedConfig>
       languages.push("rust");
       testCommand = testCommand ?? "cargo test";
     }
+    // Before package.json: a .NET repo's package.json is usually its front end
+    // or commit tooling, and its tests are `dotnet test`.
+    if (
+      fileNames.has("global.json") ||
+      [...fileNames].some((name) => /\.(?:sln|slnx|csproj|fsproj)$/.test(name))
+    ) {
+      languages.push("dotnet");
+      testCommand = testCommand ?? "dotnet test";
+    }
     if (fileNames.has("package.json")) {
       languages.push("node");
       testCommand = testCommand ?? "npm test";
@@ -61,7 +70,11 @@ export async function detectRepoConfig(repoUrl: string): Promise<DetectedConfig>
 
     // Choose image preset
     let imagePreset = "base";
-    if (languages.length > 1) {
+    if (languages.includes("dotnet") && languages.every((l) => l === "dotnet" || l === "node")) {
+      // .NET, alone or with Node: the full image has no .NET, and the dotnet
+      // image has the base image's Node.
+      imagePreset = "dotnet";
+    } else if (languages.length > 1) {
       imagePreset = "full";
     } else if (languages.includes("rust")) {
       imagePreset = "rust";
