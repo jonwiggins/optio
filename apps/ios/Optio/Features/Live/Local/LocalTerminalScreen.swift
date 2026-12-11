@@ -28,6 +28,10 @@ struct LocalTerminalScreen: View {
     @State private var confirmDelete = false
     @State private var showSendText = false
     @State private var sendText = ""
+    @State private var showRename = false
+    @State private var renameText = ""
+    /// The terminal a Resume opened (or the unfinished resume it found): pushed.
+    @State private var resumedId: String?
     @State private var pollTask: Task<Void, Never>?
     @State private var stream: LocalTerminalStream?
     @State private var transcript: LocalTranscriptModel?
@@ -84,6 +88,15 @@ struct LocalTerminalScreen: View {
         .confirmationDialog("Delete terminal \"\(terminal?.title ?? "")\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await deleteTerminal() } }
         }
+        .alert("Rename session", isPresented: $showRename) {
+            TextField("Session name", text: $renameText)
+                .accessibilityIdentifier("rename-session-field")
+            Button("Save") { Task { await rename(renameText) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .navigationDestination(item: $resumedId) { id in
+            LocalTerminalScreen(terminalId: id, hosts: hosts)
+        }
         .alert("Send text", isPresented: $showSendText) {
             TextField("Text to write to stdin", text: $sendText)
             Button("Send") { Task { await sendViaRest(sendText) } }
@@ -123,6 +136,15 @@ struct LocalTerminalScreen: View {
                             Button { Task { await moveToFront() } } label: { Label("Move to front", systemImage: "chevron.up.2") }
                         }
                     }
+                    if LocalPresentation.canResume(terminal) {
+                        Button { Task { await resume() } } label: { Label("Resume chat", systemImage: "arrow.counterclockwise") }
+                            .accessibilityIdentifier("session-resume")
+                    }
+                    Button {
+                        renameText = terminal.title
+                        showRename = true
+                    } label: { Label("Rename", systemImage: "pencil") }
+                        .accessibilityIdentifier("session-rename")
                     if LocalPresentation.canKill(terminal) {
                         Button(role: .destructive) { confirmKill = true } label: { Label("Kill", systemImage: "xmark.circle") }
                     }
@@ -188,6 +210,8 @@ struct LocalTerminalScreen: View {
                         latestKind: transcript?.entries.last(where: { $0.role != .user })?.kind
                     ),
                     autofocus: focusComposer,
+                    onResume: LocalPresentation.canResume(terminal) ? { await resume() } : nil,
+                    resuming: busy,
                     onSend: sendToAgent
                 )
             case .screen?:
@@ -335,6 +359,27 @@ struct LocalTerminalScreen: View {
         busy = false
     }
 
+    private func rename(_ title: String) async {
+        let next = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.isEmpty, next != terminal?.title else { return }
+        guard next.count <= 200 else { actionError = "A session name can be at most 200 characters."; return }
+        busy = true
+        do { terminal = try await api.renameLocalTerminal(terminalId, title: next) } catch { actionError = error.userMessage }
+        busy = false
+    }
+
+    /// The web's "Resume chat": opens the session again as an interactive chat
+    /// in a new terminal, and goes there.
+    private func resume() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let (next, _) = try await api.resumeLocalTerminal(terminalId)
+            await load(quiet: true)
+            resumedId = next.id
+        } catch { actionError = error.userMessage }
+    }
+
     private func moveToFront() async {
         busy = true
         do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.userMessage }
@@ -372,14 +417,20 @@ struct LocalTerminalScreen: View {
 /// fields the stream mutates locally.
 extension LocalTerminal {
     init(copy t: LocalTerminal, state: LocalTerminalState? = nil, attentionState: LocalAttentionState? = nil, exitCode: Double? = nil) {
+        // Every field carried over: one left out (the agent's session id) reads
+        // as nil, and the session would lose its Resume until the next poll.
         self.init(
             id: t.id, hostId: t.hostId, userId: t.userId, workspaceId: t.workspaceId, title: t.title, dir: t.dir,
             command: t.command, spec: t.spec, state: state ?? t.state, pendingReason: t.pendingReason,
-            exitCode: exitCode ?? t.exitCode, errorMessage: t.errorMessage,
+            queuePosition: t.queuePosition, exitCode: exitCode ?? t.exitCode, errorMessage: t.errorMessage,
             attentionState: attentionState ?? t.attentionState, attentionReason: t.attentionReason,
-            spawnedBy: t.spawnedBy, blueprintId: t.blueprintId, triggerId: t.triggerId, ticketSource: t.ticketSource,
-            ticketExternalId: t.ticketExternalId, ticketUrl: t.ticketUrl, preview: t.preview, links: t.links,
-            costUsd: t.costUsd, lastActivityAt: t.lastActivityAt, createdAt: t.createdAt, updatedAt: t.updatedAt,
+            spawnedBy: t.spawnedBy, blueprintId: t.blueprintId, triggerId: t.triggerId, triggerType: t.triggerType,
+            ticketSource: t.ticketSource, ticketExternalId: t.ticketExternalId, ticketUrl: t.ticketUrl,
+            agentSessionId: t.agentSessionId, resumedFromTerminalId: t.resumedFromTerminalId,
+            resumedByTerminalId: t.resumedByTerminalId, workflowRunId: t.workflowRunId, taskId: t.taskId,
+            preview: t.preview, links: t.links, usage: t.usage, costUsd: t.costUsd,
+            lastActivityAt: t.lastActivityAt, lastInteractedAt: t.lastInteractedAt, snoozedUntil: t.snoozedUntil,
+            pinnedAt: t.pinnedAt, createdAt: t.createdAt, updatedAt: t.updatedAt,
             startedAt: t.startedAt, endedAt: t.endedAt
         )
     }
@@ -422,6 +473,10 @@ struct LocalTranscriptFace: View {
     let working: Bool
     var activity = LocalChatActivity(title: "Ready for your next message")
     var autofocus = false
+    /// A finished session that can be picked up again: the dock offers it
+    /// where the composer would be.
+    var onResume: (() async -> Void)? = nil
+    var resuming = false
     var onSend: (String) async -> Void
 
     private var log: [AgentLogEntry] {
@@ -466,6 +521,19 @@ struct LocalTranscriptFace: View {
                 if canSend {
                     CodexQuestionCards(entries: entries, terminalId: terminalId)
                     ChatComposer(placeholder: "Message the agent", autofocus: autofocus, draftKey: "local:\(terminalId)", onSend: onSend)
+                } else if let onResume {
+                    Button { Task { await onResume() } } label: {
+                        Label("Resume chat", systemImage: "arrow.counterclockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.accent)
+                    .disabled(resuming)
+                    .padding(.horizontal, Spacing.m)
+                    .padding(.bottom, Spacing.s)
+                    .accessibilityHint("Opens this session again as an interactive chat in a new terminal")
+                    .accessibilityIdentifier("transcript-resume")
                 }
             }
         }

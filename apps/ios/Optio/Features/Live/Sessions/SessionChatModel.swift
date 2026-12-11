@@ -215,7 +215,9 @@ final class SessionChatModel {
     func prepareSend(_ text: String) -> [String: Any]? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return nil }
-        let id = UUID().uuidString
+        // Lowercase: the server stores request ids in a `uuid` column and echoes
+        // them lowercase, so an uppercase id would never meet its own echo.
+        let id = UUID().uuidString.lowercased()
         rows.append(.user(id: id, text: text))
         deliveries[id] = "Sending…"
         sendRevision += 1
