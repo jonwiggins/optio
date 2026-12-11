@@ -57,6 +57,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.optio.core.model.OptioJson
+import dev.optio.core.model.SubagentBatch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import dev.optio.core.model.AgentLogEntry
 import dev.optio.core.model.boolValue
 import dev.optio.core.model.intValue
@@ -95,6 +99,29 @@ fun AgentLogView(
     contentPadding: PaddingValues = PaddingValues(Spacing.l),
     emptyContent: (@Composable () -> Unit)? = null,
 ) {
+    val batches = remember(entries) {
+        entries.mapNotNull { row ->
+            val data = row.metadata?.get("subagent") ?: (row.metadata?.get("frame") as? JsonObject)?.get("batch")
+            data?.let { runCatching { OptioJson.decodeFromJsonElement<SubagentBatch>(it) }.getOrNull() }
+        }
+    }
+    var showChildren by remember { mutableStateOf(false) }
+    if (showChildren) {
+        val agents = batches.associate { it.agent.id to it.agent }.values.toList()
+        SubagentInspector(agents, null, { showChildren = false }) { agent ->
+            SubagentHistory(batches.filter { it.agent.id == agent.id }.flatMap { it.entries }.distinctBy { it.seq }.sortedBy { it.seq })
+        }
+    }
+    if (batches.isNotEmpty()) {
+        val parentRows = remember(entries) {
+            entries.filter { row -> row.metadata?.get("subagent") == null && (row.metadata?.get("frame") as? JsonObject)?.get("batch") == null }
+        }
+        Column(modifier.fillMaxSize()) {
+            androidx.compose.material3.TextButton(onClick = { showChildren = true }) { Text("Subagents (${batches.distinctBy { it.agent.id }.size})") }
+            AgentLogView(parentRows, Modifier.weight(1f), autoScroll, state, contentPadding, emptyContent)
+        }
+        return
+    }
     if (entries.isEmpty() && emptyContent != null) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { emptyContent() }
         return

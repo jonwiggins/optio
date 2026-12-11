@@ -84,3 +84,40 @@ describe("a long session's history", () => {
     await app.close();
   });
 });
+
+it("returns the newest snapshot of each child in the requested pod session", async () => {
+  const { listSessionSubagents } = await import("./interactive-session-service.js");
+  const [first, other] = await db
+    .insert(interactiveSessions)
+    .values(
+      ["palette", "other"].map((branch) => ({
+        repoUrl: "https://github.com/it-org/children",
+        branch,
+      })),
+    )
+    .returning();
+  const agent = {
+    id: "child",
+    parentId: null,
+    runtime: "codex",
+    name: "Read palette",
+    status: "running",
+    startedAt: null,
+    lastActivityAt: null,
+    entryCount: 0,
+    toolCalls: 0,
+    usage: null,
+  };
+  for (const [sessionId, snapshot] of [
+    [first.id, agent],
+    [other.id, { ...agent, name: "Other session" }],
+    [first.id, { ...agent, status: "completed" }],
+  ] as const)
+    await appendSessionChatEvent({
+      sessionId,
+      content: "Subagent",
+      logType: "info",
+      metadata: { frame: { type: "subagent", batch: { agent: snapshot, entries: [] } } },
+    });
+  expect(await listSessionSubagents(first.id)).toEqual([{ ...agent, status: "completed" }]);
+});

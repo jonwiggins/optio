@@ -429,6 +429,11 @@ Webhook/Schedule/Ticket triggers ───────────┘        /ws
   an exited terminal replays it into the xterm at the recorded grid, so a finished session
   reads the way it ran instead of as a text preview; the preview is the fallback for rows
   recorded before snapshots existed.
+- **Subagents**. In a Claude Code or Codex session, expand **Subagents** under the session in the left rail and select a child. Its transcript opens in a resizable right pane beside the parent. The usage row expands to show model calls, uncached input, output, cache reads and writes, and estimated API cost. Unknown prices appear as unavailable. The native apps expose the same history from the session's Subagents control.
+  - Claude Code emits a task ID and writes `<session-id>/subagents/agent-<id>.jsonl` beside the root transcript. The companion metadata names the task and links it to its spawning tool call. Each billed assistant response can appear on multiple content blocks.
+  - Codex emits collaboration events with the child thread ID. Its separate rollout names the parent thread. Optio checks that relationship, skips copied fork history, and attributes usage to the child's own responses.
+  - The daemon streams numbered child entries and cumulative usage snapshots. The API stores them under the parent terminal with the same session access checks. A finished session can recover its child history while its paired machine is online and still has the files. The collector uses the transcript size limits below, including a maximum of 20,000 entries per child.
+  - Pod runs using an image with `/opt/optio/subagent-observer.mjs` carry these records in their existing run logs. Pod chat and run log retention applies. A remote Codex app-server can keep its rollout on another machine, leaving only the lifecycle events exposed on stdout. Cost is an API-price estimate independent of the parent's usage ledger.
 - **The conversation** (`local_terminal_transcripts`). A screen is not a record of an agent
   session: Claude Code draws a full-screen TUI, so the bytes that survive its exit are one
   redraw of the last screen — the last message, not the exchange. The daemon also distills

@@ -1,3 +1,5 @@
+import { subagentSchema } from "../schemas/subagent.js";
+import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
  * REST surface for Optio Local (hosts, terminals, blueprints, triggers).
@@ -636,6 +638,59 @@ export async function localRoutes(rawApp: FastifyInstance) {
       }
       const [withType] = await terminalService.presentTerminals([terminal]);
       reply.send({ terminal: withType });
+    },
+  );
+
+  app.get(
+    "/api/local/terminals/:id/subagents",
+    {
+      schema: {
+        params: z.object({ id: z.string().uuid() }),
+        response: {
+          200: z.object({ agents: z.array(subagentSchema), backfilling: z.boolean() }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const terminal = await terminalService.getTerminal(req.params.id);
+      if (!terminal || !(await canJoinSession("local", terminal, req.user)))
+        return reply.status(404).send({ error: "Terminal not found" });
+      const agents = await listSubagents(terminal.id);
+      const backfilling =
+        agents.length === 0 &&
+        (await terminalService.requestTranscriptBackfill(terminal, Date.now(), true));
+      return { agents, backfilling };
+    },
+  );
+
+  app.get(
+    "/api/local/terminals/:id/subagents/:agentId",
+    {
+      schema: {
+        params: z.object({ id: z.string().uuid(), agentId: z.string().max(120) }),
+        querystring: z.object({
+          after: z.coerce.number().int().nonnegative().default(0),
+          limit: z.coerce.number().int().positive().max(2000).default(250),
+        }),
+        response: {
+          200: z.object({ entries: z.array(LocalTranscriptEntrySchema) }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const terminal = await terminalService.getTerminal(req.params.id);
+      if (!terminal || !(await canJoinSession("local", terminal, req.user)))
+        return reply.status(404).send({ error: "Terminal not found" });
+      return {
+        entries: await subagentHistory(
+          terminal.id,
+          req.params.agentId,
+          req.query.after,
+          req.query.limit,
+        ),
+      };
     },
   );
 

@@ -163,7 +163,7 @@ function userTurn(
  * The entries one transcript line contributes, in order, without `seq`
  * (assigned by the tracker). Exported for tests.
  */
-export function entriesFromLine(line: string): ParsedEntry[] | null {
+export function entriesFromLine(line: string, sidechain = false): ParsedEntry[] | null {
   let d: any;
   try {
     d = JSON.parse(line);
@@ -171,7 +171,7 @@ export function entriesFromLine(line: string): ParsedEntry[] | null {
     return null;
   }
   if (!d || typeof d !== "object") return null;
-  if (d.isSidechain === true) return null;
+  if (d.isSidechain === true && !sidechain) return null;
   const msg = d.message;
   if (!msg || typeof msg !== "object") return null;
   const uuid = typeof d.uuid === "string" ? d.uuid : null;

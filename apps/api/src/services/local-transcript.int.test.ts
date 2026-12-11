@@ -479,3 +479,48 @@ describe("pending question attention", () => {
     });
   });
 });
+
+describe("child history", () => {
+  it("scopes rows to their terminal and host, pages idempotent retries, cascades on delete", async () => {
+    const { storeSubagent, listSubagents, subagentHistory } =
+      await import("./local-subagent-service.js");
+    const { host, terminal } = await runningAgentTerminal();
+    const { host: otherHost, terminal: otherTerminal } = await runningAgentTerminal();
+    const batch = {
+      agent: {
+        id: "native-id",
+        runtime: "codex",
+        parentId: null,
+        name: "Palette",
+        status: "completed",
+        startedAt: null,
+        lastActivityAt: null,
+        entryCount: 2,
+        toolCalls: 1,
+        usage: null,
+      },
+      entries: [entry(1), entry(2)],
+    };
+    await storeSubagent(otherHost.id, terminal.id, batch);
+    expect(await listSubagents(terminal.id)).toEqual([]);
+    await storeSubagent(host.id, terminal.id, batch);
+    await storeSubagent(host.id, terminal.id, batch);
+    await storeSubagent(host.id, terminal.id, {
+      agent: { ...batch.agent, status: "running", entryCount: 0 },
+      entries: [],
+    });
+    await storeSubagent(host.id, terminal.id, {
+      agent: { ...batch.agent, status: "running" },
+      entries: [],
+    });
+    expect(await listSubagents(terminal.id)).toEqual([batch.agent]);
+    expect(await subagentHistory(terminal.id, "native-id", 1, 1)).toEqual([entry(2)]);
+    expect(await subagentHistory(otherTerminal.id, "native-id", 0, 20)).toEqual([]);
+    expect(await countTranscript(terminal.id)).toBe(0);
+    await handleExit(host.id, terminal.id, 0);
+    await storeSubagent(host.id, terminal.id, { ...batch, agent: { ...batch.agent, id: "late" } });
+    expect(await listSubagents(terminal.id)).toHaveLength(1);
+    await deleteTerminal((await getTerminal(terminal.id))!);
+    expect(await subagentHistory(terminal.id, "native-id", 0, 20)).toEqual([]);
+  });
+});

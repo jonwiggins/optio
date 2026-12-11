@@ -867,7 +867,9 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
     let last = consumed;
     for (const line of lines) {
       const replay = line.end <= consumed;
-      input.derive?.(line.text);
+      // Child history is observation data. A child's tool output must not
+      // imply that the parent failed auth, opened a PR, or used more tokens.
+      if (!line.text.startsWith('{"type":"optio.subagent",')) input.derive?.(line.text);
       if (line.text.trim()) {
         const parsed = input.parse(line.text);
         if (parsed.sessionId && !sessionId) {

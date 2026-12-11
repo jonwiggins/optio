@@ -32,6 +32,21 @@ export async function attachHarnessChat(
   panel = false,
 ) {
   const send = (frame: Record<string, unknown>) => {
+    if (!panel && frame.type === "subagent") {
+      socket.send(
+        JSON.stringify({
+          type: "chat_event",
+          event: {
+            taskId: sessionId,
+            timestamp: new Date().toISOString(),
+            type: "system",
+            content: frame.content,
+            metadata: { subagent: frame.batch },
+          },
+        }),
+      );
+      return;
+    }
     if (conn.closed || socket.readyState !== 1) return;
     if (!panel && ["text", "error"].includes(String(frame.type))) {
       socket.send(

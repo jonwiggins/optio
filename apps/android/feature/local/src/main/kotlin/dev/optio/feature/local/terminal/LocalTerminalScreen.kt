@@ -296,6 +296,7 @@ private fun TerminalBody(
             onChooseView = actions.onChooseView,
             onOpenLink = actions.onOpenLink,
         )
+        if ((terminal.subagentCount ?: 0.0) > 0 || terminal.spec is dev.optio.core.model.LocalTerminalSpec.Agent) LocalSubagentButton(terminal.id)
         when (view) {
             null ->
                 Box(Modifier.fillMaxSize().testTag("face-loading"), contentAlignment = Alignment.Center) {

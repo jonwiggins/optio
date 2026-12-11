@@ -11,6 +11,7 @@ import { Terminal, X } from "lucide-react";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { parsePodTerminals, podTerminalsHref } from "./pod-terminal-panes";
+import { SubagentRailGroup } from "./subagent-navigation";
 import { SessionRailScroll } from "./local/session-rail-scroll";
 import { WorkLinkBadges, workLinksSearchText } from "./local/work-links";
 import { SessionRailHeader } from "./local/session-rail-header";
@@ -118,6 +119,14 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                           : (s.agentRuntime ?? "Pod")}
                       </div>
                     </Link>
+                    {(s.id === id || ["codex", "claude-code"].includes(s.agentRuntime ?? "")) && (
+                      <SubagentRailGroup
+                        owner={s.id}
+                        active={s.id === id}
+                        href={`/work/${s.id}`}
+                        onNavigate={onNavigate}
+                      />
+                    )}
                     <WorkLinkBadges
                       links={s.links ?? []}
                       size="xs"

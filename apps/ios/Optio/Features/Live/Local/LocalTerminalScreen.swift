@@ -26,6 +26,7 @@ struct LocalTerminalScreen: View {
     @State private var busy = false
     @State private var confirmKill = false
     @State private var confirmDelete = false
+    @State private var showSubagents = false
     @State private var showSendText = false
     @State private var sendText = ""
     @State private var showRename = false
@@ -52,6 +53,7 @@ struct LocalTerminalScreen: View {
             if let terminal { details(terminal) }
         }
         .toolbar { toolbar }
+        .inspector(isPresented: $showSubagents) { SubagentInspector(terminalId: terminalId) }
         .task {
             await load()
             pollTask?.cancel()
@@ -123,6 +125,7 @@ struct LocalTerminalScreen: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button { showSubagents = true } label: { Label("Subagents", systemImage: "point.3.connected.trianglepath.dotted") }
                     if let face, compactBar {
                         SessionViewToggle(view: face) { viewChoice = $0 }
                         Divider()

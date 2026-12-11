@@ -679,3 +679,32 @@ html.light .recharts-custom-tooltip {
     padding-inline: 1rem;
   }
 }
+
+/* Sibling of the main work surface so a terminal receives its real split width. */
+.subagent-detail {
+  width: clamp(20rem, 35vw, 42rem);
+  animation: subagent-enter 160ms ease-out;
+}
+@keyframes subagent-enter {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .subagent-detail {
+    animation: none;
+  }
+}
+@media (max-width: 767px) {
+  #subagent-pane-slot:not(:empty) {
+    position: fixed;
+    z-index: 19;
+    inset: 0;
+  }
+  .subagent-detail {
+    width: 100% !important;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}

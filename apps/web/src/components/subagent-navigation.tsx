@@ -1,0 +1,170 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { ChevronDown, ChevronRight, GitFork } from "lucide-react";
+import { create } from "zustand";
+import type { SessionSubagent } from "@optio/shared";
+import { cn } from "@/lib/utils";
+import { api } from "@/lib/api-client";
+
+const event = "optio:subagent-pane";
+function subscribe(notify: () => void) {
+  window.addEventListener(event, notify);
+  window.addEventListener("popstate", notify);
+  return () => {
+    window.removeEventListener(event, notify);
+    window.removeEventListener("popstate", notify);
+  };
+}
+export function useSubagentSelection() {
+  const search = useSyncExternalStore(
+    subscribe,
+    () => window.location.search,
+    () => "",
+  );
+  const params = new URLSearchParams(search);
+  return { id: params.get("subagents"), owner: params.get("childOf") };
+}
+export function subagentHref(base: string, owner: string, id: string | null) {
+  const url = new URL(base, window.location.origin);
+  if (id) {
+    url.searchParams.set("subagents", id);
+    url.searchParams.set("childOf", owner);
+  } else {
+    url.searchParams.delete("subagents");
+    url.searchParams.delete("childOf");
+  }
+  return url.pathname + url.search + url.hash;
+}
+export function selectSubagent(owner: string, id: string | null) {
+  const href = subagentHref(window.location.href, owner, id);
+  window.history.replaceState(window.history.state, "", href);
+  window.dispatchEvent(new Event(event));
+}
+
+// The header already follows the open pane's agents. Let the rail use that
+// same snapshot; a closed session only fetches its children when expanded.
+export const useSubagentDirectory = create<{ sources: Record<string, SessionSubagent[]> }>(() => ({
+  sources: {},
+}));
+export function SubagentRailGroup({
+  owner,
+  href,
+  active,
+  onNavigate,
+  local,
+  count,
+}: {
+  owner: string;
+  href: string;
+  active: boolean;
+  local?: boolean;
+  onNavigate?: () => void;
+  count?: number;
+}) {
+  const known = useSubagentDirectory((s) => s.sources[owner]);
+  const selection = useSubagentSelection();
+  const ownsSelection = active && !!selection.id && (!selection.owner || selection.owner === owner);
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const [loaded, setLoaded] = useState<SessionSubagent[] | null>(null);
+  const [error, setError] = useState(false);
+  const open = expanded ?? ownsSelection;
+  useEffect(() => {
+    if (!open || known) return;
+    let cancelled = false;
+    const request = local ? api.getLocalSubagents(owner) : api.getPodSubagents(owner);
+    request
+      .then((page) => {
+        if (!cancelled) {
+          setLoaded(page.agents);
+          setError(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, owner, known, local, count]);
+  const agents = known ?? loaded;
+  const total = agents?.length ?? count;
+  if (total === 0 && !open) return null;
+  return (
+    <div className="ml-5 mt-0.5 mb-1 border-l border-border/70 pl-2">
+      <button
+        aria-expanded={open}
+        onClick={() => setExpanded(!open)}
+        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-text-muted hover:bg-bg-hover hover:text-text"
+      >
+        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />} Subagents{" "}
+        {total != null && <span className="tabular-nums opacity-65">{total}</span>}
+      </button>
+      {open && (
+        <div className="ml-1.5">
+          {agents?.length === 0 && (
+            <span className="text-xs text-text-muted">No recorded subagents</span>
+          )}
+          {!agents && (
+            <span className="text-xs text-text-muted">
+              {error ? "Could not load subagents" : "Loading…"}
+            </span>
+          )}
+          {agents?.map((a, i) => {
+            const selected =
+              ownsSelection && (selection.id === a.id || (selection.id === "1" && i === 0));
+            const row = (
+              <>
+                <GitFork className="size-3 shrink-0" />
+                <span className="truncate">{a.name}</span>
+                <span
+                  aria-label={a.status}
+                  title={a.status}
+                  className={cn(
+                    "ml-auto size-1.5 shrink-0 rounded-full",
+                    a.status === "running"
+                      ? "bg-primary"
+                      : a.status === "failed"
+                        ? "bg-error"
+                        : "bg-text-muted/45",
+                  )}
+                />
+              </>
+            );
+            const style = cn(
+              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs",
+              a.parentId && "pl-4",
+              selected
+                ? "bg-primary/10 text-primary"
+                : "text-text-muted hover:bg-bg-hover hover:text-text",
+            );
+            return active ? (
+              <button
+                type="button"
+                key={a.id}
+                aria-current={selected ? "true" : undefined}
+                className={style}
+                onClick={() => {
+                  selectSubagent(owner, a.id);
+                  onNavigate?.();
+                }}
+              >
+                {row}
+              </button>
+            ) : (
+              <Link
+                key={a.id}
+                className={style}
+                href={subagentHref(href, owner, a.id)}
+                onClick={onNavigate}
+              >
+                {row}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

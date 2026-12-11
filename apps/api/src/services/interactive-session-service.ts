@@ -467,6 +467,20 @@ export async function appendSessionChatEvent(input: AppendSessionChatEventInput)
   return event;
 }
 
+/** Latest recorded summary per native child, without fetching tool outputs to populate the rail. */
+export async function listSessionSubagents(sessionId: string) {
+  const summary = sql<
+    import("@optio/shared").SessionSubagent
+  >`${sessionChatEvents.metadata} #> '{frame,batch,agent}'`;
+  const id = sql`${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}'`;
+  const rows = await db
+    .selectDistinctOn([id], { summary })
+    .from(sessionChatEvents)
+    .where(and(eq(sessionChatEvents.sessionId, sessionId), sql`${id} is not null`))
+    .orderBy(id, desc(sessionChatEvents.seq));
+  return rows.map((row) => row.summary);
+}
+
 /**
  * A session's chat history: the newest `limit` events (default 1000, at most
  * the retention cap), oldest first. A long session keeps up to
