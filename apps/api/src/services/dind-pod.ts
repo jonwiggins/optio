@@ -89,11 +89,6 @@ export const DIND_POD_FIELDS = {
   seccompProfile: "Unconfined",
   appArmorProfile: "Unconfined",
   tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }, { mountPath: "/var/run" }],
-  dockerSocket: "/var/run/docker.sock",
-  annotations: {
-    "dind.optio.io/procfs-bind": "true",
-    "dind.optio.io/docker-socket": "/var/run/docker.sock",
-  },
 } as const;
 
 /**
@@ -126,8 +121,19 @@ export function dindPodFields(privileged = isDindPrivilegedEnabled()) {
     preStop: [...DIND_POD_FIELDS.preStop],
     capabilities: [...DIND_POD_FIELDS.capabilities] as string[],
     tmpfsMounts: [...DIND_POD_FIELDS.tmpfsMounts] as { mountPath: string; sizeLimit?: string }[],
-    annotations: { ...DIND_POD_FIELDS.annotations },
   };
+}
+
+/**
+ * Env the privileged DinD pod's container adds. Agents are exec'd in as the
+ * container's user, uid 0 there (inside the pod's user namespace). Claude
+ * Code refuses `--dangerously-skip-permissions` as root unless IS_SANDBOX=1
+ * says the process is sandboxed, which the user namespace makes true; HOME
+ * keeps every harness on the home volume (root's would be /root). The base
+ * pod runs as `agent` and needs neither.
+ */
+export function dindPodEnv(privileged = isDindPrivilegedEnabled()): Record<string, string> {
+  return privileged ? { IS_SANDBOX: "1", HOME: "/home/agent" } : {};
 }
 
 /**

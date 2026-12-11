@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Docker-in-Docker repo pods start dockerd on clusters that restrict nested user namespaces: rootful dockerd in the pod's user namespace with vfs storage, a RootlessKit API stub for moby v29, and a CA bundle from the new Helm value `dockerInDocker.caCert` for TLS-inspecting networks; the entrypoint now fails instead of going on without Docker. Needs `dockerInDocker.privileged` (above). Thanks ulbi (#900).
+- Docker-in-Docker repo pods start dockerd on clusters that restrict nested user namespaces: rootful dockerd in the pod's user namespace with vfs storage, a RootlessKit API stub for moby v29, and a CA bundle from the new Helm value `dockerInDocker.caCert` for TLS-inspecting networks. Agents there run as root inside the user namespace with `IS_SANDBOX=1` (so Claude Code accepts skipping its permission checks) and `HOME=/home/agent`. Needs `dockerInDocker.privileged` (above); such a pod fails when dockerd does not start. Without the gate the entrypoint does what it did before (fuse-overlayfs, and the pod goes on without Docker when dockerd does not start). Thanks ulbi (#900).
 
 ### Changed
 

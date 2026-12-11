@@ -1,6 +1,6 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindRepoPodFields } from "./dind-pod.js";
+import { dindPodEnv, dindRepoPodFields } from "./dind-pod.js";
 import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
@@ -412,7 +412,7 @@ spec:
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       volumes,
@@ -635,7 +635,7 @@ async function createRepoPodViaStatefulSet(
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       cpuRequest: resources?.cpuRequest,

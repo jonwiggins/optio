@@ -1,12 +1,11 @@
-"""Fake RootlessKit-API-Socket.
+"""A stand-in for the RootlessKit API socket.
 
-dockerd im Rootless-Modus (daemon.json {"rootless": true}, nötig weil im
-Pod-Userns keine cgroups anlegbar sind) erwartet eine RootlessKit-API-Socket
-unter $ROOTLESSKIT_STATE_DIR/api.sock und verbindet sich beim Start aktiv
-(Port-Driver-Client). Ohne RootlessKit beantwortet dieser Fake nur die
-API-Endpunkte. Port-Publishing (docker run -p) funktioniert dadurch NICHT
-(echte Forwards gäbe es nur mit RootlessKit); Builds/Tests brauchen es
-nicht. Siehe Smoke-Tests dind-userns-root-smoke (docker04).
+dockerd in rootless mode (daemon.json {"rootless": true}, needed because the
+pod's user namespace cannot create cgroups) expects a RootlessKit API socket at
+$ROOTLESSKIT_STATE_DIR/api.sock and connects to it at start (its port-driver
+client). With no RootlessKit, this stub answers only the API endpoints. Port
+publishing (docker run -p) therefore does NOT work (real forwards need
+RootlessKit); builds and tests do not need it.
 """
 import http.server
 import json
@@ -16,11 +15,11 @@ import socketserver
 STATE_DIR = os.environ.get("ROOTLESSKIT_STATE_DIR", "/tmp/rk")
 SOCK = os.path.join(STATE_DIR, "api.sock")
 
-# Vollstaendige Info-Response: moby v29 (fillRootlessVersion, daemon/
-# info_unix.go) dereferenziert networkDriver OHNE nil-Check — eine leere
-# Antwort panickt den HTTP-Handler und Clients sehen EOF statt Docker.
-# Driver "host"/"implicit" sind die nil-freien Varianten (kein slirp4netns/
-# pasta-Exec, kein Port-Forwarding — dokumentierte Limitierung).
+# A complete info response: moby v29 (fillRootlessVersion, daemon/
+# info_unix.go) dereferences networkDriver WITHOUT a nil check, so an empty
+# answer panics the HTTP handler and clients see EOF instead of Docker. The
+# "host" / "implicit" drivers are the variants with no nil fields (no
+# slirp4netns / pasta exec, no port forwarding: a documented limitation).
 INFO = {
     "apiVersion": "1.1.0",
     "version": "0.14.0",

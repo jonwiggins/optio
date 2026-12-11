@@ -16,6 +16,7 @@ USER root
 RUN apt-get update && apt-get install -y \
     docker.io \
     iptables \
+    fuse-overlayfs \
     && rm -rf /var/lib/apt/lists/*
 
 # Create Docker daemon directories
@@ -32,7 +33,5 @@ RUN chmod +x /opt/optio/dind-entrypoint.sh
 
 USER agent
 ENV DOCKER_HOST=unix:///var/run/docker.sock
-ENV XDG_RUNTIME_DIR=/tmp/xdg
-ENV ROOTLESSKIT_STATE_DIR=/tmp/rk
 
 ENTRYPOINT ["/opt/optio/dind-entrypoint.sh"]

@@ -235,6 +235,8 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (bare pod)", () => {
     expect(spec.seccompProfile).toBeUndefined();
     expect(spec.appArmorProfile).toBeUndefined();
     expect(spec.initContainers).toBeUndefined();
+    expect(spec.env).not.toHaveProperty("IS_SANDBOX");
+    expect(spec.env).not.toHaveProperty("HOME");
   });
 
   it("with OPTIO_DIND_PRIVILEGED: the privileged spec and the user-namespace guard", async () => {
@@ -259,6 +261,9 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (bare pod)", () => {
       expect(spec.initContainers).toEqual([
         { raw: expect.objectContaining({ name: "userns-guard", image: spec.image }) },
       ]);
+      // Agents run as uid 0 here: Claude Code needs IS_SANDBOX=1 to skip its
+      // permission checks as root, and every harness keeps the home volume.
+      expect(spec.env).toMatchObject({ IS_SANDBOX: "1", HOME: "/home/agent" });
     } finally {
       delete process.env.OPTIO_DIND_PRIVILEGED;
     }
@@ -395,6 +400,7 @@ describe("getOrCreateRepoPod: Docker-in-Docker pod spec (StatefulSet)", () => {
       expect(stsSpec().initContainers).toEqual([
         { raw: expect.objectContaining({ name: "userns-guard" }) },
       ]);
+      expect(stsSpec().env).toMatchObject({ IS_SANDBOX: "1", HOME: "/home/agent" });
     } finally {
       delete process.env.OPTIO_DIND_PRIVILEGED;
     }

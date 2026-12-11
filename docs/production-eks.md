@@ -250,8 +250,17 @@ is uid 0 on the node, which catches a kubelet that ignored the field.
 
 StatefulSets use `OnDelete` updates: after turning the gate off, delete running
 DinD repo pods (or let them go idle) so they come back with the base spec.
-`dockerInDocker.caCert` (a PEM bundle) is installed into DinD pods for
-TLS-inspecting networks.
+`dockerInDocker.caCert` (a PEM bundle) is installed into privileged DinD pods
+for TLS-inspecting networks (the base pod runs as `agent` and cannot install it).
+
+The two modes behave differently when dockerd does not come up: the base pod
+goes on without Docker, so the repo's tasks still run; the privileged pod fails
+and restarts, since it exists to run dockerd. In the privileged pod agents run
+as uid 0 inside the user namespace, with `IS_SANDBOX=1` (Claude Code refuses to
+skip its permission checks as root without it) and `HOME=/home/agent`. Without
+a writable `/proc/sys` (the runtime may refuse a fresh procfs mount), dockerd
+runs with `--ip-forward=false` and its containers' networking is limited;
+`docker run -p` port publishing does not work in that pod.
 
 ## Upgrade and recovery behavior
 

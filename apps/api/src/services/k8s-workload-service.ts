@@ -815,12 +815,6 @@ export class K8sWorkloadManager {
       },
       spec: podSpec,
     };
-    if (spec.annotations?.["dind.optio.io/procfs-bind"] === "true" && template.metadata) {
-      template.metadata.annotations = {
-        ...(template.metadata.annotations ?? {}),
-        "dind.optio.io/procfs-bind": "true",
-      };
-    }
 
     return template;
   }
