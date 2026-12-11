@@ -19,7 +19,7 @@
     "db:generate": "turbo db:generate",
     "db:migrate": "turbo db:migrate",
     "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format:check": "prettier --check . --cache --cache-strategy content",
     "check:push": "node scripts/check-push.mjs",
     "check:changed": "node scripts/check-push.mjs --working-tree",
     "check:infra": "bash scripts/check-infra.sh",

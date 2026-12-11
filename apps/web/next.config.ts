@@ -5,6 +5,12 @@ const nextConfig: NextConfig = {
   // Browser tests can run alongside a developer server without sharing chunks.
   distDir: process.env.OPTIO_NEXT_DIST_DIR || ".next",
   transpilePackages: ["@optio/shared"],
+  // CI's browser suite builds the app once per shard; the first shard runs these checks and the
+  // others skip them (.github/workflows/ci.yml). Never set it anywhere else.
+  ...(process.env.OPTIO_NEXT_SKIP_BUILD_CHECKS === "1" && {
+    eslint: { ignoreDuringBuilds: true },
+    typescript: { ignoreBuildErrors: true },
+  }),
   webpack: (config, { webpack }) => {
     if (process.env.OPTIO_OFFLINE_FONTS === "1") {
       // Next's tsconfig paths plugin resolves @/app/fonts before aliases.

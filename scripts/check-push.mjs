@@ -260,9 +260,6 @@ const DEAD_CODE = [
   /^knip\.jsonc$/,
   ...GLOBAL,
 ];
-// Unit and integration test files: a change to one of these alone reaches no server.
-const API_TEST_FILE = /^apps\/api\/src\/.*\.test\.ts$/;
-
 /**
  * What to run for a change: two groups of commands (each group's commands run at once, the
  * second group after the first), and what was skipped, with the reason. `files` null (unknown
@@ -340,14 +337,8 @@ export function plan(
   if (reach.android) slow.push(["bash", "scripts/check-android.sh"]);
   else skipped.push("Android (apps/android unchanged)");
 
-  // An API change that is only unit or integration test files reaches no server: the two
-  // server tiers (API e2e, browser e2e) run for anything else the api surface covers.
-  const apiFiles = files === null ? null : files.filter((f) => /^apps\/api\//.test(f));
-  const apiTestsOnly =
-    !global &&
-    apiFiles !== null &&
-    apiFiles.length > 0 &&
-    apiFiles.every((f) => API_TEST_FILE.test(f));
+  // The server tiers (API e2e, browser e2e) follow the e2e and web surfaces, which leave out a
+  // change that is only API unit or integration test files (scripts/changed-surfaces.mjs).
   if (reach.api) {
     if (since && !any(API_WIDE))
       server("API integration", [
@@ -364,11 +355,11 @@ export function plan(
         "--passWithNoTests",
       ]);
     else server("API integration", ["pnpm", "--filter", "@optio/api", "test:coverage"]);
-    if (apiTestsOnly) skipped.push("API e2e (only API test files changed)");
-    else server("API e2e", ["pnpm", "--filter", "@optio/api", "test:e2e"]);
+    if (reach.e2e) server("API e2e", ["pnpm", "--filter", "@optio/api", "test:e2e"]);
+    else skipped.push("API e2e (only API test files changed)");
   } else skipped.push("API integration and e2e (apps/api unchanged)");
 
-  if (reach.web && !(apiTestsOnly && !files.some((f) => /^apps\/web\//.test(f))))
+  if (reach.web)
     // On ports of its own, so another worktree's stack (or a leftover one) is never in the way.
     server("web e2e", [
       ...(webPorts
