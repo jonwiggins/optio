@@ -176,17 +176,8 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
     "--set",
     "redis.auth.password=render-only",
   ];
-  // One `helm template` per distinct set of values: a quarter of the renders repeat one already
-  // made, and one with the chart's TLS on takes seconds (it generates RSA-4096 keys). Parsed
-  // afresh each time, so no test sees another's objects.
-  const helm = new Map();
-  const helmTemplate = (extra) => {
-    const key = JSON.stringify(extra);
-    if (!helm.has(key)) helm.set(key, spawnSync("helm", [...args, ...extra], { encoding: "utf8" }));
-    return helm.get(key);
-  };
   const render = (...extra) => {
-    const result = helmTemplate(extra);
+    const result = spawnSync("helm", [...args, ...extra], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout
       .split(/^---\s*$/m)
@@ -194,7 +185,7 @@ describe("deployment chart rendering", { skip: !helmAvailable }, () => {
       .filter(Boolean);
   };
   const renderFails = (...extra) => {
-    const result = helmTemplate(extra);
+    const result = spawnSync("helm", [...args, ...extra], { encoding: "utf8" });
     assert.notEqual(result.status, 0, "expected the render to fail");
     return result.stderr;
   };
