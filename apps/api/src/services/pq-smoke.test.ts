@@ -229,7 +229,9 @@ describe("pq:smoke with a Redis environment it cannot use", () => {
     ],
   ];
 
-  it.each(cases)(
+  // Each case is its own run of the script with an environment of its own: at once, not ~1 s
+  // after another.
+  it.concurrent.each(cases)(
     "%s: one report line, exit 1, nothing of the value",
     async (_name, env, text) => {
       const run = await pqSmoke(env);
