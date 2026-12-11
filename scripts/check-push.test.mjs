@@ -165,6 +165,62 @@ test("a light receipt pushes feature branches, never main, tags, or a push that 
   }
 });
 
+test("heavy mode measures from origin/main, so a branch pushed light can't reach main narrowed", (t) => {
+  const { root, git } = repo(t);
+  const remote = mkdtempSync(join(tmpdir(), "optio-push-remote-"));
+  t.after(() => rmSync(remote, { recursive: true, force: true }));
+  git("branch", "-M", "main");
+  git("init", "-q", "--bare", remote);
+  git("remote", "add", "origin", remote);
+  git("push", "-q", "-u", "origin", "main");
+  const mainSha = git("rev-parse", "HEAD");
+  // 1. An API change on a feature branch, pushed light.
+  git("checkout", "-q", "-b", "feat/api");
+  mkdirSync(join(root, "apps/api/src"), { recursive: true });
+  writeFileSync(join(root, "apps/api/src/x.ts"), "export const x = 1;\n");
+  git("add", ".");
+  git("commit", "-qm", "api change");
+  git("push", "-q", "-u", "origin", "feat/api");
+  // 2. One more commit touching only a.txt.
+  writeFileSync(join(root, "a.txt"), "a\n");
+  git("add", ".");
+  git("commit", "-qm", "a.txt");
+  const head = git("rev-parse", "HEAD");
+  // The light base is the upstream (only a.txt); the heavy base is origin/main (the API change too).
+  const upstream = diffBase(root);
+  assert.equal(upstream.ref, "@{upstream}");
+  assert.deepEqual(changedSince(root, upstream), ["a.txt"]);
+  const heavyBase = diffBase(root, { refs: ["origin/main", "main"] });
+  assert.equal(heavyBase.sha, mainSha);
+  const heavyFiles = changedSince(root, heavyBase);
+  assert.deepEqual(heavyFiles, ["a.txt", "apps/api/src/x.ts"]);
+  const heavy = plan(heavyFiles, { base: heavyBase, heavy: true });
+  assert.ok(has(heavy, "@optio/api test:e2e") && has(heavy, "@optio/web test:e2e"));
+  assert.ok(has(heavy, "vitest.integration.config.ts"));
+  // 3–4. A heavy receipt measured from the upstream (the old bug) can't push main or a tag.
+  const toMain = `refs/heads/feat/api ${head} refs/heads/main ${mainSha}\n`;
+  git("tag", "-a", "v9.9.9", "-m", "release");
+  const tag = `refs/tags/v9.9.9 ${git("rev-parse", "v9.9.9")} refs/tags/v9.9.9 ${Z}\n`;
+  runChecks(root, [], { mode: "heavy", base: upstream });
+  assert.throws(() => verifyUpdates(root, toMain), /does not cover.*check:push --main/s);
+  assert.throws(() => verifyUpdates(root, tag), /does not cover/);
+  assert.doesNotThrow(() => verifyUpdates(root, update("refs/heads/feat/api", head)));
+  // Measured from origin/main, it covers both.
+  runChecks(root, [], { mode: "heavy", base: heavyBase });
+  assert.doesNotThrow(() => verifyUpdates(root, toMain + tag));
+  // If the remote's main moved past what we fetched, a push of main is refused until refetched.
+  const unknown = "1".repeat(40);
+  assert.throws(
+    () => verifyUpdates(root, `refs/heads/feat/api ${head} refs/heads/main ${unknown}\n`),
+    /git fetch origin main/,
+  );
+  // A heavy receipt with no base field (hand-made or older) covers nothing beyond branches.
+  const receipt = git("rev-parse", "--git-path", "optio-push-check.json");
+  const { base: _base, ...noBase } = JSON.parse(readFileSync(join(root, receipt), "utf8"));
+  writeFileSync(join(root, receipt), JSON.stringify(noBase));
+  assert.throws(() => verifyUpdates(root, toMain), /names no base/);
+});
+
 test("a receipt from before modes counts as light", (t) => {
   const { root, git } = repo(t);
   runChecks(root, [], { mode: "heavy" });
