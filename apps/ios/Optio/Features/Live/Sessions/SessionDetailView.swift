@@ -9,6 +9,7 @@ struct SessionDetailView: View {
     let sessionId: String
     @Environment(APIClient.self) private var api
     @Environment(\.workspacePane) private var pane
+    @Environment(SessionStore.self) private var store
     @State private var session: InteractiveSession?
     @State private var modelConfig: SessionModelConfig?
     @State private var prs: [SessionPr] = []
@@ -20,10 +21,19 @@ struct SessionDetailView: View {
     @State private var showPRs = false
     @State private var confirmEnd = false
     @State private var ending = false
+    @State private var showRename = false
+    @State private var renameText = ""
 
     enum Section: Hashable { case chat, terminal }
 
     private var isActive: Bool { session?.state == .active }
+    /// The web's title editor: members rename their own sessions (an unowned
+    /// one, or any when the server runs without sign-in).
+    private var canRename: Bool {
+        guard let s = session, store.canCreateWork else { return false }
+        guard let owner = s.userId, let me = store.user?.id else { return true }
+        return owner == me
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,12 +84,24 @@ struct SessionDetailView: View {
                             Label(prs.isEmpty ? "Pull requests" : "Pull requests (\(prs.count))", systemImage: "arrow.triangle.pull")
                         }
                         if let s = session, let url = URL(string: s.repoUrl) { Link(destination: url) { Label("Open repo", systemImage: "safari") } }
+                        if canRename { renameButton }
                         Divider()
                         Button(role: .destructive) { confirmEnd = true } label: { Label("End session", systemImage: "stop.circle") }
                     } label: { Label("More", systemImage: "ellipsis") }
                     .accessibilityIdentifier("session-menu")
                 }
+            } else if session != nil, canRename {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu { renameButton } label: { Label("More", systemImage: "ellipsis") }
+                        .accessibilityIdentifier("session-menu")
+                }
             }
+        }
+        .alert("Rename session", isPresented: $showRename) {
+            TextField("Session name", text: $renameText)
+                .accessibilityIdentifier("rename-session-field")
+            Button("Save") { Task { await rename(renameText) } }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $showPRs) {
             NavigationStack {
@@ -114,7 +136,31 @@ struct SessionDetailView: View {
 
     private var title: String {
         guard let s = session else { return "Session" }
+        if let name = s.title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         return s.branch.isEmpty ? "Session \(s.id.prefix(8))" : s.branch
+    }
+
+    private var renameButton: some View {
+        Button {
+            renameText = title
+            showRename = true
+        } label: { Label("Rename", systemImage: "pencil") }
+            .accessibilityIdentifier("session-rename")
+    }
+
+    private func rename(_ text: String) async {
+        let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.isEmpty, next != title else { return }
+        guard next.count <= 200 else { actionError = RenameError.tooLong; return }
+        do {
+            session = try await api.renameSession(sessionId, title: next)
+            actionError = nil
+        } catch { actionError = error }
+    }
+
+    private enum RenameError: LocalizedError {
+        case tooLong
+        var errorDescription: String? { "A session name can be at most 200 characters." }
     }
 
     private var displayCost: Double {

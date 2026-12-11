@@ -887,6 +887,10 @@ struct ChatComposer: View {
         guard !msg.isEmpty else { return }
         sending = true
         text = ""
+        // Forget the draft now, not in `onChange`: a send can rebuild the dock
+        // (the first message replaces an empty conversation's placeholder), and
+        // the new composer would restore a draft the old one never got to clear.
+        ChatDrafts.shared.set("", for: draftKey)
         await onSend(msg)
         sending = false
     }

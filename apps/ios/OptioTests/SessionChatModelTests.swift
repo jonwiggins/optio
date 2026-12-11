@@ -25,6 +25,21 @@ final class SessionChatModelTests: XCTestCase {
         XCTAssertEqual(model.deliveries[id], "Sent")
     }
 
+    /// The server keeps request ids in a Postgres `uuid` column, so its echoes
+    /// are lowercase: the send must meet its echo, not show twice and stay "Sending…".
+    func testServerEchoOfTheRequestIdMatchesTheSend() throws {
+        let model = ready()
+        let frame = try XCTUnwrap(model.prepareSend("Hello"))
+        let id = try XCTUnwrap(frame["requestId"] as? String)
+        XCTAssertEqual(id, id.lowercased())
+        let stored = try XCTUnwrap(UUID(uuidString: id)).uuidString.lowercased()
+        model.handle(.json(["type": "queue", "messages": [["requestId": stored, "content": "Hello"]]]))
+        XCTAssertEqual(model.deliveries[id], "Queued")
+        model.handle(.json(["type": "user_message", "content": "Hello", "requestId": stored]))
+        XCTAssertEqual(model.rows.count, 1)
+        XCTAssertEqual(model.deliveries[id], "Sent")
+    }
+
     func testExecutionAndApprovalNeverLookFinished() {
         let model = ready()
         model.handle(.json(["type": "status", "status": "executing"]))
