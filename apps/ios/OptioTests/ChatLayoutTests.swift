@@ -19,7 +19,7 @@ final class ChatLayoutTests: XCTestCase {
         let view = LocalTranscriptFace(terminalId: "preview", entries: [], transcript: model,
                                        live: true, canSend: true, working: false,
                                        activity: LocalChatActivity(title: "Waiting for the agent to pick up your message", symbol: "clock"),
-                                       onSend: { _ in })
+                                       onSend: { _ in true })
         try await capture(view, name: "local-sending", dark: false)
         continuation?.resume(throwing: URLError(.networkConnectionLost))
         await send.value

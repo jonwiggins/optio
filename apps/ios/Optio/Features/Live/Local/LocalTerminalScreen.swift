@@ -406,8 +406,9 @@ struct LocalTerminalScreen: View {
         do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.userMessage }
     }
 
-    private func sendToAgent(_ text: String) async {
-        await transcript?.send(text) { message in
+    private func sendToAgent(_ text: String) async -> Bool {
+        guard let transcript else { return false }
+        return await transcript.send(text) { message in
             // REST acknowledges forwarding both text and Enter to the machine,
             // including the gap required by agent TUIs. A WS write alone cannot
             // tell us whether the machine was online to receive it.
@@ -480,7 +481,7 @@ struct LocalTranscriptFace: View {
     /// where the composer would be.
     var onResume: (() async -> Void)? = nil
     var resuming = false
-    var onSend: (String) async -> Void
+    var onSend: (String) async -> Bool
 
     private var log: [AgentLogEntry] {
         transcript?.logEntries ?? LocalTranscriptLog.entries(entries, terminalId: terminalId)

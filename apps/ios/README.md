@@ -137,7 +137,8 @@ block Markdown: headings, lists, quotes, tables, and code blocks that scroll
 sideways with a copy button (`Core/UI/ChatMarkdown.swift`). The composer is a
 dock at the bottom safe-area edge; while it has focus a **Hide keyboard** button
 sits beside it, and dragging the conversation down puts the keyboard away too.
-Drafts are kept per conversation (`ChatDrafts`).
+Drafts are kept per conversation (`ChatDrafts`). A message stays in the field
+until its send succeeded (`ComposerDraft`), so a failed send never loses it.
 
 Work-session chat shows an outgoing message immediately, with Sending, Sent,
 or an unconfirmed-delivery label. Local sends use the acknowledged input route;
