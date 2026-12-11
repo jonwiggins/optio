@@ -163,7 +163,10 @@ cmd_start() {
       exit 75
     fi
   fi
-  "$EMULATOR" -list-avds 2>/dev/null | grep -qx "$avd" ||
+  # Output is captured before grep reads it (here and below): in a pipe, grep -q exits at its
+  # first match and the writer can die of SIGPIPE, which pipefail reports as "no match".
+  local avds
+  { avds="$("$EMULATOR" -list-avds 2>/dev/null)" && [ -n "$avds" ] && grep -qx "$avd" <<<"$avds"; } ||
     die "AVD '$avd' not found (have: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' '))"
 
   if [ -n "$port" ]; then
@@ -247,8 +250,8 @@ cmd_start() {
   fi
 
   # sys.boot_completed can precede a usable package manager by a moment.
-  local pm_deadline=$(($(now) + 60))
-  until "$ADB" -s "$serial" shell pm path android 2>/dev/null | grep -q '^package:'; do
+  local pm_deadline=$(($(now) + 60)) probe
+  until probe="$("$ADB" -s "$serial" shell pm path android 2>/dev/null)" && grep -q '^package:' <<<"$probe"; do
     [ "$(now)" -lt "$pm_deadline" ] || {
       log "warning: package manager on $serial not answering yet"
       break
@@ -259,7 +262,7 @@ cmd_start() {
   # The guest network comes up a few seconds after boot_completed; until then the host
   # (10.0.2.2 = the Mac's loopback, where the test API listens) is "Network is unreachable".
   local net_deadline=$(($(now) + 60))
-  until "$ADB" -s "$serial" shell 'ping -c 1 -W 1 10.0.2.2 >/dev/null 2>&1 && echo up' 2>/dev/null | grep -q up; do
+  until probe="$("$ADB" -s "$serial" shell 'ping -c 1 -W 1 10.0.2.2 >/dev/null 2>&1 && echo up' 2>/dev/null)" && grep -q up <<<"$probe"; do
     [ "$(now)" -lt "$net_deadline" ] || {
       log "warning: $serial cannot reach the host at 10.0.2.2 yet"
       break

@@ -36,7 +36,7 @@ struct SessionIdentityHeader<Controls: View>: View {
                     Text(location)
                         .font(.monoCaption)
                         .foregroundStyle(AppTheme.secondaryText)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                 }

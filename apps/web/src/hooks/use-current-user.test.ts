@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { viewOf, type CurrentUser } from "./use-current-user";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const getCurrentUser = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api-client", () => ({ api: { getCurrentUser } }));
+
+import { useCurrentUserStore, viewOf, type CurrentUser } from "./use-current-user";
 
 const user = (workspaceRole: string | null): CurrentUser => ({
   id: "u1",
@@ -39,5 +43,30 @@ describe("viewOf: who may create and change work", () => {
     expect(v.canMutate).toBe(true);
     expect(v.isViewer).toBe(false);
     expect(v.isAdmin).toBe(true);
+  });
+});
+
+describe("load: a session the API no longer accepts", () => {
+  beforeEach(() => useCurrentUserStore.getState().reset());
+
+  it("is signed out when the API refuses the session", async () => {
+    getCurrentUser.mockRejectedValueOnce(
+      Object.assign(new Error("Invalid or expired session"), { status: 401 }),
+    );
+    await useCurrentUserStore.getState().load();
+    expect(useCurrentUserStore.getState()).toMatchObject({ loaded: true, signedOut: true });
+  });
+
+  it("stays signed in when the API is down or unreachable", async () => {
+    getCurrentUser.mockRejectedValueOnce(
+      Object.assign(new Error("API error: 502"), { status: 502 }),
+    );
+    await useCurrentUserStore.getState().load();
+    expect(useCurrentUserStore.getState()).toMatchObject({ loaded: true, signedOut: false });
+
+    useCurrentUserStore.getState().reset();
+    getCurrentUser.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await useCurrentUserStore.getState().load();
+    expect(useCurrentUserStore.getState()).toMatchObject({ loaded: true, signedOut: false });
   });
 });

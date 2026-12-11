@@ -139,7 +139,7 @@ const AUDIT = [
   /^\.npmrc$/,
   /^patches\//,
   /^images\/(openclaw|pi)\//,
-  /^scripts\/audit-dependencies\.mjs$/,
+  /^scripts\/audit-(dependencies|openclaw-image)\.mjs$/,
 ];
 // API changes vitest can't trace through imports: migrations and SQL (the template database),
 // the test harnesses and configs, and anything outside src/ and e2e/. The whole tier runs.
@@ -230,7 +230,8 @@ export function plan(files, { base = null, root = process.cwd(), webPorts = null
 
   if (any(AUDIT)) {
     fast.push(["pnpm", "security:audit"]);
-    fast.push(["npm", "audit", "--prefix", "images/openclaw", "--omit=dev", "--audit-level=low"]);
+    // npm audit with the one accepted exception CI has too (the script says which and why).
+    fast.push(["node", "scripts/audit-openclaw-image.mjs"]);
     fast.push(["npm", "audit", "--prefix", "images/pi", "--omit=dev", "--audit-level=low"]);
   } else skipped.push("dependency audits (no dependency changed)");
 

@@ -226,6 +226,9 @@ final class WorkFeedTests: XCTestCase {
         XCTAssertEqual(router.pendingDetail, .init(kind: .task, id: "abc"))
         XCTAssertTrue(router.handle(url: URL(string: "optio://needs-you")!))
         XCTAssertEqual(router.pendingWorkView, .active)
+        // The Usage limits widget lands on the Overview.
+        XCTAssertTrue(router.handle(url: URL(string: "optio://section/overview")!))
+        XCTAssertEqual(router.selectedTab, .overview)
     }
 
     func testTasksWithTheirOwnFollowThroughWorkUntilMerged() {

@@ -16,8 +16,28 @@ const INTERNAL_API_URL = process.env.INTERNAL_API_URL ?? "http://localhost:4000"
  * This keeps the session token out of client-side JavaScript entirely,
  * eliminating XSS-based session hijacking.
  */
+/**
+ * `/api/internal/*` is for agent pods, which reach it through the API's
+ * Service. The chart's Ingress sends it here, and it is never forwarded.
+ * Judged on the decoded path with repeated slashes collapsed, the way the
+ * API's router would read it.
+ */
+function isPodOnlyPath(pathname: string): boolean {
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // Not valid percent-encoding: judge it as written.
+  }
+  path = path.replace(/\/{2,}/g, "/");
+  return path === "/api/internal" || path.startsWith("/api/internal/");
+}
+
 async function proxyRequest(request: NextRequest) {
   const url = new URL(request.url);
+  if (isPodOnlyPath(url.pathname)) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
   const targetUrl = new URL(`${INTERNAL_API_URL}${url.pathname}${url.search}`);
   const isMcp = url.pathname === "/api/mcp";
   const isLdapLogin = request.method === "POST" && url.pathname === "/api/auth/ldap/login";

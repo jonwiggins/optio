@@ -76,7 +76,7 @@ final class WorkFeedModel {
             rows = WorkFeed.collect(sources)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         loading = false
         lastRefreshed = .now
@@ -97,7 +97,7 @@ final class WorkFeedModel {
             error = nil
         } catch {
             rows = WorkFeed.applyPin(rows, sourceId: row.sourceId, pinned: !pinned)
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 

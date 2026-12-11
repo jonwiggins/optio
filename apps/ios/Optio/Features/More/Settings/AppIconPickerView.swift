@@ -92,7 +92,7 @@ struct AppIconPickerView: View {
         UIApplication.shared.setAlternateIconName(option.assetName) { error in
             if let error {
                 selected = previous
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

@@ -36,6 +36,10 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!isLogin && !loaded) void useCurrentUserStore.getState().load();
   }, [isLogin, loaded]);
+  const signedOut = useCurrentUserStore((s) => s.signedOut);
+  useEffect(() => {
+    if (signedOut && !isLogin && !isSetup) window.location.replace("/login");
+  }, [signedOut, isLogin, isSetup]);
   // Only the API's explicit `workspaceId: null` means "no workspace": a user
   // object without the field (an older API, the auth-disabled identity) is
   // not that state.

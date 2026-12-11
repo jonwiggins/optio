@@ -365,9 +365,28 @@ configAsCode:
 # ──────────────────────────────────────────────────────────────────────────────
 postgresql:
   enabled: true
+  # The bundled PostgreSQL's major version: "18" (the default) or "16".
+  # 18 runs image18 and does its TLS key exchange with a hybrid post-quantum
+  # group (tls.groups). An install whose volume holds a PostgreSQL 16 database
+  # is upgraded on the first start of 18, by itself: dump with 16, restore
+  # into a new 18 database. It needs about twice the database's size free on
+  # the volume, keeps the 16 database (pgdata-16) and the dump on the volume
+  # until you remove them, and Optio is unavailable while it runs.
+  # docs/postgres-18.md has the details, the disk cost, and how to go back.
+  # "16" keeps PostgreSQL 16 and upgrades nothing.
+  # `helm upgrade --reuse-values` keeps the previous chart's values, which
+  # have no majorVersion: such a release stays on 16 (use
+  # --reset-then-reuse-values to take the new default).
+  majorVersion: "18"
+  # PostgreSQL 16: the server with majorVersion "16"; with "18", only the
+  # automatic upgrade's dump of a 16 database. Keep it a 16 image.
   image:
     repository: postgres
     tag: "16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
+  # PostgreSQL 18: the server with majorVersion "18" (the backup job's too).
+  image18:
+    repository: postgres
+    tag: "18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
   resources:
     requests:
       cpu: 100m
@@ -390,6 +409,28 @@ postgresql:
   # and the DATABASE_URL is configured with sslmode=verify-full.
   tls:
     enabled: true
+    # As redis.tls: set to false if providing certs externally (e.g.,
+    # cert-manager) and populate postgresql.tls.existingSecret.
+    autoGenerateCert: true
+    # Name of an existing Secret with tls.crt, tls.key and ca.crt, issued for
+    # <release>-postgres (and .<namespace>.svc.cluster.local). Only used when
+    # autoGenerateCert is false.
+    existingSecret: ""
+    # The one elliptic curve the server uses for the TLS key exchange
+    # (PostgreSQL's ssl_ecdh_curve). PostgreSQL's own default is prime256v1
+    # (P-256); secp384r1 (P-384) is the stronger NIST curve. Both are classical
+    # elliptic-curve Diffie-Hellman, not post-quantum. PostgreSQL 16 takes a
+    # single curve here and cannot use X25519 or a hybrid group. Empty leaves
+    # PostgreSQL's default. Changing it restarts PostgreSQL; no data changes.
+    # Read only with majorVersion "16".
+    ecdhCurve: secp384r1
+    # With majorVersion "18" (the default), used instead of ecdhCurve: the groups the server
+    # accepts for the TLS key exchange, most preferred first
+    # (PostgreSQL 18's ssl_groups, a colon-separated list). X25519MLKEM768 is
+    # the hybrid post-quantum group (X25519 with ML-KEM-768); X25519 and
+    # secp384r1 (P-384) are the classical fallbacks for a client that does not
+    # offer it. Empty leaves PostgreSQL's default (X25519:prime256v1).
+    groups: "X25519MLKEM768:X25519:secp384r1"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Redis (built-in)
@@ -399,7 +440,11 @@ redis:
   enabled: true
   image:
     repository: redis
-    tag: "7-alpine@sha256:6ba19c50b56777f5c11c58eff8ddb69d0d5f27ba131cffb63f180ccfd43c66af"
+    # Redis has no setting for TLS key-exchange groups: its OpenSSL's defaults
+    # decide. Alpine 3.22 carries OpenSSL 3.5, which accepts the hybrid
+    # post-quantum group the API offers (X25519MLKEM768); a 3.21 build
+    # negotiates X25519. Keep the base in the tag (docs/redis.md).
+    tag: "7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   # Kubernetes nodeSelector for Redis pods (opt-in).
   nodeSelector: {}
   resources:
@@ -418,7 +463,8 @@ redis:
     # (e.g., cert-manager) and populate redis.tls.existingSecret.
     autoGenerateCert: true
     # Name of an existing TLS Secret (type kubernetes.io/tls with ca.crt key).
-    # Only used when autoGenerateCert is false.
+    # Only used when autoGenerateCert is false; left empty then, a Secret named
+    # <release>-redis-tls must exist.
     existingSecret: ""
   # Redis password authentication (requirepass). Strongly recommended alongside TLS.
   auth:
@@ -495,7 +541,10 @@ backup:
     accessMode: ReadWriteOnce
   s3:
     # https://minio.example.com:9000 — its certificate must be one the AWS
-    # CLI image trusts. Empty: AWS's own endpoints.
+    # CLI image trusts. Empty: AWS's own endpoints. With an endpoint that is
+    # not AWS (its host is not under amazonaws.com or amazonaws.com.cn), the
+    # AWS CLI sends checksums only where the API requires one: its default
+    # ones are refused by Google Cloud Storage's S3-compatible API.
     endpoint: ""
     bucket: ""
     prefix: "optio/"    # e.g. the environment's name; the dumps go under it
@@ -516,8 +565,11 @@ backup:
       tag: "1.34.12"
     # The pod's scratch space for one dump between pg_dump and the upload.
     scratchSize: 20Gi
-  # The image pg_dump and pg_restore come from; empty: postgresql.image (16).
-  # An external PostgreSQL newer than 16 needs that version's image here.
+  # The image pg_dump and pg_restore come from; empty: the bundled
+  # PostgreSQL's image (postgresql.image18, 18; postgresql.image with
+  # postgresql.majorVersion "16"), and postgresql.image (16) for an external
+  # database. pg_dump refuses a server newer than itself: an external
+  # PostgreSQL newer than 16 needs that version's image here.
   image:
     repository: ""
     tag: ""
@@ -687,6 +739,10 @@ github:
 # ──────────────────────────────────────────────────────────────────────────────
 # Secrets encryption
 # REQUIRED. Generate with: openssl rand -hex 32
+# Use exactly that output: 64 hex characters, the key's 32 bytes. Any other
+# value is accepted as a passphrase and hashed into the key, which is then only
+# as strong as the passphrase; the API logs a warning at startup when it is.
+# Don't replace the key of a running install: rotate it (previousKey below).
 # ──────────────────────────────────────────────────────────────────────────────
 encryption:
   key: ""
@@ -706,10 +762,25 @@ credentialSecret: ""
 ingress:
   enabled: false
   className: nginx
-  # The ingress template automatically blocks /api/internal/* from public traffic
-  # via an nginx server-snippet. These endpoints use bearer token auth (not session
-  # auth) and must only be reachable within the cluster. If using a non-nginx ingress
-  # controller, add equivalent path-blocking rules in the annotations below.
+  # The ingress template keeps /api/internal/* away from the API: it adds a
+  # path rule, ahead of the paths below, that sends it to the web, which
+  # answers 404 there. These endpoints are for agent pods, which reach them
+  # through the API Service. No snippet annotation is needed, so it works
+  # with any controller, including ingress-nginx with snippets disallowed.
+  #
+  # TLS to browsers, the CLI and the mobile apps ends at this controller or
+  # the load balancer in front of it; the chart sets no TLS policy. Whether
+  # that leg uses the hybrid post-quantum key exchange (X25519MLKEM768) is
+  # decided there (docs/pq-readiness.md, "The public edge"):
+  #   - AWS Load Balancer Controller: the listener's security policy defaults
+  #     to ELBSecurityPolicy-2016-08, which is not a PQ policy. Set
+  #       alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+  #   - nginx-family controllers: nginx on OpenSSL 3.5 or later, with its
+  #     curve list (ingress-nginx ConfigMap key ssl-ecdh-curve) left at "auto"
+  #     or including X25519MLKEM768.
+  # Check, from a machine with OpenSSL 3.5 or later:
+  #   openssl s_client -connect HOST:443 -servername HOST -groups X25519MLKEM768 -brief </dev/null
+  # prints "Negotiated TLS1.3 group: X25519MLKEM768" when the edge is hybrid.
   annotations: {}
   # cert-manager TLS support. When enabled, the chart adds the
   # cert-manager.io/cluster-issuer annotation and generates a TLS block

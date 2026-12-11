@@ -156,9 +156,7 @@ complete Kubernetes template, including a private CA for the workspace.
 | Default checkout      | `/home/daytona/repo`                                                                                                                                                                                                                                 |
 
 Daytona counts the auto-stop interval from the sandbox's last activity.
-The snapshot's image needs Node.js 20+, git, curl and the agent CLI, and
-Node.js 20+, git, curl (or wget) and tar.
-[`examples/daytona/`](../examples/daytona) has an image for a snapshot.
+The snapshot's image needs Node.js 20+, git, curl (or wget), tar and the agent CLI.
 
 ### E2B
 

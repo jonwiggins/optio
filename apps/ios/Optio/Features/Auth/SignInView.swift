@@ -130,7 +130,7 @@ struct SignInView: View {
                         if busy { ProgressView().tint(.white) }
                         Text(busy ? "Connecting to \(hostLabel)…" : (mode == .add ? "Add server" : "Connect"))
                             .fontWeight(.semibold)
-                            .lineLimit(1)
+                            .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -253,7 +253,7 @@ struct SignInView: View {
         } catch let e as APIError where e.status == 0 {
             error = .unreachable(url.host ?? serverURL)
         } catch {
-            self.error = .other(error.localizedDescription)
+            self.error = .other(ErrorText.humanize(error))
         }
     }
 }

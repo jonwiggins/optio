@@ -18,7 +18,7 @@ final class CostsModel {
             data = try await api.costAnalytics(days: days, repoUrl: repoFilter)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         if repos.isEmpty, let r = try? await api.repoUrls() { repos = r }
     }
@@ -123,7 +123,7 @@ struct CostsView: View {
                 Text("These tasks cost 3x or more than the repository average:").foregroundStyle(.secondary)
                 ForEach(a.prefix(5)) { x in
                     HStack(spacing: 6) {
-                        Text(x.title ?? x.id).lineLimit(1)
+                        Text(x.title ?? x.id).lineLimit(2)
                         Text(InsightsFormat.cost(x.costUsd)).foregroundStyle(.primary).fontWeight(.medium)
                         Text(String(format: "(%.1fx avg of %@)", x.costRatio ?? 0, InsightsFormat.cost(x.repoAvgCost))).foregroundStyle(.secondary)
                     }
@@ -253,7 +253,7 @@ struct CostsView: View {
                             }
                             if let c = t.createdAt { Text(c.relativeDescription) }
                         }
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                     .padding(.vertical, 6)
 

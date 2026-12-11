@@ -35,7 +35,13 @@ now() { date +%s; }
 pid_alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 read_file() { [ -f "$1" ] && cat "$1" || true; }
 
-healthy() { curl -sf -m 3 "http://127.0.0.1:$1/api/health" 2>/dev/null | grep -q '"healthy":true'; }
+# The body is read whole before grep sees it: in a pipe, grep -q exits at its first match and
+# curl can die of SIGPIPE, which pipefail reports as "not healthy".
+healthy() {
+  local body
+  body="$(curl -sf -m 3 "http://127.0.0.1:$1/api/health" 2>/dev/null)" || return 1
+  grep -q '"healthy":true' <<<"$body"
+}
 listening_pid() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
 
 # Field from a flat JSON file: json_field <file> <key> (strings, numbers, booleans).

@@ -21,7 +21,9 @@
 #     the same name: the same bytes or refused), the hold ends when released
 #     or at its deadline
 #   - the S3 target, through a stand-in `aws` command that keeps a directory
-#     (an empty prefix lists as no dumps, a missing bucket fails)
+#     (an empty prefix lists as no dumps, a missing bucket fails; a dump with
+#     no .sha256 restores "not compared", one whose .sha256 can't be read
+#     is refused)
 #
 #   scripts/backup/test-backup.sh --url postgres://user:pass@host:5432/postgres
 #       pg_dump, pg_restore and psql (16) on PATH; the URL a superuser's
@@ -451,7 +453,11 @@ svc="$1" cmd="$2"; shift 2
 [ "${1:-}" = --only-show-errors ] && shift
 case "$svc $cmd" in
   "s3 cp")
-    case "$1" in s3://*) [ -f "$(path "$1")" ] || { echo "404 $1" >&2; exit 1; }; cp "$(path "$1")" "$2" ;;
+    case "$1" in s3://*)
+        # FAKE_S3_FAIL=<text>: a read of a key containing it fails as a server error would.
+        case "$1" in *"${FAKE_S3_FAIL:-//none//}"*) echo "download failed: $1 to $2 An error occurred (500) when calling the GetObject operation: Internal Server Error" >&2; exit 1 ;; esac
+        [ -f "$(path "$1")" ] || { echo "fatal error: An error occurred (404) when calling the HeadObject operation: Key \"${1#s3://*/}\" does not exist" >&2; exit 1; }
+        cp "$(path "$1")" "$2" ;;
       *) mkdir -p "$(dirname "$(path "$2")")"; cp "$1" "$(path "$2")" ;; esac ;;
   "s3 ls")
     d="$(path "$1")"
@@ -483,6 +489,11 @@ S1="$(line "$WORK/s2" OPTIO_BACKUP_DUMP)"
 expect "s3: location" "$(line "$WORK/s2" OPTIO_BACKUP_LOCATION)" "s3://optio-backups/staging/$S1"
 expect "s3: the endpoint used" "$(cat "$WORK/s3/.endpoint")" https://s3.example.test:9000
 grep -q 'addressing_style = path' "$WORK/tmp/optio-backup-aws-config" && pass "s3: path-style addressing" || fail "s3: addressing style"
+# A store that is not AWS (Google Cloud Storage's XML API, …) refuses the
+# checksums the AWS CLI adds to every upload by default (SignatureDoesNotMatch).
+grep -q '^request_checksum_calculation = when_required$' "$WORK/tmp/optio-backup-aws-config" &&
+  grep -q '^response_checksum_validation = when_required$' "$WORK/tmp/optio-backup-aws-config" &&
+  pass "s3: an endpoint of its own gets checksums only where the API requires them" || fail "s3: the AWS CLI's default checksums are sent to an endpoint that isn't AWS"
 for n in optio-20200101T000000Z.dump optio-20200102T000000Z.dump optio-20200101T000000Z-pre-upgrade.dump; do
   cp "$WORK/s3/optio-backups/staging/$S1" "$WORK/s3/optio-backups/staging/$n"
 done
@@ -500,6 +511,33 @@ s3job "$WORK/s5" fetch optio-backup-list-1024101516 "$WORK/scratch3"
 expect "s3: list" "$(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5")" 3
 s3job "$WORK/s5b" fetch optio-backup-list-1024101519 "$WORK/scratch3" OPTIO_BACKUP_S3_PREFIX=nothing-yet
 expect "s3: list of a prefix with nothing under it: no dumps" "$(status "$WORK/s5b") $(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5b")" "0 0" || show "$WORK/s5b"
+# Which endpoints get them: every one that is not AWS's own. AWS's (none set,
+# a VPC endpoint, China) keep the AWS CLI's defaults: a bucket with Object Lock
+# refuses an upload with neither a checksum nor a Content-MD5. Only the host
+# of the URL decides, so a look-alike name or a path does not count as AWS.
+s3_checksums() { # <n> <endpoint>: "<status> <dumps listed> default|when_required"
+  s3job "$WORK/s5e$1" fetch "optio-backup-list-10241016$1" "$WORK/scratch3" OPTIO_BACKUP_S3_ENDPOINT="$2"
+  if grep -q '^request_checksum_calculation = when_required$' "$WORK/tmp/optio-backup-aws-config" &&
+    grep -q '^response_checksum_validation = when_required$' "$WORK/tmp/optio-backup-aws-config"; then
+    mode=when_required
+  elif grep -q checksum "$WORK/tmp/optio-backup-aws-config"; then
+    mode=mixed
+  else
+    mode=default
+  fi
+  echo "$(status "$WORK/s5e$1") $(grep -c '^OPTIO_BACKUP_LIST=' "$WORK/s5e$1") $mode"
+}
+expect "s3: no endpoint (AWS's own): the AWS CLI's default checksums" "$(s3_checksums 10 '')" "0 3 default"
+expect "s3: Google Cloud Storage: checksums when required" "$(s3_checksums 11 https://storage.googleapis.com)" "0 3 when_required"
+expect "s3: a host and port (MinIO): checksums when required" "$(s3_checksums 12 http://minio.backup.svc.cluster.local:9000)" "0 3 when_required"
+expect "s3: a host and port with no scheme: checksums when required" "$(s3_checksums 13 minio:9000)" "0 3 when_required"
+expect "s3: an AWS VPC endpoint: the default checksums" "$(s3_checksums 14 https://bucket.vpce-0a1b2c3d4e5f67890-abcdefgh.s3.us-east-1.vpce.amazonaws.com)" "0 3 default"
+expect "s3: an AWS endpoint in capitals, with a trailing dot, a port and a path: the default checksums" "$(s3_checksums 15 HTTPS://S3-FIPS.us-gov-west-1.AmazonAWS.com.:443/x)" "0 3 default"
+expect "s3: an AWS China endpoint: the default checksums" "$(s3_checksums 16 https://s3.cn-north-1.amazonaws.com.cn)" "0 3 default"
+expect "s3: a look-alike host (amazonaws.com.evil.example): checksums when required" "$(s3_checksums 17 https://amazonaws.com.evil.example)" "0 3 when_required"
+expect "s3: an AWS name in the path only: checksums when required" "$(s3_checksums 18 https://storage.googleapis.com/x.amazonaws.com)" "0 3 when_required"
+expect "s3: an AWS name as the URL's user only: checksums when required" "$(s3_checksums 19 https://s3.amazonaws.com@storage.googleapis.com/)" "0 3 when_required"
+expect "s3: a host that only ends like AWS (notamazonaws.com): checksums when required" "$(s3_checksums 20 https://notamazonaws.com)" "0 3 when_required"
 s3job "$WORK/s5c" fetch optio-backup-list-1024101520 "$WORK/scratch3" OPTIO_BACKUP_S3_BUCKET=no-such-bucket
 expect "s3: list of a bucket that isn't there: fails" "$(status "$WORK/s5c")" 1
 s3job "$WORK/s5d" fetch optio-backup-copy-1024101521 "$WORK/scratch3"
@@ -510,6 +548,17 @@ s3job "$WORK/s7" db optio-backup-drill-1024101517 "$WORK/scratch4" OPTIO_RESTORE
 expect "s3: drill from the bucket" "$(status "$WORK/s7")" 0 || show "$WORK/s7"
 expect "s3: drill restored $S2" "$(line "$WORK/s7" OPTIO_RESTORE_DUMP)" "$S2"
 expect "s3: drill rows" "$(q "$(url_db "$ADMIN" "${P}_s3drill")" 'SELECT count(*) FROM users')" "$s3_people"
+# Its .sha256: missing from the bucket → restored "not compared"; there but
+# unreadable → the fetch stops rather than skip the comparison.
+s3job "$WORK/s7a" fetch optio-backup-restore-1024101522 "$WORK/scratch6" OPTIO_RESTORE_DUMP="$S2" FAKE_S3_FAIL=.sha256
+expect "s3: fetch whose .sha256 can't be read: refused" "$(status "$WORK/s7a")" 1 || show "$WORK/s7a"
+grep -q "couldn't read $S2.sha256" "$WORK/s7a" && pass "…saying so" || { fail "s3: .sha256 read failure not named"; show "$WORK/s7a"; }
+NOSUM=optio-20200105T000000Z.dump
+cp "$WORK/s3/optio-backups/staging/$S2" "$WORK/s3/optio-backups/staging/$NOSUM"
+s3job "$WORK/s7b" fetch optio-backup-restore-1024101523 "$WORK/scratch7" OPTIO_RESTORE_DUMP="$NOSUM"
+expect "s3: fetch of a dump with no .sha256 in the bucket" "$(status "$WORK/s7b")" 0 || show "$WORK/s7b"
+grep -q "has no .sha256 next to it: not compared" "$WORK/s7b" && pass "…restored not compared, saying so" || { fail "s3: no 'not compared' line"; show "$WORK/s7b"; }
+rm -f "$WORK/s3/optio-backups/staging/$NOSUM"
 s3job "$WORK/s8" fetch optio-backup-restore-1024101518 "$WORK/scratch5" OPTIO_RESTORE_DUMP=optio-29990101T000000Z.dump
 expect "s3: fetch of a dump that isn't there: refused" "$(status "$WORK/s8")" 1
 s3job "$WORK/s9" store optio-backup-restore-1024101518 "$WORK/scratch5"

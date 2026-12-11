@@ -287,6 +287,83 @@ final class WidgetContactSheetTests: XCTestCase {
         }
     }
 
+    /// The iPhone Duo's upright island (`isDynamicIslandLimitedInWidth`): every region
+    /// in its narrow layout at the room the Duo gives it, on black. The 120 / 15 state
+    /// checks that the counts never overflow.
+    func testDynamicIslandNarrowDuo() throws {
+        let overflow = WatchState(phase: .waiting, head: WatchState.Samples.head, others: [WatchState.Samples.second],
+                                  needsYouCount: 120, runningCount: 15)
+        let states: [(String, WatchState)] = [
+            ("waiting · 5", WatchState.Samples.waiting), ("waiting · 1", WatchState.Samples.waitingOne),
+            ("working · 3", WatchState.Samples.working), ("working · 7", WatchState.Samples.workingMany),
+            ("overflow · 120 / 15", overflow),
+        ]
+        func region(_ w: CGFloat, _ h: CGFloat?, _ v: some View) -> some View {
+            v.frame(width: w, height: h)
+                .overlay { Rectangle().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.5) }
+        }
+        try sheet("dynamic-island-duo", columns: 2, dark: true) {
+            for (label, s) in states {
+                cell(label, size: CGSize(width: 330, height: 200), fit: true, inset: 0) {
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(spacing: 6) {
+                            Text("compact").font(.system(size: 8)).foregroundStyle(.gray)
+                            VStack(spacing: 4) {
+                                region(30, 36, WatchCompactLeading(state: s))
+                                region(30, 36, WatchCompactTrailing(state: s))
+                            }
+                            .padding(.vertical, 6)
+                            .background(Color.black, in: Capsule())
+                            Text("minimal").font(.system(size: 8)).foregroundStyle(.gray)
+                            region(30, 36, WatchMinimal(state: s))
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("expanded").font(.system(size: 8)).foregroundStyle(.gray)
+                            HStack(alignment: .top, spacing: 8) {
+                                region(44, nil, WatchExpandedLeading(state: s))
+                                region(44, nil, WatchExpandedTrailing(state: s))
+                            }
+                            region(180, nil, WatchExpandedBottom(state: s))
+                        }
+                    }
+                    .padding(12)
+                    .background(Color.black)
+                    .foregroundStyle(.white)
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.islandNarrowOverride, true)
+                }
+            }
+        }
+    }
+
+    func testUsageWidgetFamilies() throws {
+        let entries: [(String, UsageEntry)] = [
+            ("live", UsageFixtures.live), ("near the cap", UsageFixtures.hot), ("Claude only", UsageFixtures.claudeOnly),
+            ("cached", UsageFixtures.cached), ("empty", UsageFixtures.empty), ("failed", UsageFixtures.failed), ("signed out", UsageFixtures.signedOut),
+        ]
+        for (textLabel, dts) in [("default", DynamicTypeSize.large), ("xlarge", DynamicTypeSize.xLarge)] {
+            try sheet("usage-small-\(textLabel)", columns: 4) {
+                for (label, e) in entries {
+                    for size in [148.0, 170.0] {
+                        cell("\(label) · \(Int(size))pt", size: CGSize(width: size, height: size)) { UsageSmall(entry: e).environment(\.dynamicTypeSize, dts) }
+                    }
+                }
+            }
+            try sheet("usage-medium-\(textLabel)", columns: 2) {
+                for (label, e) in entries {
+                    cell("\(label) · SE", size: CGSize(width: 321, height: 148)) { UsageMedium(entry: e).environment(\.dynamicTypeSize, dts) }
+                    cell("\(label) · Pro Max", size: CGSize(width: 364, height: 170)) { UsageMedium(entry: e).environment(\.dynamicTypeSize, dts) }
+                }
+            }
+            try sheet("usage-accessories-\(textLabel)", columns: 2, accessory: true) {
+                for (label, e) in entries {
+                    cell(label, size: CGSize(width: 76, height: 76), accessory: true) { UsageCircular(entry: e).environment(\.dynamicTypeSize, dts) }
+                    cell(label, size: CGSize(width: 160, height: 72), accessory: true) { UsageRectangular(entry: e).padding(6).environment(\.dynamicTypeSize, dts) }
+                }
+            }
+        }
+    }
+
     // MARK: - Harness
 
     private struct Cell: Identifiable {

@@ -557,12 +557,12 @@ Screenshot recording and emulator checks are local only.
 
 | Piece       | Version                                                                      |
 | ----------- | ---------------------------------------------------------------------------- |
-| Gradle      | 9.7.1 wrapper, with the configuration cache and the build cache on           |
-| AGP         | 9.4.1, using its built-in Kotlin support (no `org.jetbrains.kotlin.android`) |
-| Kotlin      | 2.4.20, plus the Compose compiler and kotlinx.serialization plugins          |
+| Gradle      | 9.9.2 wrapper, with the configuration cache and the build cache on           |
+| AGP         | 9.5.3, using its built-in Kotlin support (no `org.jetbrains.kotlin.android`) |
+| Kotlin      | 2.4.21, plus the Compose compiler and kotlinx.serialization plugins          |
 | JDK         | Gradle runs on JBR 25; all bytecode targets Java 17                          |
 | Android SDK | compileSdk 37 (minor 2, AGP 9.4.1's newest), targetSdk 37, minSdk 29         |
-| Compose     | BOM 2026.09.00 (Material 3 1.4.0), Navigation 3 1.1.7, Lifecycle 2.11.0      |
+| Compose     | BOM 2026.11.01 (Material 3 1.5.0), Navigation 3 1.1.7, Lifecycle 2.11.0      |
 
 The versions of everything else are in `gradle/libs.versions.toml`, and the SDK levels are in
 `build-logic/convention/src/main/kotlin/dev/optio/buildlogic/OptioSdk.kt`.

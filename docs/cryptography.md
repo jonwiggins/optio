@@ -9,27 +9,85 @@ decision-making around cryptographic changes.
 
 ## 1. Primitive inventory
 
-| Purpose                               | Algorithm                                                          | Key / output size                        | Implementation                                 | PQ-safe?                                             | Migration trigger                                               |
-| ------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------- |
-| Secrets at rest                       | AES-256-GCM (NIST SP 800-38D)                                      | 256-bit key, 96-bit IV, 128-bit auth tag | `node:crypto` via `secret-service.ts`          | Yes (Grover's reduces to 128-bit effective security) | NIST publishes AES successor                                    |
-| Session token storage                 | SHA-256 of random 32-byte token                                    | 256-bit hash                             | `session-service.ts`                           | Yes (256-bit pre-image resistance)                   | CNSA 2.0 compliance requirement                                 |
-| Internal API auth (pod ↔ API)         | HMAC-SHA256 with replay protection                                 | 256-bit secret                           | `hmac-auth-service.ts`                         | Yes                                                  | None required                                                   |
-| Webhook signing (outbound)            | HMAC-SHA256                                                        | Per-webhook secret                       | `webhook-service.ts` via `crypto/signer.ts`    | Yes                                                  | Optional ML-DSA-65 mode when customers demand it                |
-| Webhook verification (inbound GitHub) | HMAC-SHA256 + `timingSafeEqual`                                    | GitHub-configured secret                 | `tickets.ts` via `crypto/signer.ts`            | Yes                                                  | Follows GitHub's signing algorithm                              |
-| GitHub App JWT                        | RS256 (RSA with SHA-256)                                           | RSA private key (PEM)                    | `github-app-service.ts` via `crypto/signer.ts` | **No** (low HNDL risk; JWT valid 10 min)             | GitHub adds PQ-safe App auth                                    |
-| Credential secret derivation          | SHA-256 of `"{key}:credential-secret"`                             | 256-bit derived key                      | `credential-secret-service.ts`                 | Yes                                                  | None required                                                   |
-| Envoy sidecar CA                      | Ed25519 self-signed X.509, 30-day validity                         | 256-bit key                              | `envoy-sidecar.ts` via `openssl` CLI           | **No** (ephemeral, intra-pod only)                   | Set `OPTIO_ENVOY_CA_ALG=mldsa44` when OpenSSL 3.5+ is available |
-| Postgres TLS (in-cluster)             | Helm-generated self-signed CA, 10-year validity                    | RSA 2048 (Helm `genCA` default)          | `helm/optio/templates/postgres-tls.yaml`       | **No** (cluster-internal)                            | Helm adds PQ CA generation                                      |
-| Redis TLS (in-cluster)                | Helm-generated self-signed CA, 10-year validity                    | RSA 2048 (Helm `genCA` default)          | `helm/optio/templates/redis-tls.yaml`          | **No** (cluster-internal)                            | Helm adds PQ CA generation                                      |
-| Outbound TLS (fetch to APIs)          | TLS 1.3 via OpenSSL (X25519MLKEM768 hybrid when upstream supports) | Session keys                             | Node.js bundled OpenSSL                        | Yes when upstream supports hybrid                    | Upstream providers ship hybrid TLS                              |
-| Kubernetes API TLS                    | Whatever the cluster negotiates                                    | Session keys                             | `@kubernetes/client-node`                      | Yes on K8s >= 1.33 (Go 1.24 default)                 | Cluster upgrade                                                 |
-| WebSocket upgrade tokens              | SHA-256 of random 32-byte token                                    | 256-bit hash, 30-second TTL              | `session-service.ts`                           | Yes                                                  | Same as session tokens                                          |
+Two columns say what a quantum computer would change, because the two risks
+are different:
+
+- **Harvest now, decrypt later (HNDL)**: can traffic or ciphertext recorded
+  today be decrypted later? This applies to key exchange and public-key
+  encryption, and it applies from the day the data is recorded.
+- **Forgery**: can a signature or certificate be forged? This matters only
+  while the key is still trusted, and nothing recorded earlier is affected.
+
+"None" means the primitive is symmetric or a hash, where 256-bit keys and
+digests keep about 128 bits of strength against Grover's algorithm.
+
+### At rest, tokens and MACs
+
+| Purpose                               | Algorithm                                                              | Key / output size                        | Implementation                                     | HNDL | Forgery |
+| ------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------- | ---- | ------- |
+| Secrets at rest                       | AES-256-GCM (NIST SP 800-38D)                                          | 256-bit key, 96-bit IV, 128-bit auth tag | `node:crypto` via `secret-service.ts`              | None | None    |
+| Session token storage                 | SHA-256 of random 32-byte token                                        | 256-bit hash                             | `session-service.ts`                               | None | None    |
+| WebSocket upgrade tokens              | SHA-256 of random 32-byte token                                        | 256-bit hash, 30-second TTL              | `session-service.ts`                               | None | None    |
+| Internal API auth (pod ↔ API)         | HMAC-SHA256 with replay protection                                     | 256-bit secret                           | `hmac-auth-service.ts`                             | None | None    |
+| Webhook signing (outbound)            | HMAC-SHA256                                                            | Per-webhook secret                       | `webhook-service.ts` via `crypto/signer.ts`        | None | None    |
+| Webhook verification (inbound GitHub) | HMAC-SHA256 + `timingSafeEqual`                                        | GitHub-configured secret                 | `tickets.ts` via `crypto/signer.ts`                | None | None    |
+| Credential secret derivation          | SHA-256 of `"{key}:credential-secret"`                                 | 256-bit derived key                      | `credential-secret-service.ts`                     | None | None    |
+| Database backups                      | `pg_dump` custom format with a SHA-256 file next to it; not encrypted  | 256-bit digest                           | `helm/optio/files/optio-backup.sh`                 | None | None    |
+| Mobile token storage                  | Android: AES-256-GCM, Android Keystore key. iOS: Keychain, this device | 256-bit key (Android)                    | `TokenCipher.kt` (Android), `Keychain.swift` (iOS) | None | None    |
+
+A backup is not encrypted by Optio: the sealed columns stay AES-256-GCM
+ciphertext inside the dump and everything else in it is plain. Its SHA-256
+file detects damage, not substitution. Who can read a dump is decided by the
+bucket or volume it is stored in (docs/backup.md). That is not a quantum
+question, but it belongs in this inventory.
+
+### Signatures and public-key encryption
+
+Every algorithm here is chosen by the other party, and none of them is
+post-quantum.
+
+| Purpose                            | Algorithm                                                                                                          | Implementation                                                          | HNDL                         | Forgery                                 | Who chooses the algorithm                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ---------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub App JWT                     | RS256 (RSA with SHA-256), JWT valid 10 minutes                                                                     | `github-app-service.ts` via `crypto/signer.ts`                          | None (a signature)           | Exposed (RSA)                           | GitHub: "Your JWT must be signed using the `RS256` algorithm" ([GitHub docs](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)) |
+| FCM service-account JWT (Android)  | RS256 with the Google service account's RSA key                                                                    | `fcm-auth.ts`                                                           | None (a signature)           | Exposed (RSA)                           | Google                                                                                                                                                                                                                |
+| APNs provider token (iOS)          | ES256 (ECDSA P-256)                                                                                                | `apns-transport.ts` via the `apns2` package                             | None (a signature)           | Exposed (P-256)                         | Apple                                                                                                                                                                                                                 |
+| OIDC ID token verification         | Whatever the provider's JWKS key declares; issuer and audience checked, no algorithm allowlist                     | `oauth/oidc.ts` via `jose`                                              | None (a signature)           | Exposed (the provider's key)            | The identity provider                                                                                                                                                                                                 |
+| SAML assertion verification        | XML signature under the identity provider's certificate; an unsigned assertion is refused                          | `oauth/saml.ts` via `@node-saml/node-saml`                              | None (a signature)           | Exposed (the provider's certificate)    | The identity provider                                                                                                                                                                                                 |
+| Codespaces pairing secret          | libsodium sealed box: an ephemeral X25519 key pair and NaCl's `crypto_box`, to the public key GitHub's API returns | `remote-workspaces/sealed-box.ts` via `tweetnacl`                       | **Exposed** (X25519)         | None                                    | GitHub's REST API (secrets must be sealed this way)                                                                                                                                                                   |
+| Postgres TLS certificates (chart)  | RSA 4096 CA and server cert (RSA 2048 if installed earlier), 10 years, unless `postgresql.tls.existingSecret`      | `helm/optio/templates/postgres-tls.yaml`                                | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
+| Redis TLS certificates (chart)     | Same, unless `redis.tls.existingSecret` supplies the certificate                                                   | `helm/optio/templates/redis-tls.yaml`                                   | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
+| Envoy sidecar CA (**not in use**)  | Ed25519 self-signed X.509, 30-day validity                                                                         | `envoy-sidecar.ts` via `openssl` CLI                                    | None                         | None while the feature is off           | The secret proxy is disabled: a repo can't be saved with it on (`routes/repos.ts`) and a pod is refused with it (`repo-pool-service.ts`)                                                                              |
+| Release images, chart, offline kit | **No signature.** The offline kit's `SHA256SUMS` is checked on load but is itself unsigned                         | `.github/workflows/release.yml`, `build-images.yml`, `scripts/offline/` | None                         | Nothing to forge: there is no signature | See [Releases are unsigned](#releases-are-unsigned)                                                                                                                                                                   |
+
+### Key exchange (TLS)
+
+HNDL lives here. "Hybrid" means `X25519MLKEM768`, which stays secure while
+either X25519 or ML-KEM-768 holds. Every server certificate seen on these legs
+is RSA or P-256, so the forgery column is "Exposed" throughout: no
+post-quantum certificate is in use anywhere. Which peer negotiates what, and
+how each was measured, is in [docs/pq-readiness.md](pq-readiness.md).
+
+| Leg                                               | Negotiated by                                                                | Key exchange today                                                                                                                                      | HNDL                                                                        | Forgery |
+| ------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------- |
+| Browser, CLI, mobile apps → the public edge       | The operator's ingress controller or load balancer                           | Depends on the edge (docs/pq-readiness.md, "The public edge")                                                                                           | Exposed unless the edge is hybrid                                           | Exposed |
+| iOS and Android apps → the server URL entered     | The platform's TLS (URLSession; OkHttp)                                      | Depends on the OS and the edge; both apps also accept plain `http://` URLs, which have no TLS                                                           | Exposed unless both ends are hybrid                                         | Exposed |
+| CLI and Optio Local daemon → the API              | The user's own Node (`engines.node` is `>=20`)                               | Hybrid needs a Node built on OpenSSL 3.5 or later, and a hybrid edge                                                                                    | Exposed unless both ends are hybrid                                         | Exposed |
+| API → services over `fetch`                       | Node.js bundled OpenSSL (3.5 in the pinned Node, `.node-version`)            | Hybrid when the peer offers it; classical otherwise                                                                                                     | Exposed only to classical-only peers                                        | Exposed |
+| API → kube-apiserver                              | `@kubernetes/client-node` on Node's TLS                                      | Hybrid on K8s >= 1.33                                                                                                                                   | None beyond the hybrid                                                      | Exposed |
+| API → in-cluster Postgres                         | Node's TLS; the server is PostgreSQL 18 (16 when pinned)                     | **Hybrid**: X25519MLKEM768 (`postgresql.tls.groups`). On 16 (`majorVersion: "16"`, or `--reuse-values`): classical P-384, `postgresql.tls.ecdhCurve`    | None beyond the hybrid; **Exposed** on 16                                   | Exposed |
+| API → in-cluster Redis                            | Node's TLS; the server is Redis 7.4.12 on Alpine 3.22 (OpenSSL 3.5)          | **Hybrid**: X25519MLKEM768. An install upgraded with `--reuse-values` keeps its earlier image and a classical group (X25519 on the image pinned before) | None beyond the hybrid; **Exposed** on the earlier image                    | Exposed |
+| API → managed Postgres / Redis                    | Node's TLS; the managed service                                              | Depends on the service                                                                                                                                  | Exposed unless the service is hybrid                                        | Exposed |
+| git over HTTPS (agent pods, the API's skill sync) | The image's `git`, which links GnuTLS (`libcurl-gnutls`), not Node's OpenSSL | **Classical** ECDHE                                                                                                                                     | **Exposed**                                                                 | Exposed |
+| Agent pod → model provider and other services     | Each harness's or tool's own TLS stack, not the API's Node                   | Varies by tool: OpenCode and `curl` offer classical groups only; the others measured offer the hybrid (docs/pq-readiness.md, "Agent pods")              | **Exposed** for OpenCode and `curl`; otherwise only to classical-only peers | Exposed |
 
 ### Implementation notes
 
-- **Crypto abstraction layer**: `apps/api/src/services/crypto/signer.ts` defines `Signer` and `Verifier` interfaces with implementations: `Rs256Signer`, `HmacSha256Signer`, `HmacSha256Verifier`, and a stub `MlDsa65Signer` for future PQ support.
+- **Crypto abstraction layer**: `apps/api/src/services/crypto/signer.ts` defines `Signer` and `Verifier` interfaces with implementations: `Rs256Signer`, `HmacSha256Signer`, `HmacSha256Verifier`. `MlDsa65Signer` is a placeholder that throws; nothing constructs it (see [Crypto-agility](#crypto-agility)).
 - **Timing-safe comparison**: Used in session validation, WebSocket token lookup, webhook verification, and internal HMAC auth — all via `crypto.timingSafeEqual()`.
 - **Replay protection**: Both inbound GitHub webhooks (`tickets.ts`, 5-minute window) and internal pod auth (`hmac-auth-service.ts`, 5-minute window) validate timestamps to prevent replay attacks.
+- **No TLS group is pinned on the API's side**: no code restricts the key-exchange groups or ciphers of a connection the API opens. `REDIS_TLS_MIN_VERSION` and Postgres's `ssl_min_protocol_version=TLSv1.3` only set the protocol floor. The one group setting in the chart is on the server side of the in-cluster Postgres, next.
+- **In-cluster Postgres key exchange**: the chart starts PostgreSQL 18 with `ssl_groups=X25519MLKEM768:X25519:secp384r1` (`postgresql.tls.groups`), so the TLS 1.3 key exchange is the hybrid `X25519MLKEM768`, with X25519 and P-384 for a client without ML-KEM. An existing 16 database is upgraded to 18 on `helm upgrade` ([postgres-18.md](postgres-18.md)). An install kept on PostgreSQL 16 (`postgresql.majorVersion: "16"`, or upgraded with `--reuse-values`) uses `ssl_ecdh_curve=secp384r1` (`postgresql.tls.ecdhCurve`): P-384, classical ECDH and **not PQ-safe**; PostgreSQL 16 cannot use a hybrid group. See [pq-readiness.md](pq-readiness.md#in-cluster-postgresql).
+- **In-cluster Redis key exchange**: the chart's Redis image (7.4.12 on Alpine 3.22, OpenSSL 3.5) negotiates the hybrid `X25519MLKEM768` with the API; Redis has no group setting, so the image's OpenSSL decides. See [pq-readiness.md](pq-readiness.md#in-cluster-redis).
 
 ---
 
@@ -64,10 +122,13 @@ migration time (**y**) is estimated at 1–2 years for each primitive.
 | Session tokens                           | User auth tokens          | Short (30-day TTL)          | 1–2 years | No           | Only hash is stored; token is ephemeral                            |
 
 **Conclusion**: No secret type currently triggers the Mosca inequality for
-immediate migration. AES-256-GCM (the only long-shelf-life primitive) is
-PQ-safe. The primary area to monitor is the GitHub App RSA key, which is
-not PQ-safe but has very low HNDL (harvest-now, decrypt-later) value due to
-10-minute JWT expiry.
+immediate migration. AES-256-GCM (the only long-shelf-life primitive at rest)
+is PQ-safe, and nothing asymmetric wraps data at rest. The GitHub App RSA key
+signs; it does not encrypt, so it has no HNDL exposure at all, only a forgery
+exposure while the key is trusted. The HNDL exposure is in transit: these
+same secrets cross the TLS legs in section 1 when they are typed into the UI,
+sent to a provider or read from the database, and a leg that is not hybrid
+can be recorded today.
 
 ---
 
@@ -81,7 +142,11 @@ not PQ-safe but has very low HNDL (harvest-now, decrypt-later) value due to
 - **Parsing** (`secret-service.ts`):
   - If the value is a 64-character hex string: decoded directly as 32 bytes.
   - Otherwise: SHA-256 hashed to derive a 32-byte key. This fallback exists for
-    convenience but hex input is strongly preferred.
+    convenience but hex input is strongly preferred: the key is then only as
+    strong as the value given, and the API (and the rotation script) logs one
+    warning per process at startup, never with the value. Move such an install
+    to a generated key by [rotating](#rotating-the-encryption-key), not by
+    replacing the value.
 - **Weak key detection**: At startup, `getEncryptionKey()` rejects known-weak
   values (`"change-me-in-production"`, `"changeme"`, `"test"`, `"secret"`,
   `"password"`, `"default"`) and throws an error.
@@ -159,6 +224,11 @@ What rotation does not do:
   is only usable with the key it was made with: keep the old key with the
   dumps made before the rotation, or expire those dumps, and take a fresh
   backup afterwards.
+- **What the PostgreSQL 18 upgrade kept** (docs/postgres-18.md): the old
+  PostgreSQL 16 database (`pgdata-16`) and its dump
+  (`pg-upgrade/dump-16.sql`) on the database's volume hold the secrets
+  sealed under the key of the time and every role's password hash. Remove
+  them ("After the upgrade" there) when you rotate, if you have not already.
 
 For developers: a feature that stores a new sealed column adds one entry to
 `ENCRYPTED_COLUMNS` in `encrypted-columns.ts` (the same AAD its service
@@ -193,6 +263,48 @@ then cover it.
 - **Format**: PEM-encoded RSA private key.
 - **Used for**: Signing 10-minute JWTs to obtain GitHub App installation tokens.
 
+### Chart TLS certificates
+
+With `postgresql.tls.enabled` / `redis.tls.enabled` (both on by default) the
+chart generates, on first install, a self-signed CA (`optio-postgres-ca`,
+`optio-redis-ca`) and a server certificate signed by it, in the Secrets
+`<release>-postgres-tls` and `<release>-redis-tls`. Both keys are **RSA 4096**
+(SHA-256 signatures), valid **3650 days**. That is the strongest Helm can make:
+its `genPrivateKey` offers RSA 4096 or ECDSA P-256, nothing larger. Installs
+made before this change have RSA 2048 and keep it until rotated. `helm upgrade`
+reads the Secret back with `lookup` and re-emits it unchanged, so a release
+keeps one CA. `helm template`, `--dry-run` and tools that render with them
+(Argo CD) cannot look up and make a new certificate on every render: use your
+own certificates there.
+
+**Your own certificates** (cert-manager, for instance): a Secret with
+`tls.crt`, `tls.key` and `ca.crt`, the server certificate naming
+`<release>-postgres` (or `<release>-redis`), then
+
+```yaml
+postgresql:
+  tls: { autoGenerateCert: false, existingSecret: optio-postgres-cert }
+redis:
+  tls: { autoGenerateCert: false, existingSecret: optio-redis-cert }
+```
+
+The chart then generates nothing and mounts that Secret wherever it used its
+own: the server, the API's trust (`ca.crt`) and the backup job. PostgreSQL and
+Redis read their certificate at start, so restart them after a renewal. Postgres
+refuses to render without `existingSecret`; Redis with an empty one mounts a
+Secret named `<release>-redis-tls`, which must then exist.
+
+**Rotating the generated ones** (new CA, new key; a short interruption while
+the pods restart). The release (`optio`), namespace (`optio`) and chart
+(`helm/optio`) below are placeholders for yours; the upgrade takes several
+seconds longer than usual while Helm generates the new RSA 4096 keys:
+
+```bash
+kubectl -n optio delete secret optio-postgres-tls optio-redis-tls
+helm upgrade optio helm/optio -n optio --reuse-values
+kubectl -n optio rollout restart deployment/optio-postgres deployment/optio-redis deployment/optio-api
+```
+
 ---
 
 ## 4. Post-quantum posture
@@ -207,38 +319,125 @@ then cover it.
 | Kubernetes API TLS on K8s >= 1.33               | Go 1.24 defaults to X25519MLKEM768 hybrid key exchange. See [docs/pq-readiness.md](pq-readiness.md).                                              |
 | Outbound TLS to PQ-capable servers              | Node.js / OpenSSL negotiate X25519MLKEM768 when the server supports it.                                                                           |
 
-### Pending migration
+### In transit: what is hybrid today
 
-| Primitive                                               | Risk                                             | Blocker                                                           | Tracking |
-| ------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------- | -------- |
-| GitHub App JWT (RS256)                                  | Low — JWTs expire in 10 min, minimal HNDL value  | GitHub must add PQ-safe App authentication                        | #324     |
-| Envoy sidecar CA (Ed25519)                              | Very low — ephemeral, intra-pod, 30-day validity | `OPTIO_ENVOY_CA_ALG=mldsa44` ready when OpenSSL 3.5+ ships ML-DSA | #326     |
-| Helm-generated Postgres/Redis TLS CAs                   | Low — cluster-internal only                      | Helm `genCA` must support PQ algorithms                           | #327     |
-| Outbound TLS to non-PQ servers (GitHub, Anthropic APIs) | Medium — depends on upstream                     | Upstream providers must enable hybrid TLS                         | #325     |
+Stated plainly, as measured on 2026-12-05 and, for the in-cluster Postgres
+and Redis, 2026-12-06 (how: docs/pq-readiness.md):
+
+- **Hybrid**: the API's own calls to any peer that offers `X25519MLKEM768`
+  (Anthropic, OpenAI, Google, AWS, GitLab, Linear and others measured there),
+  the API to kube-apiserver on K8s >= 1.33, the API to the in-cluster
+  PostgreSQL 18 (the chart's default; an install on 16 is upgraded:
+  docs/postgres-18.md), and the API to the in-cluster Redis (on an install
+  upgraded with `--reuse-values`, only once its image is the one the chart
+  now pins: docs/redis.md). In agent pods, the tools that
+  offer the hybrid (Node, Claude Code, Codex, Gemini CLI, Copilot CLI,
+  `cursor-agent`, `gh`, `glab`, the AWS CLI) offer it too; what they then
+  negotiate with each peer was not measured per tool.
+- **Not hybrid, in the chart**: the in-cluster Postgres only where it is kept
+  on 16 (`postgresql.majorVersion: "16"`, or an install upgraded with
+  `--reuse-values`): P-384 through `postgresql.tls.ecdhCurve`, or P-256 when
+  the value is not set. Both groups are classical.
+- **Not hybrid, in the images**: three things in the agent image offer
+  classical groups only, to every peer, including the providers listed as
+  hybrid above. They are git over HTTPS (also in the API image), OpenCode
+  (its calls to the model provider carry prompts, source and the model
+  credential) and `curl`. What each tool in an agent pod offers is in
+  docs/pq-readiness.md, "Agent pods".
+- **Not hybrid, at the peer**: GitHub (`api.github.com`, `github.com`,
+  `codeload.github.com`, `ghcr.io`), Slack, Cursor, Pylon, PagerDuty,
+  Microsoft Entra ID and the npm registry. Optio offers the hybrid; these
+  servers pick a classical group.
+- **Up to the operator**: the public edge and managed Postgres / Redis.
+
+### Not PQ-safe today
+
+| Primitive                                               | Exposure | Why it is not PQ-safe today                                                                                                                                                                                                                                          |
+| ------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| In-cluster Postgres kept on 16 (P-384)                  | HNDL     | Only with `postgresql.majorVersion: "16"` or an upgrade with `--reuse-values`. PostgreSQL 16's `ssl_ecdh_curve` takes one classical curve: set to `X25519MLKEM768` the server logs `ECDH: unrecognized curve name`. 18, the default, is hybrid (docs/postgres-18.md) |
+| In-cluster Redis on an earlier image (X25519)           | HNDL     | Only on an install upgraded with `--reuse-values`, which keeps the image it had; the image pinned before ran OpenSSL 3.3, and ML-KEM arrived in OpenSSL 3.5. `--reset-then-reuse-values` or `redis.image.tag` moves it to the hybrid image (docs/redis.md)           |
+| git over HTTPS                                          | HNDL     | `git-remote-https` in the agent image (Ubuntu 24.04) and the API image (Debian bookworm) links `libcurl-gnutls`; to `gitlab.com`, which gives Node the hybrid, it negotiated classical ECDHE                                                                         |
+| OpenCode and `curl` in agent pods                       | HNDL     | OpenCode's own TLS stack offers only `x25519`, `secp256r1` and `secp384r1`; `curl` uses the image's OpenSSL 3.0, which has no ML-KEM                                                                                                                                 |
+| Outbound TLS to classical-only peers (GitHub and above) | HNDL     | The peer's servers choose the group                                                                                                                                                                                                                                  |
+| Public edge                                             | HNDL     | Not hybrid unless the operator's ingress or load balancer is (docs/pq-readiness.md, "The public edge")                                                                                                                                                               |
+| Codespaces pairing secret (X25519 sealed box)           | HNDL     | GitHub's API format                                                                                                                                                                                                                                                  |
+| GitHub App JWT (RS256), FCM JWT (RS256), APNs (ES256)   | Forgery  | GitHub, Google and Apple define the token formats                                                                                                                                                                                                                    |
+| OIDC and SAML sign-in                                   | Forgery  | The identity provider's keys and algorithms                                                                                                                                                                                                                          |
+| Helm-generated Postgres/Redis TLS certificates          | Forgery  | Helm's key helpers make RSA (4096 at most) or P-256, and the chart asks for 3650 days. Either can take an operator's certificate (`postgresql.tls.existingSecret`, `redis.tls.existingSecret`); see [Chart TLS certificates](#chart-tls-certificates)                |
+| Every public server certificate                         | Forgery  | The certificates seen on every leg are RSA or P-256                                                                                                                                                                                                                  |
+
+The Envoy sidecar CA (Ed25519) is not in this table because the secret proxy
+is disabled; it would be a forgery exposure if the feature returned.
+
+### Releases are unsigned
+
+Nothing Optio publishes carries a signature a consumer can verify against an
+identity. The release and image workflows have no signing or attestation
+step. What is and is not there, as inspected on the 0.26.11 release:
+
+- **Images**: no signature (no cosign `.sig` or `.att` tag next to the image
+  index). Each image index does carry BuildKit's default SLSA provenance
+  attestation, one per platform, which `docker/build-push-action` attaches
+  unasked (`docker buildx imagetools inspect <image> --format '{{json .Provenance}}'`
+  shows it). It is a plain in-toto statement, not signed: it describes the
+  build and authenticates nothing, because whoever could replace the image
+  could replace it too.
+- **Helm chart**: `helm package` and `helm push` with no provenance file. The
+  OCI artifact holds the chart archive and nothing else.
+- **Offline kit**: `offline/SHA256SUMS` is checked by `load-kit.sh`, but the
+  file is not signed, so it shows damage and not substitution.
+
+Whoever installs Optio trusts the registry account and the TLS connection to
+it. This is a present-day gap, not a quantum one, and it is recorded here so
+the inventory does not read as "not applicable".
+
+### Context, December 2026
+
+Two primary sources, as fetched on 2026-12-05; nothing beyond what they say
+is claimed here.
+
+- Anthropic's [lattice results](https://github.com/anthropics/formal-math/blob/main/lattices/README.md)
+  include a quantum quasi-polynomial-time algorithm for search Module-LWE.
+  Their README states: "The results are asymptotic, and the algorithms are
+  not practical for the parameter sets of ML-KEM and ML-DSA."
+- The Cryptography Incident Review Group's
+  [statement of November 30, 2026](https://cirg.org/statements/1/) says "the
+  reported attack falls far short of compromising the current NIST
+  standards", recommends "continuing the transition to post-quantum
+  cryptography", and encourages "hybrids that combine schemes based on
+  different mathematical foundations".
+
+`X25519MLKEM768` is such a hybrid (an elliptic curve and a lattice), which is
+why it is the group this document measures against.
 
 ### Tracking issues
 
-All post-quantum work is tracked under the `post-quantum` label:
+The earlier post-quantum work is under the
+[`post-quantum` label](https://github.com/jonwiggins/optio/issues?q=label%3Apost-quantum).
+Each of these is closed; together they put the current state in place:
 
-- [#324](https://github.com/anthropics/optio/issues/324) — GitHub App PQ JWT migration
-- [#325](https://github.com/anthropics/optio/issues/325) — Outbound TLS PQ hybrid enforcement
-- [#326](https://github.com/anthropics/optio/issues/326) — Envoy sidecar ML-DSA CA migration
-- [#327](https://github.com/anthropics/optio/issues/327) — Helm TLS CA PQ migration
-- [#328](https://github.com/anthropics/optio/issues/328) — ML-DSA-65 webhook signing option
-- [#329](https://github.com/anthropics/optio/issues/329) — AES-256-GCM V2 with mandatory AAD binding
-- [#330](https://github.com/anthropics/optio/issues/330) — KMS-wrapped encryption key support
-- [#331](https://github.com/anthropics/optio/issues/331) — PQ TLS metrics and observability
-- [#333](https://github.com/anthropics/optio/issues/333) — This document (cryptography inventory)
+- [#324](https://github.com/jonwiggins/optio/issues/324): Verify Node >= 22 and OpenSSL >= 3.5 across all container images
+- [#325](https://github.com/jonwiggins/optio/issues/325): TLS observability: log and meter negotiated key-exchange group per upstream
+- [#326](https://github.com/jonwiggins/optio/issues/326): TLS for in-cluster Postgres (`sslmode=verify-full`)
+- [#327](https://github.com/jonwiggins/optio/issues/327): TLS for in-cluster Redis
+- [#328](https://github.com/jonwiggins/optio/issues/328): Kubernetes 1.33+ as the minimum, for PQ TLS in the control plane
+- [#329](https://github.com/jonwiggins/optio/issues/329): Algorithm version byte on encrypted blobs
+- [#331](https://github.com/jonwiggins/optio/issues/331): The `Signer` interface for JWT and MAC operations
+- [#332](https://github.com/jonwiggins/optio/issues/332): Envoy sidecar CA from RSA-2048 to Ed25519, 30-day validity
+- [#333](https://github.com/jonwiggins/optio/issues/333): This document
 
-### Hardening plan
+### Crypto-agility
 
-The audit identified two categories of crypto-agility improvements:
-
-1. **Algorithm selector pattern**: Already implemented for the Envoy CA
-   (`OPTIO_ENVOY_CA_ALG` env var) and GitHub App JWT (`GITHUB_APP_JWT_ALG`).
-   The `crypto/signer.ts` abstraction layer supports pluggable algorithms —
-   `MlDsa65Signer` is stubbed and ready for implementation when Node.js crypto
-   adds ML-DSA support.
+1. **Algorithm selectors**: `GITHUB_APP_JWT_ALG` and `OPTIO_ENVOY_CA_ALG`
+   exist, and each has one usable value. `GITHUB_APP_JWT_ALG` accepts only
+   `RS256` (anything else throws at the first JWT), which is also the only
+   algorithm GitHub accepts. `OPTIO_ENVOY_CA_ALG` is passed to
+   `openssl req -newkey` by the disabled sidecar's init script, unchecked, so
+   it selects nothing in practice. `MlDsa65Signer` in
+   `crypto/signer.ts` is a placeholder that throws. Node's crypto does have
+   ML-DSA (`crypto.generateKeyPairSync("ml-dsa-65")`, `crypto.sign`, in the
+   pinned Node); the placeholder is unimplemented because no service
+   Optio signs for accepts an ML-DSA signature, not because Node lacks it.
 
 2. **Ciphertext versioning**: `secret-service.ts` already includes algorithm
    version bytes (`ALG_AES_256_GCM_V1 = 0x01`, `ALG_AES_256_GCM_V2_AAD = 0x02`).
@@ -251,13 +450,23 @@ The audit identified two categories of crypto-agility improvements:
 
 ### CNSA 2.0 (NSA Commercial National Security Algorithm Suite 2.0)
 
-| CNSA 2.0 requirement                    | Deadline           | Optio status                                                                                                         |
-| --------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| Prefer PQ algorithms for new software   | 2025               | Partial — symmetric crypto (AES-256, SHA-256, HMAC) is compliant; asymmetric (RSA, Ed25519) pending upstream support |
-| Software/firmware signing: ML-DSA       | 2025               | N/A — Optio does not sign software releases                                                                          |
-| Web browsers/servers: ML-KEM + ML-DSA   | 2025               | Partial — TLS 1.3 with ML-KEM hybrid available; ML-DSA TLS not yet standard                                          |
-| Traditional public-key exclusive disuse | 2033               | On track — all non-PQ primitives have identified migration paths with external blockers (GitHub, Helm)               |
-| Symmetric algorithms                    | No change required | Compliant — AES-256 and SHA-256/384 are CNSA 2.0 approved                                                            |
+| CNSA 2.0 requirement                    | Deadline           | Optio status                                                                                                                                                                         |
+| --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Prefer PQ algorithms for new software   | 2025               | Not met — AES-256 is in the suite; SHA-256, HMAC-SHA256 and the classical signatures in section 1 (RSA, P-256, set by other parties) are not                                         |
+| Software/firmware signing: ML-DSA       | 2025               | Not met — releases are unsigned (section 4, "Releases are unsigned")                                                                                                                 |
+| Web browsers/servers: ML-KEM + ML-DSA   | 2025               | Not met — the hybrid on the legs listed in section 4 is `X25519MLKEM768` (ML-KEM-768; the suite names ML-KEM-1024), the other legs are classical, and every certificate is classical |
+| Traditional public-key exclusive disuse | 2033               | Not met — classical public-key algorithms remain in every place listed under "Not PQ-safe today"                                                                                     |
+| Symmetric algorithms                    | No change required | Partial — AES-256 meets it. The hash does not: Optio uses SHA-256 (token hashes, key derivation, HMAC-SHA256, RS256), and the suite's hashes are SHA-384 and SHA-512                 |
+
+The suite, in the words of the NSA-authored TLS profile
+([draft-becker-cnsa2-tls-profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/)):
+"ML-DSA-87 and ML-KEM-1024 together with SHA-384, SHA-512, AES-256, LMS, and
+XMSS comprise the CNSA Suite 2.0." SHA-256 is not in that list. That is a
+compliance gap and not a quantum exposure: section 4 explains why SHA-256
+and HMAC-SHA256 keep about 128 bits of strength against a quantum computer.
+The requirement names and deadlines in the table are carried from the earlier
+version of this document and were not re-checked against NSA's own
+publication.
 
 ### FIPS 140-3
 
@@ -268,7 +477,7 @@ Optio does **not** currently claim FIPS 140-3 compliance. Relevant consideration
 - **AES-256-GCM**: FIPS-approved algorithm (SP 800-38D).
 - **SHA-256, HMAC-SHA256**: FIPS-approved (FIPS 180-4, FIPS 198-1).
 - **Ed25519**: Included in FIPS 186-5 (2023), but the OpenSSL implementation
-  used by the Envoy sidecar may not be FIPS-validated.
+  used by the (disabled) Envoy sidecar may not be FIPS-validated.
 - **RS256**: FIPS-approved (FIPS 186-4).
 
 To achieve FIPS 140-3 compliance, Optio would need to:
@@ -293,7 +502,6 @@ const tls = require("tls");
 const targets = [
   { host: "api.anthropic.com", port: 443 },
   { host: "api.github.com", port: 443 },
-  { host: "kubernetes.default.svc", port: 443 },
 ];
 for (const t of targets) {
   const sock = tls.connect(t.port, t.host, { servername: t.host }, () => {
@@ -306,35 +514,53 @@ for (const t of targets) {
 '
 ```
 
-If the upstream supports hybrid PQ, you will see `group=x25519_mlkem768`.
+If the upstream supports hybrid PQ, you will see `group=X25519MLKEM768` (the
+name Node prints). A classical peer prints `X25519`, `prime256v1` or
+`secp384r1`.
 
 ### Check with OpenSSL CLI
 
+Run this from a machine whose `openssl` is 3.5 or later (`openssl version`),
+not from the API pod: the API image's system `openssl` is Debian bookworm's
+3.0.x, which answers `group 'X25519MLKEM768' cannot be set`. (Node in that
+image bundles its own OpenSSL 3.5, which is why the `node` check above
+works there.) macOS's `/usr/bin/openssl` is LibreSSL and does not know
+`-brief`.
+
 ```bash
-kubectl exec deploy/optio-api -n optio -- \
-  openssl s_client -connect api.github.com:443 \
-  -groups X25519MLKEM768:X25519 \
-  -brief 2>&1 | grep -E 'Protocol|Server Temp Key|Groups'
+openssl s_client -connect api.github.com:443 -servername api.github.com \
+  -groups X25519MLKEM768:X25519 -brief </dev/null 2>&1 \
+  | grep -E 'Negotiated TLS1.3 group|Peer Temp Key'
 ```
 
-If the server supports ML-KEM hybrid, the output will show
-`Server Temp Key: X25519MLKEM768`.
+A hybrid handshake prints `Negotiated TLS1.3 group: X25519MLKEM768`; a
+classical one prints the group it fell back to, for example
+`Peer Temp Key: X25519, 253 bits` (what `api.github.com` answers today).
 
-### Check Kubernetes API PQ status
+### Check Postgres, Redis, Kubernetes and the public edge
 
-See [docs/pq-readiness.md](pq-readiness.md) for the full verification procedure.
-On K8s >= 1.33, the expected key exchange group is `x25519_mlkem768`.
+`pq:smoke` reports the group each of the API's own TLS legs negotiates
+(`DATABASE_URL`, `REDIS_URL`, the Kubernetes API server), connecting the way
+the API does. The Kubernetes API server is not in the Node snippet above
+because its certificate is signed by the cluster's CA, which that snippet
+does not load: it would print an error, not a group. See
+[docs/pq-readiness.md](pq-readiness.md), "Verification", for `pq:smoke` and
+"The public edge" for the deployment's public URL. On K8s >= 1.33, the
+expected group for the API server is `X25519MLKEM768`.
 
 ### Check Envoy sidecar CA algorithm
 
-```bash
-# From inside an agent pod:
-openssl x509 -in /etc/envoy/ca/ca.crt -noout -text | grep 'Public Key Algorithm'
-# Expected: ED25519 (current) or id-ML-DSA-44 (after PQ migration)
-```
+Not applicable while the secret proxy is disabled: no pod has a sidecar or
+its CA. In a pod that had one, the certificate would be at
+`/etc/envoy/ca/ca.crt` (`openssl x509 -in /etc/envoy/ca/ca.crt -noout -text`).
 
 ### Observability
 
-`services/tls-observability.ts` counts outbound TLS handshakes by target, key-exchange
-group and protocol version in memory and logs the tally; there is no Prometheus
-metric for it yet.
+`services/tls-observability.ts` reads the protocol and key-exchange group of
+every TLS connection the API opens from its first byte (Redis over
+`rediss://`, the Kubernetes API, undici / `fetch` and `node:https`), counts
+them in `optio_tls_handshakes_total{leg,protocol,group}` and logs a line at
+`info` the first time a leg shows a group ([pq-readiness.md, "Watching it in
+production"](pq-readiness.md#watching-it-in-production)). It records no host,
+address or URL. The Postgres leg, including the in-cluster one, starts TLS on an open socket that Node announces on no channel, so
+it is not counted: use `pq:smoke` and the checks above for it.

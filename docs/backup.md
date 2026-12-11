@@ -75,12 +75,20 @@ A live restore stops the API and records its replicas on the Deployment. When
 the database account may create databases, the restore first builds a new
 database, swaps names and keeps the previous one as `<db>_before_<time>`.
 Otherwise it restores in one transaction. A failure starts the API on the
-unchanged database. A successful restore starts it at the recorded replica
-count, runs its migrations, verifies that the encryption key opens stored
+unchanged database, unless the API was already stopped (0 replicas) when the
+restore began: then it stays stopped, and only a restore that succeeded starts
+it (at 1 replica, or `--api-replicas <n>`), so an API stopped on purpose never
+serves the database the restore was meant to replace
+([postgres-18.md](postgres-18.md)). A successful restore starts it at the
+recorded replica count (or `--api-replicas`), runs its migrations, verifies that the encryption key opens stored
 credentials (`apps/api/scripts/check-encryption-key.ts`, run in the API pod)
 and records the restore in the action log as `database.restored`, with the
 dump's name and the kept database. `--yes` skips the confirmation for
-controlled automation.
+controlled automation. `--api-replicas` takes 0 or a whole number without
+leading zeros; with 0 a successful restore leaves the API stopped and prints
+the key check to run once you start it, and a failed one still puts back the
+replicas the API had. A running API's note from an earlier restore of a
+stopped one is cleared before the restore starts.
 
 Each restore or drill Job contains its own dump and target database values;
 another invocation cannot replace a Pending Job's inputs. A live restore
@@ -115,7 +123,10 @@ backup process.
 
 Watch `kubectl -n optio get cronjobs,jobs` and job logs. Check storage capacity,
 PVC access modes, S3 connectivity, database permissions and the key if a job
-fails. A missing or damaged checksum is refused; a failed dump is not promoted
+fails. A dump whose checksum does not match, or whose checksum is there but
+can't be read (access, network, a server error), is refused. A dump with no
+checksum next to it is restored or copied, and the log says it was not
+compared. A failed dump is not promoted
 to a completed backup. For an external backup system, use `pg_dump -Fc` and
 retain the encryption key under the same policy.
 

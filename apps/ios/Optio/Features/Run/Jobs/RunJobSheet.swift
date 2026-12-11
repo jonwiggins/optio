@@ -119,7 +119,7 @@ struct RunJobSheet: View {
             onStarted(run)
             dismiss()
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

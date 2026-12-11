@@ -10,6 +10,7 @@ struct SessionsBoardSections: View {
     var onNewSession: () -> Void
     @Environment(AppRouter.self) private var router
     @Environment(SessionStore.self) private var session
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var counts: WorkCounts { feed.counts }
     private var active: [WorkRow] { Array(feed.rows(in: .active).prefix(8)) }
@@ -24,17 +25,18 @@ struct SessionsBoardSections: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             } else {
-                StatStrip(items: [
+                let items = [
                     StatItem("Need you", counts.needsYou, tone: .accent, key: "active"),
                     StatItem("Running", counts.running, key: "running"),
                     StatItem("Waiting", counts.waiting, key: "waiting"),
                     StatItem("Recurring", counts.recurring, key: "recurring"),
                     StatItem("Agents", counts.agents, key: "agents"),
-                ]) { item in
-                    switch item.key {
-                    case "recurring": router.openWork(.recurring)
-                    case "agents": router.openWork(.agents)
-                    default: router.openWork(.active)
+                ]
+                Group {
+                    if typeSize.isAccessibilitySize {
+                        StatStrip(items: items, onSelect: open)
+                    } else {
+                        CountBar(items: items, onSelect: open)
                     }
                 }
                 .listRowInsets(EdgeInsets())
@@ -55,9 +57,7 @@ struct SessionsBoardSections: View {
                     .padding(.vertical, Spacing.m)
                     .listRowBackground(Color.clear)
             } else {
-                ForEach(active) { row in
-                    NavigationLink(value: row.destination) { WorkRowView(row: row) }
-                }
+                ForEach(active) { row in slimRow(row) }
             }
         } header: {
             // "Active now · N          All ›  + New work" (work-board.tsx header).
@@ -81,17 +81,77 @@ struct SessionsBoardSections: View {
         miniList("Persistent agents", rows: agents, view: .agents, empty: "No persistent agents yet.")
     }
 
+    private func open(_ item: StatItem) {
+        switch item.key {
+        case "recurring": router.openWork(.recurring)
+        case "agents": router.openWork(.agents)
+        default: router.openWork(.active)
+        }
+    }
+
+    /// The Work list's slim row: who, name, state · place, age. The details are
+    /// one tap away, so a phone shows a screenful of sessions instead of three cards.
+    private func slimRow(_ row: WorkRow) -> some View {
+        NavigationLink(value: row.destination) { WorkRowCompactView(row: row) }
+            .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
+    }
+
     private func miniList(_ title: String, rows: [WorkRow], view: WorkView, empty: String) -> some View {
         Section {
             if rows.isEmpty {
                 Text(empty).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             } else {
-                ForEach(rows) { row in
-                    NavigationLink(value: row.destination) { WorkRowView(row: row) }
-                }
+                ForEach(rows) { row in slimRow(row) }
             }
         } header: {
             SectionHeader(title: title, detail: "\(feed.count(in: view))") { router.openWork(view) }.textCase(nil)
         }
+    }
+}
+
+/// The board's counts in one slim card: five numbers over their names, each a
+/// way into its view of the Work list. A phone gets one row instead of three rows
+/// of tiles.
+struct CountBar: View {
+    let items: [StatItem]
+    var onSelect: (StatItem) -> Void
+    @State private var tapCount = 0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Surface.border.frame(width: 0.5).padding(.vertical, Spacing.s)
+                }
+                Button {
+                    tapCount += 1
+                    onSelect(item)
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(item.value)
+                            .font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
+                            .foregroundStyle(item.isZero ? AnyShapeStyle(AppTheme.mutedText) : item.tone?.textStyle ?? AnyShapeStyle(Color.primary))
+                            .contentTransition(.numericText())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Text(item.label)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(AppTheme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Spacing.m)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(item.label): \(item.value)")
+            }
+        }
+        .padding(.horizontal, Spacing.xs)
+        .background(Surface.card, in: Radius.cardShape)
+        .overlay { Radius.cardShape.strokeBorder(Surface.border, lineWidth: 0.5) }
+        .sensoryFeedback(.selection, trigger: tapCount)
     }
 }

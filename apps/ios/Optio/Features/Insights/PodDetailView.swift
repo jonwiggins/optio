@@ -75,7 +75,7 @@ struct PodDetailView: View {
                     ForEach(tasks) { t in
                         HStack(spacing: 8) {
                             StatusBadge(text: t.state ?? "unknown", tone: Tone.forState(t.state ?? ""))
-                            Text(t.title ?? t.id).font(.subheadline).lineLimit(1)
+                            Text(t.title ?? t.id).font(.subheadline).lineLimit(2)
                             Spacer()
                             VStack(alignment: .trailing) {
                                 if let a = t.agentType { Text(a.replacingOccurrences(of: "-", with: " ")) }
@@ -105,7 +105,7 @@ struct PodDetailView: View {
                 events = all.filter { $0.repoPodId == podId }
             }
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 
