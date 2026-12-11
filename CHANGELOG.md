@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The OpenClaw CLI in the agent images uses `css-what` 8.1.0 (pinned in `images/openclaw`'s `overrides`), which fixes three advisories published December 10, 2026 against 8.0.0 (GHSA-4x64-245j-54h4: raw CSS delimiters accepted and re-emitted in selectors; GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff: deeply nested selectors overflow the call stack when parsed or serialized). Rebuild custom agent images to pick it up.
 - Known and accepted, not fixed: two more node-tar advisories published December 7, 2026 against the `tar` 7.5.24 pinned under OpenClaw in the agent images (GHSA-5qxq-cgm8-6j7r, GHSA-343g-5v7x-x325: crafted symlink linkpaths make the async extract run out of memory). Both are fixed only in `tar` 8, which breaks `openclaw backup` under OpenClaw 2026.9.2, and no 7.x release fixes them; like the 20 accepted in 0.26.11, they matter only when OpenClaw unpacks an archive from an untrusted source. The OpenClaw image's dependency audit (`scripts/audit-openclaw-image.mjs`) now accepts these 22 and still fails on anything else.
 
 ### Changed
