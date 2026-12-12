@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import type { AgentCredential, ResourceOwner } from "@optio/shared";
 import { ownerOf, scopeOf } from "@/lib/owner";
 import { Segmented } from "@/components/ui/segmented";
+import { inputClass } from "@/components/ui/input";
 import { OwnerPicker } from "@/components/ui/owner-picker";
 
 /**
@@ -38,6 +39,7 @@ export function SignInRow({
   onAdd,
   hint,
   loading = false,
+  compact = false,
 }: {
   options: SignInOption[];
   /** The picked credential id (`secret:…` / `provider:…`), or null for Default. */
@@ -48,44 +50,61 @@ export function SignInRow({
   /** The sentence under the pills. */
   hint: string;
   loading?: boolean;
+  compact?: boolean;
 }) {
   const known = value === null || options.some((o) => o.credential.id === value);
   const reasons = options.filter((o) => o.disabled);
+  const pick = (id: string) =>
+    onPick(
+      id === DEFAULT ? null : (options.find((o) => o.credential.id === id)?.credential ?? null),
+    );
+  const choices = [
+    { value: DEFAULT, label: "Default", testId: "credential-default", disabled: undefined },
+    ...options.map((o) => ({
+      value: o.credential.id,
+      label: signInLabel(o.credential),
+      disabled: o.disabled,
+      testId: `credential-${o.credential.id}`,
+    })),
+    ...(value !== null && !known && !loading
+      ? [
+          {
+            value,
+            label: "Removed credential",
+            disabled: "It was removed — pick another",
+            testId: "credential-removed",
+          },
+        ]
+      : []),
+  ];
   return (
-    <div data-testid="credential-row">
+    <div className="min-w-0" data-testid="credential-row">
       <label className="block text-xs text-text-muted mb-1">Signed in with</label>
-      <div className="flex flex-wrap items-start gap-2">
-        <Segmented
-          aria-label="Signed in with"
-          wrap
-          value={value ?? DEFAULT}
-          onChange={(id) =>
-            onPick(
-              id === DEFAULT
-                ? null
-                : (options.find((o) => o.credential.id === id)?.credential ?? null),
-            )
-          }
-          options={[
-            { value: DEFAULT, label: "Default", testId: "credential-default" },
-            ...options.map((o) => ({
-              value: o.credential.id,
-              label: signInLabel(o.credential),
-              disabled: o.disabled,
-              testId: `credential-${o.credential.id}`,
-            })),
-            ...(value !== null && !known && !loading
-              ? [
-                  {
-                    value,
-                    label: "Removed credential",
-                    disabled: "It was removed — pick another",
-                    testId: "credential-removed",
-                  },
-                ]
-              : []),
-          ]}
-        />
+      <div className={compact ? "flex items-center gap-2" : "flex flex-wrap items-start gap-2"}>
+        {compact ? (
+          <select
+            aria-label="Signed in with"
+            className={inputClass({ size: "sm", className: "min-w-0" })}
+            value={value ?? DEFAULT}
+            onChange={(e) => pick(e.target.value)}
+            title={hint}
+          >
+            {choices.map((o) => (
+              <option key={o.value} value={o.value} disabled={!!o.disabled}>
+                {o.label}
+                {o.disabled && ` — ${o.disabled}`}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <Segmented
+            aria-label="Signed in with"
+            wrap
+            value={value ?? DEFAULT}
+            onChange={pick}
+            options={choices}
+          />
+        )}
         {onAdd && (
           <button
             type="button"
@@ -99,10 +118,12 @@ export function SignInRow({
           </button>
         )}
       </div>
-      <p className="text-[11px] text-text-muted/80 mt-1.5">
-        {hint}
-        {reasons.length > 0 && ` ${reasons[0].credential.label}: ${reasons[0].disabled}.`}
-      </p>
+      {!compact && (
+        <p className="text-[11px] text-text-muted/80 mt-1.5">
+          {hint}
+          {reasons.length > 0 && ` ${reasons[0].credential.label}: ${reasons[0].disabled}.`}
+        </p>
+      )}
     </div>
   );
 }
@@ -121,13 +142,16 @@ export function OwnerRow({
   owner,
   onChange,
   note,
+  compact,
 }: {
   owner: ResourceOwner;
   onChange: (owner: ResourceOwner) => void;
   note?: string | null;
+  compact?: boolean;
 }) {
   return (
     <OwnerPicker
+      compact={compact}
       label="Owner"
       what="work"
       value={scopeOf(owner)}

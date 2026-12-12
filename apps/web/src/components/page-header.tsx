@@ -13,6 +13,7 @@ export function PageHeader({
   description,
   actions,
   meta,
+  compact = false,
 }: {
   icon?: ComponentType<{ className?: string }>;
   title: ReactNode;
@@ -21,9 +22,10 @@ export function PageHeader({
   actions?: ReactNode;
   /** Optional inline meta below the description (e.g. counts, filters). */
   meta?: ReactNode;
+  compact?: boolean;
 }) {
   return (
-    <header className="mb-7">
+    <header className={compact ? "min-w-0" : "mb-7"}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3">
@@ -50,7 +52,7 @@ export function PageHeader({
           <div className="flex items-center gap-2 flex-wrap shrink-0">{actions}</div>
         ) : null}
       </div>
-      <div className="gradient-divider mt-5" />
+      {!compact && <div className="gradient-divider mt-5" />}
     </header>
   );
 }
