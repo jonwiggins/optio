@@ -156,15 +156,24 @@ const endedSession = (cutoff: Date) => sql`
  * (`task_id` / `workflow_run_id`, set when the run is dispatched to the
  * machine) goes only once that run is finished by `finishedRun` too. A
  * task waiting on its PR, needing attention or needing recovery keeps its
- * terminal whole. (A run whose row is gone no longer holds it.)
+ * terminal whole. A resumed chat (`resumeTerminal`) carries no run link of
+ * its own, so its lineage (`resumed_from_terminal_id`, up to 50 hops) is
+ * followed to the run the original terminal executed. (A run whose row is
+ * gone no longer holds it.)
  */
 const endedTerminal = (cutoff: Date) => sql`
   lt.state IN ('exited', 'error')
   AND COALESCE(lt.ended_at, lt.updated_at) < ${cutoff.toISOString()}::timestamptz
   AND NOT EXISTS (
-    SELECT 1 FROM tasks lr
-    WHERE lr.id IN (lt.task_id, lt.workflow_run_id)
-      AND NOT COALESCE((${finishedRun(cutoff, "lr")}), false)
+    WITH RECURSIVE lineage (task_id, workflow_run_id, resumed_from, depth) AS (
+      SELECT lt.task_id, lt.workflow_run_id, lt.resumed_from_terminal_id, 0
+      UNION ALL
+      SELECT o.task_id, o.workflow_run_id, o.resumed_from_terminal_id, l.depth + 1
+      FROM lineage l JOIN local_terminals o ON o.id = l.resumed_from
+      WHERE l.depth < 50
+    )
+    SELECT 1 FROM lineage l JOIN tasks lr ON lr.id IN (l.task_id, l.workflow_run_id)
+    WHERE NOT COALESCE((${finishedRun(cutoff, "lr")}), false)
   )`;
 
 /**

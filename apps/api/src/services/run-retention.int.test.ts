@@ -187,7 +187,7 @@ async function session(endedDaysAgo: number | null) {
 
 async function terminal(
   endedDaysAgo: number | null,
-  link: { taskId?: string; workflowRunId?: string } = {},
+  link: { taskId?: string; workflowRunId?: string; resumedFromTerminalId?: string } = {},
 ) {
   const [host] = await db
     .insert(localHosts)
@@ -639,8 +639,15 @@ describe("run retention", () => {
     });
     const job = await insertWorkflow();
     const runningJobRun = await insertWorkflowRun(job.id, { state: "running" });
+    const prOpenTerminal = await terminal(60, { taskId: prOpen.id });
+    // A person resumed that terminal's chat, twice: the resumes carry no task
+    // link of their own, only their lineage.
+    const resumed = await terminal(45, { resumedFromTerminalId: prOpenTerminal.id });
+    const resumedAgain = await terminal(40, { resumedFromTerminalId: resumed.id });
     const kept = [
-      await terminal(60, { taskId: prOpen.id }),
+      prOpenTerminal,
+      resumed,
+      resumedAgain,
       await terminal(60, { taskId: attention.id }),
       await terminal(60, { taskId: uncertain.id }),
       await terminal(60, { taskId: failedOpenPr.id }),
@@ -650,6 +657,8 @@ describe("run retention", () => {
     const done = await localTask({ state: "completed", completedAt: ago(60) });
     const doneTerminal = await terminal(60, { taskId: done.id });
     const orphan = await terminal(60, { taskId: crypto.randomUUID() });
+    // A resume of a finished task's terminal goes with it.
+    const doneResumed = await terminal(45, { resumedFromTerminalId: doneTerminal.id });
 
     await pruneRunData(NOW, RETAIN);
 
@@ -672,7 +681,7 @@ describe("run retention", () => {
       const [row] = await db.select().from(localTerminals).where(eq(localTerminals.id, t.id));
       expect(row.preview).toBe("screen text");
     }
-    for (const t of [doneTerminal, orphan]) {
+    for (const t of [doneTerminal, orphan, doneResumed]) {
       expect(
         await db
           .select()
@@ -747,5 +756,64 @@ describe("run retention", () => {
     const r = await run(task.id);
     expect(isPromptPruned(r)).toBe(false);
     expect(r.metadata).toEqual({ keep: 1 });
+  });
+
+  /**
+   * The sweep's mark held uncommitted on the row while a re-queue reads the
+   * run (still unmarked) and then writes: its write must fail once the mark
+   * commits, not queue the emptied run.
+   */
+  async function requeueUnderPendingMark(requeue: (id: string) => Promise<unknown>) {
+    const old = await finishedTask(45, "failed");
+    let commitMark!: () => void;
+    const markMayCommit = new Promise<void>((resolve) => (commitMark = resolve));
+    let markWritten!: () => void;
+    const markHeld = new Promise<void>((resolve) => (markWritten = resolve));
+    const sweep = db.transaction(async (tx) => {
+      await tx.execute(sql`UPDATE tasks SET prompt = '',
+        metadata = COALESCE(metadata, '{}'::jsonb)
+          || '{"retention":{"prunedAt":"2026-12-01T00:00:00.000Z"}}'::jsonb
+        WHERE id = ${old.id}`);
+      markWritten();
+      await markMayCommit;
+    });
+    await markHeld;
+    const attempt = requeue(old.id).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    // Wait until the re-queue's write is blocked on the row lock.
+    for (let i = 0; i < 100; i++) {
+      const [{ n }] = (await db.execute(sql`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`)) as unknown as Array<{
+        n: number;
+      }>;
+      if (n > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    commitMark();
+    await sweep;
+    const err = await attempt;
+    const r = await run(old.id);
+    return { err, r };
+  }
+
+  it("transitionTask's write refuses a run the sweep marked after it was read", async () => {
+    const taskService = await import("./task-service.js");
+    const { err, r } = await requeueUnderPendingMark((id) =>
+      taskService.transitionTask(id, TaskState.QUEUED, "user_retry"),
+    );
+    expect(err).toBeInstanceOf(RunPrunedError);
+    expect(r.state).toBe("failed");
+    expect(isPromptPruned(r)).toBe(true);
+  });
+
+  it("forceRedoTask's write refuses a run the sweep marked after it was read", async () => {
+    const taskService = await import("./task-service.js");
+    const { err, r } = await requeueUnderPendingMark((id) => taskService.forceRedoTask(id));
+    expect(err).toBeInstanceOf(RunPrunedError);
+    expect(r.state).toBe("failed");
+    expect(isPromptPruned(r)).toBe(true);
   });
 });

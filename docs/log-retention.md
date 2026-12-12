@@ -67,7 +67,7 @@ however old:
 - the Optio Local terminal of a Local task or Job run that isn't finished by
   the rules above: a Local task with its PR open, one that needs attention or
   needs recovery keeps its transcript, subagent transcripts, final screen and
-  preview however long ago the terminal exited. The terminal goes once its run
+  preview however long ago the terminal exited, and so does a chat someone resumed from that terminal (followed through `resumed_from_terminal_id`). The terminal goes once its run
   qualifies (or the run is deleted);
 - a PR review's chat while its pull request is open. Reviews don't record
   their PR's state, so Optio reads it from its own tasks on that PR; the chat
