@@ -9,6 +9,36 @@ import XCTest
 ///   (optional OPTIO_UITEST_TERMINAL_TITLE to navigate by row when the deep link
 ///   misses, OPTIO_UITEST_SHOT_DIR for PNGs, OPTIO_UITEST_MESSAGE to send)
 final class LocalSessionFacesUITests: XCTestCase {
+    func testOpenRecordedSubagent() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["OPTIO_UITEST_SERVER_URL"], let token = env["OPTIO_UITEST_TOKEN"],
+              let title = env["OPTIO_UITEST_TERMINAL_TITLE"], let child = env["OPTIO_UITEST_SUBAGENT_NAME"] else {
+            throw XCTSkip("requires a recorded Local subagent")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["OPTIO_DEV_SERVER_URL"] = url
+        app.launchEnvironment["OPTIO_DEV_TOKEN"] = token
+        app.launch()
+        let work = app.tabBars.buttons["Work"]
+        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        work.tap()
+        let history = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "History")).firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        let session = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let menu = app.buttons["session-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        app.buttons["Subagents"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", child)).firstMatch.waitForExistence(timeout: 15))
+        app.buttons["Usage details"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Estimated cost'")).firstMatch.exists)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+    }
+
     func testTranscriptAndScreenFaces() throws {
         let env = ProcessInfo.processInfo.environment
         guard let server = env["OPTIO_UITEST_SERVER_URL"], let token = env["OPTIO_UITEST_TOKEN"], let terminal = env["OPTIO_UITEST_TERMINAL_ID"] else {
@@ -20,7 +50,8 @@ final class LocalSessionFacesUITests: XCTestCase {
         app.launchEnvironment["OPTIO_DEV_OPEN_URL"] = "optio://local/\(terminal)"
         app.launch()
         sleep(8)
-        let toggle = app.segmentedControls.firstMatch
+        // One bar button flips between the two faces.
+        let toggle = app.buttons["session-view-toggle"].firstMatch
         // The dev deep link is best-effort (it can fire before the shell is up);
         // a second launch usually lands. Failing that, walk there by row title.
         if !toggle.waitForExistence(timeout: 4) {
@@ -42,13 +73,12 @@ final class LocalSessionFacesUITests: XCTestCase {
         XCTAssertTrue(toggle.exists, "view toggle not found")
         save(app.screenshot(), "1-transcript")
 
-        let screen = toggle.buttons.element(boundBy: 1)
-        screen.tap()
+        toggle.tap()
         sleep(4)
         save(app.screenshot(), "2-screen-passive")
 
         if let message = env["OPTIO_UITEST_MESSAGE"] {
-            toggle.buttons.element(boundBy: 0).tap()
+            toggle.tap()
             sleep(1)
             let field = app.textFields["Message the agent"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 5), "composer not found")
@@ -57,7 +87,7 @@ final class LocalSessionFacesUITests: XCTestCase {
             app.buttons["Send"].firstMatch.tap()
             sleep(6)
             save(app.screenshot(), "3-after-send")
-            screen.tap()
+            toggle.tap()
             sleep(3)
         }
 

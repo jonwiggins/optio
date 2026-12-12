@@ -17,7 +17,7 @@ final class SecretsModel {
             secrets = try await api.listSecrets()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         repos = (try? await repoList) ?? []
     }
@@ -75,7 +75,7 @@ struct SecretsView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showForm = true } label: { Image(systemName: "plus") }
+                    Button { showForm = true } label: { Label("New secret", systemImage: "plus") }
                 }
             }
         }
@@ -128,14 +128,14 @@ struct SecretsView: View {
                 Label(model.repoLabel(s.scope), systemImage: s.scope == nil || s.scope == "global" ? "globe" : "folder")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             case .private:
                 EmptyView()
             case .others:
                 Label(s.ownerName ?? "Someone", systemImage: "person")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
         }
         .swipeActions(edge: .trailing) {

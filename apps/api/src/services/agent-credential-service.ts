@@ -180,6 +180,14 @@ const SPECS: Record<string, CredentialSpec[]> = {
       verifiable: false,
       addable: true,
     },
+    {
+      secretName: "OPENCODE_API_KEY",
+      method: "api-key",
+      label: "OpenCode Zen / Go API key",
+      input: "token",
+      verifiable: false,
+      addable: true,
+    },
   ],
   openclaw: [
     {
@@ -404,7 +412,7 @@ export async function createAgentCredential(
     }
   }
   if (input.owner === "me") {
-    await storeSecret(spec.secretName, value, "user", undefined, actor.userId!);
+    await storeSecret(spec.secretName, value, "user", undefined, actor.userId);
   } else {
     await storeSecret(spec.secretName, value, "global");
   }

@@ -6,6 +6,10 @@ A **model provider** is a saved way for an agent CLI to reach its models other t
 sign-in. Today the one kind is **Amazon Bedrock**, for Claude Code (Anthropic models) and Codex
 (OpenAI models on Bedrock, through Codex's built-in `amazon-bedrock` provider).
 
+Pointing an agent at an OpenAI-/Anthropic-compatible endpoint (a proxy such as LiteLLM) is the
+other route: a connection's `shellEnv` exports the base-URL variables and a secret carries the
+key. See [LiteLLM proxy](litellm-proxy.md).
+
 Managed in **Settings → Model providers** (`GET/POST/PATCH/DELETE /api/model-providers`,
 `services/model-provider-service.ts`, table `model_providers`). A provider has:
 
@@ -49,7 +53,11 @@ known sign-in secrets, or a model provider. The Who section's **Signed in with**
 - the organization's secrets of the agent's known names — Claude Code: `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `CLAUDE_VERTEX_PROJECT_ID`; Codex: `OPENAI_API_KEY`, `CODEX_APP_SERVER_URL`;
   Gemini: `GEMINI_API_KEY`, `GOOGLE_CLOUD_PROJECT`; Copilot: `COPILOT_GITHUB_TOKEN`; Cursor:
-  `CURSOR_API_KEY`; OpenCode: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY`; OpenClaw:
+  `CURSOR_API_KEY`; OpenCode: any one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` /
+  `OPENCODE_API_KEY` (OpenCode Zen / Go) — a Repo Task or PR review run is given every stored
+  one, or, with a custom base URL (`opencodeBaseUrl`), none of them, only a placeholder key
+  (`OPENCODE_API_KEY`, like the Anthropic and OpenAI keys, is never in a repo pod's shared
+  environment and cannot be picked as a pod secret); OpenClaw:
   `OPENCLAW_API_KEY` — and the viewer's own (user-scope) rows of those names;
 - the model providers that serve the agent (`kind: "provider"`, the same pick as the Provider
   row used to be);

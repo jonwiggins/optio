@@ -19,6 +19,7 @@ import {
   shellQuote,
   type PresetImageId,
   type WorkSettings,
+  type LocalTranscriptEntry,
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
@@ -31,6 +32,7 @@ export async function createSession(input: {
   initialPrompt?: string;
   settings?: WorkSettings | null;
   assistant?: boolean;
+  assistantDefault?: boolean;
   userId?: string;
   workspaceId?: string | null;
   /** The name the user gave the session (New session form). */
@@ -56,6 +58,7 @@ export async function createSession(input: {
         links: extractWorkLinks(input.initialPrompt ?? "", { repoUrl, wrapWidth: Infinity }),
         settings: input.settings,
         assistant: input.assistant ?? false,
+        assistantDefault: input.assistantDefault ?? false,
       })
       .returning();
     await publishEvent({
@@ -392,7 +395,7 @@ export async function getActiveSessionCount(
  * events keeps the chat usable on reconnect without unbounded table growth.
  * Older events are pruned synchronously as new ones are inserted.
  */
-export const MAX_SESSION_CHAT_EVENTS = 5000;
+const MAX_SESSION_CHAT_EVENTS = 5000;
 
 export interface AppendSessionChatEventInput {
   sessionId: string;
@@ -465,6 +468,40 @@ export async function appendSessionChatEvent(input: AppendSessionChatEventInput)
   return event;
 }
 
+/** Latest recorded summary per native child, without fetching tool outputs to populate the rail. */
+export async function listSessionSubagents(sessionId: string) {
+  const summary = sql<
+    import("@optio/shared").SessionSubagent
+  >`${sessionChatEvents.metadata} #> '{frame,batch,agent}'`;
+  const id = sql`${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}'`;
+  const rows = await db
+    .selectDistinctOn([id], { summary })
+    .from(sessionChatEvents)
+    .where(and(eq(sessionChatEvents.sessionId, sessionId), sql`${id} is not null`))
+    .orderBy(id, desc(sessionChatEvents.seq));
+  return rows.map((row) => row.summary);
+}
+
+/** Read only this child's retained entries, even after the parent socket closes. */
+export async function sessionSubagentHistory(
+  sessionId: string,
+  agentId: string,
+  after: number,
+  limit: number,
+) {
+  const rows = await db.execute<{ entry: LocalTranscriptEntry }>(sql`
+    select distinct on ((entry->>'seq')::int) entry
+    from ${sessionChatEvents}
+    cross join lateral jsonb_array_elements(${sessionChatEvents.metadata} #> '{frame,batch,entries}') as entry
+    where ${sessionChatEvents.sessionId} = ${sessionId}
+      and ${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}' = ${agentId}
+      and (entry->>'seq')::int > ${after}
+    order by (entry->>'seq')::int, ${sessionChatEvents.seq}
+    limit ${limit}
+  `);
+  return rows.map((row) => row.entry);
+}
+
 /**
  * A session's chat history: the newest `limit` events (default 1000, at most
  * the retention cap), oldest first. A long session keeps up to
@@ -497,7 +534,7 @@ export async function listSessionChatEvents(
  * "what's been live recently" picture so the Done bucket reflects today's
  * activity, not historical noise.
  */
-export const SESSION_RECENT_ENDED_WINDOW_MS = 24 * 60 * 60 * 1000;
+const SESSION_RECENT_ENDED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Per-state counts of interactive sessions in a workspace. Drives the

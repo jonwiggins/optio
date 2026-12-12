@@ -105,7 +105,7 @@ test("the Optio menu shares the dashboard destinations and supports keyboard nav
   ).toHaveAttribute("aria-current", "page");
 });
 
-const API = "http://127.0.0.1:4931";
+import { API } from "./stack-ports";
 
 async function createSession(request: APIRequestContext, kind: "local" | "pod") {
   if (kind === "pod") {
@@ -163,7 +163,7 @@ for (const kind of ["local", "pod"] as const) {
         includeHidden: true,
       });
       await expect(sidebar.getByRole("button", { name: "Switch workspace: Acme" })).toBeVisible();
-      await expect(sidebar.getByRole("button", { name: /^Ask Optio/ })).toBeVisible();
+      await expect(sidebar.getByRole("button", { name: /^Optio Agent/ })).toBeVisible();
       await expect(sidebar.getByRole("link", { name: "All work", exact: true })).toHaveAttribute(
         "href",
         "/work",

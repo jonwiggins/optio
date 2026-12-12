@@ -202,7 +202,7 @@ into automation runs. The signed ones are public, verified purely by the provide
 or shared token, workspace-wide (one webhook per GitHub org / GitLab group / Slack app /
 Linear workspace / Jira site / Sentry integration), and each trigger's `config` carries
 the identity it listens for, so several people's automations can share one ingress. The
-self-secret ones (Pylon, Alertmanager / Grafana, Datadog) are per trigger.
+self-secret ones (Pylon, Alertmanager / Grafana, Datadog, Jenkins) are per trigger.
 
 | Source       | Ingress                                                                                                                                                                                                                 | Secret                                                                                          | Trigger `config`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -429,6 +429,11 @@ Webhook/Schedule/Ticket triggers ───────────┘        /ws
   an exited terminal replays it into the xterm at the recorded grid, so a finished session
   reads the way it ran instead of as a text preview; the preview is the fallback for rows
   recorded before snapshots existed.
+- **Subagents**. In a Claude Code or Codex session, expand **Subagents** under the session in the left rail and select a child. Its transcript opens in a resizable right pane beside the parent. The usage row expands to show model calls, uncached input, output, cache reads and writes, and estimated API cost. Unknown prices appear as unavailable. On iOS, open the session menu and choose **Subagents**. On Android, use **Subagents** in a Local session or under the actions menu in a live pod session. Ended sessions retain access to recorded children. Select a child and expand **Usage details** for its token breakdown and estimated cost.
+  - Claude Code emits a task ID and writes `<session-id>/subagents/agent-<id>.jsonl` beside the root transcript. The companion metadata names the task and links it to its spawning tool call. Each billed assistant response can appear on multiple content blocks.
+  - Codex emits collaboration events with the child thread ID. Its separate rollout names the parent thread. Optio checks that relationship, skips copied fork history, and attributes usage to the child's own responses.
+  - The daemon streams numbered child entries and cumulative usage snapshots. The API stores them under the parent terminal with the same session access checks. A finished session can recover its child history while its paired machine is online and still has the files. The collector uses the transcript size limits below, including a maximum of 20,000 entries per child.
+  - Pod runs using an image with `/opt/optio/subagent-observer.mjs` carry these records in their existing run logs. Pod chat and run log retention applies. A remote Codex app-server can keep its rollout on another machine, leaving only the lifecycle events exposed on stdout. Cost is an API-price estimate independent of the parent's usage ledger.
 - **The conversation** (`local_terminal_transcripts`). A screen is not a record of an agent
   session: Claude Code draws a full-screen TUI, so the bytes that survive its exit are one
   redraw of the last screen — the last message, not the exchange. The daemon also distills
@@ -612,7 +617,7 @@ automations, runLocations}}`; 409 while the host is connected
 - `GET|POST /api/local/blueprints/:id/triggers`,
   `PATCH|DELETE /api/local/blueprints/:id/triggers/:triggerId` — trigger CRUD
   (`manual` | `schedule` | `webhook` | `ticket` | `github` | `gitlab` | `slack` | `linear` | `jira` |
-  `pylon` | `pagerduty` | `sentry` | `alertmanager` | `datadog` — the same fourteen every target
+  `pylon` | `pagerduty` | `sentry` | `alertmanager` | `datadog` | `jenkins` — the same fifteen every target
   takes, see docs/tasks.md "Triggers"), rows in `workflow_triggers`
   with `target_type = "local_blueprint"`, served by the shared `services/trigger-service.ts`.
   Generic webhook ingress reuses `POST /api/hooks/:webhookPath`; event ingress is described
@@ -620,7 +625,7 @@ automations, runLocations}}`; 409 while the host is connected
 - `POST /api/webhooks/slack/events`, `POST /api/webhooks/linear`, `POST /api/webhooks/pagerduty`,
   `POST /api/webhooks/gitlab`, `POST /api/webhooks/jira`, `POST /api/webhooks/sentry` —
   signed event ingress (`routes/event-ingress.ts`); GitHub events ride the existing
-  `POST /api/webhooks/github`; Pylon, Alertmanager and Datadog deliveries go to
+  `POST /api/webhooks/github`; Pylon, Alertmanager, Datadog and Jenkins deliveries go to
   `POST /api/hooks/<type>/:triggerId` (`routes/hooks.ts`), checked against that trigger's own secret.
   Events fan out to every matching trigger whatever it targets (`fireEventTriggers` in
   `services/event-trigger-service.ts`) — a Job or scheduled Task in a pod as well as a
@@ -787,7 +792,7 @@ Host liveness: sweeper marks hosts offline after 90 s without a ping and fails
 
 Auth: standard WS auth + `requireWsRole(member)` + terminal ownership. Server → client:
 **binary frames are raw terminal bytes** (scrollback replay first, then live); JSON text
-frames are control: `{type:"status", state, attentionState, answersQueries?}` | `{type:"size", cols, rows}` |
+frames are control: `{type:"status", state, attentionState, attentionReason?, answersQueries?}` | `{type:"size", cols, rows}` |
 `{type:"exit", exitCode}` | `{type:"error", message}`. An exited terminal is not attached:
 the server sends `size` (the grid the final screen was recorded at), the screen bytes, then
 `exit` — in that order, so the viewer lays the grid out before painting. The web pane pins
@@ -850,7 +855,36 @@ before.
   conversation), and one you watched end stays where it was. While the session runs, Chat
   has a reply box (`components/local/chat-composer.tsx`) that writes your text plus Enter
   to the PTY over `POST /api/local/terminals/:id/input`. The Job run / Task pages' embedded
-  session does the same. Inside a terminal the app sidebar
+  session does the same. Codex **async questions** appear above that reply box on web,
+  iOS, and Android, with the supplied choices and a free-text **Other** answer. Nothing
+  is selected or sent automatically. Answers use the same input endpoint, and a failed
+  send leaves the question available. Terminal rendering and input are unchanged.
+  The existing input handler separates text from Enter to avoid Codex's paste detection;
+  [Enter delivers input to an active CLI turn](https://learn.chatgpt.com/docs/developer-commands?surface=cli),
+  so an async answer does not wait for the agent to finish.
+  The daemon recognizes `request_user_input_async` calls and the equivalent
+  `AgentMessage.questions` rollout item, deduplicating them by call ID. Replies carry
+  `{answer, question, questionItemId}` inside `send_user_message_question_reply`;
+  `questionItemId` is the JSON tuple `["request_user_input_async", callId, index]`.
+  Matching structured replies from any client settle that card; a normal user reply
+  dismisses the pending batch. Blank messages, failed sends, and malformed reply
+  envelopes do not dismiss questions. Chat renders replies as readable text.
+  While any question remains unanswered, the API projects **Needs your answer**
+  (`needs_you`, reason `question`) across session lists, Work, Watch and live status.
+  This is derived from stored question/reply/rewind entries, independent of chat
+  pagination and the daemon version. The daemon's execution status stays intact:
+  working or turn-complete reports cannot hide a pending question, and answering the
+  last one (or sending a normal reply) restores the latest status. Rewinds clear questions; killed and exited
+  processes keep their lifecycle status. The iOS Live Activity puts unanswered questions
+  ahead of ordinary pending sessions (oldest first within each group), in both foreground
+  snapshots and server push updates; **Later** snoozes still take precedence.
+  The terminal's bytes and input are unchanged.
+  This convention was checked against Codex CLI 0.166.0's generated schema and rollout.
+  It is distinct from blocking `item/tool/requestUserInput` JSON-RPC requests, which
+  still need the terminal. See the [official app-server protocol](https://learn.chatgpt.com/docs/app-server)
+  and [async tool guidance](https://developers.openai.com/api/docs/guides/async-tool-calling):
+  the async tool's schema belongs to its host, not the Responses API.
+  Inside a terminal the app sidebar
   is replaced by the **session rail** (`components/local/terminal-rail.tsx`): every
   terminal grouped as Needs you (oldest wait first) / Working / Idle / Finished, searchable
   by title, dir, host, or PR / ticket, with badges per row. A thumbtack at a row's top right

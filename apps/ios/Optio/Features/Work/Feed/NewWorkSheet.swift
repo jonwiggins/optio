@@ -20,8 +20,7 @@ struct NewSessionButton: View {
 
     var body: some View {
         if session.canCreateWork {
-            Button { show = true } label: { Image(systemName: "plus") }
-                .accessibilityLabel("New work")
+            Button { show = true } label: { Label("New work", systemImage: "plus") }
                 .sheet(isPresented: $show) { NewWorkSheet() }
         }
     }

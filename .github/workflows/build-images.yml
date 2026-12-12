@@ -20,14 +20,17 @@ env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/optio-agent
 
+# The default for every job; each job below says what more it needs.
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build-base:
     name: Build base (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write # pushes to GHCR
     strategy:
       fail-fast: false
       matrix:
@@ -39,10 +42,12 @@ jobs:
             runner: ubuntu-24.04-arm
             platform-tag: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -50,16 +55,16 @@ jobs:
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-base
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: images/base.Dockerfile
@@ -67,16 +72,21 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}-base,push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=base-${{ matrix.platform-tag }}
-          cache-to: type=gha,mode=max,scope=base-${{ matrix.platform-tag }}
+          # A tag's cache can be read by that tag alone (GitHub scopes caches to the ref and the
+          # default branch), so a release writing one only evicts main's caches: ~4 GB a release,
+          # against the repository's 10 GB, and CI's next Android build starts cold (9 minutes, not
+          # 40 s). A tag still reads main's, written by the main push the tag points at.
+          cache-to: ${{ github.ref_type == 'branch' && format('type=gha,mode=max,scope=base-{0}', matrix.platform-tag) || '' }}
 
       - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-base-${{ matrix.platform-tag }}
           path: /tmp/digests/*
@@ -87,29 +97,31 @@ jobs:
     name: Merge base manifest
     needs: build-base
     runs-on: ubuntu-latest
+    permissions:
+      packages: write
     outputs:
       base-tag: ${{ steps.meta.outputs.version }}
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: digests-base-*
           merge-multiple: true
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-base
           tags: |
@@ -118,19 +130,30 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      # Expressions go through env, never into the script text; the tags become an array, so
+      # a tag with a space or a glob character can't split or expand.
       - name: Create manifest
         working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-base
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.IMAGE_PREFIX }}-base@sha256:%s ' *)
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("${IMAGE}@sha256:${digest}"); done
+          docker buildx imagetools create "${args[@]}"
 
       - name: Inspect manifest
-        run: |
-          docker buildx imagetools inspect ${{ env.IMAGE_PREFIX }}-base:${{ steps.meta.outputs.version }}
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-base
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   build-presets:
     name: Build ${{ matrix.preset }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     needs: merge-base
     strategy:
       fail-fast: false
@@ -145,10 +168,12 @@ jobs:
             runner: ubuntu-24.04-arm
             platform-tag: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -156,16 +181,16 @@ jobs:
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: images/${{ matrix.preset }}.Dockerfile
@@ -175,16 +200,18 @@ jobs:
             BASE_IMAGE=${{ env.IMAGE_PREFIX }}-base:${{ needs.merge-base.outputs.base-tag }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}-${{ matrix.preset }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.preset }}-${{ matrix.platform-tag }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.preset }}-${{ matrix.platform-tag }}
+          # Main only, as for the base image above.
+          cache-to: ${{ github.ref_type == 'branch' && format('type=gha,mode=max,scope={0}-{1}', matrix.preset, matrix.platform-tag) || '' }}
 
       - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.preset }}-${{ matrix.platform-tag }}
           path: /tmp/digests/*
@@ -195,30 +222,32 @@ jobs:
     name: Merge ${{ matrix.preset }} manifest
     needs: build-presets
     runs-on: ubuntu-latest
+    permissions:
+      packages: write
     strategy:
       matrix:
         preset: [node, python, go, rust, full]
     steps:
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: digests-${{ matrix.preset }}-*
           merge-multiple: true
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}
           tags: |
@@ -227,12 +256,20 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      # Expressions go through env, never into the script text; the tags become an array, so
+      # a tag with a space or a glob character can't split or expand.
       - name: Create manifest
         working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}
         run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}@sha256:%s ' *)
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("${IMAGE}@sha256:${digest}"); done
+          docker buildx imagetools create "${args[@]}"
 
       - name: Inspect manifest
-        run: |
-          docker buildx imagetools inspect ${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}:${{ steps.meta.outputs.version }}
+        env:
+          IMAGE: ${{ env.IMAGE_PREFIX }}-${{ matrix.preset }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"

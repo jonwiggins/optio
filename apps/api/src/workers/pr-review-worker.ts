@@ -1,3 +1,4 @@
+import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { runBudgetHold } from "../services/usage-budget-service.js";
 /**
@@ -25,9 +26,11 @@ import {
   parseRepoUrl,
   PrReviewRunState,
   PrReviewState,
-  DEFAULT_STALL_THRESHOLD_MS,
   type PresetImageId,
   describeError,
+  PR_REVIEW_OUTPUT_PATH,
+  sanitizeJson,
+  stripNul,
 } from "@optio/shared";
 import { getAdapter } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
@@ -44,6 +47,7 @@ import {
   endOfLoss,
   endRunJob,
   onStreamError,
+  readReviewDraft,
   readRunStderr,
   recordRunStarted,
   removeRunDirectory,
@@ -112,7 +116,8 @@ async function transitionRun(
   const updates: Record<string, unknown> = {
     state: to,
     updatedAt: new Date(),
-    ...(patch ?? {}),
+    // Agent text (a summary, a stderr tail) can carry a NUL, which a text column can't hold.
+    ...sanitizeJson(patch ?? {}),
   };
   if (to === PrReviewRunState.RUNNING && !patch?.startedAt) updates.startedAt = new Date();
   if (
@@ -409,12 +414,14 @@ export function startPrReviewWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
-        const resolvedSecrets = await resolveSecretsForTask(
+        const resolvedSecrets = await repoRunSecrets({
+          agentType,
           secretNames,
-          review.repoUrl,
+          repoUrl: review.repoUrl,
           workspaceId,
           userId,
-        );
+          opencodeBaseUrl: repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+        });
         if (agentType === "pi")
           Object.assign(
             resolvedSecrets,
@@ -440,7 +447,7 @@ export function startPrReviewWorker() {
             userId,
           ).catch(() => null);
           if (oauthToken) {
-            allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken as string;
+            allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
           } else {
             throw new Error(
               "OAuth token mode selected but no CLAUDE_CODE_OAUTH_TOKEN secret found.",
@@ -475,9 +482,12 @@ export function startPrReviewWorker() {
             secretProxy: repoConfig.secretProxy ?? false,
             workspaceId,
             isolationPurpose: "review",
+            reserveSlot: true,
           },
         );
         repoPodId = pod.id;
+        // Taken with the pick, so runs picking at once never share one free slot.
+        slotHeld = true;
 
         await db
           .update(prReviewRuns)
@@ -514,13 +524,17 @@ export function startPrReviewWorker() {
         // run's output from here on, and this one does so right away. The
         // run is `running` once its start is recorded.
         const started = await repoPool.startTaskInRepoPod(pod, run.id, agentCommand, allEnv, {
+          // The draft is read back from the worktree (`readReviewDraft`):
+          // whatever is at its path before the agent runs — a file the repo
+          // commits there, a previous attempt's — is not the agent's.
+          clearFiles: [PR_REVIEW_OUTPUT_PATH],
+          slotReserved: true,
           // For claude, seed the stream-json stdin with the initial prompt.
           initialStdin:
             agentType === "claude-code"
               ? buildInitialClaudeStreamMessage(allEnv.OPTIO_PROMPT ?? "")
               : "",
         });
-        slotHeld = true;
         if (started.output.trim()) {
           log.debug({ setup: started.output.slice(-2000) }, "Run setup output");
         }
@@ -590,9 +604,6 @@ export function startPrReviewWorker() {
         if (repoPodId && slotHeld && ended !== "detached") {
           await repoPool.releaseRepoPodTask(repoPodId).catch(() => {});
           await repoPool.updateWorktreeState(run.id, "removed").catch(() => {});
-        } else if (repoPodId && !slotHeld) {
-          // The agent never started: the start gave the slot back itself.
-          await repoPool.updateWorktreeState(run.id, "removed").catch(() => {});
         }
       }
     }),
@@ -614,13 +625,10 @@ export function startPrReviewWorker() {
   return worker;
 }
 
-// Re-export stall threshold so callers can compute heartbeat consistently.
-export const PR_REVIEW_STALL_THRESHOLD_MS = DEFAULT_STALL_THRESHOLD_MS;
-
 // ── The run protocol: attaching to a review run's agent and finishing it ─────
 
 /** The attachment columns of a review run's row (run-attachment.ts). */
-export function reviewRunRef(runId: string): AttachRef {
+function reviewRunRef(runId: string): AttachRef {
   return { kind: "review-run", id: runId };
 }
 
@@ -638,8 +646,10 @@ const ACTIVE_RUN_STATES = [
 async function transitionRunFromActive(
   runId: string,
   to: PrReviewRunState,
-  patch: Partial<typeof prReviewRuns.$inferSelect> = {},
+  rawPatch: Partial<typeof prReviewRuns.$inferSelect> = {},
 ): Promise<typeof prReviewRuns.$inferSelect | null> {
+  // Agent text (an error, a stderr tail) can carry a NUL, which a text column can't hold.
+  const patch = sanitizeJson(rawPatch);
   const terminal =
     to === PrReviewRunState.COMPLETED ||
     to === PrReviewRunState.FAILED ||
@@ -826,8 +836,8 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
   // The exit with the run's result and spend — once, whichever instance
   // gets here (`settleRun` is a CAS on the exit).
   const settled = await settleRun(hold, {
-    resultSummary: result.summary,
-    errorMessage: result.error ?? null,
+    resultSummary: typeof result.summary === "string" ? stripNul(result.summary) : result.summary,
+    errorMessage: result.error ? stripNul(result.error) : null,
     ...addUsage(prReviewRuns, result),
   });
   if (settled === "taken" || settled === "reset") return endOfLoss(settled);
@@ -843,7 +853,10 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
         if (run.kind === "chat") {
           await prReviewService.appendChatReplyFromRun(runId);
         } else {
-          await prReviewService.parseReviewOutput(runId);
+          await prReviewService.parseReviewOutput(
+            runId,
+            await readReviewDraft(runtime, pod.handle, runId),
+          );
         }
       } catch (err) {
         log.warn({ err }, "Post-run parser failed");

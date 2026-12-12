@@ -28,6 +28,7 @@ vi.mock("../db/schema.js", () => ({
   },
   repos: {
     repoUrl: "repos.repoUrl",
+    workspaceId: "repos.workspace_id",
   },
 }));
 
@@ -49,6 +50,7 @@ vi.mock("../workers/task-worker.js", () => ({
 
 vi.mock("./repo-service.js", () => ({
   getRepoByUrl: vi.fn().mockResolvedValue(null),
+  getUniqueRepoByUrl: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("./secret-service.js", () => ({
@@ -75,25 +77,27 @@ import * as taskService from "./task-service.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { retrieveSecret } from "./secret-service.js";
 import { getGitHubToken } from "./github-token-service.js";
-import { getRepoByUrl } from "./repo-service.js";
+import { getRepoByUrl, getUniqueRepoByUrl } from "./repo-service.js";
 import { syncAllTickets, ticketCallConfig } from "./ticket-sync-service.js";
 import { logger } from "../logger.js";
 
 /**
  * Mock db.select() to handle two query patterns, matching on the .from() argument:
  * - db.select().from(ticketProviders).where(...) — returns providers
- * - db.select({...}).from(repos) — returns configured repos (no .where())
+ * - db.select({...}).from(repos).where(...) — returns the provider's workspace's repos
+ *
+ * A provider belongs to a workspace; one given without is in `ws-1`.
  */
 function mockDbSelect(providers: any[], configuredRepos: any[] = []) {
   (db.select as any) = vi.fn().mockImplementation(() => ({
     from: vi.fn().mockImplementation((table: any) => {
       if (table === ticketProviders) {
         return {
-          where: vi.fn().mockResolvedValue(providers),
+          where: vi.fn().mockResolvedValue(providers.map((p) => ({ workspaceId: "ws-1", ...p }))),
         };
       }
       if (table === repos) {
-        return Promise.resolve(configuredRepos);
+        return { where: vi.fn().mockResolvedValue(configuredRepos) };
       }
       return { where: vi.fn().mockResolvedValue([]) };
     }),
@@ -155,7 +159,7 @@ describe("ticket-sync-service", () => {
     vi.mocked(getTicketProvider).mockReturnValue(mockProvider as any);
 
     // No existing tasks
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
 
     vi.mocked(taskService.createTask).mockResolvedValue({
       id: "task-1",
@@ -179,7 +183,7 @@ describe("ticket-sync-service", () => {
     expect(mockProvider.addComment).toHaveBeenCalled();
   });
 
-  it("stamps created tasks with the repo's workspaceId (issue #544)", async () => {
+  it("stamps created tasks with the provider's workspace and reads its repo row (issue #544)", async () => {
     mockDbSelect([
       {
         id: "p1",
@@ -214,11 +218,12 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn().mockResolvedValue(undefined),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "task-1", maxRetries: 3 } as any);
 
     await syncAllTickets();
 
+    expect(getRepoByUrl).toHaveBeenCalledWith("https://github.com/o/r", "ws-1");
     expect(taskService.createTask).toHaveBeenCalledWith(
       expect.objectContaining({
         repoUrl: "https://github.com/o/r",
@@ -227,10 +232,11 @@ describe("ticket-sync-service", () => {
     );
   });
 
-  it("falls back to a NULL workspaceId when the repo is not configured", async () => {
+  it("keeps the provider's workspace when that workspace has not registered the repo", async () => {
     mockDbSelect([
       {
         id: "p1",
+        workspaceId: "ws-team",
         source: "github",
         config: { repoUrl: "https://github.com/o/r" },
         enabled: true,
@@ -238,7 +244,7 @@ describe("ticket-sync-service", () => {
       },
     ]);
 
-    // getRepoByUrl default mock resolves null (unknown repo)
+    // getRepoByUrl default mock resolves null (the workspace has no such repo)
     vi.mocked(getTicketProvider).mockReturnValue({
       fetchActionableTickets: vi.fn().mockResolvedValue([
         {
@@ -255,14 +261,79 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn().mockResolvedValue(undefined),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "task-2", maxRetries: 3 } as any);
 
     await syncAllTickets();
 
+    expect(getRepoByUrl).toHaveBeenCalledWith("https://github.com/o/r", "ws-team");
     expect(taskService.createTask).toHaveBeenCalledWith(
-      expect.objectContaining({ workspaceId: null }),
+      expect.objectContaining({ workspaceId: "ws-team", agentType: "claude-code" }),
     );
+  });
+
+  it("a deployment-wide provider follows the repo, as before providers had workspaces", async () => {
+    mockDbSelect([
+      {
+        id: "p1",
+        workspaceId: null,
+        deploymentWide: true,
+        source: "github",
+        config: { repoUrl: "https://github.com/o/r" },
+        enabled: true,
+        initialSyncAt: new Date("2026-01-01"),
+      },
+    ]);
+    vi.mocked(getUniqueRepoByUrl).mockResolvedValueOnce({
+      id: "repo-1",
+      workspaceId: "ws-team",
+      defaultAgentType: "codex",
+    } as any);
+    vi.mocked(getTicketProvider).mockReturnValue({
+      fetchActionableTickets: vi.fn().mockResolvedValue([
+        {
+          title: "Team issue",
+          body: "",
+          source: "github",
+          externalId: "987",
+          url: "",
+          labels: [],
+        },
+      ]),
+      fetchTicketComments: vi.fn().mockResolvedValue([]),
+      addComment: vi.fn().mockResolvedValue(undefined),
+    } as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
+    vi.mocked(taskService.createTask).mockResolvedValue({ id: "task-3", maxRetries: 3 } as any);
+
+    await syncAllTickets();
+
+    expect(getRepoByUrl).toHaveBeenCalledWith("https://github.com/o/r");
+    expect(getUniqueRepoByUrl).toHaveBeenCalledWith("https://github.com/o/r");
+    expect(taskService.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-team", agentType: "codex" }),
+    );
+  });
+
+  it("starts nothing for a provider whose workspace was deleted", async () => {
+    mockDbSelect([
+      {
+        id: "p1",
+        workspaceId: null,
+        deploymentWide: false,
+        source: "github",
+        config: { repoUrl: "https://github.com/o/r" },
+        enabled: true,
+        initialSyncAt: new Date("2026-01-01"),
+      },
+    ]);
+    const fetchActionableTickets = vi.fn().mockResolvedValue([]);
+    vi.mocked(getTicketProvider).mockReturnValue({ fetchActionableTickets } as any);
+
+    expect(await syncAllTickets()).toBe(0);
+
+    expect(fetchActionableTickets).not.toHaveBeenCalled();
+    expect(taskService.createTask).not.toHaveBeenCalled();
   });
 
   it("skips tickets that already have tasks", async () => {
@@ -328,7 +399,7 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn(),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "t-1", maxRetries: 3 } as any);
 
     await syncAllTickets();
@@ -368,7 +439,7 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn(),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "t-1", maxRetries: 3 } as any);
 
     await syncAllTickets();
@@ -406,7 +477,7 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn(),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
 
     const count = await syncAllTickets();
     expect(count).toBe(0);
@@ -454,7 +525,7 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn().mockRejectedValue(new Error("comment failed")),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "t-1", maxRetries: 3 } as any);
 
     const count = await syncAllTickets();
@@ -488,7 +559,7 @@ describe("ticket-sync-service", () => {
       fetchTicketComments: vi.fn().mockResolvedValue([]),
       addComment: vi.fn().mockResolvedValue(undefined),
     } as any);
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask)
       .mockResolvedValueOnce({ id: "t-201", maxRetries: 3 } as any)
       .mockResolvedValueOnce({ id: "t-202", maxRetries: 3 } as any);
@@ -498,7 +569,7 @@ describe("ticket-sync-service", () => {
     expect(taskService.transitionTask).toHaveBeenCalledWith("t-202", "queued", "ticket_sync");
   });
 
-  it("queries configuredRepos only once even with multiple providers", async () => {
+  it("queries a workspace's repos only once even with multiple providers", async () => {
     mockDbSelect(
       [
         {
@@ -527,7 +598,7 @@ describe("ticket-sync-service", () => {
 
     // db.select() should be called exactly twice:
     // 1. providers query (from ticketProviders)
-    // 2. configuredRepos query (from repos) — only once, not per provider
+    // 2. the workspace's repos (from repos) — only once, not per provider
     expect(db.select).toHaveBeenCalledTimes(2);
   });
 
@@ -561,7 +632,7 @@ describe("ticket-sync-service", () => {
       addComment: vi.fn(),
     } as any);
 
-    vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+    vi.mocked(taskService.listTasks).mockResolvedValue([]);
     vi.mocked(taskService.createTask).mockResolvedValue({ id: "t-1", maxRetries: 3 } as any);
 
     await syncAllTickets();
@@ -842,7 +913,7 @@ describe("ticket-sync-service", () => {
       ]);
       const updates = mockDbUpdate();
       const provider = mockProviderWithTicket();
-      vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+      vi.mocked(taskService.listTasks).mockResolvedValue([]);
       vi.mocked(taskService.createTask).mockResolvedValue({ id: "t1", maxRetries: 2 } as any);
 
       const count = await syncAllTickets();
@@ -914,7 +985,7 @@ describe("ticket-sync-service", () => {
       ]);
       mockDbUpdate();
       const provider = mockProviderWithTicket();
-      vi.mocked(taskService.listTasks).mockResolvedValue([] as any);
+      vi.mocked(taskService.listTasks).mockResolvedValue([]);
       vi.mocked(taskService.createTask).mockResolvedValue({ id: "t1", maxRetries: 2 } as any);
 
       const count = await syncAllTickets();

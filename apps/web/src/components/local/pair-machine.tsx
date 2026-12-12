@@ -91,7 +91,11 @@ export function PairMachineGuide({
         </p>
       )}
 
-      <Step n={++step} title="Build the CLI" note="It isn't on npm yet. Needs Node 20+ and pnpm.">
+      <Step
+        n={++step}
+        title="Build the CLI"
+        note="It isn't on npm yet. Needs Node 22.12+ and pnpm."
+      >
         <CommandBlock lines={cmds.build} />
         {!compact && (
           <p className="text-[11px] text-text-muted/80 mt-1.5">
@@ -193,7 +197,7 @@ function Step({
 }
 
 /** A copyable shell snippet. */
-export function CommandBlock({ lines }: { lines: string[] }) {
+function CommandBlock({ lines }: { lines: string[] }) {
   const [copied, setCopied] = useState(false);
   const text = lines.join("\n");
   const copy = async () => {

@@ -1,7 +1,8 @@
+import { observeSubagents } from "../utils/subagent-observer.js";
 import { shellQuote } from "@optio/shared";
 import { OPENCODE_AUTO_APPROVE_FLAG, opencodeHeadlessEnabled } from "@optio/agent-adapters";
 import { piCommand } from "../utils/pi-command.js";
-import { EXPORT_CODEX_HOME } from "../utils/codex-config.js";
+import { EXPORT_CODEX_API_KEY, EXPORT_CODEX_HOME } from "../utils/codex-config.js";
 import {
   copilotMcpConfigFlag,
   EXPORT_GEMINI_HOME,
@@ -59,6 +60,7 @@ export function buildPooledAgentCommand(
       return [
         ...authSetup,
         `echo "[optio] Running ${label} (Claude Code)..."`,
+        observeSubagents("claude"),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
         `  --input-format stream-json \\`,
@@ -76,6 +78,8 @@ export function buildPooledAgentCommand(
           : "";
       return [
         `echo "[optio] Running ${label} (Codex)..."`,
+        observeSubagents("codex"),
+        ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex
         // releases. Codex reads a non-TTY stdin to EOF before its first model

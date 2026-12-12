@@ -1,6 +1,5 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -18,7 +17,7 @@ import { START_SCRIPT } from "../services/remote-workspaces/start-script.js";
  * secret) and rate-limited, as is `workspace-start.sh`, the script that pairs
  * a remote workspace (services/remote-workspaces/start-script.ts).
  */
-export const CLI_TARBALL_IMAGE_PATH = "/app/static/optio-cli.tgz";
+const CLI_TARBALL_IMAGE_PATH = "/app/static/optio-cli.tgz";
 
 export function cliTarballPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.OPTIO_CLI_TARBALL?.trim() || CLI_TARBALL_IMAGE_PATH;
@@ -52,11 +51,11 @@ export function installServerOrigin(
 }
 
 /** The installer, with `server` as the default OPTIO_SERVER. */
-export function installScript(server: string): string {
+function installScript(server: string): string {
   return `#!/bin/sh
 # The Optio CLI installer (GET /api/cli/install.sh; docs/remote-workspaces.md).
 # Installs the CLI into ~/.optio/cli and the \`optio\` command into ~/.optio/bin.
-# Needs Node.js 20+ and tar; downloads with curl or wget.
+# Needs Node.js 22.12+ and tar; downloads with curl or wget.
 set -eu
 
 DEFAULT_SERVER='${server}'
@@ -65,9 +64,11 @@ OPTIO_HOME="\${OPTIO_HOME:-$HOME/.optio}"
 
 fail() { echo "optio install: $*" >&2; exit 1; }
 
-command -v node >/dev/null 2>&1 || fail "Node.js 20 or newer is needed (no node on PATH)"
+command -v node >/dev/null 2>&1 || fail "Node.js 22.12 or newer is needed (no node on PATH)"
 major=$(node -p 'process.versions.node.split(".")[0]')
-[ "$major" -ge 20 ] 2>/dev/null || fail "Node.js 20 or newer is needed (found $(node --version))"
+minor=$(node -p 'process.versions.node.split(".")[1]')
+{ [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 12 ]; }; } 2>/dev/null ||
+  fail "Node.js 22.12 or newer is needed (found $(node --version))"
 command -v tar >/dev/null 2>&1 || fail "tar is needed"
 
 fetch() {
@@ -113,7 +114,7 @@ export async function cliDownloadRoutes(rawApp: FastifyInstance) {
         summary: "The Optio CLI installer",
         description:
           "A POSIX shell script: `curl -fsSL <server>/api/cli/install.sh | sh` checks for " +
-          "Node.js 20+, downloads /api/cli/optio-cli.tgz from OPTIO_SERVER (default: this " +
+          "Node.js 22.12+, downloads /api/cli/optio-cli.tgz from OPTIO_SERVER (default: this " +
           "server), unpacks it into ~/.optio/cli and writes ~/.optio/bin/optio. Public.",
         tags: ["System"],
         security: [],

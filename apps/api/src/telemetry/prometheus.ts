@@ -19,9 +19,6 @@
  */
 import { logger } from "../logger.js";
 
-/** The default Prometheus exporter port (the registered 9464). */
-export const DEFAULT_METRICS_PORT = 9464;
-
 /**
  * The port `OPTIO_METRICS_PORT` asks for, or null when the endpoint is off
  * (unset, empty, `0`, `off`, `false`) or the value isn't a port (1-65535).
@@ -41,8 +38,8 @@ export function prometheusEnabled(): boolean {
 }
 
 /**
- * The Prometheus reader on `OPTIO_METRICS_PORT`, listening as soon as it is
- * made, or null when the endpoint is off. Series carry no `otel_scope_*`
+ * The Prometheus reader on `OPTIO_METRICS_PORT`, listening on every interface
+ * as soon as it is made, or null when the endpoint is off. Series carry no `otel_scope_*`
  * labels (one scope, `optio-api`, would be on every one); `target_info`
  * keeps the service name and version. A value that isn't a port is logged
  * and leaves the endpoint off: monitoring never stops the API from starting.
@@ -62,7 +59,67 @@ export async function prometheusReader(): Promise<
     return null;
   }
   const { PrometheusExporter } = await import("@opentelemetry/exporter-prometheus");
-  return new PrometheusExporter({ port, endpoint: "/metrics", withoutScopeInfo: true }, (err) => {
+  const { createServer } = await import("node:http");
+
+  // Optio runs the listener and hands requests to the exporter. The
+  // exporter's own listener binds to `localhost` unless told a host, where
+  // Prometheus (which scrapes the pod's address through the metrics Service)
+  // can't reach it, and it can't be told "every interface" on an IPv6 pod
+  // (`::` breaks its request parsing). `listen` with no host is every
+  // interface, IPv6 and IPv4 where the machine has both: what it was before.
+  class Reader extends PrometheusExporter {
+    private readonly listener = createServer((req, res) => {
+      let path: string | null = null;
+      try {
+        path = new URL(req.url ?? "", "http://metrics.invalid").pathname;
+      } catch {
+        // Falls through to 400.
+      }
+      if (path === "/metrics") this.getMetricsRequestHandler(req, res);
+      else res.writeHead(path === null ? 400 : 404).end();
+    }).unref();
+
+    /**
+     * Starts listening; `done` hears how that went, once. The `error`
+     * handler stays for the listener's lifetime: a server with none throws
+     * its next error (a failed accept when the process is out of file
+     * descriptors, say) as an uncaught exception, which stops the API.
+     * Monitoring never does that: a later error is logged — the first of
+     * its kind, then at most once a minute while it repeats — and the
+     * listener carries on.
+     */
+    listen(done: (err?: Error) => void): void {
+      let started = false;
+      const said = new Map<string, number>();
+      this.listener.on("error", (err: NodeJS.ErrnoException) => {
+        if (!started) {
+          started = true;
+          done(err);
+          return;
+        }
+        const code = err.code ?? err.message;
+        const now = Date.now();
+        if (now - (said.get(code) ?? -Infinity) < 60_000) return;
+        said.set(code, now);
+        logger.error({ err, port }, "The metrics endpoint's listener reported an error");
+      });
+      this.listener.listen(port, () => {
+        started = true;
+        done();
+      });
+    }
+
+    override async onShutdown(): Promise<void> {
+      await super.onShutdown();
+      await new Promise<void>((resolve) => {
+        this.listener.closeAllConnections();
+        this.listener.close(() => resolve());
+      });
+    }
+  }
+
+  const reader = new Reader({ preventServerStart: true, withoutScopeInfo: true });
+  reader.listen((err) => {
     if (err) {
       logger.error(
         { err, port },
@@ -72,6 +129,7 @@ export async function prometheusReader(): Promise<
       logger.info({ port }, `Prometheus metrics on :${port}/metrics`);
     }
   });
+  return reader;
 }
 
 /**

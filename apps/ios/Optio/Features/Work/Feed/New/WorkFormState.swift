@@ -261,7 +261,7 @@ final class WorkFormState {
             addSecret(name)
             return true
         } catch {
-            self.error = "Couldn't save the secret: \(ErrorText.humanize(error))"
+            self.error = ErrorText.message(error, doing: "Couldn't save the secret")
             return false
         }
     }
@@ -616,7 +616,7 @@ final class WorkFormState {
             }
             return created
         } catch {
-            self.error = "Couldn't create it: \(ErrorText.humanize(error))"
+            self.error = ErrorText.message(error, doing: "Couldn't create it")
             return nil
         }
     }

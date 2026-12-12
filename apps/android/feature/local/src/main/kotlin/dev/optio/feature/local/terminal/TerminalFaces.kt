@@ -83,7 +83,8 @@ import dev.optio.feature.local.model.LocalPresentation
 import dev.optio.feature.local.model.LocalSessionView
 import dev.optio.feature.local.model.LocalSessionViewRule
 import dev.optio.feature.local.stream.LocalTerminalStream
-import dev.optio.feature.local.transcript.LocalTranscriptLog
+import dev.optio.feature.local.transcript.CodexQuestionCards
+import dev.optio.core.ui.log.LocalTranscriptLog
 import dev.optio.feature.local.ui.optioIsDark
 import java.time.Instant
 import java.time.ZoneId
@@ -195,7 +196,7 @@ internal fun TranscriptFace(
     entries: List<LocalTranscriptEntry>,
     canSend: Boolean,
     autofocus: Boolean,
-    onSend: suspend (String) -> Unit,
+    onSend: suspend (String) -> Boolean,
     onComposerFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -225,6 +226,7 @@ internal fun TranscriptFace(
             }
         }
         if (canSend) {
+            CodexQuestionCards(entries, terminal.id)
             if (terminal.attentionState == LocalAttentionState.WORKING) {
                 val who = (terminal.spec as? LocalTerminalSpec.Agent)?.agent?.let(LocalPresentation::agentLabel)?.substringBefore(' ') ?: "The agent"
                 Text(

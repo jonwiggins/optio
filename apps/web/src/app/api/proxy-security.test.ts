@@ -52,6 +52,31 @@ describe("browser authentication boundaries", () => {
     expect(hostile.cookies.get("__Host-optio_oauth_verifier")).toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it("answers 404 for the API's pod-only /api/internal paths without forwarding them", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    for (const path of [
+      "/api/internal",
+      "/api/internal/git-credentials?scope=x",
+      "/api/internal/persistent-agents/inbox",
+      "/api/%69nternal/persistent-agents",
+      "//api//internal/persistent-agents",
+    ]) {
+      const res = await GET(new NextRequest(`https://optio.example${path}`));
+      expect(res.status, path).toBe(404);
+    }
+    const posted = await POST(
+      new NextRequest("https://optio.example/api/internal/persistent-agents/send", {
+        method: "POST",
+        body: "{}",
+      }),
+    );
+    expect(posted.status).toBe(404);
+    expect(fetch).not.toHaveBeenCalled();
+    // Paths that merely start with the same letters still go through.
+    await GET(new NextRequest("https://optio.example/api/internals"));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it("forwards the browser's address so the API's per-client limits count the browser", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ ok: true }));
     vi.stubGlobal("fetch", fetch);

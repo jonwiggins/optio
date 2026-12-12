@@ -1,3 +1,5 @@
+import { SubagentTracker } from "./subagent-tracker.js";
+import type { SubagentBatch } from "@optio/shared";
 import { closeSync, existsSync, openSync, readSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +97,7 @@ function insideAny(dir: string, allowed: string[]): boolean {
 }
 
 export interface SessionTranscript {
+  subagents?: SubagentBatch[];
   entries: LocalTranscriptEntry[];
   usage?: LocalTerminalUsage | null;
   /** Why there is nothing to show, when there isn't. */
@@ -108,6 +111,7 @@ export function readSessionTranscript(opts: {
   allowedDirs: string[];
   configDir?: string;
   codexHome?: string;
+  subagentsOnly?: boolean;
   /** The prompt the session was spawned with, tagged `prompt` like the live stream does. */
   launchPrompt?: string;
 }): SessionTranscript {
@@ -123,10 +127,13 @@ export function readSessionTranscript(opts: {
   if (!cwd || !insideAny(cwd, opts.allowedDirs)) {
     return { entries: [], error: "The session ran outside this machine's allowlisted dirs" };
   }
+  const format = codex ? "codex" : "claude";
+  const subagents = new SubagentTracker(path, format, opts.codexHome).poll();
+  if (opts.subagentsOnly) return { entries: [], subagents };
   const tracker = new TranscriptTracker();
   tracker.setLaunchPrompt("backfill", opts.launchPrompt);
-  const format = codex ? "codex" : "claude";
   return {
+    subagents,
     entries: tracker.update("backfill", path, format),
     usage: new UsageTracker().update("backfill", path, format),
   };

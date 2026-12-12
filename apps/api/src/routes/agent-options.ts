@@ -1,8 +1,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { ALL_PROVIDER_IDS, PROVIDER_CATALOGS, type AgentProviderId } from "@optio/shared";
-import { getProviderOptions, invalidateProviderCache } from "../services/agent-options-service.js";
+import { ALL_PROVIDER_IDS, PROVIDER_CATALOGS } from "@optio/shared";
+import {
+  getProviderOptions,
+  type ProviderOptionsResult,
+} from "../services/agent-options-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
 import { providerAllowed, unavailableMessage } from "../services/feature-guard.js";
@@ -40,6 +43,12 @@ const ProviderOptionsResponseSchema = z
     cached: z.boolean(),
     refreshedAt: z.number().nullable(),
     error: z.string().optional(),
+    errorDetail: z
+      .string()
+      .optional()
+      .describe(
+        "Why the live probe failed, as the probe saw it (it can name the gateway): sent to deployment admins only",
+      ),
     liveFrom: z
       .string()
       .optional()
@@ -63,6 +72,57 @@ const requireAdminWhenAuthenticated = async (req: FastifyRequest, reply: Fastify
     });
   }
 };
+
+/**
+ * May this caller force a fresh upstream probe? A probe runs with the
+ * workspace's agent credential — or, failing that, the deployment's — so it
+ * takes the role that manages them: a workspace admin (the same gate as
+ * `POST …/options/refresh`). Anyone else asking for `refresh=true` gets the
+ * ordinary, cached answer: the web picker, iOS and Android send it from a
+ * Refresh button every member sees.
+ */
+function mayForceRefresh(req: FastifyRequest): boolean {
+  if (isAuthDisabled()) return true;
+  return req.user?.workspaceRole === "admin";
+}
+
+/**
+ * May this caller read the probe's own error? It can name the gateway in
+ * `ANTHROPIC_BASE_URL`, which may be the deployment's secret, so only a
+ * deployment admin (or, before anyone claimed the role, an admin of the
+ * founding workspace — `requireDeploymentAdmin`'s rule).
+ */
+async function maySeeProbeDetail(req: FastifyRequest): Promise<boolean> {
+  if (isAuthDisabled()) return true;
+  if (!req.user) return false;
+  const { isDeploymentAdmin, hasDeploymentAdmin, isFoundingWorkspaceAdmin } =
+    await import("../services/sign-in-config-service.js");
+  try {
+    if (await isDeploymentAdmin(req.user)) return true;
+    return !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id));
+  } catch {
+    return false;
+  }
+}
+
+async function optionsResponse(
+  req: FastifyRequest,
+  provider: string,
+  result: ProviderOptionsResult,
+) {
+  const errorDetail =
+    result.errorDetail && (await maySeeProbeDetail(req)) ? result.errorDetail : undefined;
+  return {
+    provider,
+    source: result.source,
+    cached: result.cached,
+    refreshedAt: result.refreshedAt,
+    ...(result.error ? { error: result.error } : {}),
+    ...(errorDetail ? { errorDetail } : {}),
+    ...(result.liveFrom ? { liveFrom: result.liveFrom } : {}),
+    catalog: result.catalog,
+  };
+}
 
 export async function agentOptionsRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
@@ -94,8 +154,10 @@ export async function agentOptionsRoutes(rawApp: FastifyInstance) {
         operationId: "getAgentProviderOptions",
         summary: "Get model & options for a specific agent provider",
         description:
-          "Return the catalog for a single provider. If `refresh=true`, bypass " +
-          "the Redis cache and reprobe the provider's list-models API. " +
+          "Return the catalog for a single provider. If `refresh=true` and the " +
+          "caller is a workspace admin, bypass the Redis cache and reprobe the " +
+          "provider's list-models API (at most once per credential every 30s); " +
+          "anyone else gets the ordinary, cached answer. " +
           "Providers without a public list-models endpoint (Copilot, OpenCode, " +
           "OpenClaw) always return the hardcoded baseline. OpenAI (Codex) also " +
           "merges the model catalog the caller's Optio Local machines read from " +
@@ -111,15 +173,12 @@ export async function agentOptionsRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const provider = req.params.provider as AgentProviderId;
+      const provider = req.params.provider;
       if (!providerAllowed(provider)) {
         return reply.status(404).send({ error: unavailableMessage(provider) });
       }
-      const forceRefresh = req.query.refresh === "true" || req.query.refresh === "1";
-
-      if (forceRefresh) {
-        await invalidateProviderCache(provider);
-      }
+      const forceRefresh =
+        (req.query.refresh === "true" || req.query.refresh === "1") && mayForceRefresh(req);
 
       const workspaceId = req.user?.workspaceId ?? null;
       const result = await getProviderOptions(provider, {
@@ -128,15 +187,7 @@ export async function agentOptionsRoutes(rawApp: FastifyInstance) {
         machines: { userId: req.user?.id, hostId: req.query.hostId },
       });
 
-      reply.send({
-        provider,
-        source: result.source,
-        cached: result.cached,
-        refreshedAt: result.refreshedAt,
-        ...(result.error ? { error: result.error } : {}),
-        ...(result.liveFrom ? { liveFrom: result.liveFrom } : {}),
-        catalog: result.catalog,
-      });
+      reply.send(await optionsResponse(req, provider, result));
     },
   );
 
@@ -146,11 +197,12 @@ export async function agentOptionsRoutes(rawApp: FastifyInstance) {
       preHandler: [requireAdminWhenAuthenticated],
       schema: {
         operationId: "refreshAgentProviderOptions",
-        summary: "Invalidate the cache and reprobe a provider",
+        summary: "Reprobe a provider, bypassing the cache",
         description:
           "Admin-only shortcut for explicit refresh from the UI's Refresh " +
           "button. Equivalent to `GET /api/agents/:provider/options?refresh=true` " +
-          "but always POST so browsers/proxies don't cache it.",
+          "(including the once-per-credential-every-30s bound) but always POST " +
+          "so browsers/proxies don't cache it.",
         tags: ["Setup & Settings"],
         params: providerParamsSchema,
         response: {
@@ -161,26 +213,17 @@ export async function agentOptionsRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const provider = req.params.provider as AgentProviderId;
+      const provider = req.params.provider;
       if (!providerAllowed(provider)) {
         return reply.status(404).send({ error: unavailableMessage(provider) });
       }
-      await invalidateProviderCache(provider);
       const workspaceId = req.user?.workspaceId ?? null;
       const result = await getProviderOptions(provider, {
         workspaceId,
         forceRefresh: true,
         machines: { userId: req.user?.id },
       });
-      reply.send({
-        provider,
-        source: result.source,
-        cached: result.cached,
-        refreshedAt: result.refreshedAt,
-        ...(result.error ? { error: result.error } : {}),
-        ...(result.liveFrom ? { liveFrom: result.liveFrom } : {}),
-        catalog: result.catalog,
-      });
+      reply.send(await optionsResponse(req, provider, result));
     },
   );
 }

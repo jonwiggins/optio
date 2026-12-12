@@ -70,6 +70,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://your-backend:4318
 | `optio_worker_job_duration_seconds`     | Histogram | `worker`, `success`                                |
 | `optio_pod_health_events_total`         | Counter   | `event_type`, `repo`                               |
 | `optio_webhook_deliveries_total`        | Counter   | `event`, `success`                                 |
+| `optio_tls_handshakes_total`            | Counter   | `leg`, `protocol`, `group`                         |
 
 ### High-Signal OTel Logs
 

@@ -20,7 +20,9 @@ server's MagicDNS address.
 
 ## Prerequisites
 
-- Xcode 27+ with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`)
+- Xcode 27+ with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+  **Build releases with Xcode 27.1 or later**: the SDK an app is built with decides how
+  it is shown on an open iPhone Duo (see [Wide screens](#wide-screens-an-open-iphone-duo-ipad))
 - `brew install xcodegen` — the `.xcodeproj` is generated from `project.yml` and not committed
 - Node toolchain from the monorepo root (`pnpm install`) for type generation
 
@@ -79,43 +81,73 @@ See [RELEASING.md](RELEASING.md) for signing, archive/export/upload commands,
 privacy declarations, internal testing, and physical-device checks. The main
 Optio container release does not publish the iOS app.
 
-## Ask Optio
+## Optio Agent
 
-**Optio Agent** has its own tab, also reached by Ask Optio shortcuts from Overview,
-Work and More. The gear opens native settings for all six harnesses, catalog models
-and runtime options, with admin-only saving. The chat shows the runtime/model
-reported by the server. Tool allowlist editing remains available on the web.
-The native assistant streams replies from `/ws/optio/chat`, previews proposed work,
-and provides explicit Approve / Decline controls. Every proposed setting remains
-available under All settings. Work links open their native detail screen.
+**Optio Agent** has its own tab, also reached from Overview, Work and More.
+Start independent sessions with the compose button. On iPhone, All sessions opens
+an inline searchable directory; on iPad, the directory stays beside the conversation.
+Each card shows its latest message and working, queued, unread, or approval state.
+The header stays compact regardless of session count. Session details contains
+rename, clear, end, reconnect, and native agent settings. Ending retains history
+and created work, and removes the session on other devices too.
 
-Use the microphone on the iOS keyboard to dictate into the editable draft, then
-Send. This uses the system keyboard; Optio does not record microphone audio.
-The assistant displays the same saved conversation as the web app for the selected
-server, workspace and account. Switching tabs or backgrounding the app disconnects
-only the view; work continues on the server. Returning refreshes history and pending
-approvals, and transient network failures reconnect automatically. A loading state
-remains visible until history arrives, so an unconnected view never looks like a new
-conversation. Adjacent streamed text fragments are restored as one readable reply.
-Scrolling back pauses automatic following; Latest returns to the newest message.
-The assistant accepts history frames up to 16 MiB, above URLSession’s default limit.
-Drafts stay local, message echoes are deduplicated by request id, and reconnecting
-never resends an action. Clear conversation is available only while idle with no
-pending approvals or queued messages, and removes history only after server acknowledgement.
-Messages can be submitted while a turn is thinking, executing, or awaiting approval.
-A separate queue shows requests in order with cancellation controls; only started
-turns enter the transcript. The draft clears after server acknowledgement, and queue
-snapshots restore state after reconnecting.
-The assistant uses the selected server’s PAT and workspace. Viewers see a member-access
-explanation; they cannot send messages or approve actions.
+`OptioAssistantWorkspace` owns one model and WebSocket per session. Switching
+sessions preserves each draft and keeps every conversation connected while the
+agent tab is visible. Backgrounding or leaving the tab disconnects observers only;
+server work continues. Returning refreshes saved history, queues, and pending
+approvals without replaying actions. The session list reconciles every 15 seconds
+and on pull-to-refresh. Older servers without `/api/optio/sessions` retain their
+single default conversation, with an explanation for unavailable session controls.
+Server/account changes recreate the workspace, keeping their conversations separate.
+
+Messages use the shared native Markdown renderer, including horizontally scrollable
+tables within the transcript. Scrolling back pauses following; Latest returns to
+new output. Dictate with the system keyboard into the editable draft, then Send.
+Messages submitted during a turn join a cancellable queue and clear the draft only
+on acknowledgement. Approve / Decline controls include every proposed work setting.
+Clear and end remain disabled during work, unacknowledged sends, queued messages,
+and pending approvals; destructive actions require confirmation. Viewers see a
+member-access explanation. Native settings support all six harnesses, model catalogs,
+and runtime options with admin-only saving. Tool allowlists remain editable on web.
 
 ## Local sessions on the phone
 
 A Local (on-your-machine) session opens on its **Chat** — the agent's
 conversation distilled by the daemon, reflowed for the phone, with a composer
 that writes your message plus Enter to the PTY — whenever one exists, live or
-finished; a plain shell falls back to the **Terminal** (SwiftTerm). The toggle in
-the header switches between them (`Features/Live/Local/SessionView.swift`).
+finished; a plain shell falls back to the **Terminal** (SwiftTerm). One button in
+the navigation bar flips between them (`Features/Live/Local/SessionView.swift`).
+
+A session screen has no header block: the conversation gets the screen. The
+navigation bar carries the identity (runtime mark with its state dot, title,
+status and place), and tapping it opens **Details**: the full path, usage,
+facts, linked PRs and tickets, the command (`Core/UI/SessionChrome.swift`,
+`sessionChrome(_:)`). A one-line notice appears under the bar only for what
+can't wait (an error, an offline machine, a queued start). On a phone the tab
+bar is hidden while a session is open. Pod sessions use the same chrome; their
+pull requests are in the More menu and the details sheet.
+
+The transcript (`Core/UI/AgentLogView.swift`) lays out eagerly, a window of the
+latest 120 blocks with "Show earlier messages" above it, so a fling never
+outruns layout and comes to rest on blank space. It stays at the end through
+new output, the keyboard, a rotation and a fold; a reader who scrolled up stays
+where they were, by the same fraction of the conversation when the width
+changes, and by the same row when earlier messages load above. Replies render
+block Markdown: headings, lists, quotes, tables, and code blocks that scroll
+sideways with a copy button (`Core/UI/ChatMarkdown.swift`). The composer is a
+dock at the bottom safe-area edge; while it has focus a **Hide keyboard** button
+sits beside it, and dragging the conversation down puts the keyboard away too.
+Drafts are kept per conversation (`ChatDrafts`). A message stays in the field
+until its send succeeded (`ComposerDraft`), so a failed send never loses it.
+
+Work-session chat shows an outgoing message immediately, with Sending, Sent,
+or an unconfirmed-delivery label. Local sends use the acknowledged input route;
+the pending bubble disappears when the machine's transcript contains the message.
+An uncertain send stays visible and is never automatically retried. The footer
+distinguishes active work, waiting for input, reconnecting, and a finished session.
+Pod chat also restores history on reconnect and joins streamed text into replies.
+Both follow new output only while you're at the bottom; sending jumps to your
+new message. Return inserts a newline, and the send button submits the draft.
 
 One PTY, one grid, sized for the screen in use (the server decides:
 `apps/api/src/services/local-grid.ts`). The Terminal face coming on screen, with
@@ -179,6 +211,22 @@ wrist action. This is the mirrored iPhone activity, not a standalone Watch app
 or watch-face complication. Tapping retains the system handoff to iPhone.
 iOS 17 uses the same phone layout without supplemental families.
 
+On an iPhone Duo the Dynamic Island stands upright beside the camera
+(`isDynamicIslandLimitedInWidth`, iOS 27). There each region keeps its number
+whole by dropping what surrounds it: the compact sides show only the counts
+(capped at "99+"), the expanded sides show a symbol over the number instead of
+a number over a noun, rows stack their name over status and clock, and the
+buttons stack. `IslandFit` in `WatchLiveActivity.swift` chooses the layout;
+`islandNarrowOverride` forces it for the snapshot renders.
+
+The **Usage limits** widget (`Widgets/UsageWidget.swift`, data in
+`Shared/UsageSnapshot.swift`) shows the same numbers as the Overview's limits
+panel: the worst window as a ring on small, every window as a meter on medium,
+and a gauge or one line per provider on the Lock Screen. It reads the active
+server every 15 minutes and keeps the last good numbers in the app group, so a
+failed read shows them with their time rather than a blank. Tapping it opens
+the Overview.
+
 `WidgetSnapshots` renders every family, state and appearance, and checks Live
 Activity and Watch heights at narrow widths and larger text settings:
 
@@ -240,7 +288,117 @@ Optio/
   Generated/      SharedTypes.swift (generated) + AnyCodable.swift
   Features/       one folder per screen group, each with its own APIClient extension
 OptioTests/       XCTest unit tests
+OptioUITests/     XCUITest suites; each skips unless its lab variables are set
 ```
+
+## Errors, loading, and text that fits
+
+Every error the app shows is worded in `Core/UI/ErrorText.swift`
+(`ErrorText.present(_:what:)` → a title, a detail and a symbol), never by
+`localizedDescription`. A **cancelled request is not an error**: `APIClient`
+throws `CancellationError` for it, `ErrorText` returns nil, and `ErrorRow` /
+`ErrorPage` / `errorToast` show nothing (it used to surface as a red
+"cancelled" whenever a screen went away mid-request). Use `ErrorRow` for a
+failure inside a list, `ErrorPage` when the whole screen could not load,
+`error.userMessage` for a toast, and `ErrorText.message(error, doing:
+"Couldn't save the secret")` for an action that failed.
+
+The first screen of a launch is `ConnectingView` (`App/RootView.swift`), on the
+same background colour as the launch screen (`LaunchBackground` in the asset
+catalog), so the app appears in place.
+
+Text should fit rather than end in an ellipsis at default text size: prefer
+wrapping to a second line, or `ViewThatFits` with a shorter form, over
+`lineLimit(1)`. The session title in the navigation bar picks the widest of
+title + status · place, a shorter place, no place, and the title alone on two
+lines; the rows of the list beside the workspace's panes (`WorkRowCompactView`)
+wrap a long name, and keep the age and the split button in one fixed column so
+a row's height does not change as panes open. Previews of arbitrary content (a
+tool call's command, a message excerpt) may still be cut short.
+
+## Wide screens: an open iPhone Duo, iPad
+
+The Work tab is one workspace (`Features/Work/Workspace/`, `WorkHubView`). On a
+narrow screen it is the list and the detail pushed over it. With room for two
+columns (width ≥ 636pt and a regular size class: an open Duo, an iPad) it is
+the list beside what is open:
+
+- **Two columns** (under 1020pt: an open Duo either way up, an iPad mini, Split
+  View): equal halves, so on a Duo the seam between them is the fold. The list
+  and one pane; or, with the row's split button (also a swipe action and a
+  context-menu item, **Open beside**), two sessions side by side with the list
+  put away. The pane's bar brings the list back and closes the pane.
+- **Three columns** (1020pt and up: an iPad in landscape): the list stays beside
+  both panes.
+
+`WorkspaceModel` is the same state in both shapes, so folding and unfolding
+moves nothing: the focused pane becomes the pushed detail and back, each
+conversation keeps its scroll position and draft, and the open panes are
+restored with the scene (`@SceneStorage`). Deep links, notifications and "Open"
+from other tabs land in a pane when the workspace is wide.
+
+What an open Duo gives an app depends on the SDK it was built with:
+
+| Built with           | On the open inner display                                           |
+| -------------------- | ------------------------------------------------------------------- |
+| Xcode 26 and earlier | Scaled phone layout                                                 |
+| Xcode 27.0           | Fills the display, inset below the status bar; bars stay horizontal |
+| Xcode 27.1 and later | Edge to edge, with the navigation and tab bars down the side        |
+
+The app is ready for the last row without code that needs it: bars are standard
+toolbars whose items are `Label`s (a vertical bar shows icon and title; a
+custom principal view such as the session title falls back to the screen's
+`navigationTitle`), every orientation is supported, nothing reads `UIScreen.main`, and layout
+follows the width it is given rather than the device (the one idiom check is
+the iPad's tab bar, below). So **keep new toolbar items as `Label`s and set a `navigationTitle` on
+every screen**. On iPad the tab bar is kept at the bottom (the floating top bar
+would sit on the columns' own navigation bars).
+
+### Testing the layout
+
+There is no Duo simulator in Xcode 27.0. Debug builds can draw the whole app
+in a centred canvas of any size inside a larger simulator, which gives the real
+size classes and widths of the Duo's displays on a 13-inch iPad simulator held
+upright:
+
+```bash
+xcrun simctl launch --terminate-running-process <ipad-13-uuid> dev.optio.ios \
+  --optio-ui-test-server=http://127.0.0.1:4972 --optio-dev-canvas=669x951   # open, upright
+#                                              --optio-dev-canvas=951x669   # open, on its side
+#                                              --optio-dev-canvas=466x678   # closed
+```
+
+It is a stand-in for geometry only: the hinge, the vertical bars and the
+system's own insets need a Duo or its simulator. `--optio-ui-test-server=` pairs
+with a dev lab without the sign-in form (both are launch arguments because Xcode
+27 relaunches a UI-test app without its launch environment).
+
+The layout suites run against the showcase lab with long conversations played
+by `scripts/lab-playback.mjs` (the real Local protocol, fictional sessions, runs
+nothing). From the repository root:
+
+```bash
+bash apps/android/scripts/test-api.sh start --port 4972 --no-seed
+node scripts/showcase/seed.mjs --lab 4972
+node apps/ios/scripts/lab-playback.mjs 4972 &
+
+cd apps/ios
+export TEST_RUNNER_OPTIO_UITEST_SERVER_URL=http://127.0.0.1:4972
+export TEST_RUNNER_OPTIO_UITEST_ROW_A="Polish the checkout experience"
+export TEST_RUNNER_OPTIO_UITEST_ROW_B="billing"
+# Two sessions side by side, at the Duo's open size (any 13-inch iPad simulator):
+TEST_RUNNER_OPTIO_UITEST_CANVAS=669x951 xcodebuild test -project Optio.xcodeproj -scheme Optio \
+  -destination "platform=iOS Simulator,id=<ipad-13-uuid>" -only-testing:OptioUITests/WorkspaceUITests
+# The conversation stays put through rotation, keyboard, background and flings (an iPhone simulator):
+xcodebuild test -project Optio.xcodeproj -scheme Optio \
+  -destination "platform=iOS Simulator,id=<iphone-uuid>" -only-testing:OptioUITests/TranscriptPinUITests
+```
+
+`TEST_RUNNER_OPTIO_UITEST_SHOT_DIR=<dir>` saves each step as a PNG. Without the
+canvas variable `WorkspaceUITests` uses the simulator's own size (an iPad mini
+is two columns) and also rotates. Both suites skip when the variables are
+unset. Stop the lab with `kill` on the playback process and
+`bash apps/android/scripts/test-api.sh stop --port 4972`.
 
 ## Cross-tab navigation
 
@@ -251,7 +409,7 @@ screen `pendingWorkView`) to select its sub-section.
 
 ## CI
 
-`scripts/check-swift-types.sh` (job "Swift Types In Sync") fails the build when
+`scripts/check-swift-types.sh` (the "Swift types in sync" step of CI's Checks job) fails the build when
 `SharedTypes.swift` is stale relative to `packages/shared/src/types`. The app
 itself is not built in CI yet (needs a macOS runner).
 
@@ -295,3 +453,14 @@ App icon), rendered with the same opaque recipe into
 `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES` in `project.yml`) plus an
 `IconPreview-<Slug>.imageset` copy for the in-app thumbnails.
 `Design/icons/contact-sheet.png` shows them all at 120px.
+
+### Agent workspace UI checks
+
+Run `node apps/ios/scripts/agent-ui-fixture.mjs` from the repository root to
+start a loopback-only, in-memory HTTP/WebSocket fixture on port 4978. Then run
+`OptioAssistantWorkspaceUITests` with
+`TEST_RUNNER_OPTIO_UITEST_AGENT_SERVER_URL=http://127.0.0.1:4978` in the
+environment of `xcodebuild test`. The suite checks switching, per-session drafts, search, queued
+messages, approvals, rename, guarded ending, and keyboard layout. It also saves
+screenshots in the result bundle. Restart the fixture between runs to restore
+its sample conversations. It never runs an agent or touches a real workspace.

@@ -96,6 +96,52 @@ export class UsageTracker {
     transcriptPath: string,
     format: TranscriptFormat = "claude",
   ): LocalTerminalUsage | null {
+    const state = this.stateFor(terminalId, transcriptPath, format);
+    const before = state.turns;
+    state.tail.readNew((line) => this.fold(state, line));
+    return state.turns === before ? null : this.snapshot(state);
+  }
+
+  /** Feed an already attributed child line, excluding any inherited fork prefix. */
+  record(id: string, path: string, format: TranscriptFormat, line: string): void {
+    this.fold(this.stateFor(id, path, format), line);
+  }
+
+  /** Current Codex rollouts identify each billed response and its owning thread. */
+  recordRequest(
+    id: string,
+    path: string,
+    payload: {
+      response_id?: string;
+      model?: string;
+      service_tier?: string;
+      usage?: Record<string, number>;
+    },
+  ): void {
+    const state = this.stateFor(id, path, "codex");
+    const raw = payload.usage;
+    if (!raw || !payload.response_id || state.seen.has(payload.response_id)) return;
+    state.seen.add(payload.response_id);
+    const n = (k: string) => (Number.isFinite(raw[k]) ? Math.max(0, raw[k]) : 0);
+    const cacheReadTokens = n("cached_input_tokens");
+    const cacheWriteTokens = n("cache_write_input_tokens");
+    this.addTurn(
+      state,
+      {
+        inputTokens: Math.max(0, n("input_tokens") - cacheReadTokens - cacheWriteTokens),
+        outputTokens: n("output_tokens"),
+        cacheReadTokens,
+        cacheWriteTokens,
+      },
+      payload.model ?? state.codexModel,
+      {
+        inputTokens: n("input_tokens"),
+        serviceTier: payload.service_tier ?? state.codexServiceTier,
+      },
+    );
+  }
+
+  private stateFor(terminalId: string, transcriptPath: string, format: TranscriptFormat) {
     let state = this.byTerminal.get(terminalId);
     if (!state || state.transcriptPath !== transcriptPath || state.format !== format) {
       // A new session id (e.g. `claude --resume` inside the same terminal)
@@ -103,10 +149,7 @@ export class UsageTracker {
       state = emptyState(transcriptPath, format);
       this.byTerminal.set(terminalId, state);
     }
-    const before = state.turns;
-    this.consume(state);
-    if (state.turns === before) return null;
-    return this.snapshot(state);
+    return state;
   }
 
   current(terminalId: string): LocalTerminalUsage | null {
@@ -116,10 +159,6 @@ export class UsageTracker {
 
   remove(terminalId: string): void {
     this.byTerminal.delete(terminalId);
-  }
-
-  private consume(state: TerminalUsageState): void {
-    state.tail.readNew((line) => this.fold(state, line));
   }
 
   private fold(state: TerminalUsageState, line: string): void {

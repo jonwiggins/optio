@@ -11,10 +11,13 @@
 # ranges plus deployment-specific deniedEgressCidrs. DNS is limited to CoreDNS.
 {{- $denied := .Values.networkPolicy.deniedEgressCidrs | default list }}
 {{- $v4 := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
-{{- $v6 := list "::/128" "::1/128" "::ffff:0:0/96" "64:ff9b::/96" "100::/64" "fc00::/7" "fe80::/10" "fec0::/10" "ff00::/8" }}
+{{- /* No IPv4-mapped range (::ffff:0:0/96) in $v6: Kubernetes reads it as IPv4 and
+     refuses the policy; traffic to a mapped address is IPv4 and meets $v4. */}}
+{{- $v6 := list "::/128" "::1/128" "64:ff9b::/96" "100::/64" "fc00::/7" "fe80::/10" "fec0::/10" "ff00::/8" }}
 {{- range $denied }}
 {{- if contains ":" . }}{{ $v6 = append $v6 . }}{{ else }}{{ $v4 = append $v4 . }}{{ end }}
 {{- end }}
+{{- $internal := include "optio.internalEgress" . | fromYaml }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -76,6 +79,32 @@ spec:
             except:
               {{- toYaml (uniq $v6) | nindent 14 }}
             {{- end }}
+    {{- if or $internal.cidrs $internal.namespaces }}
+    # Internal services (networkPolicy.internalEgress): the private
+    # addresses and in-cluster namespaces this deployment's agents need.
+    - to:
+        {{- range $internal.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- range $internal.namespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          {{- with .podLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+        {{- end }}
+      {{- with $internal.ports }}
+      ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
     # Explicit administrator-authorized private Connections / node-local DNS.
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}

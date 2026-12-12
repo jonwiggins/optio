@@ -260,7 +260,7 @@ struct PullRequestSummaryView: View {
     private func launch() async {
         launching = true
         defer { launching = false }
-        do { reviewId = try await api.createPrReview(prUrl: pr.url).id } catch { self.error = error }
+        do { reviewId = try await api.createPrReview(prUrl: pr.url).id } catch { if !ErrorText.isCancellation(error) { self.error = error } }
     }
 }
 
@@ -284,7 +284,7 @@ final class ReviewsListModel {
             self.repos = (try? await repos) ?? []
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         loaded = true
     }

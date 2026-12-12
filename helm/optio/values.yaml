@@ -28,6 +28,15 @@ workspaces:
 onboarding:
   enabled: false
 
+# The release check and in-app update (OPTIO_UPDATE_CHECK). On: the API asks
+# ghcr.io for newer releases, the Overview offers an update banner and deployment
+# admins can roll the API to a new tag from it. Off: no request to any registry,
+# no banner, and POST /api/cluster/update is refused. Turn it off when the
+# cluster has no route to the internet or upgrades only through Helm / Zarf
+# (docs/air-gapped.md).
+updates:
+  check: true
+
 # ──────────────────────────────────────────────────────────────────────────────
 # API Server
 # ──────────────────────────────────────────────────────────────────────────────
@@ -120,6 +129,13 @@ web:
   # api.service.type=NodePort and nothing here, the web alone falls back to
   # http://localhost:<nodePort>; the API keeps publicUrl for its callbacks.
   publicApiUrl: ""
+  # The offline UI (OPTIO_OFFLINE_UI), for a network whose browsers reach only
+  # internal services: no image is loaded from a host outside the deployment
+  # (an avatar the sign-in provider gave on gravatar.com or github.com shows
+  # the placeholder instead) and links to outside pages (token pages, key
+  # consoles, the changelog) are left out. Off changes nothing
+  # (docs/air-gapped.md).
+  offline: false
   resources:
     requests:
       cpu: 100m
@@ -160,6 +176,24 @@ optio:
 # GITLAB_, OIDC_ISSUER_URL/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET).
 existingSecrets: {}
 
+# Docker-in-Docker repo pods (a repo's `dockerInDocker`, allowed per workspace
+# by a workspace admin's `allowDockerInDocker`).
+dockerInDocker:
+  # Off (default): DinD pods get the base spec, SYS_CHROOT in a pod user
+  # namespace. On: they get the spec that runs rootful dockerd (uid 0, Docker's
+  # default capabilities plus SYS_ADMIN / SYS_PTRACE / NET_ADMIN, Unconfined
+  # seccomp and AppArmor), which is kept off the node only by the pod's user
+  # namespace (hostUsers: false). Turn it on only on a cluster that runs pods
+  # in user namespaces (Kubernetes 1.33+, a container runtime with support,
+  # not dropped by an admission policy). Optio checks anyway: it refuses a pod
+  # whose stored spec lost hostUsers: false, and each such pod has an init
+  # container that refuses to start it in the node's user namespace.
+  # Sets OPTIO_DIND_PRIVILEGED on the API. See docs/production-eks.md.
+  privileged: false
+  # Behind TLS-inspecting networks put the PEM CA here so registry pulls don't
+  # die at x509 (dind-entrypoint.sh installs it). Empty = no ConfigMap, no CA volume.
+  caCert: ""
+
 agent:
   # Separate identity from the API's Kubernetes administrator service account.
   # Attach an EKS Pod Identity/IRSA role here only when agents need AWS access.
@@ -177,6 +211,12 @@ agent:
     # Local: optio-                           →  optio-node:latest
     prefix: "ghcr.io/jonwiggins/optio-agent-"
   imagePullPolicy: IfNotPresent
+  # Offline baseline (OPTIO_AGENT_OFFLINE): every agent pod gets the bundled
+  # CLIs' documented switches for telemetry, self-update and update checks
+  # (Claude Code, OpenCode, Copilot, pi, gh, glab, npm / pnpm), so agents make no
+  # non-essential connection. Off by default; on in the Zarf package.
+  # The list: apps/api/src/services/agent-offline-env.ts, docs/air-gapped.md.
+  offline: false
   # Envoy sidecar proxy for secret isolation.
   # When repos.secretProxy is enabled, this image is added as a sidecar to agent pods.
   # The sidecar intercepts outbound HTTPS requests and injects auth headers so the
@@ -275,6 +315,24 @@ networkPolicy:
   # or nonstandard / node-local DNS. These rules apply to every agent pod.
   # Do not grant access to PostgreSQL, Redis or cloud instance metadata.
   extraEgress: []
+  # Internal services agent pods may reach, on top of DNS and the Optio API
+  # (docs/air-gapped.md#agent-network-policy). The rule above blocks every
+  # private address, so on a private network (GitLab, the registry, the
+  # model gateway, package mirrors) list them here. Each list also takes
+  # comma-separated strings ("10.20.0.0/24,10.30.4.15/32").
+  internalEgress:
+    # Addresses or ranges outside the cluster, e.g. ["10.20.0.0/24"]. Don't
+    # list a range that contains the cluster's pod or service network: use
+    # namespaces below for in-cluster services instead. Host names, ranges
+    # wider than /8, loopback (127.0.0.0/8, ::1) and link-local
+    # (169.254.0.0/16, fe80::/10) are refused.
+    cidrs: []
+    # Namespaces whose pods agents may reach (an in-cluster GitLab, registry
+    # or gateway): a name, or { namespace, podLabels } for some pods only.
+    # This release's own namespace (PostgreSQL, Redis) is refused.
+    namespaces: []
+    # TCP ports for both lists. [] allows every port.
+    ports: [443, 80, 22]
 
 # Marketplace skills (issue #497) are synced into the database
 # (`installed_skill_files`), so every API pod serves them and no volume is
@@ -325,9 +383,28 @@ configAsCode:
 # ──────────────────────────────────────────────────────────────────────────────
 postgresql:
   enabled: true
+  # The bundled PostgreSQL's major version: "18" (the default) or "16".
+  # 18 runs image18 and does its TLS key exchange with a hybrid post-quantum
+  # group (tls.groups). An install whose volume holds a PostgreSQL 16 database
+  # is upgraded on the first start of 18, by itself: dump with 16, restore
+  # into a new 18 database. It needs about twice the database's size free on
+  # the volume, keeps the 16 database (pgdata-16) and the dump on the volume
+  # until you remove them, and Optio is unavailable while it runs.
+  # docs/postgres-18.md has the details, the disk cost, and how to go back.
+  # "16" keeps PostgreSQL 16 and upgrades nothing.
+  # `helm upgrade --reuse-values` keeps the previous chart's values, which
+  # have no majorVersion: such a release stays on 16 (use
+  # --reset-then-reuse-values to take the new default).
+  majorVersion: "18"
+  # PostgreSQL 16: the server with majorVersion "16"; with "18", only the
+  # automatic upgrade's dump of a 16 database. Keep it a 16 image.
   image:
     repository: postgres
     tag: "16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
+  # PostgreSQL 18: the server with majorVersion "18" (the backup job's too).
+  image18:
+    repository: postgres
+    tag: "18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
   resources:
     requests:
       cpu: 100m
@@ -343,13 +420,42 @@ postgresql:
   auth:
     database: optio
     username: optio
-    # REQUIRED when auth is enabled. Override this in production.
+    # REQUIRED when auth is enabled, unless existingSecret is set. Override this in production.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no credentials Secret of its own, so
+    # nothing secret ends up in values or in `helm template` output (GitOps).
+    # DATABASE_URL then carries no password: the API and the backup job read
+    # it from PGPASSWORD.
+    existingSecret: ""
+    existingSecretKey: POSTGRES_PASSWORD
   # TLS encryption for the in-cluster Postgres connection.
   # When enabled, a self-signed CA + server cert are generated at install time
   # and the DATABASE_URL is configured with sslmode=verify-full.
   tls:
     enabled: true
+    # As redis.tls: set to false if providing certs externally (e.g.,
+    # cert-manager) and populate postgresql.tls.existingSecret.
+    autoGenerateCert: true
+    # Name of an existing Secret with tls.crt, tls.key and ca.crt, issued for
+    # <release>-postgres (and .<namespace>.svc.cluster.local). Only used when
+    # autoGenerateCert is false.
+    existingSecret: ""
+    # The one elliptic curve the server uses for the TLS key exchange
+    # (PostgreSQL's ssl_ecdh_curve). PostgreSQL's own default is prime256v1
+    # (P-256); secp384r1 (P-384) is the stronger NIST curve. Both are classical
+    # elliptic-curve Diffie-Hellman, not post-quantum. PostgreSQL 16 takes a
+    # single curve here and cannot use X25519 or a hybrid group. Empty leaves
+    # PostgreSQL's default. Changing it restarts PostgreSQL; no data changes.
+    # Read only with majorVersion "16".
+    ecdhCurve: secp384r1
+    # With majorVersion "18" (the default), used instead of ecdhCurve: the groups the server
+    # accepts for the TLS key exchange, most preferred first
+    # (PostgreSQL 18's ssl_groups, a colon-separated list). X25519MLKEM768 is
+    # the hybrid post-quantum group (X25519 with ML-KEM-768); X25519 and
+    # secp384r1 (P-384) are the classical fallbacks for a client that does not
+    # offer it. Empty leaves PostgreSQL's default (X25519:prime256v1).
+    groups: "X25519MLKEM768:X25519:secp384r1"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Redis (built-in)
@@ -359,7 +465,11 @@ redis:
   enabled: true
   image:
     repository: redis
-    tag: "7-alpine@sha256:6ba19c50b56777f5c11c58eff8ddb69d0d5f27ba131cffb63f180ccfd43c66af"
+    # Redis has no setting for TLS key-exchange groups: its OpenSSL's defaults
+    # decide. Alpine 3.22 carries OpenSSL 3.5, which accepts the hybrid
+    # post-quantum group the API offers (X25519MLKEM768); a 3.21 build
+    # negotiates X25519. Keep the base in the tag (docs/redis.md).
+    tag: "7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   # Kubernetes nodeSelector for Redis pods (opt-in).
   nodeSelector: {}
   resources:
@@ -378,7 +488,8 @@ redis:
     # (e.g., cert-manager) and populate redis.tls.existingSecret.
     autoGenerateCert: true
     # Name of an existing TLS Secret (type kubernetes.io/tls with ca.crt key).
-    # Only used when autoGenerateCert is false.
+    # Only used when autoGenerateCert is false; left empty then, a Secret named
+    # <release>-redis-tls must exist.
     existingSecret: ""
   # Redis password authentication (requirepass). Strongly recommended alongside TLS.
   auth:
@@ -386,6 +497,11 @@ redis:
     # Leave empty to auto-generate a 32-char password at install time.
     # The password is stored in a K8s Secret and persisted across upgrades.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no auth Secret of its own, so nothing
+    # secret or random ends up in values or in `helm template` output (GitOps).
+    existingSecret: ""
+    existingSecretKey: REDIS_PASSWORD
   # Keep Redis state on a PVC (append-only file) so BullMQ's delayed and
   # in-flight jobs and short-lived keys survive a Redis pod restart or the
   # cluster's nodes scaling to zero. Off by default: Redis is then in-memory
@@ -455,7 +571,10 @@ backup:
     accessMode: ReadWriteOnce
   s3:
     # https://minio.example.com:9000 — its certificate must be one the AWS
-    # CLI image trusts. Empty: AWS's own endpoints.
+    # CLI image trusts. Empty: AWS's own endpoints. With an endpoint that is
+    # not AWS (its host is not under amazonaws.com or amazonaws.com.cn), the
+    # AWS CLI sends checksums only where the API requires one: its default
+    # ones are refused by Google Cloud Storage's S3-compatible API.
     endpoint: ""
     bucket: ""
     prefix: "optio/"    # e.g. the environment's name; the dumps go under it
@@ -476,8 +595,11 @@ backup:
       tag: "1.34.12"
     # The pod's scratch space for one dump between pg_dump and the upload.
     scratchSize: 20Gi
-  # The image pg_dump and pg_restore come from; empty: postgresql.image (16).
-  # An external PostgreSQL newer than 16 needs that version's image here.
+  # The image pg_dump and pg_restore come from; empty: the bundled
+  # PostgreSQL's image (postgresql.image18, 18; postgresql.image with
+  # postgresql.majorVersion "16"), and postgresql.image (16) for an external
+  # database. pg_dump refuses a server newer than itself: an external
+  # PostgreSQL newer than 16 needs that version's image here.
   image:
     repository: ""
     tag: ""
@@ -526,6 +648,14 @@ auth:
   # Emails that are deployment admins (may change how everyone signs in),
   # besides the ones made so in the app. e.g. ["ops@example.com"]
   deploymentAdmins: []
+  # Optional limits on sign-in sessions and on the API keys a CLI login
+  # creates (docs/sign-in.md). 0 = none, as before: a session lasts 30 days
+  # and ends after 7 days unused, and a CLI key never expires. A deployment
+  # admin can change them in Settings → Access, which wins.
+  sessions:
+    maxHours: 0       # a session ends this long after sign-in, 1-720 (OPTIO_SESSION_MAX_HOURS)
+    idleMinutes: 0    # a session unused this long ends, 5-10080 (OPTIO_SESSION_IDLE_MINUTES)
+  cliKeyMaxDays: 0    # a new CLI key expires after this, 1-3650 (OPTIO_CLI_KEY_MAX_DAYS)
   # OAuth provider credentials — optional (see above).
   github:
     clientId: ""
@@ -581,6 +711,10 @@ auth:
     linkByEmail: false        # true: a first sign-in whose email matches one existing account gets that account; only if people can't change their own mail attribute
     displayName: "Corporate account"  # The form's heading on the login page
     caPem: ""                 # PEM bundle of the CA behind the directory's certificate (caBundle below covers it too)
+    # true: LDAP sign-in must be encrypted (ldaps:// or STARTTLS). A plain
+    # ldap:// directory, set here or in the app, is refused when saved, tested
+    # and used. Applies even when url is empty (the directory is set in the app).
+    requireTls: false
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GitHub webhook signature validation
@@ -590,7 +724,7 @@ webhook:
   # /api/webhooks/slack/actions, /api/webhooks/linear, /api/webhooks/pagerduty,
   # /api/webhooks/gitlab, /api/webhooks/jira, /api/webhooks/sentry) take no
   # Optio session; each rejects every delivery until its secret below is set.
-  # (Pylon, Alertmanager / Grafana and Datadog deliveries go to
+  # (Pylon, Alertmanager / Grafana, Datadog and Jenkins deliveries go to
   # /api/hooks/<type>/<trigger id> and carry the trigger's own shared secret —
   # nothing to set here.)
   githubSecret: ""  # Generate with: openssl rand -hex 32. Must match GitHub's webhook config.
@@ -635,9 +769,18 @@ github:
 # ──────────────────────────────────────────────────────────────────────────────
 # Secrets encryption
 # REQUIRED. Generate with: openssl rand -hex 32
+# Use exactly that output: 64 hex characters, the key's 32 bytes. Any other
+# value is accepted as a passphrase and hashed into the key, which is then only
+# as strong as the passphrase; the API logs a warning at startup when it is.
+# Don't replace the key of a running install: rotate it (previousKey below).
 # ──────────────────────────────────────────────────────────────────────────────
 encryption:
   key: ""
+  # Only while rotating the key (docs/cryptography.md, "Rotating the
+  # encryption key"): the old key, so values not yet re-sealed keep opening.
+  # Set key to the new key and this to the old one, run
+  # scripts/rotate-encryption-key.ts in the API pod, then empty this again.
+  previousKey: ""
 
 # Shared secret for pod-to-API credential requests (git credential helper).
 # If empty, derived from the encryption key at startup.
@@ -649,10 +792,25 @@ credentialSecret: ""
 ingress:
   enabled: false
   className: nginx
-  # The ingress template automatically blocks /api/internal/* from public traffic
-  # via an nginx server-snippet. These endpoints use bearer token auth (not session
-  # auth) and must only be reachable within the cluster. If using a non-nginx ingress
-  # controller, add equivalent path-blocking rules in the annotations below.
+  # The ingress template keeps /api/internal/* away from the API: it adds a
+  # path rule, ahead of the paths below, that sends it to the web, which
+  # answers 404 there. These endpoints are for agent pods, which reach them
+  # through the API Service. No snippet annotation is needed, so it works
+  # with any controller, including ingress-nginx with snippets disallowed.
+  #
+  # TLS to browsers, the CLI and the mobile apps ends at this controller or
+  # the load balancer in front of it; the chart sets no TLS policy. Whether
+  # that leg uses the hybrid post-quantum key exchange (X25519MLKEM768) is
+  # decided there (docs/pq-readiness.md, "The public edge"):
+  #   - AWS Load Balancer Controller: the listener's security policy defaults
+  #     to ELBSecurityPolicy-2016-08, which is not a PQ policy. Set
+  #       alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+  #   - nginx-family controllers: nginx on OpenSSL 3.5 or later, with its
+  #     curve list (ingress-nginx ConfigMap key ssl-ecdh-curve) left at "auto"
+  #     or including X25519MLKEM768.
+  # Check, from a machine with OpenSSL 3.5 or later:
+  #   openssl s_client -connect HOST:443 -servername HOST -groups X25519MLKEM768 -brief </dev/null
+  # prints "Negotiated TLS1.3 group: X25519MLKEM768" when the edge is hybrid.
   annotations: {}
   # cert-manager TLS support. When enabled, the chart adds the
   # cert-manager.io/cluster-issuer annotation and generates a TLS block

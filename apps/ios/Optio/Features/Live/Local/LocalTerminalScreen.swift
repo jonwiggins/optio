@@ -19,14 +19,20 @@ struct LocalTerminalScreen: View {
 
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var terminal: LocalTerminal?
     @State private var loadError: Error?
     @State private var actionError: String?
     @State private var busy = false
     @State private var confirmKill = false
     @State private var confirmDelete = false
+    @State private var showSubagents = false
     @State private var showSendText = false
     @State private var sendText = ""
+    @State private var showRename = false
+    @State private var renameText = ""
+    /// The terminal a Resume opened (or the unfinished resume it found): pushed.
+    @State private var resumedId: String?
     @State private var pollTask: Task<Void, Never>?
     @State private var stream: LocalTerminalStream?
     @State private var transcript: LocalTranscriptModel?
@@ -38,14 +44,16 @@ struct LocalTerminalScreen: View {
             if let terminal {
                 content(terminal)
             } else if let loadError {
-                List { ErrorRow(error: loadError, what: "terminal") { Task { await load() } } }.listStyle(.plain)
+                ErrorPage(error: loadError, what: "terminal") { Task { await load() } }
             } else {
-                TerminalTheme.background(colorScheme).ignoresSafeArea()
+                Surface.page.ignoresSafeArea()
             }
         }
-        .navigationTitle("Session")
-        .navigationBarTitleDisplayMode(.inline)
+        .sessionChrome(terminal.map(identity)) {
+            if let terminal { details(terminal) }
+        }
         .toolbar { toolbar }
+        .subagentInspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/local/terminals/\(terminalId)/subagents") }
         .task {
             await load()
             pollTask?.cancel()
@@ -82,6 +90,15 @@ struct LocalTerminalScreen: View {
         .confirmationDialog("Delete terminal \"\(terminal?.title ?? "")\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { await deleteTerminal() } }
         }
+        .alert("Rename session", isPresented: $showRename) {
+            TextField("Session name", text: $renameText)
+                .accessibilityIdentifier("rename-session-field")
+            Button("Save") { Task { await rename(renameText) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .navigationDestination(item: $resumedId) { id in
+            LocalTerminalScreen(terminalId: id, hosts: hosts)
+        }
         .alert("Send text", isPresented: $showSendText) {
             TextField("Text to write to stdin", text: $sendText)
             Button("Send") { Task { await sendViaRest(sendText) } }
@@ -93,11 +110,26 @@ struct LocalTerminalScreen: View {
         .errorToast($actionError)
     }
 
+    /// Every item is a `Label` (icon and title): a bar that the system stands
+    /// on its side — an iPhone Duo's — shows icons, and menus show titles.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let terminal {
+            let face = LocalSessionViewRule.canShowChat(terminal, hasTranscript: hasTranscript) ? resolvedView : nil
+            // Half a screen's bar has room for the title or the switch, not both.
+            let compactBar = pane?.narrow == true
+            if let face, !compactBar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    SessionViewToggle(view: face) { viewChoice = $0 }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button { showSubagents = true } label: { Label("Subagents", systemImage: "point.3.connected.trianglepath.dotted") }
+                    if let face, compactBar {
+                        SessionViewToggle(view: face) { viewChoice = $0 }
+                        Divider()
+                    }
                     if LocalPresentation.canStart(terminal) {
                         Button { Task { await start() } } label: { Label("Start", systemImage: "play.fill") }
                     }
@@ -107,6 +139,15 @@ struct LocalTerminalScreen: View {
                             Button { Task { await moveToFront() } } label: { Label("Move to front", systemImage: "chevron.up.2") }
                         }
                     }
+                    if LocalPresentation.canResume(terminal) {
+                        Button { Task { await resume() } } label: { Label("Resume chat", systemImage: "arrow.counterclockwise") }
+                            .accessibilityIdentifier("session-resume")
+                    }
+                    Button {
+                        renameText = terminal.title
+                        showRename = true
+                    } label: { Label("Rename", systemImage: "pencil") }
+                        .accessibilityIdentifier("session-rename")
                     if LocalPresentation.canKill(terminal) {
                         Button(role: .destructive) { confirmKill = true } label: { Label("Kill", systemImage: "xmark.circle") }
                     }
@@ -125,12 +166,10 @@ struct LocalTerminalScreen: View {
                             Link(destination: url) { Label { Text(link.label) } icon: { WorkLinkBadges.glyph(link).image() } }
                         }
                     }
-                    Divider()
-                    Text(terminal.dir).font(.caption.monospaced())
-                    if let cmd = terminal.command { Text(cmd).font(.caption.monospaced()) }
                 } label: {
-                    if busy { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                    if busy { ProgressView() } else { Label("More", systemImage: "ellipsis") }
                 }
+                .accessibilityIdentifier("session-menu")
             }
         }
     }
@@ -152,11 +191,11 @@ struct LocalTerminalScreen: View {
     private func content(_ terminal: LocalTerminal) -> some View {
         let view = resolvedView
         VStack(spacing: 0) {
-            header(terminal, view: view)
+            notice(terminal)
             switch view {
             case nil:
                 ZStack {
-                    TerminalTheme.background(colorScheme)
+                    Surface.page
                     ProgressView().tint(.secondary)
                 }
             case .transcript?:
@@ -167,14 +206,23 @@ struct LocalTerminalScreen: View {
                     live: !LocalPresentation.isDead(terminal),
                     canSend: terminal.state == .running,
                     working: terminal.attentionState == .working,
+                    activity: LocalChatActivity.resolve(
+                        state: terminal.state, attention: terminal.attentionState,
+                        connected: stream?.connState == .connected,
+                        hasPendingMessage: transcript?.outbox.messages.contains { $0.delivery != .uncertain } ?? false,
+                        latestKind: transcript?.entries.last(where: { $0.role != .user })?.kind
+                    ),
                     autofocus: focusComposer,
+                    onResume: LocalPresentation.canResume(terminal) ? { await resume() } : nil,
+                    resuming: busy,
                     onSend: sendToAgent
                 )
             case .screen?:
                 screenFace(terminal)
+                    .background(TerminalTheme.background(colorScheme))
             }
         }
-        .background(TerminalTheme.background(colorScheme))
+        .background(Surface.page)
     }
 
     @ViewBuilder
@@ -204,7 +252,24 @@ struct LocalTerminalScreen: View {
         }
     }
 
-    private func header(_ t: LocalTerminal, view: LocalSessionView?) -> some View {
+    /// The one line the session keeps above the conversation, and only when
+    /// it can't wait for the details sheet: why it failed, why it hasn't started.
+    @ViewBuilder
+    private func notice(_ t: LocalTerminal) -> some View {
+        if LocalPresentation.isDead(t), let message = t.errorMessage, !message.isEmpty {
+            SessionNotice(text: message, tone: LocalPresentation.stateTone(t))
+        } else if t.state == .pending, t.pendingReason == .hostOffline {
+            SessionNotice(text: "Starts when the host reconnects", tone: .idle, systemImage: "wifi.slash")
+        } else if LocalPresentation.isQueued(t) {
+            SessionNotice(text: "\(LocalPresentation.queuePlace(t).capitalizedFirst) for a free agent slot", tone: .idle, systemImage: "clock") {
+                Button("Start now") { Task { await start(now: true) } }
+                    .font(.footnote.weight(.semibold))
+                    .disabled(busy)
+            }
+        }
+    }
+
+    private func identity(_ t: LocalTerminal) -> SessionIdentity {
         let needsYou = LocalPresentation.waitsOnYou(t)
         let runtime: String
         let usageAgent: String?
@@ -221,8 +286,7 @@ struct LocalTerminalScreen: View {
         if t.state == .pending, t.pendingReason == .hostOffline { facts.append(Text("starts when the host reconnects")) }
         if LocalPresentation.isQueued(t) { facts.append(Text("\(LocalPresentation.queuePlace(t)) for a free agent slot")) }
         if let cost = Cost.formatIfNonZero(t.costUsd) { facts.append(Text(cost)) }
-        let showToggle = LocalSessionViewRule.canShowChat(t, hasTranscript: hasTranscript) && view != nil
-        return SessionIdentityHeader(
+        return SessionIdentity(
             title: t.title,
             runtime: runtime,
             status: needsYou ? LocalPresentation.waitingLabel(t).capitalizedFirst : LocalPresentation.stateLabel(t),
@@ -233,10 +297,21 @@ struct LocalTerminalScreen: View {
             links: WorkFeed.workLinks(ticketUrl: t.ticketUrl, ticketSource: t.ticketSource, ticketExternalId: t.ticketExternalId, scanned: t.links),
             usageAgent: usageAgent,
             hostId: t.hostId
-        ) {
-            if showToggle {
-                SessionViewToggle(view: view ?? .transcript) { viewChoice = $0 }
-                    .padding(.top, Spacing.xs)
+        )
+    }
+
+    /// Below the identity in the details sheet: what it runs.
+    @ViewBuilder
+    private func details(_ t: LocalTerminal) -> some View {
+        if let command = t.command, !command.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("Command").font(.sectionHeader).foregroundStyle(AppTheme.secondaryText)
+                Text(command)
+                    .font(.monoFootnote)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Spacing.m)
+                    .background(Surface.card, in: Radius.smallShape)
             }
         }
     }
@@ -283,48 +358,61 @@ struct LocalTerminalScreen: View {
 
     private func start(now: Bool = false) async {
         busy = true
-        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.startLocalTerminal(terminalId, now: now) } catch { actionError = error.userMessage }
         busy = false
+    }
+
+    private func rename(_ title: String) async {
+        let next = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.isEmpty, next != terminal?.title else { return }
+        guard next.count <= 200 else { actionError = "A session name can be at most 200 characters."; return }
+        busy = true
+        do { terminal = try await api.renameLocalTerminal(terminalId, title: next) } catch { actionError = error.userMessage }
+        busy = false
+    }
+
+    /// The web's "Resume chat": opens the session again as an interactive chat
+    /// in a new terminal, and goes there.
+    private func resume() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let (next, _) = try await api.resumeLocalTerminal(terminalId)
+            await load(quiet: true)
+            resumedId = next.id
+        } catch { actionError = error.userMessage }
     }
 
     private func moveToFront() async {
         busy = true
-        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.localizedDescription }
+        do { terminal = try await api.moveLocalTerminalToFront(terminalId) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func kill(_ signal: String?) async {
         busy = true
-        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.localizedDescription }
+        do { try await api.killLocalTerminal(terminalId, signal: signal); await load(quiet: true) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func deleteTerminal() async {
         busy = true
-        do { try await api.deleteLocalTerminal(terminalId); dismiss() } catch { actionError = error.localizedDescription; busy = false }
+        do { try await api.deleteLocalTerminal(terminalId); leaveDetail(pane, dismiss) } catch { actionError = error.userMessage; busy = false }
     }
 
     private func sendViaRest(_ text: String) async {
         sendText = ""
         guard !text.isEmpty else { return }
-        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.localizedDescription }
+        do { try await api.sendLocalTerminalInput(terminalId, data: text) } catch { actionError = error.userMessage }
     }
 
-    /// Chat composer: the text plus Enter, over the stream when it's
-    /// connected, else the REST fallback (`POST /input`). Over the stream the
-    /// text and its Enter go as two writes a beat apart (the REST route does
-    /// the same server-side, `splitSubmit`): Codex reads a burst of keys as a
-    /// paste and an Enter right behind it as a newline, so one write of
-    /// `text\r` lands in its composer and never submits.
-    static let submitGap: Duration = .milliseconds(250)
-
-    private func sendToAgent(_ text: String) async {
-        if let stream, stream.connState == .connected {
-            stream.sendInput(text)
-            try? await Task.sleep(for: Self.submitGap)
-            stream.sendInput("\r")
-        } else {
-            do { try await api.sendLocalTerminalInput(terminalId, data: text + "\r") } catch { actionError = error.localizedDescription }
+    private func sendToAgent(_ text: String) async -> Bool {
+        guard let transcript else { return false }
+        return await transcript.send(text) { message in
+            // REST acknowledges forwarding both text and Enter to the machine,
+            // including the gap required by agent TUIs. A WS write alone cannot
+            // tell us whether the machine was online to receive it.
+            try await api.sendLocalTerminalInput(terminalId, data: message + "\r")
         }
     }
 }
@@ -333,14 +421,20 @@ struct LocalTerminalScreen: View {
 /// fields the stream mutates locally.
 extension LocalTerminal {
     init(copy t: LocalTerminal, state: LocalTerminalState? = nil, attentionState: LocalAttentionState? = nil, exitCode: Double? = nil) {
+        // Every field carried over: one left out (the agent's session id) reads
+        // as nil, and the session would lose its Resume until the next poll.
         self.init(
             id: t.id, hostId: t.hostId, userId: t.userId, workspaceId: t.workspaceId, title: t.title, dir: t.dir,
             command: t.command, spec: t.spec, state: state ?? t.state, pendingReason: t.pendingReason,
-            exitCode: exitCode ?? t.exitCode, errorMessage: t.errorMessage,
+            queuePosition: t.queuePosition, exitCode: exitCode ?? t.exitCode, errorMessage: t.errorMessage,
             attentionState: attentionState ?? t.attentionState, attentionReason: t.attentionReason,
-            spawnedBy: t.spawnedBy, blueprintId: t.blueprintId, triggerId: t.triggerId, ticketSource: t.ticketSource,
-            ticketExternalId: t.ticketExternalId, ticketUrl: t.ticketUrl, preview: t.preview, links: t.links,
-            costUsd: t.costUsd, lastActivityAt: t.lastActivityAt, createdAt: t.createdAt, updatedAt: t.updatedAt,
+            spawnedBy: t.spawnedBy, blueprintId: t.blueprintId, triggerId: t.triggerId, triggerType: t.triggerType,
+            ticketSource: t.ticketSource, ticketExternalId: t.ticketExternalId, ticketUrl: t.ticketUrl,
+            agentSessionId: t.agentSessionId, resumedFromTerminalId: t.resumedFromTerminalId,
+            resumedByTerminalId: t.resumedByTerminalId, workflowRunId: t.workflowRunId, taskId: t.taskId,
+            preview: t.preview, links: t.links, usage: t.usage, costUsd: t.costUsd,
+            lastActivityAt: t.lastActivityAt, lastInteractedAt: t.lastInteractedAt, snoozedUntil: t.snoozedUntil,
+            pinnedAt: t.pinnedAt, createdAt: t.createdAt, updatedAt: t.updatedAt,
             startedAt: t.startedAt, endedAt: t.endedAt
         )
     }
@@ -348,21 +442,26 @@ extension LocalTerminal {
 
 // MARK: - Chat ⇄ Terminal toggle (session-view-toggle.tsx)
 
+/// One bar button that flips between the two faces: it names the face it goes
+/// to. (A segmented control spent a whole row of a phone screen on two words.)
 struct SessionViewToggle: View {
     let view: LocalSessionView
     var onChange: (LocalSessionView) -> Void
 
     var body: some View {
-        Picker("Session view", selection: Binding(get: { view }, set: onChange)) {
-            Label("Chat", systemImage: "text.bubble")
-                .accessibilityHint("The conversation — read it and reply")
-                .tag(LocalSessionView.transcript)
-            Label("Terminal", systemImage: "terminal")
-                .accessibilityHint("The terminal, as it runs")
-                .tag(LocalSessionView.screen)
+        let other: LocalSessionView = view == .transcript ? .screen : .transcript
+        Button {
+            onChange(other)
+        } label: {
+            if other == .screen {
+                Label("Terminal", systemImage: "terminal")
+            } else {
+                Label("Chat", systemImage: "text.bubble")
+            }
         }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: .infinity)
+        .accessibilityHint(other == .screen ? "Shows the terminal, as it runs" : "Shows the conversation — read it and reply")
+        .accessibilityIdentifier("session-view-toggle")
+        .sensoryFeedback(.selection, trigger: view)
     }
 }
 
@@ -376,14 +475,21 @@ struct LocalTranscriptFace: View {
     let live: Bool
     let canSend: Bool
     let working: Bool
+    var activity = LocalChatActivity(title: "Ready for your next message")
     var autofocus = false
-    var onSend: (String) async -> Void
+    /// A finished session that can be picked up again: the dock offers it
+    /// where the composer would be.
+    var onResume: (() async -> Void)? = nil
+    var resuming = false
+    var onSend: (String) async -> Bool
 
-    @State private var log: [AgentLogEntry] = []
+    private var log: [AgentLogEntry] {
+        transcript?.logEntries ?? LocalTranscriptLog.entries(entries, terminalId: terminalId)
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if entries.isEmpty, let error = transcript?.loadError {
+        Group {
+            if log.isEmpty, let error = transcript?.loadError {
                 ContentUnavailableView {
                     Label("Couldn't load the conversation", systemImage: "exclamationmark.bubble")
                 } description: {
@@ -391,48 +497,51 @@ struct LocalTranscriptFace: View {
                 } actions: {
                     Button("Try again") { transcript?.retry() }
                 }
-                .frame(maxHeight: .infinity)
-            } else if entries.isEmpty {
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if log.isEmpty {
                 ContentUnavailableView {
                     Label(live ? "Nothing yet" : "No conversation recorded", systemImage: "text.bubble")
                 } description: {
                     Text(live ? "The conversation shows up here as the agent works." : "Switch to Terminal to see the terminal as it ran.")
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 AgentLogView(
                     entries: log,
                     foldSteps: true,
                     onLoadEarlier: transcript?.hasEarlier == true ? { await transcript?.loadEarlier() } : nil,
                     loadingEarlier: transcript?.loadingEarlier ?? false,
-                    working: live && working
+                    working: live && working,
+                    sendRevision: transcript?.sendRevision ?? 0
                 )
-                .frame(maxHeight: .infinity)
-            }
-            if live, !entries.isEmpty {
-                HStack(spacing: 6) {
-                    StateDot(tone: .working, size: 6)
-                    Text("Session in progress").font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, Spacing.l)
-                .padding(.bottom, 4)
-            }
-            if canSend {
-                if working {
-                    Text("The agent is working — sending will queue your message")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Spacing.l)
-                        .padding(.bottom, 2)
-                }
-                ChatComposer(placeholder: "Message the agent", autofocus: autofocus, onSend: onSend)
             }
         }
-        .onChange(of: entries.count, initial: true) { _, _ in
-            log = LocalTranscriptLog.entries(entries, terminalId: terminalId)
+        // The dock floats over the end of the conversation, which scrolls
+        // (and stays pinned to its end) above it and above the keyboard.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ChatDock {
+                ChatActivityView(title: activity.title, active: activity.active, symbol: activity.symbol,
+                                 detail: canSend && working ? "new messages wait their turn" : nil)
+                if canSend {
+                    CodexQuestionCards(entries: entries, terminalId: terminalId)
+                    ChatComposer(placeholder: "Message the agent", autofocus: autofocus, draftKey: "local:\(terminalId)", onSend: onSend)
+                } else if let onResume {
+                    Button { Task { await onResume() } } label: {
+                        Label("Resume chat", systemImage: "arrow.counterclockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.accent)
+                    .disabled(resuming)
+                    .padding(.horizontal, Spacing.m)
+                    .padding(.bottom, Spacing.s)
+                    .accessibilityHint("Opens this session again as an interactive chat in a new terminal")
+                    .accessibilityIdentifier("transcript-resume")
+                }
+            }
         }
+        .background(Surface.page)
     }
 }
 
@@ -505,7 +614,7 @@ struct LocalTerminalStreamView: View {
     private func strip<Trailing: View>(dot: SwiftUI.Color, text: Text, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 6, height: 6)
-            text.lineLimit(1)
+            text.lineLimit(2)
             Spacer()
             trailing()
         }

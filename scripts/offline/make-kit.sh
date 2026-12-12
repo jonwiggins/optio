@@ -57,7 +57,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 # node:26-slim and ubuntu:24.04 are the Dockerfiles' defaults (read below).
 # The full node:26 has the Node of NODE_SLIM_IMAGE on the same Debian: the API
 # build stages (NODE_IMAGE) and build/ci-node start from it.
-NODE_IMAGE_REF="docker.io/library/node:26.12.1-bookworm@sha256:5c4012d11d9857c42713ba511fbc19645cac1706bb710d51d42b0d301dff7f88"
+NODE_IMAGE_REF="docker.io/library/node:26.13.1-bookworm@sha256:b7087bc4d973034b30854b378ba107f9fab622b47514cb7e2592e41b8bab8d49"
 # <path under ${OPTIO_REGISTRY}> <original reference>. One line per image; a
 # new one here is in the next kit. The chart's defaults (postgresql, redis,
 # utilityImage, agent.envoyProxy), the CI's job images and services, BuildKit
@@ -66,12 +66,13 @@ NODE_IMAGE_REF="docker.io/library/node:26.12.1-bookworm@sha256:5c4012d11d9857c42
 # GitLab's major.minor: change these two lines and RUNNER_CHART_* below
 # together.
 THIRD_PARTY=(
+  "base/postgres:18.7 docker.io/library/postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
   "base/postgres:16.15 docker.io/library/postgres:16.15@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97"
-  "base/redis:7.4.11-alpine docker.io/library/redis:7.4.11-alpine@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541"
+  "base/redis:7.4.12-alpine3.22 docker.io/library/redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   "base/busybox:1.36 docker.io/library/busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
   "base/envoy:v1.31.10 docker.io/envoyproxy/envoy:v1.31.10@sha256:caa5b411be1633b90023592a34a7e010c933d6e60206c758f631485e53006865"
   "base/postgres:16-alpine docker.io/library/postgres:16-alpine@sha256:f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36"
-  "base/redis:7-alpine docker.io/library/redis:7-alpine@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541"
+  "base/redis:7-alpine docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   "base/buildkit:v0.33.1-rootless docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4"
   "base/k8s:1.34.12 docker.io/alpine/k8s:1.34.12@sha256:d50424976a0a888d2531f13035dce45c004ec2b6f877f233005ba35c0d61be5d"
   "base/gitlab-runner:alpine-v19.4.1 docker.io/gitlab/gitlab-runner:alpine-v19.4.1@sha256:4da99e249eb79dc86a27af77b5c5d6cc46445c802b29294441081ae27410159a"
@@ -96,8 +97,8 @@ KUBECTL_VERSION=v1.34.12
 KUBECTL_SHA256=90b7b9058ffeb5c10710bb1c73f541eaf426fb1b4e87df435db669de9a2564a2
 CRANE_VERSION=v0.22.1
 CRANE_SHA256=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
-NODE_VERSION=v26.12.1
-NODE_SHA256=6170b2d474e1c626f43cff3adc118df9fe3b573258a4fc3d850c8dbc6b079bbd
+NODE_VERSION=v26.13.1
+NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
 # GitLab Runner's Helm chart (offline/charts): 0.93.x is runner 19.4 (its
 # appVersion 19.4.0; the runner image above is 19.4.1).
 RUNNER_CHART_VERSION=0.93.0
@@ -140,7 +141,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$VERSION" ]; then usage >&2; exit 2; fi
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' <<<"$VERSION"; then
   echo "Version must be a semantic version, e.g. 1.0.0 (got $VERSION)" >&2
   exit 2
 fi

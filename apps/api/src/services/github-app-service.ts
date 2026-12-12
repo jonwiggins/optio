@@ -1,5 +1,5 @@
 import type { Signer } from "./crypto/signer.js";
-import { Rs256Signer, MlDsa65Signer } from "./crypto/signer.js";
+import { Rs256Signer } from "./crypto/signer.js";
 import { logger } from "../logger.js";
 
 // A per-instance cache of installation tokens (an hour long; GitHub mints
@@ -24,15 +24,16 @@ export function isGitHubAppConfigured(): boolean {
 // Cache the signer instance so the private key is only parsed once
 let _appSigner: Signer | null = null;
 
-export function loadAppSigner(): Signer {
+function loadAppSigner(): Signer {
   if (_appSigner) return _appSigner;
 
+  // GITHUB_APP_JWT_ALG has one usable value. GitHub accepts only RS256 for an
+  // App JWT, so any other setting throws here.
   const alg = process.env.GITHUB_APP_JWT_ALG ?? "RS256";
   switch (alg) {
     case "RS256":
       _appSigner = new Rs256Signer(process.env.GITHUB_APP_PRIVATE_KEY!);
       break;
-    // Future: case "ML-DSA-65": _appSigner = new MlDsa65Signer(); break;
     default:
       throw new Error(`Unsupported GitHub App JWT algorithm: ${alg}`);
   }

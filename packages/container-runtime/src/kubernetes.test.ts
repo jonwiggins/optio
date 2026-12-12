@@ -365,31 +365,106 @@ describe("KubernetesContainerRuntime", () => {
       expect(container.securityContext.seccompProfile).toEqual({ type: "RuntimeDefault" });
     });
 
-    it("rejects disallowed capabilities (SYS_ADMIN)", async () => {
-      const spec = baseSpec({ capabilities: ["SYS_ADMIN"] });
+    it("rejects disallowed capabilities (SYS_TIME)", async () => {
+      const spec = baseSpec({ capabilities: ["SYS_TIME"] });
 
       await expect(runtime.create(spec)).rejects.toThrow(
-        "Disallowed container capabilities requested: SYS_ADMIN",
+        "Disallowed container capabilities requested: SYS_TIME",
       );
       expect(mockCoreApi.createNamespacedPod).not.toHaveBeenCalled();
     });
 
     it("rejects multiple disallowed capabilities", async () => {
-      const spec = baseSpec({ capabilities: ["SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"] });
+      const spec = baseSpec({ capabilities: ["SYS_TIME", "SYS_BOOT"] });
 
       await expect(runtime.create(spec)).rejects.toThrow(
-        "Disallowed container capabilities requested: SYS_ADMIN, SYS_PTRACE",
+        "Disallowed container capabilities requested: SYS_TIME, SYS_BOOT",
       );
     });
 
-    it("allows all capabilities in the ALLOWED_CAPABILITIES set", async () => {
-      const spec = baseSpec({ capabilities: [...ALLOWED_CAPABILITIES] });
+    it("allows all capabilities in the ALLOWED_CAPABILITIES set (in a user namespace)", async () => {
+      const spec = baseSpec({ capabilities: [...ALLOWED_CAPABILITIES], hostUsers: false });
+      mockCoreApi.createNamespacedPod.mockResolvedValue({
+        metadata: { uid: "uid-abc", name: "optio-task-task-123" },
+        spec: { hostUsers: false },
+      });
 
       await runtime.create(spec);
 
       const container = mockCoreApi.createNamespacedPod.mock.calls[0][0].body.spec.containers[0];
       expect(container.securityContext.capabilities.drop).toEqual(["ALL"]);
       expect(container.securityContext.capabilities.add).toEqual([...ALLOWED_CAPABILITIES]);
+    });
+
+    describe("user-namespace-only privileges (privileged Docker-in-Docker)", () => {
+      const privileged = {
+        runAsUser: 0,
+        capabilities: ["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"],
+        seccompProfile: "Unconfined",
+        appArmorProfile: "Unconfined",
+      };
+
+      it.each([
+        ["SYS_ADMIN", { capabilities: ["SYS_ADMIN"] }],
+        ["SYS_PTRACE", { capabilities: ["SYS_PTRACE"] }],
+        ["runAsUser 0", { runAsUser: 0 }],
+        ["seccomp Unconfined", { seccompProfile: "Unconfined" }],
+        ["AppArmor Unconfined", { appArmorProfile: "Unconfined" }],
+      ])("refuses %s without hostUsers: false, before creating anything", async (what, fields) => {
+        await expect(runtime.create(baseSpec(fields))).rejects.toThrow(
+          `asks for ${what} without a user namespace`,
+        );
+        await expect(runtime.create(baseSpec({ ...fields, hostUsers: true }))).rejects.toThrow(
+          "without a user namespace",
+        );
+        expect(mockCoreApi.createNamespacedPod).not.toHaveBeenCalled();
+      });
+
+      it("creates the pod when the API server keeps hostUsers: false", async () => {
+        mockCoreApi.createNamespacedPod.mockResolvedValue({
+          metadata: { uid: "uid-abc", name: "p" },
+          spec: { hostUsers: false },
+        });
+
+        await runtime.create(baseSpec({ ...privileged, hostUsers: false, name: "p" }));
+
+        const body = mockCoreApi.createNamespacedPod.mock.calls[0][0].body;
+        expect(body.spec.hostUsers).toBe(false);
+        const sc = body.spec.containers[0].securityContext;
+        expect(sc.runAsUser).toBe(0);
+        expect(sc.seccompProfile).toEqual({ type: "Unconfined" });
+        expect(sc.appArmorProfile).toEqual({ type: "Unconfined" });
+        expect(mockCoreApi.deleteNamespacedPod).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["unset", {}],
+        ["true", { hostUsers: true }],
+      ])("deletes the pod and fails when hostUsers came back %s", async (_label, storedSpec) => {
+        mockCoreApi.createNamespacedPod.mockResolvedValue({
+          metadata: { uid: "uid-abc", name: "p" },
+          spec: storedSpec,
+        });
+        mockCoreApi.deleteNamespacedPod.mockResolvedValue({});
+
+        await expect(
+          runtime.create(baseSpec({ ...privileged, hostUsers: false, name: "p" })),
+        ).rejects.toThrow("does not honour pod user namespaces");
+
+        expect(mockCoreApi.deleteNamespacedPod).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "p", namespace: "test-ns" }),
+        );
+        // Never waited on, so never handed to a caller to exec into.
+        expect(mockCoreApi.readNamespacedPodStatus).not.toHaveBeenCalled();
+      });
+
+      it("does not read back an ordinary pod's hostUsers", async () => {
+        // The legacy DinD pod (SYS_CHROOT in a user namespace) and every
+        // non-DinD pod are created as before, whatever the response says.
+        await runtime.create(baseSpec({ capabilities: ["SYS_CHROOT"], hostUsers: false }));
+        await runtime.create(baseSpec());
+        expect(mockCoreApi.deleteNamespacedPod).not.toHaveBeenCalled();
+      });
     });
 
     it("rejects host path mounts by default (empty allowlist)", async () => {
@@ -416,7 +491,7 @@ describe("KubernetesContainerRuntime", () => {
     it("exports ALLOWED_CAPABILITIES as a Set", () => {
       expect(ALLOWED_CAPABILITIES).toBeInstanceOf(Set);
       expect(ALLOWED_CAPABILITIES.has("NET_ADMIN")).toBe(true);
-      expect(ALLOWED_CAPABILITIES.has("SYS_ADMIN")).toBe(false);
+      expect(ALLOWED_CAPABILITIES.has("SYS_TIME")).toBe(false);
     });
 
     it("exports ALLOWED_HOST_PATH_PREFIXES as an empty array by default", () => {
@@ -515,7 +590,7 @@ describe("KubernetesContainerRuntime", () => {
       await expect(runtime.create(baseSpec())).rejects.toThrow("InvalidImageName");
     });
 
-    it("throws timeout error when pod never reaches Running", async () => {
+    async function timeoutError(advanceMs: number): Promise<Error> {
       vi.useFakeTimers();
 
       // Always return Pending
@@ -523,27 +598,40 @@ describe("KubernetesContainerRuntime", () => {
         status: { phase: "Pending" },
       });
 
-      const promise = runtime.create(baseSpec());
-
       // Attach the rejection handler BEFORE advancing timers so the rejection
       // is always handled and doesn't surface as an unhandled rejection.
-      const resultPromise = promise.then(
+      const resultPromise = runtime.create(baseSpec()).then(
         () => {
           throw new Error("Expected promise to reject");
         },
         (err: Error) => err,
       );
 
-      // Advance time past the 120s timeout. advanceTimersByTimeAsync resolves
-      // pending micro-tasks between each tick, so the while-loop progresses.
-      await vi.advanceTimersByTimeAsync(130_000);
-
+      // advanceTimersByTimeAsync resolves pending micro-tasks between each
+      // tick, so the while-loop progresses.
+      await vi.advanceTimersByTimeAsync(advanceMs);
       const error = await resultPromise;
-      expect(error.message).toBe(
-        'Timed out waiting for pod "optio-task-task-123" to reach Running state after 120s',
-      );
-
       vi.useRealTimers();
+      return error;
+    }
+
+    it("throws timeout error after 300s by default when pod never reaches Running", async () => {
+      const error = await timeoutError(310_000);
+      expect(error.message).toBe(
+        'Timed out waiting for pod "optio-task-task-123" to reach Running state after 300s',
+      );
+    });
+
+    it("waits as long as OPTIO_POD_READY_TIMEOUT_MS says", async () => {
+      vi.stubEnv("OPTIO_POD_READY_TIMEOUT_MS", "420000");
+      try {
+        const error = await timeoutError(430_000);
+        expect(error.message).toBe(
+          'Timed out waiting for pod "optio-task-task-123" to reach Running state after 420s',
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 
@@ -924,6 +1012,7 @@ describe("KubernetesContainerRuntime run protocol", () => {
     const runtime = new KubernetesContainerRuntime("test-ns");
     const { PassThrough, Writable } = await import("node:stream");
     const calls: string[][] = [];
+    const stdins: string[] = [];
     const play: Array<{ stdout: string; stderr: string }> = [
       { stdout: "[optio] ready\n__OPTIO_RUN_STARTED__:12\n", stderr: "" },
       { stdout: "line\n", stderr: "__OPTIO_RUN_EXIT__:0\n" },
@@ -932,6 +1021,7 @@ describe("KubernetesContainerRuntime run protocol", () => {
     ];
     vi.spyOn(runtime, "exec").mockImplementation(async (_h, command) => {
       calls.push(command);
+      const at = stdins.push("") - 1;
       const tape = play.shift()!;
       const stdout = new PassThrough();
       const stderr = new PassThrough();
@@ -940,7 +1030,12 @@ describe("KubernetesContainerRuntime run protocol", () => {
         stderr.end(tape.stderr);
       });
       return {
-        stdin: new Writable({ write: (_c, _e, cb) => cb() }),
+        stdin: new Writable({
+          write: (c: Buffer, _e, cb) => {
+            stdins[at] += c.toString();
+            cb();
+          },
+        }),
         stdout,
         stderr,
         resize: () => {},
@@ -973,7 +1068,14 @@ describe("KubernetesContainerRuntime run protocol", () => {
       ["bash", "-c"],
       ["bash", "-c"],
     ]);
-    expect(calls[0][2]).toBe("exec 3<&0 0</dev/null\nexport OPTIO_RUN_STDIN_BYTES=2\necho hi");
+    // The start script travels on the exec's stdin (one argument is at most
+    // 128 KiB), ahead of the run's stdin; the argv only reads and runs it.
+    const sent =
+      "unset _optio_start_script\nexec 3<&0 0</dev/null\nexport OPTIO_RUN_STDIN_BYTES=2\necho hi\n# __OPTIO_START_SCRIPT_END__";
+    expect(calls[0][2]).toContain(`_optio_start_script=$(head -c ${sent.length})`);
+    expect(calls[0][2]).toContain('eval "$_optio_start_script"');
+    expect(calls[0][2]).not.toContain("echo hi");
+    expect(stdins[0]).toBe(`${sent}x\n`);
     expect(calls[1][2]).toContain("tail -c +6 --pid=");
     expect(calls[2][2]).toContain('head -c 6 >> "$d/stdin.ndjson"');
     expect(calls[3][2]).toContain("kill -TERM -- -");

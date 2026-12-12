@@ -58,17 +58,17 @@ export function parseElapsed(etime: string): number | null {
 }
 
 /** Every process on the machine: pid, parent, start time, executable. */
-export async function listProcesses(now = Date.now()): Promise<ProcessRow[]> {
+async function listProcesses(now = Date.now()): Promise<ProcessRow[]> {
   const stdout = await run("ps", ["-axo", "pid=,ppid=,etime=,comm="], 16 * 1024 * 1024);
   const rows: ProcessRow[] = [];
   for (const line of stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
     if (!m) continue;
-    const elapsed = parseElapsed(m[3]!);
+    const elapsed = parseElapsed(m[3]);
     rows.push({
       pid: Number(m[1]),
       ppid: Number(m[2]),
-      comm: m[4]!,
+      comm: m[4],
       ...(elapsed === null ? {} : { startedAt: now - elapsed }),
     });
   }
@@ -104,7 +104,7 @@ export function isCodexProcess(row: ProcessRow): boolean {
 }
 
 /** Rollout files a process has open. */
-export async function openRollouts(pid: number): Promise<string[]> {
+async function openRollouts(pid: number): Promise<string[]> {
   if (process.platform === "linux") {
     let fds: string[];
     try {
@@ -134,7 +134,7 @@ export async function openRollouts(pid: number): Promise<string[]> {
   }
 }
 
-function firstLine(path: string): string | null {
+export function firstLine(path: string): string | null {
   let fd: number;
   try {
     fd = openSync(path, "r");
@@ -142,11 +142,19 @@ function firstLine(path: string): string | null {
     return null;
   }
   try {
-    const buf = Buffer.alloc(64 * 1024);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    const text = buf.toString("utf-8", 0, n);
-    const end = text.indexOf("\n");
-    return end >= 0 ? text.slice(0, end) : text;
+    // Tool declarations and base instructions can make session_meta larger
+    // than one chunk. Do not misclassify its child as a parent in that case.
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (let offset = 0; offset < 4 * 1024 * 1024;) {
+      const n = readSync(fd, buf, 0, buf.length, offset);
+      if (!n) return Buffer.concat(chunks).toString("utf8");
+      const end = buf.subarray(0, n).indexOf(10);
+      chunks.push(Buffer.from(buf.subarray(0, end < 0 ? n : end)));
+      if (end >= 0) return Buffer.concat(chunks).toString("utf8");
+      offset += n;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -173,7 +181,7 @@ export function pickMainRollout(paths: string[]): string | null {
       return 0;
     }
   };
-  return main.sort((a, b) => mtime(b) - mtime(a))[0]!;
+  return main.sort((a, b) => mtime(b) - mtime(a))[0];
 }
 
 interface Found {
@@ -306,7 +314,7 @@ export function matchRollout(
     (r) => !r.subagent && !taken.has(r.path) && sameDir(r.cwd, dir) && r.modifiedAt >= since,
   );
   const fresh = mine.filter((r) => r.startedAt >= since).sort((a, b) => a.startedAt - b.startedAt);
-  if (fresh.length > 0) return fresh[0]!.path;
+  if (fresh.length > 0) return fresh[0].path;
   const resumed = mine.sort((a, b) => b.modifiedAt - a.modifiedAt);
   return resumed[0]?.path ?? null;
 }
@@ -401,7 +409,11 @@ const THREAD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * so the id says roughly when the session started: that day's folder (and
  * the ones beside it, for a timezone change) is looked at first, then all.
  */
-export function findCodexRollout(threadId: string, home = codexHomeDir()): string | null {
+export function findCodexRollout(
+  threadId: string,
+  home = codexHomeDir(),
+  nearbyOnly = false,
+): string | null {
   if (!THREAD_ID_RE.test(threadId)) return null;
   const root = join(home, "sessions");
   const suffix = `-${threadId.toLowerCase()}.jsonl`;
@@ -429,6 +441,7 @@ export function findCodexRollout(threadId: string, home = codexHomeDir()): strin
       if (hit) return hit;
     }
   }
+  if (nearbyOnly) return null;
   const list = (dir: string) => {
     try {
       return readdirSync(dir).sort().reverse();

@@ -6,7 +6,7 @@ import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const SURFACES = ["android", "api", "web"];
+export const SURFACES = ["android", "api", "e2e", "images", "web"];
 
 // Files that can change how anything builds or runs: every suite runs.
 const GLOBAL = [
@@ -14,30 +14,56 @@ const GLOBAL = [
   /^pnpm-lock\.yaml$/,
   /^pnpm-workspace\.yaml$/,
   /^turbo\.json$/,
+  /^\.npmrc$/,
   /^\.node-version$/,
   /^tsconfig[^/]*\.json$/,
   /^\.github\//,
   /^scripts\//,
   /^packages\//,
+  /^patches\//,
 ];
+
+// API unit and integration test files: a change to one of these alone reaches no server, so the
+// two server suites (API e2e, browser e2e) leave them out.
+const API_TEST_FILE = /^apps\/api\/src\/.*\.test\.ts$/;
 
 const RULES = {
   // Generated Kotlin models live under apps/android, so a shared type change lands here too.
   android: [/^apps\/android\//],
+  // The API's unit and integration tests. `e2e`, the API server suite, is the same files less
+  // API_TEST_FILE.
   api: [/^apps\/api\//],
-  // The browser suite drives the real API, so API changes run it as well.
-  web: [/^apps\/web\//, /^apps\/api\//],
+  // The agent images: what build-images.yml publishes from (its `paths`), kept in step with it.
+  images: [
+    /^images\//,
+    /^scripts\/repo-init\.sh$/,
+    /^scripts\/optio-git-credential$/,
+    /^scripts\/optio-gh-wrapper$/,
+    /^scripts\/optio-glab-wrapper$/,
+    /^scripts\/check-preinstalled-mcp\.mjs$/,
+    /^packages\/mcp-bridge\//,
+    /^patches\//,
+  ],
+  // The browser suite drives the real API, so API changes run it as well (not its tests).
+  web: [/^apps\/web\//, /^apps\/api\/(?!e2e\/)/],
 };
 
 /** @param {string[] | null} files changed paths, or null when the change is unknown */
 export function surfaces(files) {
   if (files === null) return Object.fromEntries(SURFACES.map((s) => [s, true]));
   // Android builds with Gradle, not pnpm: only its own files and its CI/check scripts matter.
-  const androidGlobal = [/^\.github\/workflows\/ci\.yml$/, /^scripts\/check-android\.sh$/];
+  const ci = /^\.github\/workflows\/ci\.yml$/;
+  const androidGlobal = [ci, /^scripts\/check-android\.sh$/];
+  // Docker builds the images from their own inputs; pnpm and the JS packages don't reach them.
+  const imagesGlobal = [ci];
+  const reaches = (list, rules) => list.some((f) => rules.some((r) => r.test(f)));
+  const servers = files.filter((f) => !API_TEST_FILE.test(f));
   return {
-    android: files.some((f) => [...RULES.android, ...androidGlobal].some((r) => r.test(f))),
-    api: files.some((f) => [...RULES.api, ...GLOBAL].some((r) => r.test(f))),
-    web: files.some((f) => [...RULES.web, ...GLOBAL].some((r) => r.test(f))),
+    android: reaches(files, [...RULES.android, ...androidGlobal]),
+    api: reaches(files, [...RULES.api, ...GLOBAL]),
+    e2e: reaches(servers, [...RULES.api, ...GLOBAL]),
+    images: reaches(files, [...RULES.images, ...imagesGlobal]),
+    web: reaches(servers, [...RULES.web, ...GLOBAL]),
   };
 }
 
@@ -53,7 +79,8 @@ export function changedFiles(root, base) {
   }
 }
 
-// CI: `node scripts/changed-surfaces.mjs <base-sha>` writes android=/api=/web= to $GITHUB_OUTPUT.
+// CI: `node scripts/changed-surfaces.mjs <base-sha>` writes android=/api=/e2e=/images=/web= to
+// $GITHUB_OUTPUT.
 // No base (a push to main, a manual run) means run everything.
 if (import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const base = process.argv[2];

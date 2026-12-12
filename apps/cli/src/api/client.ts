@@ -23,21 +23,17 @@ export class ApiClient {
     }
     this.serverUrl = server;
 
-    // Token priority: flag → env → credentials file
-    this.token = opts.apiKey ?? process.env.OPTIO_TOKEN ?? this.tokenFromCredentials(config);
+    // Token priority: flag → env → credentials file. A stored token and
+    // workspace are used only for the server they were saved for, so a
+    // command pointed elsewhere (--server, OPTIO_SERVER) carries neither.
+    const hostKey = storedHostFor(config, server);
+    this.token =
+      opts.apiKey ??
+      process.env.OPTIO_TOKEN ??
+      (hostKey ? loadCredentials().hosts[hostKey]?.token : undefined);
 
-    this.workspaceId = opts.workspaceId ?? this.workspaceFromConfig(config);
-  }
-
-  private tokenFromCredentials(config: Config): string | undefined {
-    if (!config.currentHost) return undefined;
-    const creds = loadCredentials();
-    return creds.hosts[config.currentHost]?.token;
-  }
-
-  private workspaceFromConfig(config: Config): string | undefined {
-    if (!config.currentHost) return undefined;
-    return config.hosts[config.currentHost]?.workspaceId;
+    this.workspaceId =
+      opts.workspaceId ?? (hostKey ? config.hosts[hostKey]?.workspaceId : undefined);
   }
 
   private headers(): Record<string, string> {
@@ -105,6 +101,28 @@ export class ApiClient {
   getToken(): string | undefined {
     return this.token;
   }
+}
+
+/** `https://host[:port][/path]` without trailing slashes; null when not a URL. */
+function serverIdentity(server: string): string | null {
+  try {
+    const url = new URL(server);
+    return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The config / credentials key saved for exactly this server (same scheme,
+ * host, port and path), or undefined when none was.
+ */
+function storedHostFor(config: Config, server: string): string | undefined {
+  const wanted = serverIdentity(server);
+  if (!wanted) return undefined;
+  const key = new URL(server).host;
+  const entry = config.hosts[key];
+  return entry && serverIdentity(entry.server) === wanted ? key : undefined;
 }
 
 /** Helper to build a client from commander's global options. */

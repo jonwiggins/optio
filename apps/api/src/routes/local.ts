@@ -1,3 +1,9 @@
+import {
+  subagentHistoryParams,
+  subagentHistoryQuery,
+  subagentSchema,
+} from "../schemas/subagent.js";
+import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
  * REST surface for Optio Local (hosts, terminals, blueprints, triggers).
@@ -640,6 +646,62 @@ export async function localRoutes(rawApp: FastifyInstance) {
   );
 
   app.get(
+    "/api/local/terminals/:id/subagents",
+    {
+      schema: {
+        operationId: "listLocalSessionSubagents",
+        summary: "List subagents for a Local session",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        response: {
+          200: z.object({ agents: z.array(subagentSchema), backfilling: z.boolean() }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const terminal = await terminalService.getTerminal(req.params.id);
+      if (!terminal || !(await canJoinSession("local", terminal, req.user)))
+        return reply.status(404).send({ error: "Terminal not found" });
+      const agents = await listSubagents(terminal.id);
+      const backfilling =
+        agents.length === 0 &&
+        (await terminalService.requestTranscriptBackfill(terminal, Date.now(), true));
+      return { agents, backfilling };
+    },
+  );
+
+  app.get(
+    "/api/local/terminals/:id/subagents/:agentId",
+    {
+      schema: {
+        operationId: "getLocalSubagentHistory",
+        summary: "Read a Local subagent transcript",
+        tags: ["Local"],
+        params: subagentHistoryParams,
+        querystring: subagentHistoryQuery,
+        response: {
+          200: z.object({ entries: z.array(LocalTranscriptEntrySchema) }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const terminal = await terminalService.getTerminal(req.params.id);
+      if (!terminal || !(await canJoinSession("local", terminal, req.user)))
+        return reply.status(404).send({ error: "Terminal not found" });
+      return {
+        entries: await subagentHistory(
+          terminal.id,
+          req.params.agentId,
+          req.query.after,
+          req.query.limit,
+        ),
+      };
+    },
+  );
+
+  app.get(
     "/api/local/terminals/:id/transcript",
     {
       schema: {
@@ -1216,7 +1278,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         operationId: "createLocalBlueprintTrigger",
         summary: "Attach a trigger to a blueprint",
         description:
-          "A `pylon` / `alertmanager` / `datadog` trigger's shared secret (minted here when none is given) and a `webhook` trigger's, " +
+          "A `pylon` / `alertmanager` / `datadog` / `jenkins` trigger's shared secret (minted here when none is given) and a `webhook` trigger's, " +
           "when set, are returned in full in this response only; every later read says `hasSecret: true` instead.",
         tags: ["Local"],
         params: z.object({ id: z.string().uuid() }),

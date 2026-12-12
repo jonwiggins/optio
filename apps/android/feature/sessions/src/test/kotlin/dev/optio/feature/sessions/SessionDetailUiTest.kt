@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,6 +23,9 @@ import dev.optio.core.navigation.Navigator
 import dev.optio.core.navigation.Section
 import dev.optio.core.navigation.WorkView
 import dev.optio.core.terminal.TerminalState
+import dev.optio.core.testing.FakeResponse
+import dev.optio.core.testing.FakeOptioServer
+import dev.optio.core.network.LocalApiClient
 import dev.optio.core.testing.Samples
 import dev.optio.core.ui.state.LoadState
 import dev.optio.core.ui.theme.OptioTheme
@@ -112,6 +116,33 @@ class SessionDetailUiTest {
     }
 
     @Test
+    fun opensTheChildTranscriptAndUsageFromSessionActions() {
+        FakeOptioServer().start().use { server ->
+            val list = "/api/sessions/s1/subagents"
+            server.json(list, """{"agents":[{"id":"reader","runtime":"codex","name":"Read palette","status":"completed","entryCount":1,"toolCalls":0,"usage":{"model":"codex","turns":1,"inputTokens":8,"outputTokens":3,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0001}}]}""")
+            server.get("$list/reader") { request ->
+                val entries = if (request.queryParam("after") == "0") """[{"seq":1,"role":"assistant","kind":"text","text":"Indigo","isError":false}]""" else "[]"
+                FakeResponse.json("""{"entries":$entries}""")
+            }
+            val client = server.client()
+            compose.setContent {
+                CompositionLocalProvider(LocalApiClient provides client, LocalNavigator provides navigator) {
+                    OptioTheme(darkTheme = false) {
+                        SessionDetailContent(ui(SessionChatUi(historyLoaded = true)), { TerminalState() }, SessionDetailActions.None)
+                    }
+                }
+            }
+            compose.onNodeWithTag("session-menu").performClick()
+            compose.onNodeWithText("Subagents").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Indigo", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Usage details").performClick()
+            compose.onNodeWithText("8 input · 3 output").assertExists()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithText("Read palette").assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun theComposerWaitsUntilTheChatCanTakeAMessage() {
         val actions = Recorder()
         var chat by mutableStateOf(SessionChatUi(status = SessionChatConnection.READY, historyLoaded = true, settled = false))
@@ -143,7 +174,8 @@ class SessionDetailUiTest {
         val actions = Recorder()
         show({ ui(SessionChatUi(status = SessionChatConnection.IDLE, canSend = true, historyLoaded = true, settled = true)) }, actions)
         compose.onNodeWithTag("tab-Terminal").performClick()
-        compose.waitUntil { actions.shellOpened == 1 }
+        // The terminal's first frame is inside this wait; the 1 s default is too short on CI.
+        compose.waitUntil(timeoutMillis = 5_000) { actions.shellOpened == 1 }
         compose.onNodeWithTag("session-terminal").assertExists()
         compose.onNodeWithTag("tab-PRs (1)").performClick()
         compose.onNodeWithTag("pr-77").performClick()

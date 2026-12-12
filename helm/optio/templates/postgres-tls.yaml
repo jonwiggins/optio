@@ -1,7 +1,8 @@
-{{- if and .Values.postgresql.enabled .Values.postgresql.tls.enabled }}
+{{- if and .Values.postgresql.enabled .Values.postgresql.tls.enabled (include "optio.postgresTlsAutoGenerate" .) }}
 {{/*
   Generate a self-signed CA and server certificate for the in-cluster Postgres.
-  On first install genCA/genSignedCert create fresh certs.
+  On first install fresh certs are created (RSA 4096, the largest key Helm's
+  genPrivateKey makes; its "ecdsa" is P-256 only).
   On upgrade, existing certs are reused via lookup so connections are not broken.
 */}}
 {{- $secretName := printf "%s-postgres-tls" .Release.Name -}}
@@ -22,8 +23,8 @@ data:
   tls.key: {{ index $existing.data "tls.key" }}
   ca.crt: {{ index $existing.data "ca.crt" }}
 {{- else }}
-{{- $ca := genCA "optio-postgres-ca" 3650 -}}
-{{- $cert := genSignedCert $svcName (list "127.0.0.1") (list $svcName $svcFQDN "localhost") 3650 $ca -}}
+{{- $ca := genCAWithKey "optio-postgres-ca" 3650 (genPrivateKey "rsa") -}}
+{{- $cert := genSignedCertWithKey $svcName (list "127.0.0.1") (list $svcName $svcFQDN "localhost") 3650 $ca (genPrivateKey "rsa") -}}
 apiVersion: v1
 kind: Secret
 metadata:

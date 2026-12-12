@@ -1,5 +1,5 @@
 import { useId, type ComponentType } from "react";
-import { Bot, Clock, Play, Terminal, Ticket, Webhook, Zap } from "lucide-react";
+import { Bot, Clock, Hammer, Play, Terminal, Ticket, Webhook, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -206,7 +206,7 @@ const PR_PATHS: Record<PrState, string> = {
 };
 
 /** GitHub's colors for PR / issue state: green open, purple merged / done, red closed. */
-export const PR_STATE_TINT: Record<PrState, string> = {
+const PR_STATE_TINT: Record<PrState, string> = {
   open: "text-success",
   merged: "text-[#8957e5]",
   closed: "text-error",
@@ -289,6 +289,9 @@ export function triggerTypeIcon(
       return Webhook;
     case "ticket":
       return Ticket;
+    // Jenkins builds: a plain build glyph, not the project's logo.
+    case "jenkins":
+      return Hammer;
     default:
       return Zap;
   }
@@ -298,6 +301,7 @@ export function triggerTypeIcon(
 export function triggerLabel(type: string | null | undefined, source?: string | null): string {
   const brand = brandFor(type);
   if (brand) return BRAND_LABEL[brand];
+  if (type === "jenkins") return "Jenkins";
   if (type === "ticket") {
     const src = brandFor(source);
     return src ? `${BRAND_LABEL[src]} ticket` : "ticket";
@@ -353,7 +357,7 @@ function agentRuntimeOf(runtime: string | null | undefined): AgentRuntime | null
 }
 
 /** An agent's mark; sessions opt into the harness's own color. */
-export function AgentMark({
+function AgentMark({
   runtime,
   colored = false,
   className,

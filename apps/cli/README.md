@@ -1,7 +1,7 @@
 # @optio/cli
 
 Terminal-first client for the Optio API. Ships as a standalone `optio` command
-(Node >= 20).
+(Node >= 22.12).
 
 ## Install
 
@@ -122,6 +122,11 @@ Token resolution order:
 
 Every command supports: `--server <url>`, `--api-key <token>`,
 `--workspace <slug>`, `--json`, `--no-color`, `--verbose`, `-h/--help`.
+
+A token saved by `optio login` is sent only to the server it was issued by
+(same scheme, host and port). A command pointed at another server with
+`--server` or `OPTIO_SERVER` uses that server's saved login, if any, or the
+token given with `--api-key` / `OPTIO_TOKEN`.
 
 ### Auth
 

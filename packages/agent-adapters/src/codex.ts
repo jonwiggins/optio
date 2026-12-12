@@ -12,6 +12,8 @@ import { firstMatch, parseAllLines } from "./types.js";
  * Codex CLI (codex exec --dangerously-bypass-approvals-and-sandbox --json) outputs NDJSON events.
  * Each line is a JSON object. Known event shapes:
  *
+ * - { type: "item.completed", item: { type: "agent_message", text: "..." } }  (current Codex)
+ * - { type: "turn.completed", usage: { ... } } / { type: "turn.failed", error: { message: "..." } }
  * - { type: "message", role: "assistant"|"system", content: "..." }
  * - { type: "function_call", name: "shell"|"...", call_id: "...", arguments: "..." }
  * - { type: "function_call_output", call_id: "...", output: "..." }
@@ -217,6 +219,11 @@ export class CodexAdapter implements AgentAdapter {
       if (event.type === "message" && event.role === "assistant" && event.content) {
         if (typeof event.content === "string") {
           lastAssistantMessage = event.content;
+        }
+      }
+      if (event.type === "item.completed" && event.item?.type === "agent_message") {
+        if (typeof event.item.text === "string") {
+          lastAssistantMessage = event.item.text;
         }
       }
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { AgentAvatar } from "@/components/agent-avatar";
+
 import { rememberSessionLayout } from "@/hooks/use-session-layout";
 
 import { useEffect, useState } from "react";
@@ -9,6 +11,7 @@ import { Terminal, X } from "lucide-react";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { parsePodTerminals, podTerminalsHref } from "./pod-terminal-panes";
+import { SubagentRailGroup } from "./subagent-navigation";
 import { SessionRailScroll } from "./local/session-rail-scroll";
 import { WorkLinkBadges, workLinksSearchText } from "./local/work-links";
 import { SessionRailHeader } from "./local/session-rail-header";
@@ -101,6 +104,11 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                             state === "active" ? "bg-primary" : "bg-text-muted/30",
                           )}
                         />
+                        <AgentAvatar
+                          origin={{ spawnedBy: s.assistant ? "optio" : "manual" }}
+                          runtime={s.agentRuntime ?? "terminal"}
+                          className="h-6 w-6 mr-1"
+                        />
                         <span className="truncate text-[13px] font-medium">
                           {s.title || s.branch}
                         </span>
@@ -111,6 +119,14 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                           : (s.agentRuntime ?? "Pod")}
                       </div>
                     </Link>
+                    {(s.id === id || ["codex", "claude-code"].includes(s.agentRuntime ?? "")) && (
+                      <SubagentRailGroup
+                        owner={s.id}
+                        active={s.id === id}
+                        href={`/work/${s.id}`}
+                        onNavigate={onNavigate}
+                      />
+                    )}
                     <WorkLinkBadges
                       links={s.links ?? []}
                       size="xs"

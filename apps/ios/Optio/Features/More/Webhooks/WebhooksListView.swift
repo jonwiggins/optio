@@ -15,7 +15,7 @@ final class WebhooksListModel {
             webhooks = try await api.listWebhooks()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }
@@ -69,7 +69,7 @@ struct WebhooksListView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showNew = true } label: { Image(systemName: "plus") }
+                    Button { showNew = true } label: { Label("New webhook", systemImage: "plus") }
                 }
             }
         }

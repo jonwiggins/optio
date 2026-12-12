@@ -46,10 +46,8 @@ export async function initTelemetry(): Promise<void> {
   const { resourceFromAttributes } = await import("@opentelemetry/resources");
   const { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } =
     await import("@opentelemetry/semantic-conventions");
-  const { BatchSpanProcessor } = await import("@opentelemetry/sdk-trace-node");
   const { diag, DiagConsoleLogger, DiagLogLevel } = await import("@opentelemetry/api");
-  const { ParentBasedSampler, TraceIdRatioBasedSampler } =
-    await import("@opentelemetry/sdk-trace-node");
+  const { ParentBasedSampler, TraceIdRatioBasedSampler } = await import("@opentelemetry/sdk-trace");
 
   // Enable diag logging if requested
   if (process.env.OPTIO_OTEL_DEBUG === "true") {
@@ -74,13 +72,15 @@ export async function initTelemetry(): Promise<void> {
     exportIntervalMillis: metricsIntervalMs,
   });
 
-  // Configure log exporter if enabled
-  let logRecordProcessors: unknown[] | undefined = undefined;
-  let otelLogs: typeof import("@opentelemetry/api-logs").logs | undefined;
+  // Configure log exporter if enabled. The logs API is `@opentelemetry/api`'s
+  // (the SDK registers its logger provider there): one global for the SDK,
+  // the instrumentations and Optio's own emitter.
+  let logRecordProcessors: import("@opentelemetry/sdk-logs").LogRecordProcessor[] | undefined;
+  let otelLogs: typeof import("@opentelemetry/api").logs | undefined;
   if (process.env.OPTIO_OTEL_LOGS_ENABLED === "true") {
     const { OTLPLogExporter } = await import("@opentelemetry/exporter-logs-otlp-proto");
     const { BatchLogRecordProcessor } = await import("@opentelemetry/sdk-logs");
-    const { logs } = await import("@opentelemetry/api-logs");
+    const { logs } = await import("@opentelemetry/api");
 
     const logExporter = new OTLPLogExporter();
     logRecordProcessors = [new BatchLogRecordProcessor({ exporter: logExporter })];
@@ -92,13 +92,18 @@ export async function initTelemetry(): Promise<void> {
 
   const sdk = new NodeSDK({
     resource,
-    spanProcessors: [new BatchSpanProcessor(traceExporter)] as any,
-    metricReader: metricReader as any,
-    ...(prometheus ? { metricReaders: [metricReader, prometheus] as any } : {}),
+    // The SDK batches spans for this exporter and keeps reading the
+    // OTEL_BSP_* variables for the batch (a BatchSpanProcessor made here no
+    // longer reads them).
+    traceExporter,
+    // Always given: without `metricReaders` the SDK makes its own readers
+    // from OTEL_METRICS_EXPORTER / OTEL_METRIC_EXPORT_INTERVAL, and
+    // OPTIO_OTEL_METRICS_INTERVAL_MS would do nothing.
+    metricReaders: prometheus ? [metricReader, prometheus] : [metricReader],
     sampler: new ParentBasedSampler({
       root: new TraceIdRatioBasedSampler(samplingRatio),
     }),
-    ...(logRecordProcessors ? { logRecordProcessors: logRecordProcessors as any } : {}),
+    ...(logRecordProcessors ? { logRecordProcessors } : {}),
     instrumentations: [
       getNodeAutoInstrumentations({
         // Disable noisy/unnecessary instrumentations

@@ -68,6 +68,8 @@ The repo decision function evaluates capacity, dependency state, pod health, PR 
 | `deferWithBackoff` | A required read failed; defer and retry with exponential backoff   |
 | `noop`             | The world matches the desired state                                |
 
+A run in `pr_opened` can still have its agent working (a run moves there as soon as its PR url is known). While the run is attached and its last activity is within the stall threshold, the decision is `noop` (`agent_still_running`): review, auto-merge, auto-resume and the `needs_attention` flag wait. A merged or closed PR is settled without waiting.
+
 ### Standalone runs (`workflow_runs` table)
 
 States: `queued`, `running`, `completed`, `failed`. Simpler — the decision function reads pod state and decides whether to enqueue the agent, transition, or back off.
@@ -116,6 +118,7 @@ The reconciler decides from `snapshot.execution` (the row's attachment; the open
 | `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`         |
 | `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                |
 | `running`                                    | attached                                          | Stall detection as before — **only while attached**; an unattached run is re-attached first                                                                                                         |
+| `pr_opened`                                  | attached, active within the stall threshold       | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent stops holding either                |
 | any active state, pod `error` / `terminated` | any                                               | The existing pod-death transition                                                                                                                                                                   |
 
 The executor applies `reattach` under the version CAS without writing anything (`updated_at = updated_at`), so a worker finishing the run at the same moment never loses its own CAS. The attach job's id dedupes every pass that saw the same expiry; jobs are removed when done, so the next expiry gets a new one.
@@ -127,7 +130,7 @@ A worker's job lasts as long as its stream, so the run queues use `lockDuration`
 Several things enqueue a reconcile job:
 
 1. **State-change events.** `taskService.transitionTask`, `workflow-worker`'s `transitionRun` helper, and the persistent-agent worker's per-turn finalizer all fire `enqueueReconcile` after every successful transition. Anywhere the codebase changes a run's state, the reconciler is woken within milliseconds.
-2. **PR poll updates.** The `pr-watcher-worker` polls open PRs every 30s, writes refreshed `prState` / `prChecksStatus` / `prReviewStatus` / `prReviewComments` to the row, then enqueues a reconcile so the decision function sees the new PR data.
+2. **PR poll updates.** The `pr-watcher-worker` polls open PRs every 30s, writes refreshed `prState` / `prReviewStatus` / `prReviewComments` to the row, then enqueues a reconcile, which reads the PR itself. `prChecksStatus` is the reconciler's to write: it is the value the decision function compares the PR's checks with to see that CI just failed or passed, so a watcher that wrote it first would hide every change from it. A pass that acts on the checks (a CI-fix resume, a review launch, an auto-merge attempt) records the status it acted on with its version check, so one failing head is resumed once; a pass that does something else first leaves the row's checks status one tick behind. The row holds no head SHA: a new head whose CI is already failing the first time a pass sees it (CI that fails within one watcher interval of the push) is not told apart from the failure already acted on.
 3. **Pod-health events.** When `repo-cleanup-worker` detects a crashed or OOM-killed pod, it marks worktrees dirty and enqueues a reconcile for each affected task — the reconciler observes `pod.phase=error` from the snapshot and fires the FAILED transition.
 4. **Persistent Agent wakes.** `wakeAgent()` (called from the inbox API, the inter-agent HTTP API, the workflow-trigger worker on `target_type='persistent_agent'`, and the cleanup worker on warm-window expiry) enqueues a reconcile so the decision function picks up new messages or intents.
 5. **Control intents.** UI/API actions that set `control_intent` (`cancel`, `retry`, `resume`, `restart`, `pause`, `archive`) enqueue a reconcile so the decision function applies the intent.

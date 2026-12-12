@@ -1,4 +1,17 @@
 {{- if .Values.postgresql.enabled }}
+{{- $major := include "optio.postgresMajor" . }}
+{{- if and (eq $major "18") (or (not .Values.postgresql.image18) (not (hasKey .Values.postgresql.tls "groups"))) }}
+{{- fail "postgresql.majorVersion is 18, but postgresql.image18 or postgresql.tls.groups is missing from the values: `helm upgrade --reuse-values` keeps the previous chart's values, which have neither. Use --reset-then-reuse-values (docs/postgres-18.md)." }}
+{{- end }}
+{{- $image := "" }}
+{{- $image16 := "" }}
+{{- if eq $major "18" }}
+{{- $image16 = include "optio.postgresImage" (list .Values.postgresql.image "postgresql.image") }}
+{{- $image = include "optio.postgresImage" (list .Values.postgresql.image18 "postgresql.image18") }}
+{{- else }}
+{{- $image = include "optio.postgresImage" (list .Values.postgresql.image "postgresql.image") }}
+{{- end }}
+{{- if not .Values.postgresql.auth.existingSecret }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -8,8 +21,9 @@ metadata:
     {{- include "optio.labels" . | nindent 4 }}
 type: Opaque
 stringData:
-  POSTGRES_PASSWORD: {{ required "postgresql.auth.password is required when postgresql is enabled" .Values.postgresql.auth.password | quote }}
+  POSTGRES_PASSWORD: {{ required "postgresql.auth.password (or postgresql.auth.existingSecret) is required when postgresql is enabled" .Values.postgresql.auth.password | quote }}
 ---
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -80,8 +94,95 @@ spec:
           args:
             - |
               mkdir -p /var/lib/postgresql/data/pgdata
+              # An upgrade dump that did not finish is never used again
+              # (docs/postgres-18.md); it must not hold the volume's space.
+              # Not while an upgrade container (a force-deleted pod's) holds
+              # the upgrade lock: that one may be writing it.
+              ( flock -n 9 && rm -f /var/lib/postgresql/data/pg-upgrade/dump-16.sql.partial ) \
+                9>> /var/lib/postgresql/data/.pg-upgrade.lock
               chown -R 999:999 /var/lib/postgresql/data
               chmod 700 /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+        {{- if eq $major "18" }}
+        # The automatic upgrade of a PostgreSQL 16 database to 18
+        # (docs/postgres-18.md). First 18's image, so that an image that cannot
+        # be pulled, or is not 18, stops the pod before anything moves.
+        - name: check-image
+          image: {{ $image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command: ['sh', '-c']
+          args:
+            - |
+              v="$(postgres -V | sed -E 's/^[^0-9]*([0-9]+).*$/\1/')"
+              [ "$v" = 18 ] && exit 0
+              echo "optio: postgresql.majorVersion is 18, but postgresql.image18 is PostgreSQL $v. Not starting; nothing was changed." >&2
+              exit 1
+        # In 16's image: only on a 16 database, dump it (server on its Unix
+        # socket only) and set it aside as pgdata-16. Never deletes anything.
+        - name: upgrade-dump
+          image: {{ $image16 | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command: ['bash', '-c']
+          args:
+            - |
+{{ .Files.Get "files/postgres-upgrade-dump.sh" | indent 14 }}
+            - upgrade-dump
+          env:
+            {{- include "optio.postgresServerEnv" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+        # In 18's image: restore that dump into a new cluster, and move it
+        # into place only once the restore succeeded.
+        - name: upgrade-restore
+          image: {{ $image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command: ['bash', '-c']
+          args:
+            - |
+{{ .Files.Get "files/postgres-upgrade-restore.sh" | indent 14 }}
+            - upgrade-restore
+          env:
+            {{- include "optio.postgresServerEnv" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+        {{- end }}
+        # The server never starts on another major version's database, nor on
+        # an empty one while an upgrade is unfinished. It only reads.
+        - name: check-data-version
+          image: {{ $image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          command: ['sh', '-c']
+          args:
+            - |
+{{ .Files.Get "files/postgres-check-data-version.sh" | indent 14 }}
+            - check-data-version
+            {{- if eq $major "18" }}
+            - "18"
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
@@ -116,14 +217,21 @@ spec:
         {{- end }}
       containers:
         - name: postgres
-          image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
+          image: {{ $image | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop:
                 - ALL
-          {{- if .Values.postgresql.tls.enabled }}
+          # The image's entrypoint, once this pod holds the volume's lock
+          # (files/postgres-server.sh): never two servers on one volume.
+          command: ['bash', '-c']
           args:
+            - |
+{{ .Files.Get "files/postgres-server.sh" | indent 14 }}
+            - postgres-server
+            - postgres
+          {{- if .Values.postgresql.tls.enabled }}
             - "-c"
             - "ssl=on"
             - "-c"
@@ -132,17 +240,22 @@ spec:
             - "ssl_key_file=/etc/postgres-tls/tls.key"
             - "-c"
             - "ssl_min_protocol_version=TLSv1.3"
+            {{- if eq $major "18" }}
+            {{- with .Values.postgresql.tls.groups }}
+            - "-c"
+            - {{ printf "ssl_groups=%s" . | quote }}
+            {{- end }}
+            {{- else }}
+            {{- with .Values.postgresql.tls.ecdhCurve }}
+            - "-c"
+            - {{ printf "ssl_ecdh_curve=%s" . | quote }}
+            {{- end }}
+            {{- end }}
           {{- end }}
           env:
             - name: POSTGRES_DB
               value: {{ .Values.postgresql.auth.database }}
-            - name: POSTGRES_USER
-              value: {{ .Values.postgresql.auth.username }}
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Release.Name }}-postgres-credentials
-                  key: POSTGRES_PASSWORD
+            {{- include "optio.postgresServerEnv" . | nindent 12 }}
             # Use a subdirectory for PGDATA so initdb doesn't trip over
             # filesystem artifacts (e.g. lost+found on ext4 PVs).
             - name: PGDATA
@@ -166,7 +279,7 @@ spec:
         {{- if .Values.postgresql.tls.enabled }}
         - name: tls-secret
           secret:
-            secretName: {{ .Release.Name }}-postgres-tls
+            secretName: {{ include "optio.postgresTlsSecret" . | quote }}
         - name: postgres-tls
           emptyDir:
             medium: Memory

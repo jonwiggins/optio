@@ -285,7 +285,7 @@ struct ReviewDetailView: View {
                 VStack(spacing: 8) {
                     if review.isWorking { ProgressView() }
                     Text(review.isWorking ? "Waiting for output…" : "No logs recorded").foregroundStyle(.secondary).font(.footnote)
-                    if let e = logs.error { Text(e.localizedDescription).font(.caption).foregroundStyle(.red) }
+                    if let e = logs.error { ErrorRow(error: e, what: "the log") }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -461,7 +461,7 @@ final class ReviewDetailModel {
                 }
             }
         } catch {
-            if review == nil || !quiet { self.error = error } else { actionError = error }
+            if review == nil || !quiet { if !ErrorText.isCancellation(error) { self.error = error } } else { actionError = error }
         }
     }
 
@@ -512,7 +512,9 @@ final class ReviewDetailModel {
         } catch { actionError = error }
     }
 
-    func sendChat(_ id: String, text: String, api: APIClient) async {
+    /// Whether the reviewer got the message (the POST resolved); a failure shows as `actionError`.
+    @discardableResult
+    func sendChat(_ id: String, text: String, api: APIClient) async -> Bool {
         let localId = "local-\(UUID().uuidString)"
         let ts = RunLogRow.iso.string(from: Date())
         userMessages.append(UserMessage(id: localId, text: text, timestamp: ts, status: "sending"))
@@ -538,6 +540,8 @@ final class ReviewDetailModel {
             if let i = userMessages.firstIndex(where: { $0.id == localId }) { userMessages[i].status = "failed" }
             actionError = error
             chatSending = false
+            return false
         }
+        return true
     }
 }

@@ -1,5 +1,7 @@
 "use client";
 
+import { LocalSubagents } from "../subagent-inspector";
+
 import { isWaitingOnYou } from "./session-order";
 import { terminalWorkHref } from "@/lib/work-href";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -97,9 +99,21 @@ export function EmbeddedLocalSession({
     if (terminal?.state === "pending") setStreamedOutput(false);
   }, [terminal?.state]);
 
-  const handleStatus = useCallback((state: string, attentionState: string) => {
-    setTerminal((prev: any) => (prev ? { ...prev, state, attentionState } : prev));
-  }, []);
+  const handleStatus = useCallback(
+    (state: string, attentionState: string, attentionReason?: string | null) => {
+      setTerminal((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              state,
+              attentionState,
+              ...(attentionReason !== undefined ? { attentionReason } : {}),
+            }
+          : prev,
+      );
+    },
+    [],
+  );
   const handleExit = useCallback(
     (exitCode: number | null) => {
       setTerminal((prev: any) =>
@@ -231,6 +245,7 @@ export function EmbeddedLocalSession({
           <span className="hidden md:inline-flex">
             <WorkLinkBadges links={links} size="xs" max={3} />
           </span>
+          <LocalSubagents key={terminal.id} terminalId={terminal.id} live={!isDead} />
           <SessionUsageChip usage={terminal.usage} collapsible className="hidden sm:inline-flex" />
           {canShowChat(terminal, hasTranscript) && view && (
             <SessionViewToggle view={view} onChange={setViewChoice} />
@@ -284,10 +299,15 @@ export function EmbeddedLocalSession({
         ) : view === "transcript" ? (
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex-1 min-h-0">
-              <TranscriptView entries={transcript.entries} live={!isDead} />
+              <TranscriptView
+                runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+                entries={transcript.entries}
+                live={!isDead}
+              />
             </div>
             {terminal.state === "running" && (
               <LocalChatComposer
+                entries={transcript.entries}
                 terminalId={terminal.id}
                 working={terminal.attentionState === "working"}
               />

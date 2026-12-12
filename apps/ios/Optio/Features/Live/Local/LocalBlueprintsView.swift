@@ -50,7 +50,7 @@ struct LocalBlueprintsView: View {
         .navigationTitle("Automations")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { showNew = true } label: { Image(systemName: "plus") }
+                Button { showNew = true } label: { Label("New automation", systemImage: "plus") }
             }
         }
         .task { await load() }
@@ -74,15 +74,15 @@ struct LocalBlueprintsView: View {
     }
 
     private func load() async {
-        do { blueprints = try await api.listLocalBlueprints(); error = nil } catch { self.error = error }
+        do { blueprints = try await api.listLocalBlueprints(); error = nil } catch { if !ErrorText.isCancellation(error) { self.error = error } }
     }
 
     private func spawn(_ bp: LocalBlueprint) async {
-        do { spawned = try await api.spawnLocalBlueprint(bp.id) } catch { actionError = error.localizedDescription }
+        do { spawned = try await api.spawnLocalBlueprint(bp.id) } catch { actionError = error.userMessage }
     }
 
     private func delete(_ bp: LocalBlueprint) async {
-        do { try await api.deleteLocalBlueprint(bp.id); blueprints?.removeAll { $0.id == bp.id } } catch { actionError = error.localizedDescription }
+        do { try await api.deleteLocalBlueprint(bp.id); blueprints?.removeAll { $0.id == bp.id } } catch { actionError = error.userMessage }
     }
 }
 
@@ -92,7 +92,7 @@ struct BlueprintRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(blueprint.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(blueprint.name).font(.subheadline.weight(.medium)).lineLimit(2)
                 StatusBadge(text: blueprint.spawnMode.rawValue, tone: .working)
                 if let agent = blueprint.agent {
                     StatusBadge(text: LocalPresentation.agentLabel(agent), tone: .accent)
@@ -117,6 +117,7 @@ struct LocalBlueprintDetailView: View {
 
     @Environment(APIClient.self) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workspacePane) private var pane
     @State private var blueprint: LocalBlueprint?
     @State private var triggers: [LocalTrigger]?
     @State private var error: Error?
@@ -222,26 +223,26 @@ struct LocalBlueprintDetailView: View {
             triggers = t
             error = nil
         } catch {
-            if blueprint == nil { self.error = error } else { actionError = error.localizedDescription }
+            if blueprint == nil { if !ErrorText.isCancellation(error) { self.error = error } } else { actionError = error.userMessage }
         }
     }
 
     private func setEnabled(_ v: Bool) async {
         busy = true
-        do { blueprint = try await api.updateLocalBlueprint(blueprintId, LocalBlueprintBody(enabled: v)) } catch { actionError = error.localizedDescription }
+        do { blueprint = try await api.updateLocalBlueprint(blueprintId, LocalBlueprintBody(enabled: v)) } catch { actionError = error.userMessage }
         busy = false
     }
 
     private func spawn() async {
-        do { spawned = try await api.spawnLocalBlueprint(blueprintId) } catch { actionError = error.localizedDescription }
+        do { spawned = try await api.spawnLocalBlueprint(blueprintId) } catch { actionError = error.userMessage }
     }
 
     private func deleteBlueprint() async {
-        do { try await api.deleteLocalBlueprint(blueprintId); dismiss() } catch { actionError = error.localizedDescription }
+        do { try await api.deleteLocalBlueprint(blueprintId); leaveDetail(pane, dismiss) } catch { actionError = error.userMessage }
     }
 
     private func deleteTrigger(_ t: LocalTrigger) async {
-        do { try await api.deleteLocalBlueprintTrigger(blueprintId, triggerId: t.id); triggers?.removeAll { $0.id == t.id } } catch { actionError = error.localizedDescription }
+        do { try await api.deleteLocalBlueprintTrigger(blueprintId, triggerId: t.id); triggers?.removeAll { $0.id == t.id } } catch { actionError = error.userMessage }
     }
 }
 
@@ -388,7 +389,7 @@ struct BlueprintFormSheet: View {
             onSaved(saved)
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
         }
         saving = false
     }
@@ -482,7 +483,7 @@ struct AddTriggerSheet: View {
             onCreated(t)
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
         }
         saving = false
     }

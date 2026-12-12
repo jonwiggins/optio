@@ -4,7 +4,7 @@
  * HTTP, SQL, secrets, shell access, or workspace switching is exposed.
  */
 import { and, desc, eq, ilike, or, type Column } from "drizzle-orm";
-import { type WorkSpec, type TriggerTargetType } from "@optio/shared";
+import type { WorkSpec, TriggerTargetType } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   workRuns,
@@ -36,7 +36,7 @@ import {
   requireVisible,
   requireChange,
 } from "./controller-access.js";
-export { ControllerError, tenant, requireManage, requireVisible } from "./controller-access.js";
+export { ControllerError, requireManage } from "./controller-access.js";
 export {
   controllerInbox,
   sendControllerMessage,
@@ -718,6 +718,13 @@ export async function listControllerSessions(
       runtime: (s.spec as { agent?: string }).agent,
       runTarget: "local",
       canMessage: p.access === "manage" && s.state === "running" && s.spec.kind === "agent",
+      // The UI's "Resume chat" (control_session action=resume).
+      canResume:
+        p.access === "manage" &&
+        s.state === "exited" &&
+        s.spec.kind === "agent" &&
+        ["claude-code", "codex"].includes(String((s.spec as { agent?: string }).agent)) &&
+        !!s.agentSessionId,
       messageTool: "optio_send_session_message",
       href: `/work/${s.id}`,
       createdAt: s.createdAt,

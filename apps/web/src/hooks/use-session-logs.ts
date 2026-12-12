@@ -169,6 +169,16 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
               onCostUpdateRef.current?.(msg.costUsd);
             }
             break;
+          case "subagent":
+            if (!msg.catchUp)
+              appendLive({
+                content: msg.content,
+                stream: "stdout",
+                timestamp: new Date().toISOString(),
+                logType: "system",
+                metadata: { subagent: msg.batch },
+              });
+            break;
           case "chat_event": {
             const ev = msg.event as ChatEventWire;
             const entry: LogEntry = {

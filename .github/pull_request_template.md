@@ -10,8 +10,7 @@
 
 <!-- How was this tested? -->
 
-- [ ] Tests pass (`pnpm turbo test`)
-- [ ] Typechecks pass (`pnpm turbo typecheck`)
+- [ ] `pnpm check:push` passes (the fast checks CI runs, sized to the change; PR CI runs the integration, API e2e and browser suites, and must be green before merge)
 
 ## Related
 

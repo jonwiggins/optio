@@ -114,7 +114,7 @@ struct OtherServerRow: View {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 HStack(spacing: 6) {
                     Text(glance.server.name).font(.body).foregroundStyle(.primary)
-                    Text(glance.server.host).font(.monoCaption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    Text(glance.server.host).font(.monoCaption).foregroundStyle(.tertiary).lineLimit(2).truncationMode(.middle)
                 }
                 meta
             }
@@ -139,7 +139,7 @@ struct OtherServerRow: View {
         case .unauthorized:
             Text("Token rejected — re-pair in Servers").font(.subheadline).foregroundStyle(.red)
         case .online:
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
                 if glance.needsYou > 0 {
                     Text("\(glance.needsYou) need\(glance.needsYou == 1 ? "s" : "") you").foregroundStyle(Tone.accent.textStyle).fontWeight(.medium)
                     Text("·").foregroundStyle(.tertiary)
@@ -176,9 +176,9 @@ struct ActiveServerCard: View {
                 HStack(spacing: Spacing.m) {
                     ServerIconTile(color: server.color)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(server.name).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                        Text(server.host).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        if let detail { detail.font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        Text(server.name).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                        Text(server.host).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                        if let detail { detail.font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     }
                     Spacer(minLength: Spacing.s)
                     if session.hasMultipleServers {

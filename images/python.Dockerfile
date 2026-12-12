@@ -9,13 +9,11 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# uv (fast Python package manager)
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && mv /root/.local/bin/uv /usr/local/bin/ \
-    && mv /root/.local/bin/uvx /usr/local/bin/ \
-    && rm -rf /root/.local
+# uv (fast Python package manager), pinned with its checksums (images/tools/uv.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/uv.sh
 
 # poetry
-RUN pip3 install --break-system-packages poetry
+RUN pip3 install --no-cache-dir --break-system-packages poetry
 
 USER agent

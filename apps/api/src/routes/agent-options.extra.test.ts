@@ -3,11 +3,9 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import type { FastifyInstance } from "fastify";
 
 const mockGetProviderOptions = vi.fn();
-const mockInvalidateProviderCache = vi.fn();
 
 vi.mock("../services/agent-options-service.js", () => ({
   getProviderOptions: (...args: unknown[]) => mockGetProviderOptions(...args),
-  invalidateProviderCache: (...args: unknown[]) => mockInvalidateProviderCache(...args),
 }));
 
 vi.mock("../services/oauth/index.js", () => ({
@@ -50,7 +48,6 @@ describe("agent options with OPTIO_RUNTIMES narrowed", () => {
     });
     expect(refresh.statusCode).toBe(404);
     expect(mockGetProviderOptions).not.toHaveBeenCalled();
-    expect(mockInvalidateProviderCache).not.toHaveBeenCalled();
   });
 
   it("still answers for the offered runtimes' providers", async () => {

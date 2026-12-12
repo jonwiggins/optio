@@ -32,7 +32,7 @@ variable "namespace" {
 
 variable "image" {
   type        = string
-  description = "The workspace image: Node.js 20+, git, curl and the agent CLI (claude and/or opencode) on PATH"
+  description = "The workspace image: Node.js 22.12+, git, curl and the agent CLI (claude and/or opencode) on PATH"
   default     = "codercom/enterprise-node:ubuntu"
 }
 
@@ -241,7 +241,7 @@ resource "coder_agent" "main" {
     # Optio pairs this workspace as a machine (the parameters are set by
     # Optio; blank when the workspace was made by hand).
     if [ -n "$${OPTIO_TOKEN:-}" ]; then
-      curl -fsSL "$OPTIO_SERVER/api/cli/install.sh" | sh   # ~/.optio/bin/optio (Node 20+)
+      curl -fsSL "$OPTIO_SERVER/api/cli/install.sh" | sh   # ~/.optio/bin/optio (Node 22.12+)
       nohup "$HOME/.optio/bin/optio" --server "$OPTIO_SERVER"  \
         local up --no-remote-dirs --dir "$CHECKOUT" --name "$OPTIO_LOCAL_HOSTNAME" \
         > /tmp/optio-local.log 2>&1 &

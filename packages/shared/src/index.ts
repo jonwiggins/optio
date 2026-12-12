@@ -10,10 +10,13 @@ export * from "./utils/state-machine.js";
 export * from "./utils/normalize-repo-url.js";
 export * from "./utils/extract-work-links.js";
 export * from "./utils/work-link-status.js";
+export * from "./utils/check-conclusion.js";
 export * from "./utils/agent-usage.js";
 export * from "./utils/transcript-source.js";
+export * from "./utils/codex-questions.js";
 export * from "./utils/dag.js";
 export * from "./utils/k8s-resources.js";
+export * from "./utils/pod-privilege.js";
 export * from "./constants.js";
 export * from "./prompt-template.js";
 export * from "./work-traceability.js";
@@ -31,6 +34,7 @@ export * from "./utils/parse-repo-url.js";
 export * from "./utils/change-request.js";
 export * from "./utils/is-stalled.js";
 export * from "./utils/error-message.js";
+export * from "./utils/nul-bytes.js";
 export * from "./utils/parse-int-env.js";
 export * from "./utils/cost.js";
 export * from "./optio-tools.js";
@@ -76,3 +80,5 @@ export * from "./utils/body-pattern.js";
 
 export { changeRequestAbbrev, isMergeRequest } from "./utils/change-request.js";
 export * from "./pr-inbox/index.js";
+
+export { workOrigin, type WorkOrigin } from "./work/origin.js";

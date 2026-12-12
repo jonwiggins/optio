@@ -34,7 +34,7 @@ async function checkMetricsServer() {
       version: "v1beta1",
       plural: "nodes",
     });
-    if (res && (res as any).items) {
+    if (res && res.items) {
       logger.info("metrics-server detected");
     } else {
       throw new Error("No items in response");
@@ -52,6 +52,22 @@ async function main() {
   // Initialize OpenTelemetry BEFORE any other imports — auto-instrumentation
   // patches module prototypes which only works before instrumented modules load.
   await initTelemetry();
+
+  // Watch the key-exchange group of every TLS connection (docs/pq-readiness.md).
+  // This runs before the imports below because some of them open connections
+  // as they load: worker and service modules create BullMQ queues at import
+  // time, and ioredis connects them on the next tick. Neither module imported
+  // here opens a connection.
+  {
+    const { redisConnectionUrls, redisTlsOptions } = await import("./services/redis-config.js");
+    const { logTlsStackInfo, initTlsObservability, kubernetesEndpoint, redisTlsPorts } =
+      await import("./services/tls-observability.js");
+    logTlsStackInfo();
+    initTlsObservability({
+      kubernetes: kubernetesEndpoint(),
+      redisPorts: redisTlsPorts(redisConnectionUrls, !!redisTlsOptions),
+    });
+  }
 
   // Dynamic imports after telemetry init to ensure auto-instrumentation patches apply
   const { Queue } = await import("bullmq");
@@ -75,7 +91,6 @@ async function main() {
   const { REPEAT_QUEUE_NAMES, removeLegacyRepeatables } = await import("./services/repeat-jobs.js");
   const { getBullMQOptions, describeRedisConfig, inspectRedisEviction, closeSharedRedisClients } =
     await import("./services/redis-config.js");
-  const { logTlsStackInfo, initTlsObservability } = await import("./services/tls-observability.js");
 
   const bullmqOpts = getBullMQOptions();
 
@@ -153,6 +168,16 @@ async function main() {
   const { dirname, join } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const migrationsPath = join(dirname(fileURLToPath(import.meta.url)), "db", "migrations");
+  // The database may still be starting, or upgrading (docs/postgres-18.md).
+  const { waitForDatabase } = await import("./db/wait-for-database.js");
+  const { sql: rawSql } = await import("drizzle-orm");
+  await waitForDatabase(() => db.execute(rawSql`SELECT 1`), {
+    log: (attempt, err) =>
+      logger.warn(
+        { attempt, err: err instanceof Error ? err.message : String(err) },
+        "Database not reachable yet (starting, or PostgreSQL upgrading); retrying",
+      ),
+  });
   const applied = await migrateSafe(db, migrationsPath);
   logger.info({ applied }, "Database migrations applied");
   logger.info({ instanceId: INSTANCE_ID }, "API instance");
@@ -284,10 +309,6 @@ async function main() {
   // instances' frames from then on (a reconnect replays history).
   const { startSessionBusInBackground, stopSessionBus } = await import("./services/session-bus.js");
   startSessionBusInBackground();
-
-  // Log TLS stack info and start observing negotiated key-exchange groups
-  logTlsStackInfo();
-  initTlsObservability();
 
   // --- Background initialization (after listen) ---
 

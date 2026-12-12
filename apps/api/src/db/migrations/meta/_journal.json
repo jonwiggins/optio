@@ -974,6 +974,34 @@
       "when": 1795000000000,
       "tag": "1795000000_user_git_handles",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1795000001000,
+      "tag": "1795000001_optio_agent_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1795070000000,
+      "tag": "1795070000_session_last_seen",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1795992000000,
+      "tag": "1795992000_ticket_provider_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797010000000,
+      "tag": "1797010000_local_subagents",
+      "breakpoints": true
     }
   ]
 }

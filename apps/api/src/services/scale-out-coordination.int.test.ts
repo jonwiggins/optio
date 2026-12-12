@@ -64,6 +64,7 @@ import {
   insertTask,
   insertWorkflow,
   insertWorkflowTrigger,
+  insertWorkspace,
 } from "../test-utils/integration/fixtures.js";
 
 // The outside world the sweeps poll: one ticket provider and one git
@@ -351,7 +352,7 @@ describe("one of two callers", () => {
     const [a, b] = await Promise.all([validateWsToken(token), validateWsToken(token)]);
     const winners = [a, b].filter((u) => u !== null);
     expect(winners).toHaveLength(1);
-    expect(winners[0]!.id).toBe(user.id);
+    expect(winners[0].id).toBe(user.id);
     expect(await validateWsToken(token)).toBeNull();
 
     // Expiry is the database's clock: an expired row is refused (and spent).
@@ -404,8 +405,10 @@ describe("one of two callers", () => {
 
 describe("two overlapping sweeps", () => {
   it("ticket sync creates one task per ticket", async () => {
-    const repo = await insertRepo();
+    const workspace = await insertWorkspace();
+    const repo = await insertRepo({ workspaceId: workspace.id });
     await db.insert(ticketProviders).values({
+      workspaceId: workspace.id,
       source: "linear",
       config: { repoUrl: repo.repoUrl },
       enabled: true,

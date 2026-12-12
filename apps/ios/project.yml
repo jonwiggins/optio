@@ -11,8 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: targeted
-    MARKETING_VERSION: "0.18.0"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "0.25.0"
+    CURRENT_PROJECT_VERSION: "11"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 3H2754M9U5
@@ -51,10 +51,15 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         OptioSharedKeychainAccessGroup: "$(AppIdentifierPrefix)dev.optio.ios.shared"
-        UILaunchScreen: {}
+        # The page surface (Surface.page), so launch, connecting and the app share a background.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        # Every orientation: an open iPhone Duo is held any way up, like an iPad.
+        # (A phone with a sensor housing ignores upside-down by itself.)
         UISupportedInterfaceOrientations:
           [
             UIInterfaceOrientationPortrait,
+            UIInterfaceOrientationPortraitUpsideDown,
             UIInterfaceOrientationLandscapeLeft,
             UIInterfaceOrientationLandscapeRight,
           ]

@@ -9,8 +9,10 @@ RUN apt-get update && apt-get install -y build-essential pkg-config libssl-dev \
 
 USER agent
 
-# Rust via rustup
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# Rust via rustup.
+# rustup-init pinned with its checksums, then the stable toolchain (images/tools/rustup.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/rustup.sh
 ENV PATH="/home/agent/.cargo/bin:${PATH}"
 
 # Common tools

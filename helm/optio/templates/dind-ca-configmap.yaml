@@ -1,0 +1,12 @@
+{{- if .Values.dockerInDocker.caCert }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dind-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "optio.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.dockerInDocker.caCert | nindent 4 }}
+{{- end }}

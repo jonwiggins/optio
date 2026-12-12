@@ -16,7 +16,7 @@ final class ConnectionDetailModel {
             connection = try await api.getConnection(connectionId)
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
             return
         }
         if let inline = connection?.assignments {

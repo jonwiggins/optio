@@ -30,7 +30,7 @@ final class TaskDetailModel {
             events = (try? await ev) ?? []
             error = nil
         } catch is CancellationError {
-        } catch { self.error = error }
+        } catch { if !ErrorText.isCancellation(error) { self.error = error } }
         async let s = api.subtasks(id)
         async let deps = api.taskDependencies(id)
         async let dependents = api.taskDependents(id)
@@ -41,14 +41,20 @@ final class TaskDetailModel {
         activity = (try? await act) ?? []
     }
 
-    func run(api: APIClient, success: String? = nil, _ op: @escaping () async throws -> Void) async {
+    /// Runs `op`, showing its error as `actionError`; returns whether it succeeded.
+    @discardableResult
+    func run(api: APIClient, success: String? = nil, _ op: @escaping () async throws -> Void) async -> Bool {
         busy = true
         defer { busy = false }
         do {
             try await op()
-            if let success { notice = success }
-            await load(api: api)
-        } catch { actionError = error }
+        } catch {
+            actionError = error
+            return false
+        }
+        if let success { notice = success }
+        await load(api: api)
+        return true
     }
 
     // State predicates mirror apps/web/src/app/tasks/[id]/page.tsx
@@ -100,7 +106,7 @@ struct TaskDetailView: View {
                 default: dependenciesSection
                 }
             } else if let error = model.error {
-                List { ErrorRow(error: error, what: "task") { Task { await model.load(api: api) } } }.listStyle(.plain)
+                ErrorPage(error: error, what: "task") { Task { await model.load(api: api) } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -154,10 +160,10 @@ struct TaskDetailView: View {
                 Button {
                     followed = FollowedTasks.toggle(taskId)
                 } label: {
-                    Image(systemName: followed ? "lock.rectangle.stack.fill" : "lock.rectangle.stack")
+                    Label(followed ? "Unfollow on Lock Screen" : "Follow on Lock Screen",
+                          systemImage: followed ? "lock.rectangle.stack.fill" : "lock.rectangle.stack")
                 }
                 .tint(followed ? AppTheme.accent : nil)
-                .accessibilityLabel(followed ? "Unfollow on Lock Screen" : "Follow on Lock Screen")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -451,7 +457,7 @@ struct CreateSubtaskSheet: View {
                             do {
                                 try await api.createSubtask(parentId, title: title, prompt: prompt, taskType: taskType, blocksParent: blocksParent)
                                 onCreated(); dismiss()
-                            } catch { self.error = error }
+                            } catch { if !ErrorText.isCancellation(error) { self.error = error } }
                             saving = false
                         }
                     }
@@ -480,7 +486,7 @@ struct AddDependencySheet: View {
                     Button {
                         Task {
                             do { try await api.addTaskDependencies(taskId, dependsOnIds: [t.id]); onAdded(); dismiss() }
-                            catch { self.error = error }
+                            catch { if !ErrorText.isCancellation(error) { self.error = error } }
                         }
                     } label: { TaskRowView(task: t) }
                     .buttonStyle(.plain)

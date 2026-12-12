@@ -25,8 +25,8 @@ const SECRET_MOUNT_PATH = "/etc/envoy/secrets";
 const ENVOY_CONFIG_PATH = "/etc/envoy/envoy.yaml";
 
 /** Path for the CA certificate (shared with agent container). */
-export const CA_CERT_PATH = "/etc/envoy/ca/ca.crt";
-export const CA_KEY_PATH = "/etc/envoy/ca/ca.key";
+const CA_CERT_PATH = "/etc/envoy/ca/ca.crt";
+const CA_KEY_PATH = "/etc/envoy/ca/ca.key";
 
 export interface SecretProxySecrets {
   githubToken?: string;
@@ -327,7 +327,8 @@ export function generateSecretInitScript(secrets: SecretProxySecrets): string {
   // Generate a self-signed CA certificate for TLS interception.
   // Ed25519 is smaller/faster than RSA-2048 and sufficient for ephemeral intra-pod TLS.
   // 30-day validity is plenty — pods rarely live longer than 24h.
-  // Override via OPTIO_ENVOY_CA_ALG for future PQ migration (e.g. "mldsa44").
+  // OPTIO_ENVOY_CA_ALG is handed to `openssl req -newkey` as it is, unchecked.
+  // It selects nothing in practice: this sidecar is disabled (see the header).
   const keyAlg = process.env.OPTIO_ENVOY_CA_ALG ?? "ed25519";
   lines.push(`mkdir -p /etc/envoy/ca`);
   lines.push(
@@ -419,7 +420,7 @@ export function buildEnvoyVolumes(_envoyConfig: string): V1Volume[] {
         name: "envoy-proxy-config",
         items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
       },
-    } as any,
+    },
     // tmpfs volume for secret tokens — never written to disk
     {
       name: "envoy-secrets",

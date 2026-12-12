@@ -134,16 +134,23 @@ final class WebSocketClient: @unchecked Sendable {
 
     func send(json: [String: Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: json)
-        try await task?.send(.string(String(decoding: data, as: UTF8.self)))
+        try await write(.string(String(decoding: data, as: UTF8.self)))
     }
 
     func send<T: Encodable>(_ value: T, encoder: JSONEncoder = JSONEncoder()) async throws {
         let data = try encoder.encode(value)
-        try await task?.send(.string(String(decoding: data, as: UTF8.self)))
+        try await write(.string(String(decoding: data, as: UTF8.self)))
     }
 
-    func send(text: String) async throws { try await task?.send(.string(text)) }
-    func send(binary: Data) async throws { try await task?.send(.data(binary)) }
+    func send(text: String) async throws { try await write(.string(text)) }
+    func send(binary: Data) async throws { try await write(.data(binary)) }
+
+    /// With no socket (disconnected, or not yet connecting) nothing is written,
+    /// and the caller hears so rather than taking the frame as sent.
+    private func write(_ message: URLSessionWebSocketTask.Message) async throws {
+        guard let task else { throw URLError(.networkConnectionLost) }
+        try await task.send(message)
+    }
 
     func disconnect() {
         closed = true

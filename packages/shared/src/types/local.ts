@@ -339,7 +339,29 @@ export const LOCAL_TRANSCRIPT_DETAIL_MAX = 8 * 1024;
 /** Entries kept per terminal; later ones are dropped (the daemon stops sending past it). */
 export const LOCAL_TRANSCRIPT_MAX_ENTRIES = 20_000;
 
+/** A native Claude or Codex child, scoped to one Optio session. */
+export interface SessionSubagent {
+  id: string;
+  parentId: string | null;
+  runtime: "claude" | "codex";
+  name: string;
+  status: "running" | "completed" | "interrupted" | "failed" | "unknown";
+  startedAt: string | null;
+  lastActivityAt: string | null;
+  entryCount: number;
+  toolCalls: number;
+  usage: LocalTerminalUsage | null;
+}
+
+/** Summary snapshot plus newly appended history, numbered independently per child. */
+export interface SubagentBatch {
+  agent: SessionSubagent;
+  entries: LocalTranscriptEntry[];
+}
+
 export interface LocalTerminal {
+  /** In session lists, the number of recorded native child agents. */
+  subagentCount?: number;
   id: string;
   hostId: string;
   /** Null only in auth-disabled dev installs. */
@@ -479,6 +501,7 @@ export type LocalDaemonMessage =
       claudeCredentials?: boolean;
       /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
       transcriptBackfill?: boolean;
+      subagentBackfill?: boolean;
       /** The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio). */
       manageDirs?: boolean;
       /** The daemon runs agents through a model provider (`spec.provider`). */
@@ -552,6 +575,7 @@ export type LocalDaemonMessage =
    * frame (in `seq` order). Sent as turns complete while the terminal runs
    * and flushed once more right before `exit`.
    */
+  | { type: "subagent"; terminalId: string; batch: SubagentBatch }
   | { type: "transcript"; terminalId: string; entries: LocalTranscriptEntry[] }
   /**
    * Answer to `transcript-request`: the whole conversation of a finished
@@ -562,6 +586,7 @@ export type LocalDaemonMessage =
    */
   | {
       type: "transcript-backfill";
+      subagent?: SubagentBatch;
       requestId: string;
       terminalId: string;
       entries: LocalTranscriptEntry[];
@@ -621,6 +646,7 @@ export type LocalServerMessage =
    */
   | {
       type: "transcript-request";
+      subagentsOnly?: boolean;
       requestId: string;
       terminalId: string;
       agent: LocalAgentKind;
@@ -648,6 +674,8 @@ export type LocalStreamServerMessage =
       type: "status";
       state: LocalTerminalState;
       attentionState: LocalAttentionState;
+      /** Why this session needs attention; absent on older servers. */
+      attentionReason?: string | null;
       /**
        * The machine answers the program's queries itself (its daemon's hello
        * set `answersQueries`): a viewer must not answer them too. Absent from
