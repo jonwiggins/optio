@@ -114,6 +114,9 @@ The workspace sees who can act in it:
   (`accessNotingDeploymentAdmin` in `services/deployment-admin-audit.ts`,
   which every place resolving a caller's role for a request goes through; one
   entry per person, per workspace, per UTC day, remembered in Redis).
+  When a deployment admin deletes a workspace through the grant, the
+  deployment's log retains a `workspace.deleted` entry with the administrator,
+  workspace ID and workspace name. Only deployment admins can read it.
 - **Workspace switcher.** `GET /api/workspaces` lists the workspaces the grant
   reaches marked `viaDeploymentAdmin: true` ("Deployment admin").
 

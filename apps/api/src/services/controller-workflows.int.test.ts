@@ -12,6 +12,7 @@ import {
   localHosts,
   mcpServers,
   sessionToolApprovals,
+  optioActions,
 } from "../db/schema.js";
 import {
   insertWorkspace,
@@ -73,6 +74,30 @@ async function clientFor(p: ControllerPrincipal, authorize?: () => Promise<boole
 const page = { limit: 10, offset: 0 };
 
 describe("Controller workflow and library parity", () => {
+  it("preserves the owner of a deleted Job in the audit log without changing the tool response", async () => {
+    const { p } = await setup();
+    const job = await insertWorkflow({
+      workspaceId: p.actor.workspaceId,
+      ownerUserId: p.actor.userId,
+    });
+    const { client, close } = await clientFor(p);
+    try {
+      const res = await client.callTool({ name: "optio_delete_work", arguments: { id: job.id } });
+      expect(res.isError).not.toBe(true);
+      expect(JSON.parse((res.content as { text: string }[])[0].text)).toEqual({
+        id: job.id,
+        deleted: true,
+      });
+      const [entry] = await db
+        .select()
+        .from(optioActions)
+        .where(eq(optioActions.workspaceId, job.workspaceId!));
+      expect(entry).toMatchObject({ action: "mcp.delete_work", audience: p.actor.userId });
+    } finally {
+      await close();
+    }
+  });
+
   it("creates, renders and edits prompts with exact tenant and private-owner boundaries", async () => {
     const { p, other } = await setup();
     const { template } = await library.createControllerPrompt(p, {

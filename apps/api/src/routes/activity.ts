@@ -4,7 +4,7 @@ import { z } from "zod";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { callerIsDeploymentAdmin, requireRole } from "../plugins/auth.js";
-import { ACTION_PARAM_ALLOWLIST } from "../services/optio-action-service.js";
+import { ACTION_PARAM_ALLOWLIST, visibleAction } from "../services/optio-action-service.js";
 
 /** Keep only allowlisted, non-secret keys from an action's stored params. */
 function whitelistActionDetails(details: unknown): Record<string, unknown> | null {
@@ -136,6 +136,7 @@ export async function activityRoutes(rawApp: FastifyInstance) {
           const conds: SQL[] = [sql`oa.created_at >= ${since}`];
           const wsCond = scopeTo(sql`oa.workspace_id`);
           if (wsCond) conds.push(wsCond);
+          if (req.user) conds.push(visibleAction(req.user.id, "oa"));
           if (userId) conds.push(sql`oa.user_id = ${userId}`);
           if (resourceType) conds.push(sql`split_part(oa.action, '.', 1) = ${resourceType}`);
           parts.push(sql`

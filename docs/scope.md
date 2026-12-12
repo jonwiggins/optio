@@ -38,6 +38,15 @@ their secrets / providers / connections; `owner: "me"`; making work personal).
   events for other viewers) — and read-only to admins. Cancel / retry / run
   now / review are the owner's alone. Cost analytics count it in the
   workspace's totals.
+- **Private Job and connection activity** is visible only to its owner, even
+  when an admin performs the action. This includes actions on runs, triggers
+  and connection assignments. The action log, activity feed, counts and
+  live activity stream check both the owner recorded at the time and the
+  current owner. Sharing or deleting the resource keeps private entries
+  private. For older entries, Optio looks up the surviving resource at
+  upgrade time. Entries with no verifiable owner or workspace stay hidden
+  from signed-in users. Local development with authentication disabled
+  retains an unfiltered action log.
 - **A private persistent agent** accepts messages from its owner and from the
   owner's other private agents; the organization's agents reach only the
   organization's (`/api/internal/persistent-agents/send|broadcast`).

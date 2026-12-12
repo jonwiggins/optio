@@ -41,7 +41,11 @@ export async function controlControllerRun(
     throw err;
   }
 }
-export async function deleteControllerWork(p: ControllerPrincipal, id: string) {
+export async function deleteControllerWork(
+  p: ControllerPrincipal,
+  id: string,
+  recordOwner?: (ownerId: string | null) => void,
+) {
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   if (work.kind !== "definition")
@@ -49,6 +53,7 @@ export async function deleteControllerWork(p: ControllerPrincipal, id: string) {
       400,
       "Delete a recurring definition; cancel runs or archive agents instead",
     );
+  recordOwner?.(work.data.ownerUserId);
   return { id, deleted: await deleteWork(id, p.actor) };
 }
 export async function controlControllerAgent(
