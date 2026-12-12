@@ -90,6 +90,8 @@ export interface HostCapabilities {
   refreshLimits: boolean;
   /** It answers its terminals' queries itself (`answersQueries`). */
   answersQueries: boolean;
+  /** It looks up sessions started outside Optio to claim (`session-lookup`). */
+  claimSessions: boolean;
 }
 
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
@@ -100,6 +102,7 @@ const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "modelProviders",
   "refreshLimits",
   "answersQueries",
+  "claimSessions",
 ];
 
 function toCapabilities(
@@ -628,7 +631,12 @@ export async function runOnOwner(
 export type DaemonReply = Extract<
   LocalDaemonMessage,
   {
-    type: "credentials-result" | "dirs-result" | "limits-refresh-result" | "transcript-backfill";
+    type:
+      | "credentials-result"
+      | "dirs-result"
+      | "limits-refresh-result"
+      | "transcript-backfill"
+      | "session-lookup-result";
   }
 >;
 
@@ -637,7 +645,12 @@ export type DaemonReply = Extract<
  * `credentials`: its answer carries a Claude token, which never crosses
  * Redis (the owner runs the whole refresh: `runOnOwner`).
  */
-const RELAYED_REQUEST_TYPES = new Set(["dirs", "limits-refresh", "transcript-request"]);
+const RELAYED_REQUEST_TYPES = new Set([
+  "dirs",
+  "limits-refresh",
+  "transcript-request",
+  "session-lookup",
+]);
 
 let forwardedReplyHandler: ((hostId: string, msg: DaemonReply) => Promise<void> | void) | null =
   null;

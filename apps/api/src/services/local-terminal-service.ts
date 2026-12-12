@@ -35,6 +35,7 @@ import {
   type LocalAttentionState,
   type LocalDaemonTerminalSync,
   type LocalSpawnSource,
+  type LocalAgentPermissionMode,
   type LocalTerminalSpec,
   type LocalTerminalUsage,
 } from "@optio/shared";
@@ -343,31 +344,60 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
         ? `${spec.command.slice(0, 40)} · ${lastPathSegment(input.dir)}`
         : `shell · ${lastPathSegment(input.dir)}`);
 
-  const [row] = await db
-    .insert(localTerminals)
-    .values({
-      id,
-      hostId: input.host.id,
-      userId: input.userId,
-      workspaceId: input.workspaceId,
-      title,
-      dir: input.dir,
-      command: describeSpec(spec),
-      spec: spec,
-      state: "pending",
-      pendingReason: input.hold ? "hold" : "host_offline",
-      attentionState: "idle",
-      spawnedBy: input.spawnedBy ?? "manual",
-      blueprintId: input.blueprintId,
-      triggerId: input.triggerId,
-      workflowRunId: input.workflowRunId,
-      taskId: input.taskId,
-      resumedFromTerminalId: input.resumedFromTerminalId,
-      ticketSource: input.ticket?.source,
-      ticketExternalId: input.ticket?.externalId,
-      ticketUrl: input.ticket?.url,
-    })
-    .returning();
+  const values: typeof localTerminals.$inferInsert = {
+    id,
+    hostId: input.host.id,
+    userId: input.userId,
+    workspaceId: input.workspaceId,
+    title,
+    dir: input.dir,
+    command: describeSpec(spec),
+    spec: spec,
+    state: "pending",
+    pendingReason: input.hold ? "hold" : "host_offline",
+    attentionState: "idle",
+    spawnedBy: input.spawnedBy ?? "manual",
+    blueprintId: input.blueprintId,
+    triggerId: input.triggerId,
+    workflowRunId: input.workflowRunId,
+    taskId: input.taskId,
+    resumedFromTerminalId: input.resumedFromTerminalId,
+    ticketSource: input.ticket?.source,
+    ticketExternalId: input.ticket?.externalId,
+    ticketUrl: input.ticket?.url,
+  };
+
+  // Only the short read + insert share the lock, never a daemon request.
+  // All API instances and both Claim and Resume take it before reserving
+  // this conversation. The pending row is visible before we send a spawn.
+  const sessionId =
+    spec.kind === "agent" && (spec.claimSession || input.resumedFromTerminalId)
+      ? spec.resumeSessionId?.toLowerCase()
+      : undefined;
+  const row = sessionId
+    ? await db.transaction(async (tx) => {
+        const key = `local-resume:${input.host.id}:${sessionId}`;
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+        const [open] = await tx
+          .select()
+          .from(localTerminals)
+          .where(
+            and(
+              eq(localTerminals.hostId, input.host.id),
+              inArray(localTerminals.state, ["pending", "launching", "running"]),
+              or(
+                sql`lower(${localTerminals.spec}->>'resumeSessionId') = ${sessionId}`,
+                sql`lower(${localTerminals.agentSessionId}) = ${sessionId}`,
+              ),
+            ),
+          )
+          .limit(1);
+        if (open) return open;
+        const [inserted] = await tx.insert(localTerminals).values(values).returning();
+        return inserted;
+      })
+    : (await db.insert(localTerminals).values(values).returning())[0];
+  if (row.id !== id) return row;
 
   if (input.hold) {
     await notifyChanged(row);
@@ -421,6 +451,18 @@ async function trySpawn(
     return transitionTerminal(row.id, ["pending"], {
       state: "error",
       errorMessage: `Optio Local on this machine can't use model providers yet — update it and restart \`optio local up\` to run through ${spawnSpec.provider.name}`,
+      endedAt: new Date(),
+    });
+  }
+  if (
+    spawnSpec.kind === "agent" &&
+    spawnSpec.claimSession &&
+    !(await relay.hostCapabilities(row.hostId))?.claimSessions
+  ) {
+    return transitionTerminal(row.id, ["pending"], {
+      state: "error",
+      errorMessage:
+        "The machine can no longer verify this claim. Update Optio Local and try again.",
       endedAt: new Date(),
     });
   }
@@ -788,6 +830,10 @@ export async function handleStarted(hostId: string, terminalId: string): Promise
       state: "running",
       pendingReason: null,
       startedAt: new Date(),
+      // Never enable backfill of a claim that failed its spawn-time checks.
+      ...(spec.kind === "agent" && spec.claimSession
+        ? { agentSessionId: spec.resumeSessionId }
+        : {}),
       attentionState: spec.kind === "shell" ? "idle" : "working",
       attentionReason: null,
       errorMessage: null,
@@ -958,6 +1004,7 @@ export async function handleSession(
  */
 export async function resumeTerminal(
   row: LocalTerminalRow,
+  claim?: { permissionMode?: LocalAgentPermissionMode; title?: string },
 ): Promise<{ terminal: LocalTerminalRow; reused: boolean }> {
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (spec.kind !== "agent") throw new Error("Only agent sessions can be resumed");
@@ -967,20 +1014,10 @@ export async function resumeTerminal(
   }
   const host = await getHost(row.hostId);
   if (!host) throw new Error("Host not found");
-  const [open] = await db
-    .select()
-    .from(localTerminals)
-    .where(
-      and(
-        eq(localTerminals.hostId, row.hostId),
-        inArray(localTerminals.state, ["pending", "launching", "running"]),
-        sql`${localTerminals.spec}->>'resumeSessionId' = ${row.agentSessionId}`,
-      ),
-    )
-    .orderBy(desc(localTerminals.createdAt))
-    .limit(1);
-  if (open) return { terminal: open, reused: true };
+  const id = randomUUID();
+  const permissionMode = claim?.permissionMode ?? spec.permissionMode;
   const terminal = await createTerminal({
+    id,
     host,
     userId: row.userId,
     workspaceId: row.workspaceId,
@@ -993,11 +1030,12 @@ export async function resumeTerminal(
       resumeSessionId: row.agentSessionId,
       ...(spec.model ? { model: spec.model } : {}),
       ...(spec.effort ? { effort: spec.effort } : {}),
-      ...(spec.permissionMode ? { permissionMode: spec.permissionMode } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(claim || spec.claimSession ? { claimSession: true } : {}),
     },
     // ...and through the same model provider, checked again.
     ...(spec.provider ? { modelProviderId: spec.provider.providerId } : {}),
-    title: row.title.startsWith("↺ ") ? row.title.slice(2) : row.title,
+    title: claim?.title?.trim() || (row.title.startsWith("↺ ") ? row.title.slice(2) : row.title),
     // The same session, continued: its source is the original's (rows from
     // before lineage was recorded carry "resume" and keep it).
     spawnedBy: row.spawnedBy,
@@ -1013,6 +1051,7 @@ export async function resumeTerminal(
           }
         : undefined,
   });
+  if (terminal.id !== id) return { terminal, reused: true };
   // The original hands its place in the lists to the resume.
   await updateTerminal(row.id, { resumedByTerminalId: terminal.id });
   return { terminal, reused: false };
@@ -1303,6 +1342,7 @@ export async function requestTranscriptBackfill(
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (row.state !== "exited" && row.state !== "error") return false;
   if (row.contentPrunedAt || spec.kind !== "agent" || !row.agentSessionId) return false;
+  if (spec.claimSession && subagentsOnly) return false;
   // The CLIs whose transcripts the daemon can read off disk.
   if (spec.agent !== "claude-code" && spec.agent !== "codex") return false;
   for (const [id, b] of backfills) {
@@ -1314,6 +1354,7 @@ export async function requestTranscriptBackfill(
   // The caller may have read the terminal before another replica pruned
   // it. Recheck before considering even an outstanding request. A sweep
   // after this point cannot re-import data: each reply locks and rechecks.
+  if (spec.claimSession && !(await relay.hostCapabilities(row.hostId))?.claimSessions) return false;
   const capable = subagentsOnly ? relay.hostCanBackfillSubagents : relay.hostCanBackfillTranscripts;
   if (!(await capable(row.hostId))) return false;
   const [eligible] = await db
@@ -1338,6 +1379,7 @@ export async function requestTranscriptBackfill(
   backfills.set(key, entry);
   const sent = await relay.sendToHost(row.hostId, {
     type: "transcript-request",
+    ...(spec.claimSession && { claimSession: true }),
     ...(subagentsOnly && { subagentsOnly }),
     requestId,
     terminalId: row.id,

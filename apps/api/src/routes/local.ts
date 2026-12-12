@@ -11,7 +11,7 @@ import { canJoinSession } from "../services/session-sharing-service.js";
  * ownership miss is a 404. See docs/optio-local.md.
  */
 import { LimitsRefreshError, refreshHostLimits } from "../services/local-limits-service.js";
-import { modelProviderIdFrom } from "@optio/shared";
+import { modelProviderIdFrom, parseSessionKey } from "@optio/shared";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -40,6 +40,7 @@ import * as relay from "../services/local-relay.js";
 import * as terminalService from "../services/local-terminal-service.js";
 import * as blueprintService from "../services/local-blueprint-service.js";
 import { HostDirError, changeHostDir } from "../services/local-dirs-service.js";
+import { ClaimError, claimSession } from "../services/local-claim-service.js";
 import * as triggerService from "../services/trigger-service.js";
 import {
   CreateTriggerBodySchema,
@@ -164,6 +165,34 @@ const ResumeResponse = z.object({
     .boolean()
     .describe("An unfinished resume of this session, returned instead of a new one"),
 });
+const ClaimableSessionSchema = z
+  .object({
+    agent: z.enum(["claude-code", "codex"]),
+    sessionId: z.string(),
+    dir: z
+      .string()
+      .optional()
+      .describe("The allowlisted directory the session ran in (where the claim opens it)"),
+    cwd: z.string().describe("The working directory the session's transcript recorded"),
+    lastActivityAt: z.string().optional(),
+    live: z
+      .string()
+      .optional()
+      .describe("Why the session looks open in another terminal on the machine"),
+  })
+  .describe("A session started outside Optio, as its machine found it");
+const ClaimResponse = z.object({
+  terminal: LocalTerminalSchema,
+  reused: z
+    .boolean()
+    .describe("The session was already open in Optio: that terminal, not a new one"),
+  session: ClaimableSessionSchema.optional(),
+});
+const ClaimErrorResponse = ErrorResponseSchema.extend({
+  session: ClaimableSessionSchema.optional().describe(
+    "What the machine found, when it found the session but can't open it (outside the allowlist, still open elsewhere)",
+  ),
+});
 const BlueprintResponse = z.object({ blueprint: LocalBlueprintSchema });
 const BlueprintsResponse = z.object({ blueprints: z.array(LocalBlueprintSchema) });
 const TriggerResponse = z.object({ trigger: LocalTriggerSchema });
@@ -189,6 +218,7 @@ function withLiveCapabilities<T extends hostService.LocalHostRow>(host: T) {
     manageDirs: caps?.manageDirs === true,
     modelProviders: caps?.modelProviders === true,
     refreshLimits: caps?.refreshLimits === true,
+    claimSessions: caps?.claimSessions === true,
   };
 }
 
@@ -482,6 +512,98 @@ export async function localRoutes(rawApp: FastifyInstance) {
         if (err instanceof HostDirError)
           return reply.status(err.status).send({ error: err.message });
         throw err;
+      }
+    },
+  );
+
+  app.post(
+    "/api/local/hosts/:id/claim",
+    {
+      ...member,
+      schema: {
+        operationId: "claimLocalSession",
+        summary: "Claim a Claude Code or Codex session started outside Optio",
+        description:
+          "Opens a session someone started in their own terminal on the machine as an Optio " +
+          "Local agent terminal: `claude --resume <id>` or `codex resume <id>`, in the " +
+          "directory the session ran in. `key` is the session id, or text holding it (the " +
+          "resume command, the transcript's path). The machine's daemon finds the session in " +
+          "the agent's own transcripts. Optio streams the history after launch. 404 `not_found` when the machine " +
+          "has no such session; 400 `outside_allowlist` / `dir_missing` when it ran in a " +
+          "directory the machine doesn't share with Optio or that is gone (`session.cwd` says " +
+          "which); 409 `session_live` when it still looks open in another terminal, " +
+          "`offline` / `unsupported` when the machine can't be " +
+          "asked. A session already open in Optio there is returned with 200 and `reused`.",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        body: z.object({
+          key: z
+            .string()
+            .trim()
+            .min(1)
+            .max(1000)
+            .describe(
+              "The session id (`claude --resume <id>`, `codex resume <id>`), or text holding it",
+            ),
+          agent: z
+            .enum(["claude-code", "codex"])
+            .optional()
+            .describe("Look only for this agent's session; otherwise read from `key` or found"),
+          title: z.string().trim().max(200).optional(),
+          permissionMode: z
+            .enum(["auto", "bypassPermissions", "default"])
+            .optional()
+            .describe("Permission checks for the resumed agent; the machine's default when unset"),
+        }),
+        response: {
+          200: ClaimResponse,
+          201: ClaimResponse,
+          400: ClaimErrorResponse,
+          404: ClaimErrorResponse,
+          409: ClaimErrorResponse,
+          504: ClaimErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      const host = await hostService.getHost(req.params.id);
+      if (!host || !hostService.canAccessHost(host, req.user?.id)) {
+        return reply.status(404).send({ error: "Host not found" });
+      }
+      const parsed = parseSessionKey(req.body.key);
+      if (!parsed) {
+        return reply.status(400).send({
+          error:
+            "Paste a Claude Code or Codex session id (the id in `claude --resume <id>` or `codex resume <id>`)",
+          details: "invalid_id",
+        });
+      }
+      const agent = req.body.agent ?? parsed.agent;
+      if (agent) {
+        const unavailable = runtimeRefusal(agent);
+        if (unavailable) return reply.status(400).send({ error: unavailable });
+      }
+      try {
+        const claimed = await claimSession({
+          host,
+          userId: req.user?.id ?? null,
+          workspaceId: req.user?.workspaceId ?? null,
+          sessionId: parsed.sessionId,
+          agent,
+          title: req.body.title,
+          permissionMode: req.body.permissionMode,
+        });
+        reply.status(claimed.reused ? 200 : 201).send(claimed);
+      } catch (err) {
+        if (err instanceof ClaimError) {
+          return reply.status(err.status).send({
+            error: err.message,
+            ...(err.details ? { details: err.details } : {}),
+            ...(err.session ? { session: err.session } : {}),
+          });
+        }
+        // createTerminal's refusals (budget, provider, allowlist) are the caller's to read.
+        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
       }
     },
   );

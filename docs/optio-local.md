@@ -87,6 +87,78 @@ server never ships secrets to your machine.
   Asking again while a resume of the same session hasn't ended (waiting, starting, or
   open) returns that one (`reused: true`) instead of a second copy of the conversation.
 
+## Claim a session started outside Optio
+
+You started `claude` or `codex` in your own terminal and now want that conversation in
+Optio, to watch and chat with from the web and the apps. **Claim** it: paste its resume
+key (the id in `claude --resume <id>` / `codex resume <id>`, the command itself, or the
+transcript's path) into **Claim a session** on the Work list or on a machine on the
+Machines page, or run `optio local claim <id>` on the machine. Optio opens it as an
+ordinary agent terminal on that machine running `claude --resume <id>` (or
+`codex resume <id>`) in the directory the session ran in; it appears in Work like any
+other session, with its earlier conversation (the daemon streams the transcript from its
+start).
+
+How it works (`POST /api/local/hosts/:id/claim`, `services/local-claim-service.ts`,
+`apps/cli/src/local/session-lookup.ts`):
+
+1. The server parses the key (`parseSessionKey` in `@optio/shared`: exactly one UUID, the
+   agent when the text names it) and asks the machine's daemon (`session-lookup`). Only a
+   daemon whose hello set `claimSessions` is asked (the host's `claimSessions`); an older
+   CLI gets a 409 `unsupported`, an offline machine a 409 `offline`.
+2. The daemon looks, read-only, in the agent CLIs' own files: Claude Code's
+   `<config dir>/projects/<slug of the cwd>/<id>.jsonl` (every project folder, as session
+   ids are unique) and Codex's `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`
+   (Codex thread ids are UUIDv7, so the day folder is tried first). A transcript that is
+   not a plain file owned by the daemon's user (a planted symlink) is ignored; a Codex
+   subagent's thread is refused. The daemon verifies transcript identity and checks
+   every recorded working directory. It uses the latest working directory. The default
+   title comes from the agent and folder, so it contains no prompt text. Optio streams
+   the parent conversation after launch. It omits separate subagent transcripts
+   because those sessions may have worked in other directories.
+3. Each working directory must resolve inside a shared folder. The API checks the
+   launch directory against its own allowlist. A missing directory returns 400
+   `dir_missing`. An unshared one returns 400 `outside_allowlist` with `session.cwd`,
+   so the person can choose to share it before trying again. Missing, malformed or
+   mismatched transcripts return 404 `not_found`.
+4. Close the original session and wait at least a minute after its last write.
+   The daemon checks Claude's process registry, agent command lines, Codex file
+   holders (including the shared app server), and recent transcript writes.
+   A busy session or failed process check returns 409 `session_live`. There is
+   no override. If Codex keeps the rollout open after the client exits, wait
+   for it to release the file. The daemon needs `ps` and, for Codex, `lsof`.
+   It checks again immediately before starting the agent, including after waits
+   for capacity or reconnection. A disconnect cancels a check still in progress.
+   A later refusal appears as a terminal error.
+5. Claim and Resume share a database lock while reserving a session on a machine.
+   A matching open terminal is reused (200). An exited session keeps its place in
+   Work when reclaimed in the same folder. An explicit permission mode wins on a new
+   launch. An incompatible open terminal must be closed first. A new terminal uses
+   `spec.resumeSessionId`, and Optio records `agentSessionId` when the daemon reports
+   success. Codex tracking follows the exact validated rollout, even for old threads.
+
+The id reaches the agent CLI only as one shell-quoted argv element (`buildAgentCommand`);
+the API and daemon accept only a UUID. A first claim uses Optio Local's default
+permission mode (checks skipped) unless the caller supplies `permissionMode`.
+A reclaim defaults to the earlier terminal's mode.
+
+What the CLIs need, as found with Claude Code 2.1.341 and Codex 0.177: both find a session
+by id from any directory and append to the same transcript (no fork). Claude Code works in
+whatever directory it is started in (and records that new `cwd`), so the claim opens it
+where it ran; `codex resume` switches to the session's recorded directory itself. Both
+look only under their own config dir (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): the daemon reads
+the same ones the agents it spawns will use.
+
+**Not yet: claiming into a pod.** A session on your laptop can't continue in an Optio pod
+today. That would need the transcript uploaded (by the daemon or the CLI), stored, and
+written into the pod's agent home under Claude Code's encoded path for the pod's
+checkout (`/workspace/...`), with the repo at the same branch and commit. Transcripts carry
+whatever the agent read — file contents, command output, pasted secrets — so the upload
+would need a size cap, encryption at rest like secrets, owner-only visibility, and deletion
+when the session is; and Claude Code's transcript lines record absolute paths (`cwd`, tool
+inputs) that would point at the laptop. Local-first covers the common case (the files are
+already where the agent runs); the pod path is a follow-up.
+
 ## Claude token refresh from your machine
 
 The cluster's `CLAUDE_CODE_OAUTH_TOKEN` expires; the old fix was a Keychain one-liner and a
@@ -608,6 +680,12 @@ automations, runLocations}}`; 409 while the host is connected
   own session (`agentSessionId`) → 201 `{terminal, reused: false}`, or 200
   `{terminal, reused: true}` with a resume of that session that hasn't ended; 409 when the
   session never reported an id
+- `POST /api/local/hosts/:id/claim` — `{key, agent?, title?, permissionMode?}`:
+  claim a Claude Code or Codex session started outside Optio (see "Claim a session started
+  outside Optio") → 201 `{terminal, reused: false, session}`, 200 `{terminal, reused: true}`
+  when Optio has it open already; errors carry `details` (`invalid_id`, `not_found`,
+  `outside_allowlist`, `dir_missing`, `session_live`, `offline`, `unsupported`) and, when the
+  machine found the session, `session`
 - `POST /api/local/terminals/:id/kill` — `{signal?}` (default SIGTERM); the session
   finishes (see "Kill" under Attention detection)
 - `POST /api/local/terminals/:id/input` — `{data}` (fallback for non-WS input; primary
@@ -706,7 +784,7 @@ name, region, awsProfile?}`; see [model providers](model-providers.md)) runs Cla
 Daemon → server:
 
 - `{type:"hello", hostId, daemonVersion, dirs, terminals:[{terminalId, running}],
-claudeCredentials?, transcriptBackfill?, manageDirs?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
+claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
   the daemon doesn't have → `exited`, reason `daemon_restart`) and flushes
   `pending/host_offline` spawns.
 - `{type:"started", terminalId}` / `{type:"spawn-error", terminalId, message}`
@@ -746,6 +824,10 @@ toolUseId, isError, at}]}` — new conversation entries distilled from the agent
   session runs, and flushed once more just before `exit`. Accepted only from the owning host
   while the row is live; the server bounds text (16 KB) / detail (8 KB) and caps a terminal
   at 20 000 entries
+- `{type:"session-lookup-result", requestId, session?, error?, code?}` — answer to
+  `session-lookup`: `session` is `{agent, sessionId, cwd, dir?, lastActivityAt?,
+live?}`; `code` (`not_found`, `outside_allowlist`, `dir_missing`) says why it can't be
+  claimed. Delivered only to the request in flight, from the host it was sent to
 - `{type:"dirs-result", requestId, dirs?, path?, error?}` — answer to `dirs`: the whole
   allowlist after the change (stored as the host's `dirs`) and the directory as resolved, or
   why the daemon refused
@@ -786,6 +868,9 @@ Server → daemon:
 - `{type:"dirs", requestId, op:"add"|"remove", path}` — change the allowlist, as
   `optio local add|remove` would on the machine; only sent to daemons whose hello set
   `manageDirs` (`services/local-dirs-service.ts`, `cli/src/local/dir-allowlist.ts`)
+- `{type:"session-lookup", requestId, sessionId, agent?}` — find a session started outside
+  Optio to claim it (read-only); only sent to daemons whose hello set `claimSessions`
+  (`services/local-claim-service.ts`, `cli/src/local/session-lookup.ts`)
 - `{type:"pong"}`
 
 Host liveness: sweeper marks hosts offline after 90 s without a ping and fails
@@ -1008,6 +1093,8 @@ before.
   `--no-remote-dirs`: Optio can't add or remove this machine's directories.
 - `optio local add <dir>` / `optio local remove <dir>` / `optio local dirs`
 - `optio local status` — host + terminal summary.
+- `optio local claim <id>` — claim a Claude Code or Codex session started outside Optio on
+  this machine (`--host`, `--agent`, `--title`); prints the session's URL.
 - Dir list and the host id each server gave this machine persist in
   `~/.config/optio/local.json` (`$XDG_CONFIG_HOME/optio/local.json`); git remote
   auto-detected per dir. The host id is the machine's identity: don't copy this file to
