@@ -44,14 +44,14 @@ Use a separate private dev lab to keep personal work out of public screenshots.
 The API is real; its container runtime and the playback daemon are simulated.
 
 ```bash
-bash apps/android/scripts/test-api.sh start --port 4965 --no-seed
+PUBLIC_URL=http://localhost:30311 bash apps/android/scripts/test-api.sh start --port 4965 --no-seed
 node scripts/showcase/seed.mjs --lab 4965
 node scripts/showcase/playback.mjs 4965
 ```
 
-The lab seeds dummy, nonfunctional setup keys, example connections, and skills in
-its own database. Definitions show
-as armed for the tour, but all trigger rows remain disabled. The playback process
+`PUBLIC_URL` allows the private web origin to open the terminal WebSocket.
+The lab seeds dummy setup keys, connections, skills and a paused pull request
+in its own database. Definitions show as armed for the tour, but all trigger rows remain disabled. The playback process
 speaks the real Local WebSocket protocol and holds three simulated sessions open;
 it executes no commands. Keep it running during capture, then stop it with Ctrl-C.
 
@@ -70,12 +70,16 @@ docker run --rm --name optio-showcase-web \
 In another terminal:
 
 ```bash
+pnpm --filter @optio/shared build
 node scripts/showcase/capture-web.mjs
 node scripts/showcase/capture-work-form.mjs
 ```
 
-The creation-form capture expands Environment and frames it with all fourteen trigger
-choices. Its connection credentials are dummy values; the form is never submitted.
+The Work board and Pull requests use browser fixtures for provider usage,
+additional running and queued tasks, tickets, pull requests and individual CI
+jobs. These examples never enqueue work. The capture uses the shared PR
+status logic, and the split view waits for the terminal playback.
+The creation-form capture expands Environment and frames the trigger choices. Its connection credentials are dummy values; the form is never submitted.
 
 Build and install the native **Debug** apps using the [iOS](../../apps/ios/README.md)
 and [Android lab](../../apps/android/e2e/README.md) instructions. Start an iPhone
@@ -103,7 +107,7 @@ node scripts/showcase/optimize.mjs
 node scripts/showcase/capture-social.mjs
 ```
 
-Web captures use a 1440-pixel browser viewport at 2× device scale for sharp text.
+Web captures use a 1440-pixel viewport (1560 for split sessions) at 2× device scale for sharp text.
 The optimizer preserves the PNG dimensions, records each image’s capture date,
 and retains manifest entries for assets not recaptured in this run. The site’s
 shared `Screenshot` component reads these dimensions and scales images uniformly;

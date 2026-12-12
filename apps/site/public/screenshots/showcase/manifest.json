@@ -1,5 +1,5 @@
 {
-  "captured": "2026-10-17",
+  "captured": "2026-12-12",
   "content": "Fictional example data. Live session activity and usage are simulated. Screens are rendered by the real web, SwiftUI, and Jetpack Compose apps. Apple glance surfaces are native component snapshots.",
   "images": [
     {
@@ -31,18 +31,18 @@
       "bytes": 92208
     },
     {
+      "captured": "2026-12-12",
       "file": "ios-glances.webp",
       "width": 1616,
       "height": 994,
-      "bytes": 44834,
-      "captured": "2026-10-07"
+      "bytes": 44772
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "ios-new-work.webp",
-      "width": 1206,
-      "height": 2622,
-      "bytes": 79850
+      "width": 1320,
+      "height": 2868,
+      "bytes": 94774
     },
     {
       "captured": "2026-10-17",
@@ -59,18 +59,18 @@
       "bytes": 86772
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "ios-session.webp",
-      "width": 1206,
-      "height": 2622,
-      "bytes": 120026
+      "width": 1320,
+      "height": 2868,
+      "bytes": 135820
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "ios-work.webp",
-      "width": 1206,
-      "height": 2622,
-      "bytes": 92726
+      "width": 1320,
+      "height": 2868,
+      "bytes": 121886
     },
     {
       "captured": "2026-10-17",
@@ -87,6 +87,20 @@
       "bytes": 104278
     },
     {
+      "captured": "2026-12-12",
+      "file": "web-board.webp",
+      "width": 2880,
+      "height": 2006,
+      "bytes": 189912
+    },
+    {
+      "captured": "2026-12-12",
+      "file": "web-checks.webp",
+      "width": 2880,
+      "height": 2360,
+      "bytes": 168572
+    },
+    {
       "captured": "2026-10-17",
       "file": "web-conversations.webp",
       "width": 2880,
@@ -94,11 +108,11 @@
       "bytes": 179504
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "web-create-work.webp",
       "width": 2880,
       "height": 3246,
-      "bytes": 257572
+      "bytes": 259096
     },
     {
       "captured": "2026-10-17",
@@ -115,18 +129,18 @@
       "bytes": 165816
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "web-overview.webp",
       "width": 2880,
-      "height": 2000,
-      "bytes": 145184
+      "height": 2100,
+      "bytes": 166782
     },
     {
+      "captured": "2026-12-12",
       "file": "web-sessions.webp",
-      "width": 1440,
-      "height": 1000,
-      "bytes": 61480,
-      "captured": "2026-10-07"
+      "width": 3120,
+      "height": 1820,
+      "bytes": 200652
     },
     {
       "captured": "2026-10-17",
@@ -143,11 +157,11 @@
       "bytes": 103266
     },
     {
-      "captured": "2026-10-17",
+      "captured": "2026-12-12",
       "file": "web-work.webp",
       "width": 2880,
-      "height": 2000,
-      "bytes": 139844
+      "height": 1980,
+      "bytes": 149594
     }
   ]
 }
