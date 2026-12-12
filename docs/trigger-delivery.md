@@ -44,3 +44,18 @@ Pending and failed deliveries retain their payload for recovery. The history API
 never returns payloads or trigger secrets. GitHub's auxiliary ticket/PR event
 handling retains its existing receipt path; this durable queue covers trigger
 fan-out.
+
+## Authenticating incoming hooks
+
+For a generic webhook, set `config.secret` through the trigger API. Send
+`X-Optio-Signature` as the hex HMAC-SHA256 of the exact bytes sent in the HTTP
+body. Serialize the JSON once, then sign and send those same bytes, including
+any trailing newline. A generic webhook without a secret accepts unsigned
+requests from anyone who knows its path.
+
+On upgrade, the database migration hashes existing Pylon, Alertmanager,
+Datadog and Jenkins tokens. The API encrypts generic signing keys at startup
+before serving requests. Existing senders keep their secrets. Use the normal
+Recreate deployment so old API instances do not read the new storage formats.
+Older API versions cannot read them. To roll back, restore the matching
+pre-upgrade backup. Protect that backup as it still contains plaintext keys.

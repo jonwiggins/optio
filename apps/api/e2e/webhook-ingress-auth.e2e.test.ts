@@ -113,6 +113,30 @@ function slackHeaders(raw: string, contentType = "application/json") {
 }
 
 describe("inbound webhook receivers with auth enabled", () => {
+  it("checks the original bytes with the stored generic webhook key and redacts it on reads", async () => {
+    const path = randomUUID();
+    const secret = randomBytes(32).toString("hex");
+    const created = await adminApi<{ id: string }>("POST", "/api/work", {
+      name: `generic hook ${path}`,
+      when: { type: "webhook", config: { path, secret } },
+      where: { runTarget: "cluster" },
+      who: { runtime: "claude-code" },
+      what: { prompt: "Review {{ref}}" },
+      then: "exits",
+    });
+    expect(created.status).toBe(201);
+    const listed = await adminApi("GET", `/api/work/${created.body.id}/triggers`);
+    expect(listed.body.triggers[0].config).toEqual({ path, hasSecret: true });
+    const raw = '{ "ref": "café" }\n';
+    const headers = {
+      "content-type": "application/json",
+      "x-optio-signature": createHmac("sha256", secret).update(raw).digest("hex"),
+    };
+    const url = `/api/hooks/${path}`;
+    expect((await deliver(url, raw.trim(), headers)).status).toBe(401);
+    expect((await deliver(url, raw, headers)).status).toBe(202);
+  });
+
   it("runs the Job a correctly signed GitHub event triggers, and rejects unsigned ones", async () => {
     const repo = `acme/webhook-e2e-${Date.now()}`;
     const created = await adminApi<{ workflow: { id: string } }>("POST", "/api/jobs", {

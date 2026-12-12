@@ -986,6 +986,16 @@ export const workflowTriggers = pgTable(
   ],
 );
 
+export const triggerSigningKeys = pgTable("trigger_signing_keys", {
+  triggerId: uuid("trigger_id")
+    .primaryKey()
+    .references(() => workflowTriggers.id, { onDelete: "cascade" }),
+  ciphertext: bytea("ciphertext").notNull(),
+  iv: bytea("iv").notNull(),
+  authTag: bytea("auth_tag").notNull(),
+  alg: smallint("alg").notNull(),
+});
+
 /**
  * Job runs: the `workflow_runs` view over the runs table (db/run-views.ts),
  * in the shape the Job code has always used — `workflowId` is the run's
