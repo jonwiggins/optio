@@ -6,18 +6,19 @@ const layoutButton = (page: Page, name: string) =>
 const prompt = (page: Page) => page.locator("#work-prompt");
 const submit = (page: Page) => page.locator('form button[type="submit"]');
 
-test.beforeEach(async ({ page }) => {
+async function open(page: Page, defaults = {}) {
   // Other specs may have saved a machine, agent, and exit mode on this account.
-  await page.route("**/api/me/work-defaults", (route) => route.fulfill({ json: { defaults: {} } }));
+  await page.route("**/api/me/work-defaults", (route) => route.fulfill({ json: { defaults } }));
   await page.goto("/work/new");
   await expect(page.getByLabel("Repository", { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(layoutButton(page, "Standard")).toHaveAttribute("aria-pressed", "true");
-});
+}
 
 test("a repo run fits on one laptop screen even when model lookup fails", async ({ page }) => {
   await page.route("**/api/agents/anthropic/options*", (route) =>
     route.fulfill({ status: 503, json: { error: "Unavailable" } }),
   );
+  await open(page);
   await layoutButton(page, "Compact").press("Enter");
   await expect(page.getByText(/Live model list unavailable/)).toBeVisible();
   await expect(submit(page)).toBeDisabled();
@@ -52,6 +53,7 @@ test("a repo run fits on one laptop screen even when model lookup fails", async 
 });
 
 test("switch layouts without dropping the draft, then open a pod session", async ({ page }) => {
+  await open(page);
   const name = `Compact ${Date.now().toString(36)}`;
   await prompt(page).fill("Check how this repo handles retries.");
   await page.getByLabel("Work name").fill(name);
@@ -77,6 +79,7 @@ test("switch layouts without dropping the draft, then open a pod session", async
 });
 
 test("compact triggers keep their configuration and respect disabled modes", async ({ page }) => {
+  await open(page);
   await layoutButton(page, "Compact").click();
   const trigger = page.getByLabel("Trigger", { exact: true });
   await trigger.selectOption("webhook");
@@ -103,3 +106,124 @@ test("compact triggers keep their configuration and respect disabled modes", asy
     page.getByLabel("After a turn").locator('option[value="waits-for-messages"]'),
   ).toBeDisabled();
 });
+
+test("a Local branch shows the checkout's policy even after a different pod repo", async ({
+  page,
+}) => {
+  await page.route("**/api/repos", async (route) => {
+    const { repos } = await (await route.fetch()).json();
+    const checkout = { ...repos[0], autoMerge: true, cautiousMode: false };
+    const other = {
+      ...checkout,
+      id: "59faca69-900f-4de6-bf37-af3fef4176ad",
+      repoUrl: "https://github.com/demo/other",
+      fullName: "demo/other",
+      autoMerge: false,
+    };
+    await route.fulfill({ json: { repos: [other, checkout] } });
+  });
+  await open(page);
+  await layoutButton(page, "Compact").click();
+  const plan = page.locator("#session-then details");
+  await expect(plan).toContainText("Auto-merge off");
+  await page.getByRole("button", { name: "My machine" }).click();
+  await page.getByLabel("Directory", { exact: true }).selectOption("/Users/e2e/repos/e2e-repo");
+  await page.getByRole("button", { name: "New branch" }).click();
+  await expect(plan).toContainText("Auto-merge on");
+  await plan.locator("summary").click();
+  await expect(plan).toContainText("Following e2e-org/e2e-repo's settings");
+  await layoutButton(page, "Standard").click();
+  await expect(page.locator("#session-then")).toContainText(
+    "Following e2e-org/e2e-repo's settings",
+  );
+});
+
+// Capture the actual request without starting work for the restricted-deployment fixtures.
+async function submitDraft(page: Page) {
+  await prompt(page).fill("Investigate retry handling.");
+  await page.getByLabel("Work name").fill("Check retries");
+  await page.route("**/api/work", (route) =>
+    route.fulfill({ status: 400, json: { error: "Captured" } }),
+  );
+  const request = page.waitForRequest(
+    (r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/work",
+  );
+  await submit(page).click();
+  return (await request).postDataJSON();
+}
+
+for (const type of ["schedule", "webhook", "ticket"]) {
+  test(`a ${type}-only deployment starts with a working editor and submits the visible trigger`, async ({
+    page,
+  }) => {
+    await page.route("**/api/features", (route) =>
+      route.fulfill({ json: { triggers: [type], ticketSources: ["jira"] } }),
+    );
+    await open(page);
+    await layoutButton(page, "Compact").click();
+    const trigger = page.getByLabel("Trigger", { exact: true });
+    await expect(trigger.locator("option")).toHaveCount(1);
+    await expect(trigger).toHaveValue(type);
+    if (type === "schedule") {
+      const cron = page.locator('#session-when input[type="text"]');
+      await expect(cron).toHaveValue("0 9 * * *");
+      await cron.fill("5 2 * * *");
+      expect((await submitDraft(page)).when).toEqual({
+        type,
+        config: { cronExpression: "5 2 * * *" },
+      });
+    } else if (type === "webhook") {
+      const key = page.getByLabel("Webhook signing key");
+      const value = await key.inputValue();
+      expect(value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      await layoutButton(page, "Standard").click();
+      await expect(key).toHaveValue(value);
+      expect((await submitDraft(page)).when).toMatchObject({ type, config: { secret: value } });
+    } else {
+      await expect(page.getByLabel("Source", { exact: true })).toHaveValue("jira");
+      await page.getByLabel("Use an example", { exact: true }).selectOption("assign");
+      await expect(page.getByLabel("Source", { exact: true })).toHaveValue("jira");
+      expect((await submitDraft(page)).when).toEqual({
+        type,
+        config: { source: "jira", labels: ["optio"] },
+      });
+    }
+  });
+}
+
+for (const layout of ["Compact", "Standard"]) {
+  test(`${layout} examples and defaults submit only enabled triggers and runtimes`, async ({
+    page,
+  }) => {
+    await page.route("**/api/features", (route) =>
+      route.fulfill({ json: { triggers: ["manual"], runtimes: ["codex"] } }),
+    );
+    await open(page, layout === "Compact" ? {} : { runtime: "claude-code" });
+    if (layout === "Compact") {
+      await layoutButton(page, "Compact").click();
+      const options = page.getByLabel("Use an example", { exact: true });
+      await expect(page.getByLabel("Trigger", { exact: true }).locator("option")).toHaveCount(1);
+      await options.selectOption("terminal");
+      await expect(options.locator('option[value="schedule"]')).toHaveCount(0);
+      await options.selectOption("pr");
+      await expect(page.getByLabel("Runtime", { exact: true })).toHaveValue("codex");
+      await expect(page.getByLabel("Trigger", { exact: true })).toHaveValue("manual");
+    } else {
+      const examples = page.getByRole("region", { name: "Starting points" });
+      await examples.locator("summary").click();
+      const codex = page.getByRole("button", { name: "OpenAI Codex", exact: true });
+      await expect(codex).toHaveAttribute("aria-pressed", "true");
+      await examples.getByRole("button", { name: "Terminal", exact: true }).click();
+      await expect(examples.getByRole("button", { name: "Scheduled run" })).toHaveCount(0);
+      await examples.getByRole("button", { name: "Open a PR" }).click();
+      await expect(codex).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        page.locator("#session-when").getByRole("button", { name: "Now" }),
+      ).toHaveAttribute("aria-pressed", "true");
+    }
+    expect(await submitDraft(page)).toMatchObject({
+      when: { type: "manual" },
+      who: { runtime: "codex" },
+    });
+  });
+}

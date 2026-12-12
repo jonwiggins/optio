@@ -52,6 +52,31 @@ export interface TriggerConfig {
   ticketLabels?: string[];
 }
 
+/** Picking a trigger by hand and starting on the deployment's only trigger use the same defaults. */
+export function triggerConfigFor(
+  type: TriggerType,
+  current: TriggerConfig,
+  features: DeploymentFeatures,
+  savedWebhook?: TriggerConfig,
+): TriggerConfig {
+  switch (type) {
+    case "manual":
+      return { type };
+    case "schedule":
+      return { type, cronExpression: current.cronExpression ?? "0 9 * * *" };
+    case "webhook":
+      if (current.type === type) return current;
+      if (savedWebhook?.type === type) return savedWebhook;
+      return { type, webhookPath: `hook-${randomSlug()}`, webhookKey: newTriggerSecret() };
+    case "ticket":
+      return {
+        type,
+        ticketSource: current.ticketSource ?? defaultTicketSource(features),
+        ticketLabels: current.ticketLabels ?? [],
+      };
+  }
+}
+
 const CRON_PRESETS: Array<{ label: string; expr: string }> = [
   { label: "Every hour", expr: "0 * * * *" },
   { label: "Every 6h", expr: "0 */6 * * *" },
@@ -124,21 +149,8 @@ export function TriggerSelector({
     return preset ? `Runs: ${preset} (UTC)` : "Five-field cron expression (UTC).";
   }, [value.type, value.cronExpression]);
 
-  const setType = (t: TriggerType) => {
-    const next: TriggerConfig = { type: t };
-    if (t === "schedule") next.cronExpression = value.cronExpression ?? "0 9 * * *";
-    if (t === "webhook") {
-      if (value.type === "webhook") return onChange(value);
-      if (savedWebhook?.type === "webhook") return onChange(savedWebhook);
-      next.webhookPath = `hook-${randomSlug()}`;
-      next.webhookKey = newTriggerSecret();
-    }
-    if (t === "ticket") {
-      next.ticketSource = value.ticketSource ?? defaultTicketSource(features);
-      next.ticketLabels = value.ticketLabels ?? [];
-    }
-    onChange(next);
-  };
+  const setType = (type: TriggerType) =>
+    onChange(triggerConfigFor(type, value, features, savedWebhook));
 
   return (
     <div className="space-y-3">

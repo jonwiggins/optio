@@ -2,7 +2,15 @@
 import { Combobox } from "@/components/ui/combobox";
 
 import { workHref } from "@/lib/work-href";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -79,6 +87,7 @@ import { useLocalHosts } from "@/hooks/use-local-hosts";
 import { useFeatures } from "@/hooks/use-features";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import {
+  DEFAULT_EVENT_CONFIG,
   EMPTY_DRAFT,
   IDENTITY_KEY,
   KIND_NOUN,
@@ -88,6 +97,8 @@ import {
   TERMINAL,
   TRIGGER_PARAMS,
   draftForFeatures,
+  draftAvailable,
+  presetsFor,
   whenTypesFor,
   describe,
   deriveKind,
@@ -196,20 +207,6 @@ const WHEN_META: Record<WhenType, { label: string; icon: ReactNode }> = {
   jenkins: { label: "Jenkins", icon: <TriggerIcon type="jenkins" /> },
 };
 
-const DEFAULT_EVENT_CONFIG: Record<EventTriggerType, Record<string, unknown>> = {
-  github: { events: ["review_requested", "mentioned"], login: "" },
-  gitlab: { events: ["review_requested", "mentioned"], username: "" },
-  slack: { channelId: "", mentionOnly: false },
-  linear: { events: ["assigned", "mentioned"], user: "" },
-  jira: { events: ["assigned", "mentioned"], user: "" },
-  pylon: { events: [] },
-  pagerduty: { events: ["incident.triggered"] },
-  sentry: { events: ["issue_created"] },
-  alertmanager: { events: ["firing"] },
-  datadog: { events: ["triggered"] },
-  jenkins: { events: ["failed"] },
-};
-
 /** What the identity field asks for, per event type that has one. */
 const IDENTITY_FIELD: Partial<Record<EventTriggerType, { label: string; placeholder: string }>> = {
   github: { label: "GitHub username", placeholder: "octocat" },
@@ -278,8 +275,17 @@ const THEN_CARDS: Record<
 export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const router = useRouter();
   const locked = edit?.kind ?? null;
-  const [draft, setDraftRaw] = useState<WorkDraft>(() =>
-    edit ? edit.draft : normalize(PRESETS[0].apply(EMPTY_DRAFT)),
+  const { features, loaded: featuresLoaded } = useFeatures();
+  const examples = useMemo(() => presetsFor(features), [features]);
+  // Apply the deployment's choices to all new drafts, including presets and
+  // asynchronously restored defaults. An edit keeps the saved definition.
+  const [draft, setDraftRaw] = useReducer(
+    (current: WorkDraft, change: (d: WorkDraft) => WorkDraft) => {
+      const next = change(current);
+      return edit ? next : draftForFeatures(next, features);
+    },
+    edit,
+    (initial) => (initial ? initial.draft : normalize(PRESETS[0].apply(EMPTY_DRAFT))),
   );
   const [preset, setPreset] = useState<string | null>(edit ? null : PRESETS[0].id);
   const [submitting, setSubmitting] = useState(false);
@@ -304,9 +310,9 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const { user: me, userId, authDisabled, loaded, isAdmin } = useCurrentUser();
   const { layout, setLayout } = useWorkLayout(userId, authDisabled);
   const compact = !edit && layout === "compact";
-  const { features } = useFeatures();
   useEffect(() => {
-    if (!edit) setDraftRaw((draft) => draftForFeatures(draft, features));
+    // Reconcile the initial draft and a fresh response from /api/features.
+    if (!edit) setDraftRaw((current) => current);
   }, [features, edit]);
 
   // Model providers you can pick, and secret names a pod can get (never values).
@@ -458,19 +464,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     defaultsApplied.current = true;
     const repoOf = (d: WorkDraft) => repos.find((r: any) => r.id === d.repoId);
     if (preset === PRESETS[0].id && !presetClicked.current) {
-      setDraftRaw((d) => {
-        const next = withRepoDefaults(
-          applyWorkDefaults(d, savedDefaults, providers, hosts),
-          repoOf(d),
-        );
-        // Landing on your machine is no longer the "Open a PR" example.
-        if (isLocal(next)) setPreset(null);
-        return next;
-      });
+      setDraftRaw((d) =>
+        withRepoDefaults(applyWorkDefaults(d, savedDefaults, providers, hosts), repoOf(d)),
+      );
     } else if (preset) {
       // A chip clicked before the settings loaded (the first one included):
       // fill its blank options, but keep the Where and Then it chose.
-      const p = PRESETS.find((x) => x.id === preset);
+      const p = examples.find((x) => x.id === preset);
       if (p) {
         setDraftRaw((d) => applyPresetTo(d, p, savedDefaults, providers, new Set(), repoOf(d)));
       }
@@ -482,6 +482,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     reposLoading,
     hostsLoading,
     preset,
+    examples,
     providers,
     repos,
     hosts,
@@ -524,23 +525,30 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   }, [seedFromRepo, seedRuntime, seedRepoId, repos]);
 
   const local = isLocal(draft);
+  // Landing on a saved machine no longer matches the "Open a PR" example.
+  const activePreset = local && preset === PRESETS[0].id ? null : preset;
   const kind = deriveKind(draft);
   const effectiveRepoUrl = local ? (localRepoUrl ?? "") : draft.repoUrl;
   const repoRow = repos.find((r: any) => r.id === draft.repoId);
   const machineRepo = localRepoUrl ? repos.find((r: any) => r.repoUrl === localRepoUrl) : undefined;
   const machine = hosts.find((h) => h.id === draft.location.localHostId);
-  const repoName = repoRow?.fullName ?? null;
+  // A Local branch uses its checkout's policy, even if the pod picker
+  // remembers a different repo. An unregistered checkout has no policy.
+  const policyRepo = local ? machineRepo : repoRow;
+  const repoName = policyRepo?.fullName ?? null;
   const machineName = machine?.name ?? null;
   const sentenceCtx = useMemo(() => ({ repoName, machineName }), [repoName, machineName]);
   const sentence = useMemo(() => describe(draft, sentenceCtx), [draft, sentenceCtx]);
   const gaps = missingFields(draft, sentenceCtx);
-  // The repo whose settings decide what happens to the PR (on a machine, the
-  // registered repo the checkout belongs to, if any).
-  const policyRepo =
-    repoRow ?? (effectiveRepoUrl ? repos.find((r: any) => r.repoUrl === effectiveRepoUrl) : null);
   const prPlan = followThrough(draft, policyRepo);
+  const available = !!edit || draftAvailable(draft, features);
   const canSubmit =
-    !readOnly && !submitting && gaps.length === 0 && (!draft.withRepo || !!effectiveRepoUrl);
+    !readOnly &&
+    !submitting &&
+    available &&
+    (!!edit || featuresLoaded) &&
+    gaps.length === 0 &&
+    (!draft.withRepo || !!effectiveRepoUrl);
   // Named for what it is ("Job 12", "Terminal 12"), numbered after everything
   // the unified list counts; while the count is unknown (or the API predates
   // `total`) fall back to a timestamp so two unnamed rows never collide.
@@ -551,7 +559,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const isTerminal = draft.runtime === TERMINAL;
 
   const applyPreset = (id: string) => {
-    const p = PRESETS.find((x) => x.id === id);
+    const p = examples.find((x) => x.id === id);
     if (!p) return;
     presetClicked.current = true;
     // A chip that leaves the options blank starts from your saved settings.
@@ -902,7 +910,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
           actions={
             loaded && (
               <>
-                {compact && (
+                {compact && examples.length > 0 && (
                   <select
                     aria-label="Use an example"
                     className={inputClass({ size: "sm", className: "w-40" })}
@@ -912,7 +920,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     <option value="" disabled>
                       Use an example…
                     </option>
-                    {PRESETS.map((p) => (
+                    {examples.map((p) => (
                       <option key={p.id} value={p.id} title={p.hint}>
                         {p.label}
                       </option>
@@ -935,7 +943,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
         />
       )}
       <div className={compact ? "col-span-2 min-w-0" : undefined}>
-        {!edit && !compact && (
+        {!edit && !compact && examples.length > 0 && (
           <section aria-label="Starting points" className="mb-4">
             <details className="group/examples">
               <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-xs text-text-muted hover:text-text [&::-webkit-details-marker]:hidden">
@@ -946,17 +954,17 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 Use an example <span className="text-text-muted/70">(optional)</span>
               </summary>
               <div className="mt-2 flex flex-wrap gap-2 pb-1">
-                {PRESETS.map((p) => (
+                {examples.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     aria-label={p.label}
-                    aria-pressed={preset === p.id}
+                    aria-pressed={activePreset === p.id}
                     title={p.hint}
                     onClick={() => applyPreset(p.id)}
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs transition-colors",
-                      preset === p.id
+                      activePreset === p.id
                         ? "border-primary/40 bg-primary/5 text-text"
                         : "border-border/70 text-text-muted hover:bg-bg-card hover:text-text",
                     )}
@@ -1915,7 +1923,11 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     : "border-t border-border pt-4"
                 }
               >
-                {gaps.length > 0 ? (
+                {!available ? (
+                  <p role="alert" className="text-xs text-warning">
+                    This combination is unavailable. Choose another runtime or run location.
+                  </p>
+                ) : gaps.length > 0 ? (
                   <div className={compact ? "" : "mb-3"}>
                     <p hidden={compact} className="mb-2 text-xs text-text-muted">
                       Before you {edit ? "save" : "start"}
