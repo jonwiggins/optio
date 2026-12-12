@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const execute = vi.fn();
 vi.mock("../db/client.js", () => ({ db: { execute: (...a: unknown[]) => execute(...a) } }));
@@ -7,66 +7,44 @@ vi.mock("../logger.js", () => ({
   logger: { warn: (...a: unknown[]) => warn(...a), debug: vi.fn(), info: vi.fn() },
 }));
 
-import {
-  RETENTION_MAX_DAYS,
-  RUN_RETENTION,
-  isRetentionDays,
-  pruneRunData,
-  runLogRetentionDays,
-} from "./run-retention.js";
+import { RUN_RETENTION, pruneRunData, runRetentionDays } from "./run-retention.js";
 import { isPromptPruned } from "./pruned-run.js";
-import { configOverride } from "./deployment-settings.js";
+import { limitPolicy } from "./deployment-settings.js";
 
-const days = (value: string | undefined) =>
-  runLogRetentionDays(value === undefined ? {} : { OPTIO_RUN_LOG_RETENTION_DAYS: value });
+afterEach(() => vi.unstubAllEnvs());
 
-describe("runLogRetentionDays", () => {
-  it("is off (null) when unset, empty or 0: everything is kept, as before", () => {
-    expect(days(undefined)).toBeNull();
-    expect(days("")).toBeNull();
-    expect(days("  ")).toBeNull();
-    expect(days("0")).toBeNull();
+describe("runRetentionDays", () => {
+  const days = (value: string | undefined) => {
+    vi.stubEnv(RUN_RETENTION.env, value);
+    return runRetentionDays();
+  };
+
+  it("keeps everything when unset, blank or 0", async () => {
+    for (const raw of [undefined, "", "  ", "0"]) {
+      expect(await days(raw)).toBeNull();
+      expect((await limitPolicy(RUN_RETENTION)).source).toBe(
+        raw === "0" ? "config" : "environment",
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
   });
 
-  it("reads whole days from 1 to the maximum", () => {
-    expect(days("1")).toBe(1);
-    expect(days(" 90 ")).toBe(90);
-    expect(days(String(RETENTION_MAX_DAYS))).toBe(RETENTION_MAX_DAYS);
+  it("reads whole days from 1 to the maximum", async () => {
+    expect(await days("1")).toBe(1);
+    expect(await days(" 90 ")).toBe(90);
+    expect(await days("36500")).toBe(36_500);
   });
 
-  it("keeps everything for a value it can't read, and says so once", () => {
-    for (const bad of ["-5", "1.5", "30d", "abc", String(RETENTION_MAX_DAYS + 1), "1e3"]) {
-      expect(days(bad)).toBeNull();
+  it("keeps everything for a value it can't read, and says so once", async () => {
+    for (const bad of ["-5", "1.5", "30d", "abc", "36501", "1e3"]) {
+      expect(await days(bad)).toBeNull();
+      expect(await limitPolicy(RUN_RETENTION)).toMatchObject({
+        value: null,
+        source: "config",
+        configEnv: RUN_RETENTION.env,
+      });
     }
     expect(warn).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("RUN_RETENTION (config over the app)", () => {
-  const over = (value: string | undefined) =>
-    configOverride(
-      RUN_RETENTION,
-      value === undefined ? {} : { OPTIO_RUN_LOG_RETENTION_DAYS: value },
-    );
-
-  it("leaves the setting to the app when the env var is unset or blank", () => {
-    expect(over(undefined)).toBeNull();
-    expect(over("")).toBeNull();
-    expect(over("  ")).toBeNull();
-  });
-
-  it("takes the config's value when it is set, a bad one or 0 meaning off", () => {
-    expect(over("90")).toEqual({ value: 90 });
-    expect(over("0")).toEqual({ value: null });
-    expect(over("30d")).toEqual({ value: null });
-    expect(over("-1")).toEqual({ value: null });
-  });
-
-  it("stores only whole days from 1 to the maximum", () => {
-    for (const ok of [1, 90, RETENTION_MAX_DAYS]) expect(isRetentionDays(ok)).toBe(true);
-    for (const bad of [0, -1, 1.5, RETENTION_MAX_DAYS + 1, "90", null, NaN]) {
-      expect(isRetentionDays(bad)).toBe(false);
-    }
   });
 });
 

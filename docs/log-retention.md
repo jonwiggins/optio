@@ -30,9 +30,10 @@ retention:
 in the Helm chart, or `OPTIO_RUN_LOG_RETENTION_DAYS=90` in the API's
 environment without the chart. While it is set, Settings shows the value greyed
 out with "Set by OPTIO_RUN_LOG_RETENTION_DAYS in the deployment config", the API
-reports it as `source: "config"`, and `PUT` answers 409 without saving anything
-in the request. The chart renders the variable only when `retention.runLogsDays`
-is set (the default is unset), so a chart install leaves the choice to the app.
+reports `source: "config"` and `configEnv: "OPTIO_RUN_LOG_RETENTION_DAYS"`,
+and `PUT` answers 409 without saving anything
+in the request. The chart omits the variable by default. Unsetting a previously
+configured value clears it, so the app's saved setting applies again.
 
 The config's value is read strictly: whole days from 1 to 36500. `0` means keep
 everything; so does any value it can't read (`90d`, `-1`, `1.5`), with a
@@ -121,7 +122,7 @@ the retention step. Each step deletes or clears at most 1000 rows per kind of
 data, so locks stay short and a large backlog drains over a few ticks without
 slowing the API. Once a pass finds nothing left it rests for an hour; a change
 of the setting ends the rest at once. The code is
-`apps/api/src/services/run-retention.ts`; the setting is a `ConfigOverridable`
+`apps/api/src/services/run-retention.ts`; the setting is a `DeploymentLimit` with `configWins: true`
 in `apps/api/src/services/deployment-settings.ts`.
 
 Deleted rows are gone from the database; backups taken before keep them until

@@ -56,6 +56,74 @@ checks the machine owner's permission again before using it. For upgrades with
 no deployment admin yet, the founding workspace's admin retains shared-credential
 administration until a deployment admin is appointed.
 
+### Admins of every workspace (the "Optio admin")
+
+The deployment admins are a group: any of them adds or removes others under
+Settings → Access → Sign-in → Deployment admins (never the last one), and Helm
+lists more by email (`auth.deploymentAdmins`, `OPTIO_DEPLOYMENT_ADMINS`). Both
+changes are logged (`sign_in.deployment_admin_added` / `_removed`). By default
+a deployment admin acts only in the workspaces they belong to.
+
+**Settings → Access → Admins of every workspace**
+(`deployment-admins.all-workspaces`; off by default) makes every deployment
+admin an admin of **every** workspace as well — one they aren't a member of,
+and one they belong to with a lower role. Either place can turn it on:
+
+- **In the app.** A deployment admin turns it on or off there. Each change is
+  logged (`deployment_settings.update`).
+- **In the deployment's config.** `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`
+  (`true` or `false`; Helm `auth.deploymentAdminsAllWorkspaces`, which is
+  `null` by default and renders the variable only when set). When the config
+  sets it, **the config wins**: whatever was saved in the app no longer
+  applies, `GET /api/deployment-settings` reports
+  `source: "config"` and `configEnv: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES"`,
+  `PUT` refuses to change it (409, "Set by … in the deployment config; change it there"), and Settings
+  shows the value greyed out with "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES
+  in the deployment config". Unset (or empty), the app's value applies.
+
+  A value saved in the app before the config pinned the switch is kept, not
+  cleared: when the config stops setting the variable, that saved value
+  applies again, without any notice. Check Settings → Access after removing
+  the variable (or turn the switch off there first).
+
+It is a role, not a membership: nothing is written to the workspace, and it
+lasts only while both hold — the person is a deployment admin and the switch
+is on. Taking someone out of the group, or turning the switch off, ends their
+access (a replica notices a changed switch within a few seconds).
+`getUserRole` (`getWorkspaceAccess`, `services/workspace-service.ts`) applies
+it, so the auth plugin, `requireRole`, the WebSockets, PATs on the controller
+MCP and every route that asks for the caller's role follow it. Like any
+workspace admin they see the workspace's private rows read-only, with their
+owners, and may delete them; they can't use or change someone else's private
+work, secrets or connections.
+
+The workspace sees who can act in it:
+
+- **Members list.** `GET /api/workspaces/:id/members` returns
+  `deploymentAdmins` next to `members`: every deployment admin, with their
+  email and their own membership role there or null. Workspace settings →
+  Members lists them under the members, marked "Deployment admin" ("not a
+  member" / "also a viewer"). So while the switch is on, **every workspace's
+  members list shows every deployment admin's email** to the people in it.
+- **Activity log.** The first request each day that a deployment admin makes
+  in a workspace through the grant (no membership, or a lower role) — from the
+  web, the CLI, a token, the controller MCP (`/api/mcp`) or a WebSocket, and
+  in a workspace that `/api/workspaces/:id/*` names (renaming it, managing its
+  members, switching to it) while another one is active —
+  writes `workspace.deployment_admin_access` to that workspace's activity
+  (`accessNotingDeploymentAdmin` in `services/deployment-admin-audit.ts`,
+  which every place resolving a caller's role for a request goes through; one
+  entry per person, per workspace, per UTC day, remembered in Redis).
+- **Workspace switcher.** `GET /api/workspaces` lists the workspaces the grant
+  reaches marked `viaDeploymentAdmin: true` ("Deployment admin").
+
+Who is _in_ a workspace stays a matter of membership (`getMembershipRole`):
+when a workspace admin acts on another person's private rows — deleting their
+private secret with `?userId=` — that person must be a member. Anyone signed
+in may be able to create a workspace and be its admin, so a deployment admin
+being "in" every workspace must not put their own private secrets within every
+such admin's reach.
+
 ## Browser authentication
 
 Browser login starts at the web application's `/auth/login/:provider` (a

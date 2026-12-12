@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { api, type DeploymentSettings, type RunRetention } from "@/lib/api-client";
+import { api, type DeploymentSettings, type DeploymentLimit } from "@/lib/api-client";
 import { SectionCard } from "@/components/ui/section-card";
 import { Segmented } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { INPUT } from "./settings-ui";
 type Mode = "forever" | "days";
 
 const daysWord = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
-const summaryOf = (r: RunRetention) =>
+const summaryOf = (r: DeploymentLimit) =>
   r.value === null ? "Kept forever" : `Deleted after ${daysWord(r.value)}`;
 
 export function RunRetentionSettings() {
@@ -42,10 +42,10 @@ function RetentionCard({
   retention,
   onSaved,
 }: {
-  retention: RunRetention;
+  retention: DeploymentLimit;
   onSaved: (s: DeploymentSettings) => void;
 }) {
-  const managed = retention.source === "config";
+  const pinnedBy = retention.source === "config" ? (retention.configEnv ?? "an env var") : null;
   const [mode, setMode] = useState<Mode>(retention.value === null ? "forever" : "days");
   const [draft, setDraft] = useState(retention.value === null ? "" : String(retention.value));
   const [saving, setSaving] = useState(false);
@@ -60,7 +60,7 @@ function RetentionCard({
   const changed = next !== undefined && next !== retention.value;
 
   const save = async () => {
-    if (next === undefined || managed) return;
+    if (saving || !changed || next === undefined || pinnedBy) return;
     if (
       next !== null &&
       !confirm(
@@ -82,7 +82,11 @@ function RetentionCard({
     }
   };
 
-  const locked = managed ? `Set by ${retention.env} in the deployment config` : undefined;
+  const locked = pinnedBy
+    ? `Set by ${pinnedBy} in the deployment config`
+    : saving
+      ? "Saving"
+      : undefined;
 
   return (
     <SectionCard
@@ -100,8 +104,8 @@ function RetentionCard({
         This applies to every workspace on this deployment, private work included.
       </p>
       <form
-        className={`space-y-2 ${managed ? "opacity-60" : ""}`}
-        aria-disabled={managed}
+        className={`space-y-2 ${pinnedBy ? "opacity-60" : ""}`}
+        aria-disabled={!!pinnedBy}
         onSubmit={(e) => {
           e.preventDefault();
           void save();
@@ -109,7 +113,7 @@ function RetentionCard({
       >
         <Segmented
           value={mode}
-          onChange={(m) => !managed && setMode(m)}
+          onChange={(m) => !locked && setMode(m)}
           aria-label="Run retention"
           options={[
             { value: "forever", label: "Keep forever", disabled: locked },
@@ -129,7 +133,7 @@ function RetentionCard({
               max={retention.max}
               step={1}
               value={draft}
-              disabled={managed || saving}
+              disabled={!!locked}
               onChange={(e) => setDraft(e.target.value)}
               className={`${INPUT} w-28`}
             />
@@ -138,16 +142,17 @@ function RetentionCard({
             </span>
           </div>
         )}
-        {!managed && (
+        {!pinnedBy && (
           <Button type="submit" size="sm" disabled={saving || !changed}>
             Save
           </Button>
         )}
       </form>
-      {managed && (
-        <p className="text-xs text-text-muted" data-testid="run-retention-managed">
-          Set by <code>{retention.env}</code> in the deployment config (chart{" "}
-          <code>retention.runLogsDays</code>). Change it there, or unset it to choose here.
+      {pinnedBy && (
+        <p className="text-[11px] text-text-muted" data-testid="run-retention-managed">
+          Set by <code className="font-mono">{pinnedBy}</code> in the deployment config (Helm{" "}
+          <code className="font-mono">retention.runLogsDays</code>). Change it there, or unset it to
+          decide here.
         </p>
       )}
     </SectionCard>

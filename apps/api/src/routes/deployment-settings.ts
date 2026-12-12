@@ -12,17 +12,16 @@ import {
   requesterIsDeploymentAdmin,
 } from "../services/deployment-admin-gates.js";
 import {
-  ConfigManagedError,
+  DEPLOYMENT_ADMINS_ALL_WORKSPACES,
   ONBOARDING,
   WORKSPACE_CREATION_KEY,
-  configOverride,
+  configPinnedRefusal,
   isLimitValue,
   limitPolicy,
-  overridablePolicy,
   setDeploymentSetting,
-  setOverridable,
   switchPolicy,
   workspaceCreationPolicy,
+  type ConfigPinnable,
   type DeploymentLimit,
 } from "../services/deployment-settings.js";
 import {
@@ -30,13 +29,9 @@ import {
   SESSION_IDLE_MINUTES,
   SESSION_MAX_HOURS,
 } from "../services/credential-lifetimes.js";
+import { RUN_RETENTION } from "../services/run-retention.js";
 import { logAction } from "../services/optio-action-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
-import {
-  RETENTION_MAX_DAYS,
-  RETENTION_MIN_DAYS,
-  RUN_RETENTION,
-} from "../services/run-retention.js";
 
 /**
  * Deployment-wide settings (services/deployment-settings.ts), on
@@ -45,12 +40,12 @@ import {
  * A value of null goes back to the deployment's own default
  * (`OPTIO_WORKSPACE_CREATION` / chart `workspaces.creation`,
  * `OPTIO_ONBOARDING` / chart `onboarding.enabled`, and the session and CLI
- * key lifetimes in services/credential-lifetimes.ts).
- *
- * The run retention (services/run-retention.ts) goes the other way: saved
- * here unless the deployment's config sets it (`OPTIO_RUN_LOG_RETENTION_DAYS`,
- * chart `retention.runLogsDays`), which then wins; a change while it does is
- * a 409 (`ConfigManagedError`), and nothing in the request is saved.
+ * key lifetimes in services/credential-lifetimes.ts). A setting declared
+ * `configWins` (`deploymentAdminsAllWorkspaces`: `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`
+ * / chart `auth.deploymentAdminsAllWorkspaces`, `runRetentionDays`:
+ * `OPTIO_RUN_LOG_RETENTION_DAYS` / chart `retention.runLogsDays`) is pinned by its env
+ * var when that is set: reported with `source: "config"` and `configEnv`, and a
+ * change to it is refused with a 409 (`PINNABLE` below).
  *
  * A feature that adds a setting adds its field to `SettingsResponseSchema`
  * and `UpdateBodySchema`, and its line to `current` and the `changes` below;
@@ -58,14 +53,22 @@ import {
  */
 
 const SettingSourceSchema = z
-  .enum(["app", "environment"])
-  .describe("Saved in the app, or the deployment's environment default");
+  .enum(["app", "environment", "config"])
+  .describe(
+    "Saved in the app, the deployment's environment default, or pinned by the deployment's config (it can't be changed here)",
+  );
+
+const ConfigEnvSchema = z
+  .string()
+  .optional()
+  .describe("With source config: the env var in the deployment config that sets it");
 
 /** An on / off behaviour (services/deployment-settings.ts `SwitchPolicy`). */
 const DeploymentSwitchSchema = z.object({
   value: z.boolean().describe("On now"),
   source: SettingSourceSchema,
   environment: z.boolean().describe("The environment's default"),
+  configEnv: ConfigEnvSchema,
 });
 
 const WorkspaceCreationSchema = z.enum(["admins", "everyone"]);
@@ -75,6 +78,7 @@ const DeploymentLimitSchema = z.object({
   value: z.number().int().nullable().describe("The limit now; null: none"),
   source: SettingSourceSchema,
   environment: z.number().int().nullable().describe("The environment's default; null: none"),
+  configEnv: ConfigEnvSchema,
   min: z.number().int(),
   max: z.number().int(),
 });
@@ -95,21 +99,6 @@ const withBounds = async (limit: DeploymentLimit) => ({
   ...(await limitPolicy(limit)),
   min: limit.min,
   max: limit.max,
-});
-
-/** A setting the deployment's config overrides (services/deployment-settings.ts `OverridablePolicy`). */
-const RunRetentionSchema = z.object({
-  value: z
-    .number()
-    .int()
-    .nullable()
-    .describe("Days finished work's logs, transcripts and prompts are kept; null = kept forever"),
-  source: z
-    .enum(["config", "app", "default"])
-    .describe("config: set by the deployment's config (read-only here); app: saved here; default"),
-  env: z.string().describe("The env var that overrides the setting when set"),
-  min: z.number().int(),
-  max: z.number().int(),
 });
 
 const SettingsResponseSchema = z.object({
@@ -133,8 +122,11 @@ const SettingsResponseSchema = z.object({
   cliKeyMaxDays: DeploymentLimitSchema.describe(
     "Days a key made by a CLI login lasts (none: it never expires); new keys only",
   ),
-  runRetention: RunRetentionSchema.describe(
-    "Days after which finished work's logs, transcripts and prompts are deleted, in every workspace (off by default)",
+  runRetention: DeploymentLimitSchema.describe(
+    "Days to keep logs, transcripts and prompts of finished work across all workspaces (null = keep forever)",
+  ),
+  deploymentAdminsAllWorkspaces: DeploymentSwitchSchema.describe(
+    "Deployment admins are admins of every workspace, member or not (off by default)",
   ),
   canEdit: z.boolean().describe("The caller is a deployment admin"),
   mayCreateWorkspace: z.boolean().describe("The caller may create a workspace now"),
@@ -159,17 +151,39 @@ const UpdateBodySchema = z
     runRetentionDays: z
       .number()
       .int()
-      .min(RETENTION_MIN_DAYS)
-      .max(RETENTION_MAX_DAYS)
+      .min(RUN_RETENTION.min)
+      .max(RUN_RETENTION.max)
       .nullable()
       .optional()
       .describe(
-        `Delete finished work's logs, transcripts and prompts after this many days ` +
-          `(${RETENTION_MIN_DAYS} to ${RETENTION_MAX_DAYS}); null = keep them forever. ` +
-          "409 while OPTIO_RUN_LOG_RETENTION_DAYS sets it",
+        "Delete finished work's logs, transcripts and prompts after this many days, or null to keep forever",
+      ),
+    deploymentAdminsAllWorkspaces: z
+      .boolean()
+      .nullable()
+      .optional()
+      .describe(
+        "Make deployment admins admins of every workspace; null = the deployment's default",
       ),
   })
   .describe("Deployment settings to change");
+
+/**
+ * The body fields whose setting the deployment's config may pin
+ * (`configWins`; services/deployment-settings.ts): a change to one that is
+ * pinned now is refused. A new switch or limit adds its line.
+ */
+const PINNABLE = [
+  ["remoteWorkspaces", REMOTE_WORKSPACES_SWITCH],
+  ["onboarding", ONBOARDING],
+  ["sessionMaxHours", SESSION_MAX_HOURS],
+  ["sessionIdleMinutes", SESSION_IDLE_MINUTES],
+  ["cliKeyMaxDays", CLI_KEY_MAX_DAYS],
+  ["deploymentAdminsAllWorkspaces", DEPLOYMENT_ADMINS_ALL_WORKSPACES],
+  ["runRetentionDays", RUN_RETENTION],
+] as const satisfies ReadonlyArray<
+  readonly [keyof z.infer<typeof UpdateBodySchema>, ConfigPinnable]
+>;
 
 export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
@@ -181,11 +195,8 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
     sessionMaxHours: await withBounds(SESSION_MAX_HOURS),
     sessionIdleMinutes: await withBounds(SESSION_IDLE_MINUTES),
     cliKeyMaxDays: await withBounds(CLI_KEY_MAX_DAYS),
-    runRetention: {
-      ...(await overridablePolicy(RUN_RETENTION)),
-      min: RETENTION_MIN_DAYS,
-      max: RETENTION_MAX_DAYS,
-    },
+    runRetention: await withBounds(RUN_RETENTION),
+    deploymentAdminsAllWorkspaces: await switchPolicy(DEPLOYMENT_ADMINS_ALL_WORKSPACES),
     canEdit: await requesterIsDeploymentAdmin(req),
     mayCreateWorkspace: await mayCreateWorkspace(req),
   });
@@ -198,7 +209,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         summary: "Deployment-wide settings",
         description:
           "Who may create workspaces, whether the getting-started guide shows, and the " +
-          "session and CLI key lifetimes, the run retention (and where each comes from), whether the caller may change the settings, and " +
+          "session and CLI key lifetimes, run retention (and where each comes from), whether the caller may change the settings, and " +
           "whether the caller may create a workspace now.",
         tags: ["Setup & Settings"],
         response: { 200: SettingsResponseSchema, 401: ErrorResponseSchema },
@@ -220,9 +231,8 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         operationId: "updateDeploymentSettings",
         summary: "Change deployment-wide settings",
         description:
-          "Deployment admins only. `null` returns a setting to the deployment's default " +
-          "(for `runRetentionDays`: keep forever). 409, saving nothing, when the request " +
-          "changes a setting the deployment's config sets.",
+          "Deployment admins only. `null` returns a setting to the deployment's default. " +
+          "A setting the deployment's config pins (source `config`) can't be changed here: 409.",
         tags: ["Setup & Settings"],
         body: UpdateBodySchema,
         response: {
@@ -243,9 +253,12 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         "Only a deployment admin changes deployment settings",
       );
       if (refused) return reply;
-      // Refused before anything is saved: the config owns the retention.
-      if (req.body.runRetentionDays !== undefined && configOverride(RUN_RETENTION)) {
-        return reply.status(409).send({ error: new ConfigManagedError(RUN_RETENTION.env).message });
+      // A setting the deployment's config pins is changed there, not here.
+      const pinned = configPinnedRefusal(
+        PINNABLE.filter(([field]) => req.body[field] !== undefined),
+      );
+      if (pinned) {
+        return reply.status(409).send({ error: pinned });
       }
       const changes: Array<[string, unknown]> = [];
       if (req.body.remoteWorkspaces !== undefined)
@@ -257,17 +270,17 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         ["sessionMaxHours", SESSION_MAX_HOURS],
         ["sessionIdleMinutes", SESSION_IDLE_MINUTES],
         ["cliKeyMaxDays", CLI_KEY_MAX_DAYS],
+        ["runRetentionDays", RUN_RETENTION],
       ] as const) {
         if (req.body[field] !== undefined) changes.push([limit.key, req.body[field]]);
       }
-      if (req.body.runRetentionDays !== undefined)
-        changes.push([RUN_RETENTION.key, req.body.runRetentionDays]);
+      if (req.body.deploymentAdminsAllWorkspaces !== undefined)
+        changes.push([
+          DEPLOYMENT_ADMINS_ALL_WORKSPACES.key,
+          req.body.deploymentAdminsAllWorkspaces,
+        ]);
       for (const [key, value] of changes) {
-        if (key === RUN_RETENTION.key) {
-          await setOverridable(RUN_RETENTION, value as number | null, req.user?.id ?? null);
-        } else {
-          await setDeploymentSetting(key, value, req.user?.id ?? null);
-        }
+        await setDeploymentSetting(key, value, req.user?.id ?? null);
         logAction({
           // The deployment's, not the admin's current workspace's: deployment admins only.
           workspaceId: null,

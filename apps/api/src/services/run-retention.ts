@@ -5,7 +5,7 @@
  * deletes the run, as before. A deployment admin sets a number of days on
  * Settings → Access → Run retention, unless the deployment's config sets it
  * (`OPTIO_RUN_LOG_RETENTION_DAYS`, Helm `retention.runLogsDays`), which then
- * wins (`RUN_RETENTION`, a `ConfigOverridable` in deployment-settings.ts).
+ * wins (`RUN_RETENTION`, a `DeploymentLimit` in deployment-settings.ts).
  * The setting is deployment-wide: every workspace, private rows included.
  * With N days set, the housekeeping tick (workers/sweep-worker.ts, every
  * 30 s on one replica) removes, for work that finished more than N days ago:
@@ -45,71 +45,39 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { logger } from "../logger.js";
-import { overridablePolicy, type ConfigOverridable } from "./deployment-settings.js";
+import { isLimitValue, limitPolicy, type DeploymentLimit } from "./deployment-settings.js";
 
 /** Rows one step deletes or clears per tick. */
 export const RETENTION_BATCH = 1000;
 /** After a pass that found nothing more, the next one waits this long. */
 const RETENTION_REST_MS = 60 * 60 * 1000;
-/** The shortest retention accepted (a day). */
-export const RETENTION_MIN_DAYS = 1;
-/** The longest retention accepted (100 years). */
-export const RETENTION_MAX_DAYS = 36_500;
 const DAY_MS = 86_400_000;
 
 let warnedInvalid = false;
 
-/** A retention the app may save: whole days from 1 to RETENTION_MAX_DAYS. */
-export function isRetentionDays(v: unknown): v is number {
-  return (
-    typeof v === "number" &&
-    Number.isInteger(v) &&
-    v >= RETENTION_MIN_DAYS &&
-    v <= RETENTION_MAX_DAYS
-  );
-}
-
 /**
- * The config's retention as whole days, or null for "keep forever": empty,
- * 0, or not a whole number from 1 to RETENTION_MAX_DAYS (an invalid value is
- * logged once and keeps everything, never deletes more).
+ * Retention in days (null keeps everything). A non-empty environment value
+ * always pins this limit, even 0 or a malformed value, both of which turn
+ * pruning off. Warn once about a malformed value without logging its contents.
  */
-function parseRetentionDays(value: string): number | null {
-  const raw = value.trim();
-  if (raw === "" || raw === "0") return null;
-  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
-  if (isRetentionDays(n)) return n;
-  if (!warnedInvalid) {
-    warnedInvalid = true;
-    logger.warn(
-      { value: raw },
-      `OPTIO_RUN_LOG_RETENTION_DAYS must be a whole number of days from 1 to ${RETENTION_MAX_DAYS}; keeping run logs`,
-    );
-  }
-  return null;
-}
-
-/** `OPTIO_RUN_LOG_RETENTION_DAYS` read strictly (`parseRetentionDays`); null when unset. */
-export function runLogRetentionDays(env: NodeJS.ProcessEnv = process.env): number | null {
-  return parseRetentionDays(env.OPTIO_RUN_LOG_RETENTION_DAYS ?? "");
-}
-
-/**
- * The run retention: days, or null to keep everything. Saved in the app by a
- * deployment admin unless `OPTIO_RUN_LOG_RETENTION_DAYS` is set, which wins
- * (even "0" or a value it can't read, both of which mean off).
- */
-export const RUN_RETENTION: ConfigOverridable<number | null> = {
+export const RUN_RETENTION: DeploymentLimit = {
   key: "retention.runLogDays",
   env: "OPTIO_RUN_LOG_RETENTION_DAYS",
-  fromEnv: parseRetentionDays,
-  isValue: (v): v is number | null => isRetentionDays(v),
-  fallback: null,
+  configWins: true,
+  min: 1,
+  max: 36_500,
+  onInvalidEnv() {
+    if (warnedInvalid) return;
+    warnedInvalid = true;
+    logger.warn(
+      `OPTIO_RUN_LOG_RETENTION_DAYS must be a whole number of days from 1 to ${RUN_RETENTION.max}, or 0 to disable pruning. Keeping run logs.`,
+    );
+  },
 };
 
 /** The retention in force now (null: off). A setting that can't be read is off. */
 export async function runRetentionDays(): Promise<number | null> {
-  return (await overridablePolicy(RUN_RETENTION)).value;
+  return (await limitPolicy(RUN_RETENTION)).value;
 }
 
 // ── What "finished before the cutoff" means, per kind ──────────────────────
@@ -383,7 +351,7 @@ export function resetRetentionRest(): void {
  */
 export async function pruneRunData(now: Date = new Date(), days?: number | null): Promise<number> {
   const retention = days === undefined ? await runRetentionDays() : days;
-  if (retention === null || !isRetentionDays(retention)) return 0;
+  if (!isLimitValue(RUN_RETENTION, retention) || retention === 0) return 0;
   if (retention !== restDays) restUntil = 0;
   if (now.getTime() < restUntil) return 0;
   const cutoff = new Date(now.getTime() - retention * DAY_MS);

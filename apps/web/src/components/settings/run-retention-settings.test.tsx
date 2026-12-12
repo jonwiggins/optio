@@ -11,10 +11,11 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { RunRetentionSettings } from "./run-retention-settings";
 
 const ENV = "OPTIO_RUN_LOG_RETENTION_DAYS";
-const retention = (value: number | null, source: "config" | "app" | "default") => ({
+const retention = (value: number | null, source: "config" | "app" | "environment") => ({
   value,
   source,
-  env: ENV,
+  environment: source === "config" ? value : null,
+  configEnv: source === "config" ? ENV : undefined,
   min: 1,
   max: 36500,
 });
@@ -31,14 +32,14 @@ afterEach(() => {
 
 describe("RunRetentionSettings", () => {
   it("is not shown to someone who isn't a deployment admin", async () => {
-    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "default"), false));
+    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "environment"), false));
     const { container } = render(<RunRetentionSettings />);
     await waitFor(() => expect(api.getDeploymentSettings).toHaveBeenCalled());
     expect(container.textContent).toBe("");
   });
 
   it("says logs are kept forever by default, for every workspace", async () => {
-    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "default")));
+    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "environment")));
     render(<RunRetentionSettings />);
     expect(await screen.findByText("Kept forever")).toBeTruthy();
     const text = screen.getByTestId("run-retention").textContent;
@@ -49,7 +50,7 @@ describe("RunRetentionSettings", () => {
   it("saves a number of days after asking, and Keep forever as null", async () => {
     const confirm = vi.fn(() => true);
     vi.stubGlobal("confirm", confirm);
-    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "default")));
+    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "environment")));
     api.updateDeploymentSettings.mockResolvedValue(settings(retention(90, "app")));
     render(<RunRetentionSettings />);
     fireEvent.click(await screen.findByText("Delete after N days"));
@@ -61,7 +62,7 @@ describe("RunRetentionSettings", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(await screen.findByText("Deleted after 90 days")).toBeTruthy();
 
-    api.updateDeploymentSettings.mockResolvedValue(settings(retention(null, "default")));
+    api.updateDeploymentSettings.mockResolvedValue(settings(retention(null, "environment")));
     fireEvent.click(screen.getByText("Keep forever"));
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() =>
@@ -76,7 +77,7 @@ describe("RunRetentionSettings", () => {
       "confirm",
       vi.fn(() => false),
     );
-    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "default")));
+    api.getDeploymentSettings.mockResolvedValue(settings(retention(null, "environment")));
     render(<RunRetentionSettings />);
     fireEvent.click(await screen.findByText("Delete after N days"));
     const input = screen.getByLabelText("Delete after");
