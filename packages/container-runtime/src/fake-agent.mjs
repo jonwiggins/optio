@@ -239,6 +239,10 @@ async function playAgent() {
     }
     await sleep(50);
   }
+  if (plan.linger) {
+    // Like claude with a background command still running: only a kill ends it.
+    for (;;) await sleep(100);
+  }
   finish(plan.exitCode);
 }
 

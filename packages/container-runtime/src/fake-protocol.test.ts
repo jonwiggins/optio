@@ -18,7 +18,12 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ContainerHandle, ContainerSpec } from "@optio/shared";
 import { FakeContainerRuntime } from "./fake.js";
-import { RUN_FILES, RunStdinClosedError, STDIN_EOF_SENTINEL } from "./run-protocol.js";
+import {
+  RUN_ALIVE_HELPER,
+  RUN_FILES,
+  RunStdinClosedError,
+  STDIN_EOF_SENTINEL,
+} from "./run-protocol.js";
 import type { RunAttachment } from "./types.js";
 
 const AGENT_SCRIPT = [
@@ -411,6 +416,18 @@ describe("FakeContainerRuntime run protocol", () => {
       await a.killRun(handle, { runId: other, runDir: `${RUN_DIR}/${other}`, signal: "TERM" }),
     ).toBe(false);
     expect((await a.status(handle)).state).toBe("unknown");
+  });
+
+  it("a utility exec that only asks whether a run is alive leaves the pod's runs alone", async () => {
+    const runId = await start("stuck [[mock:hang]]");
+    await sleep(150);
+    const probe = [...RUN_ALIVE_HELPER, `optio_run_pid '${RUN_DIR}/${runId}'`].join("\n");
+    const session = await a.exec(handle, ["bash", "-c", probe]);
+    session.close();
+    await sleep(300);
+    expect(await a.killRun(handle, { runId, runDir: `${RUN_DIR}/${runId}`, signal: "TERM" })).toBe(
+      true,
+    );
   });
 
   it("a command run prints its output and exit status and exits", async () => {

@@ -22,7 +22,8 @@ import {
   cleanupOrphanedRepoTasks,
 } from "../services/zombie-cleanup-service.js";
 import { getRuntime } from "../services/container-service.js";
-import { TaskState, parseIntEnv, describeError } from "@optio/shared";
+import { TaskState, parseIntEnv, describeError, shellQuote } from "@optio/shared";
+import { RUN_ALIVE_HELPER } from "@optio/container-runtime";
 import * as taskService from "../services/task-service.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { cleanupExpiredSessions } from "../services/session-service.js";
@@ -35,13 +36,23 @@ import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 import { getBullMQOptions } from "../services/redis-config.js";
 import { scheduleRepeat } from "../services/repeat-jobs.js";
 import { underPollerLease } from "../services/poller-lease.js";
-import { removeRunHome } from "../utils/harness-config.js";
+import { RUN_HOMES_DIR, removeRunHome } from "../utils/harness-config.js";
 import { sweepFinishedRunHomes } from "../services/run-home-sweep-service.js";
 import { preservedWorktreeExpired } from "../services/preserved-worktree-retention.js";
 
 const bullmqOpts = getBullMQOptions();
 
 export const repoCleanupQueue = new Queue("repo-cleanup", { ...bullmqOpts });
+
+const LIVE_RUN = " live";
+
+/** Lists the pod's worktrees, marking each whose run's supervisor is alive. */
+const LIST_WORKTREES = [
+  ...RUN_ALIVE_HELPER,
+  `ls /workspace/tasks/ 2>/dev/null | while read -r id; do`,
+  `  if optio_run_pid ${shellQuote(RUN_HOMES_DIR)}/"$id" >/dev/null; then echo "$id${LIVE_RUN}"; else echo "$id"; fi`,
+  `done`,
+].join("\n");
 
 /** Record a pod health event in the pod's workspace (null: deployment admins only). */
 async function recordHealthEvent(
@@ -233,7 +244,7 @@ export async function sweepPods(): Promise<void> {
       // List worktrees in the pod
       const session = await rt.exec(
         { id: pod.podId ?? pod.podName, name: pod.podName },
-        ["bash", "-c", "ls /workspace/tasks/ 2>/dev/null || echo ''"],
+        ["bash", "-c", LIST_WORKTREES],
         { tty: false },
       );
 
@@ -243,10 +254,16 @@ export async function sweepPods(): Promise<void> {
       }
       session.close();
 
-      const worktreeIds = output.trim().split("\n").filter(Boolean);
+      const worktreeIds = output
+        .trim()
+        .split("\n")
+        .filter((line) => line && !line.endsWith(LIVE_RUN));
       if (worktreeIds.length === 0) continue;
 
       // State-aware worktree cleanup:
+      // - a worktree whose run's supervisor is alive (marked by the listing): leave
+      //   alone, whatever its task's state: a task can turn terminal (its PR closed
+      //   or merged) while its agent still works in it
       // - "active" / "preserved" worktrees: leave alone, except a completed
       //   task's preserved one (its PR merged; nothing can resume in it) and,
       //   with OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
