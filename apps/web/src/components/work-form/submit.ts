@@ -51,7 +51,7 @@ function triggerFor(d: WorkDraft) {
           ...(t.timezone?.trim() ? { timezone: t.timezone.trim() } : {}),
         }
       : t.type === "webhook"
-        ? { path: t.webhookPath }
+        ? { path: t.webhookPath, ...(t.webhookKey ? { secret: t.webhookKey } : {}) }
         : {
             source: t.ticketSource ?? "github",
             ...(t.ticketLabels?.length ? { labels: t.ticketLabels } : {}),

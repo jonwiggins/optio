@@ -52,6 +52,7 @@ beforeAll(async () => {
   server = await startApiServer({
     env: {
       OPTIO_AUTH_DISABLED: "false",
+      OPTIO_REQUIRE_SIGNED_WEBHOOKS: "true",
       GITHUB_WEBHOOK_SECRET,
       SLACK_SIGNING_SECRET,
       LINEAR_WEBHOOK_SECRET,
@@ -113,6 +114,25 @@ function slackHeaders(raw: string, contentType = "application/json") {
 }
 
 describe("inbound webhook receivers with auth enabled", () => {
+  it("blocks a keyless generic webhook when signatures are required", async () => {
+    const path = randomUUID();
+    const created = await adminApi<{ id: string }>("POST", "/api/work", {
+      name: `legacy hook ${path}`,
+      when: { type: "webhook", config: { path } },
+      where: { runTarget: "cluster" },
+      who: { runtime: "claude-code" },
+      what: { prompt: "Review {{ref}}" },
+      then: "exits",
+    });
+    expect(created.status).toBe(201);
+    const response = await deliver(`/api/hooks/${path}`, "{}", {
+      "content-type": "application/json",
+    });
+    expect(response.status).toBe(401);
+    const result = await adminApi("GET", `/api/jobs/${created.body.id}/runs`);
+    expect(result.body.runs).toHaveLength(0);
+  });
+
   it("checks the original bytes with the stored generic webhook key and redacts it on reads", async () => {
     const path = randomUUID();
     const secret = randomBytes(32).toString("hex");

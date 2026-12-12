@@ -27,11 +27,26 @@ clients and production credentials were outside the review.
 - Follow the [upgrade and rollback notes](../trigger-delivery.md#authenticating-incoming-hooks).
   Upgrade the Local CLI and restart the daemon when active terminals can be
   stopped safely.
-- Existing generic hooks with no signing key still accept unsigned requests.
-  Set a key for sensitive work. Replace weak caller-chosen secrets and rotate
+- On the second pass, the web UI started generating signing keys by default.
+  Deployments can [require signatures](../trigger-delivery.md#requiring-signatures-across-a-deployment)
+  for all generic hooks. Until enabled, keyless hooks still accept unsigned
+  requests. Replace weak caller-chosen secrets and rotate
   any that may have been exposed through earlier database copies.
 - The workspace dependency audit verified its existing Zod patch. The Pi
   audit and working-tree secret scan passed. The OpenClaw image retains
   [22 accepted node-tar advisories](../../scripts/audit-openclaw-image.mjs)
   for version 7.5.24. Avoid unpacking untrusted archives with that image.
   The compatibility exception remains open.
+
+## Follow-up verification
+
+The second pass started from the merge of #952. The browser test creates and
+edits a signed trigger, checks that reads omit the key and verifies a delivery
+with the original key. The API test checks that the deployment policy blocks
+a keyless trigger before any work starts. Helm tests cover both containers.
+The sign-in, credential storage, outbound URL, proxy and browser origin
+regression suites passed.
+
+A separate lockfile for OpenClaw 2026.12.9 still brought in tar 7.5.22
+under npm. Its production audit reported three high and thirteen moderate
+findings. The deployed dependency pins and exception list are unchanged.
