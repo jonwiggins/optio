@@ -1,7 +1,7 @@
 /**
  * Deployment admins as admins of every workspace (the
- * `deployment-admins.all-workspaces` switch: Settings → Access over Helm's
- * `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`), against the real auth plugin, the
+ * `deployment-admins.all-workspaces` switch: Settings → Access, or Helm's
+ * `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, which wins when set), against the real auth plugin, the
  * workspace routes, Postgres and Redis: off, nothing changes; on, a
  * deployment admin acts as admin in any workspace — ones they don't belong to
  * and ones they belong to with a lower role — sees them all in their list,
@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { optioActions, users } from "../db/schema.js";
@@ -31,6 +31,9 @@ import {
   setDeploymentSetting,
 } from "../services/deployment-settings.js";
 import { DEPLOYMENT_ADMIN_ACCESS_ACTION } from "../services/deployment-admin-audit.js";
+import { authenticateController } from "../services/controller-auth.js";
+import { authenticateWsWithCredentials } from "../ws/ws-auth.js";
+import { requireWsRole } from "../ws/ws-authz.js";
 
 const SWITCH = "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES";
 let app: FastifyInstance;
@@ -70,7 +73,7 @@ afterEach(async () => {
   forgetSwitches();
 });
 
-/** The deployment's default (Helm), as a test sets it: the switch is remembered for a few seconds. */
+/** The deployment's config (Helm), as a test sets it: it pins the switch. Remembered for a few seconds. */
 function helmDefault(on: boolean) {
   process.env[SWITCH] = on ? "true" : "false";
   forgetSwitches();
@@ -137,7 +140,7 @@ describe("with the switch off (the default)", () => {
   });
 });
 
-describe("with the switch on (Helm default true)", () => {
+describe("with the switch on (Helm sets true)", () => {
   it("makes a deployment admin admin of a workspace they don't belong to", async () => {
     helmDefault(true);
     const t = await team();
@@ -284,23 +287,32 @@ describe("with the switch on (Helm default true)", () => {
   });
 });
 
-describe("Settings → Access over the Helm default", () => {
-  it("lets the app setting win either way, and null follow the deployment again", async () => {
+describe("Settings → Access and the deployment's config", () => {
+  it("follows the app setting while the config leaves it unset", async () => {
     const t = await team();
     const optio = await person("optio", { deploymentAdmin: true });
 
-    helmDefault(false);
     await appSetting(true);
     expect(await workspaceService.getUserRole(t.id, optio.id)).toBe("admin");
-
-    helmDefault(true);
     await appSetting(false);
+    expect(await workspaceService.getUserRole(t.id, optio.id)).toBeNull();
+    await appSetting(null);
+    expect(await workspaceService.getUserRole(t.id, optio.id)).toBeNull();
+  });
+
+  it("lets the config win over the app setting either way", async () => {
+    const t = await team();
+    const optio = await person("optio", { deploymentAdmin: true });
+
+    await appSetting(true);
+    helmDefault(false);
     expect(await workspaceService.getUserRole(t.id, optio.id)).toBeNull();
     expect((await workspaceService.listUserWorkspaces(optio.id)).map((w) => w.id)).not.toContain(
       t.id,
     );
 
-    await appSetting(null);
+    await appSetting(false);
+    helmDefault(true);
     expect(await workspaceService.getUserRole(t.id, optio.id)).toBe("admin");
   });
 });
@@ -392,5 +404,57 @@ describe("the workspace's activity log", () => {
     expect(await noteDeploymentAdminAccess(t.id, optio.id, tomorrow)).toBe(true);
     expect(await noteDeploymentAdminAccess(t.id, optio.id, tomorrow)).toBe(false);
     expect(await entries(t.id, optio.id)).toHaveLength(2);
+  });
+
+  it("records access through the controller MCP (/api/mcp, outside the auth plugin)", async () => {
+    helmDefault(true);
+    const t = await team();
+    const optio = await person("optio", { deploymentAdmin: true });
+
+    const principal = await authenticateController(`Bearer ${optio.pat}`, t.id);
+    expect(principal).toMatchObject({
+      actor: { userId: optio.id, workspaceId: t.id, isAdmin: true },
+      access: "manage",
+    });
+    const logged = await settle(t.id, optio.id);
+    expect(logged).toHaveLength(1);
+    expect(logged[0].result).toMatchObject({ role: "admin", via: "deployment_admin" });
+
+    // The team's own admin: no entry.
+    expect(await authenticateController(`Bearer ${t.admin.pat}`, t.id)).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await entries(t.id, t.admin.id)).toHaveLength(0);
+  });
+
+  it("records access through a WebSocket upgrade (outside the auth plugin)", async () => {
+    helmDefault(true);
+    const t = await team();
+    const optio = await person("optio", { deploymentAdmin: true });
+    // Their active workspace is one they don't belong to (switched to it earlier).
+    await db.update(users).set({ defaultWorkspaceId: t.id }).where(eq(users.id, optio.id));
+
+    const socket = { close: vi.fn() };
+    const authed = await authenticateWsWithCredentials(socket, {
+      headers: { cookie: `optio_session=${optio.pat}` },
+    } as never);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(authed?.user).toMatchObject({ id: optio.id, workspaceId: t.id, workspaceRole: "admin" });
+    expect(await settle(t.id, optio.id)).toHaveLength(1);
+  });
+
+  it("records access through a socket's role check in another workspace", async () => {
+    helmDefault(true);
+    const t = await team();
+    const optio = await person("optio", { deploymentAdmin: true });
+    const own = await workspaceService.createWorkspace(
+      { name: "Own", slug: `o-${tag()}` },
+      optio.id,
+    );
+
+    const socket = { close: vi.fn(), readyState: 1 };
+    expect(
+      await requireWsRole(socket as never, { id: optio.id, workspaceId: own.id }, "member", t.id),
+    ).toBe(true);
+    expect(await settle(t.id, optio.id)).toHaveLength(1);
   });
 });

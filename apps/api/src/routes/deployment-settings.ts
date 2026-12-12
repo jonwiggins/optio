@@ -15,11 +15,13 @@ import {
   DEPLOYMENT_ADMINS_ALL_WORKSPACES,
   ONBOARDING,
   WORKSPACE_CREATION_KEY,
+  configPinnedRefusal,
   isLimitValue,
   limitPolicy,
   setDeploymentSetting,
   switchPolicy,
   workspaceCreationPolicy,
+  type ConfigPinnable,
   type DeploymentLimit,
 } from "../services/deployment-settings.js";
 import {
@@ -36,10 +38,12 @@ import { isAuthDisabled } from "../services/oauth/index.js";
  * workspace" by `mayCreateWorkspace`); only a deployment admin changes them.
  * A value of null goes back to the deployment's own default
  * (`OPTIO_WORKSPACE_CREATION` / chart `workspaces.creation`,
- * `OPTIO_ONBOARDING` / chart `onboarding.enabled`,
- * `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES` / chart
- * `auth.deploymentAdminsAllWorkspaces`, and the session and CLI
- * key lifetimes in services/credential-lifetimes.ts).
+ * `OPTIO_ONBOARDING` / chart `onboarding.enabled`, and the session and CLI
+ * key lifetimes in services/credential-lifetimes.ts). A setting declared
+ * `configWins` (`deploymentAdminsAllWorkspaces`: `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`
+ * / chart `auth.deploymentAdminsAllWorkspaces`) is instead pinned by its env
+ * var when that is set: reported with `source: "config"` and `configEnv`, and a
+ * change to it is refused with a 409 (`PINNABLE` below).
  *
  * A feature that adds a setting adds its field to `SettingsResponseSchema`
  * and `UpdateBodySchema`, and its line to `current` and the `changes` below;
@@ -47,14 +51,22 @@ import { isAuthDisabled } from "../services/oauth/index.js";
  */
 
 const SettingSourceSchema = z
-  .enum(["app", "environment"])
-  .describe("Saved in the app, or the deployment's environment default");
+  .enum(["app", "environment", "config"])
+  .describe(
+    "Saved in the app, the deployment's environment default, or pinned by the deployment's config (it can't be changed here)",
+  );
+
+const ConfigEnvSchema = z
+  .string()
+  .optional()
+  .describe("With source config: the env var in the deployment config that sets it");
 
 /** An on / off behaviour (services/deployment-settings.ts `SwitchPolicy`). */
 const DeploymentSwitchSchema = z.object({
   value: z.boolean().describe("On now"),
   source: SettingSourceSchema,
   environment: z.boolean().describe("The environment's default"),
+  configEnv: ConfigEnvSchema,
 });
 
 const WorkspaceCreationSchema = z.enum(["admins", "everyone"]);
@@ -64,6 +76,7 @@ const DeploymentLimitSchema = z.object({
   value: z.number().int().nullable().describe("The limit now; null: none"),
   source: SettingSourceSchema,
   environment: z.number().int().nullable().describe("The environment's default; null: none"),
+  configEnv: ConfigEnvSchema,
   min: z.number().int(),
   max: z.number().int(),
 });
@@ -140,6 +153,22 @@ const UpdateBodySchema = z
   })
   .describe("Deployment settings to change");
 
+/**
+ * The body fields whose setting the deployment's config may pin
+ * (`configWins`; services/deployment-settings.ts): a change to one that is
+ * pinned now is refused. A new switch or limit adds its line.
+ */
+const PINNABLE = [
+  ["remoteWorkspaces", REMOTE_WORKSPACES_SWITCH],
+  ["onboarding", ONBOARDING],
+  ["sessionMaxHours", SESSION_MAX_HOURS],
+  ["sessionIdleMinutes", SESSION_IDLE_MINUTES],
+  ["cliKeyMaxDays", CLI_KEY_MAX_DAYS],
+  ["deploymentAdminsAllWorkspaces", DEPLOYMENT_ADMINS_ALL_WORKSPACES],
+] as const satisfies ReadonlyArray<
+  readonly [keyof z.infer<typeof UpdateBodySchema>, ConfigPinnable]
+>;
+
 export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -185,13 +214,15 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         operationId: "updateDeploymentSettings",
         summary: "Change deployment-wide settings",
         description:
-          "Deployment admins only. `null` returns a setting to the deployment's default.",
+          "Deployment admins only. `null` returns a setting to the deployment's default. " +
+          "A setting the deployment's config pins (source `config`) can't be changed here: 409.",
         tags: ["Setup & Settings"],
         body: UpdateBodySchema,
         response: {
           200: SettingsResponseSchema,
           401: ErrorResponseSchema,
           403: ErrorResponseSchema,
+          409: ErrorResponseSchema,
         },
       },
     },
@@ -205,6 +236,13 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         "Only a deployment admin changes deployment settings",
       );
       if (refused) return reply;
+      // A setting the deployment's config pins is changed there, not here.
+      const pinned = configPinnedRefusal(
+        PINNABLE.filter(([field]) => req.body[field] !== undefined),
+      );
+      if (pinned) {
+        return reply.status(409).send({ error: pinned, details: "config_managed" });
+      }
       const changes: Array<[string, unknown]> = [];
       if (req.body.remoteWorkspaces !== undefined)
         changes.push([REMOTE_WORKSPACES_SWITCH.key, req.body.remoteWorkspaces]);

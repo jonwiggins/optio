@@ -34,7 +34,7 @@ describe("DeploymentAdminsAllWorkspaces", () => {
     expect(api.listDeploymentAdmins).not.toHaveBeenCalled();
   });
 
-  it("follows Helm's default, turns on in the app, and can follow the deployment again", async () => {
+  it("turns on in the app, and off again (back to the default)", async () => {
     api.getDeploymentSettings.mockResolvedValue(settings());
     api.listDeploymentAdmins.mockResolvedValue({
       admins: [
@@ -47,8 +47,9 @@ describe("DeploymentAdminsAllWorkspaces", () => {
     );
     render(<DeploymentAdminsAllWorkspaces />);
 
-    const follow = await screen.findByRole("button", { name: "Follow the deployment (off)" });
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    const offButton = await screen.findByRole("button", { name: "Off" });
+    expect(offButton.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("all-workspaces-config-note")).toBeNull();
     // The group whose access this decides, with where to manage it.
     const group = await screen.findByRole("list", { name: "Deployment admins" });
     expect(group.textContent).toContain("Ops Lead");
@@ -65,11 +66,39 @@ describe("DeploymentAdminsAllWorkspaces", () => {
     );
 
     api.updateDeploymentSettings.mockResolvedValue(settings());
-    fireEvent.click(screen.getByRole("button", { name: "Follow the deployment (off)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Off" }));
     await waitFor(() =>
       expect(api.updateDeploymentSettings).toHaveBeenLastCalledWith({
         deploymentAdminsAllWorkspaces: null,
       }),
     );
+  });
+
+  it("shows a value the deployment's config sets greyed out, and can't change it", async () => {
+    api.getDeploymentSettings.mockResolvedValue(
+      settings({
+        deploymentAdminsAllWorkspaces: {
+          value: true,
+          environment: true,
+          source: "config",
+          configEnv: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES",
+        },
+      }),
+    );
+    api.listDeploymentAdmins.mockResolvedValue({ admins: [] });
+    render(<DeploymentAdminsAllWorkspaces />);
+
+    const on = await screen.findByRole("button", { name: "On" });
+    expect(on.getAttribute("aria-pressed")).toBe("true");
+    const offButton = screen.getByRole("button", { name: "Off" }) as HTMLButtonElement;
+    expect(offButton.disabled).toBe(true);
+    expect(screen.getByTestId("all-workspaces-switch").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("all-workspaces-config-note").textContent).toContain(
+      "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES in the deployment config",
+    );
+
+    fireEvent.click(offButton);
+    fireEvent.click(on);
+    expect(api.updateDeploymentSettings).not.toHaveBeenCalled();
   });
 });

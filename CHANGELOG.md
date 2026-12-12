@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Deployment admins as admins of every workspace.** Settings → Access → **Admins of every workspace** (`deployment-admins.all-workspaces`; off by default) makes the deployment admins — the group managed under Sign-in → Deployment admins — admins of every workspace, including ones they aren't members of. A deployment admin turns it on there, or the deployment's config sets it (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, Helm `auth.deploymentAdminsAllWorkspaces`, unset by default): when config sets it, config wins — `GET /api/deployment-settings` reports `source: "config"` with `configEnv`, `PUT` refuses a change with a 409 (`details: "config_managed"`), and Settings shows the value greyed out. A role read on every request, never stored as a membership, so removing someone from the group or turning the switch off removes the access. Each workspace's members list shows them with their emails (`deploymentAdmins` in `GET /api/workspaces/:id/members`), its activity log records the days they act there (`workspace.deployment_admin_access`; from the web, the CLI, a token, the controller MCP or a WebSocket), and `GET /api/workspaces` marks the workspaces they reach this way (`viaDeploymentAdmin`). Removing a deployment admin is now logged too (`sign_in.deployment_admin_removed`). Membership, not the grant, still decides whose private secrets a workspace admin may delete. See `docs/sign-in.md` (#766).
+
 ## [0.27.0] - 2026-12-11
 
 ### Security
@@ -102,7 +106,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `OPTIO_PRESERVED_WORKTREE_RETENTION_MS` lets an operator stop a cancelled or failed task's preserved worktree from keeping its repo pod (and the pod's volumes) up forever: once the task has not been updated for that long, the worktree sweep removes the worktree and the idle reaper may scale the pod down. Unset or 0 (the default) keeps today's behaviour; needs_attention, pr_opened and tasks that require recovery always keep theirs. The value is read strictly because it deletes work: a whole number of milliseconds from 60000 (a minute) to 315360000000 (ten years), and anything else (`24h`, `3600`, a larger number) leaves retention off with a warning in the API log. Releasing a worktree gives up whatever in it was never pushed, uncommitted changes and unpushed commits alike: a later retry, resume or restart starts from the repo branch, or from the task's pushed PR branch (#808).
-- **Deployment admins as admins of every workspace.** Settings → Access → **Admins of every workspace** (`deployment-admins.all-workspaces`; default from `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, Helm `auth.deploymentAdminsAllWorkspaces`; off by default) makes the deployment admins — the group managed under Sign-in → Deployment admins — admins of every workspace, including ones they aren't members of. A role read on every request, never stored as a membership, so removing someone from the group or turning the switch off removes the access. Each workspace's members list shows them (`deploymentAdmins` in `GET /api/workspaces/:id/members`), its activity log records the days they act there (`workspace.deployment_admin_access`), and `GET /api/workspaces` marks the workspaces they reach this way (`viaDeploymentAdmin`). Removing a deployment admin is now logged too (`sign_in.deployment_admin_removed`). Membership, not the grant, still decides whose private secrets a workspace admin may delete. See `docs/sign-in.md`.
 
 ### Fixed
 

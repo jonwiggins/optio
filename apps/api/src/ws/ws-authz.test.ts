@@ -49,6 +49,12 @@ const mockGetUserRole = vi.fn();
 vi.mock("../services/workspace-service.js", () => ({
   getUserRole: (...a: unknown[]) => mockGetUserRole(...a),
 }));
+vi.mock("../services/deployment-admin-audit.js", () => ({
+  accessNotingDeploymentAdmin: async (...args: unknown[]) => {
+    const role = await mockGetUserRole(...(args as []));
+    return role ? { role, viaDeploymentAdmin: false } : null;
+  },
+}));
 
 import { assertWorkspace, requireWsRole, WS_CLOSE_FORBIDDEN } from "./ws-authz.js";
 import { workflowRunLogStreamWs } from "./workflow-run-log-stream.js";

@@ -3,13 +3,16 @@
  * (while deployment admins are admins of every workspace): a
  * `workspace.deployment_admin_access` entry in its activity log the first
  * time each day a deployment admin's request there is allowed by the grant
- * rather than a membership (none, or a lower role) — from the web, the CLI or
- * a token alike, since the auth plugin notes it. One entry per admin, per
+ * rather than a membership (none, or a lower role) — from the web, the CLI, a
+ * token, the controller MCP (`/api/mcp`) or a WebSocket alike: every place
+ * that resolves a caller's role in a workspace for a request goes through
+ * `accessNotingDeploymentAdmin`. One entry per admin, per
  * workspace, per UTC day: a Redis key remembers the day (single-key, so it
  * works in cluster mode too).
  */
 import { getRedisClient } from "./event-bus.js";
 import { logAction } from "./optio-action-service.js";
+import { getWorkspaceAccess, type WorkspaceAccess } from "./workspace-service.js";
 
 export const DEPLOYMENT_ADMIN_ACCESS_ACTION = "workspace.deployment_admin_access";
 
@@ -47,4 +50,21 @@ export async function noteDeploymentAdminAccess(
     success: true,
   });
   return true;
+}
+
+/**
+ * `getWorkspaceAccess` for a caller acting in the workspace now (a request,
+ * an MCP call, a WebSocket): when the access comes through the grant, the
+ * day's entry is written (never waited on; a failure loses the entry, never
+ * the request).
+ */
+export async function accessNotingDeploymentAdmin(
+  workspaceId: string,
+  userId: string,
+): Promise<WorkspaceAccess | null> {
+  const access = await getWorkspaceAccess(workspaceId, userId);
+  if (access?.viaDeploymentAdmin) {
+    noteDeploymentAdminAccess(workspaceId, userId).catch(() => {});
+  }
+  return access;
 }

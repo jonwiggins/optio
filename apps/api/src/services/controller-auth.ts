@@ -13,6 +13,7 @@ import { getRedisClient } from "./event-bus.js";
 import { getPersistentAgentTurn, getPersistentAgentUnscoped } from "./persistent-agent-service.js";
 import { validateApiKey } from "./api-key-service.js";
 import { getUserRole } from "./workspace-service.js";
+import { accessNotingDeploymentAdmin } from "./deployment-admin-audit.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import type { Actor } from "./ownership.js";
 
@@ -202,7 +203,9 @@ export async function authenticateController(
   if (!user) return null;
   const ws = workspaceId ?? user.workspaceId;
   if (!ws || !z.string().uuid().safeParse(ws).success) return null;
-  const role = await getUserRole(ws, user.id);
+  // /api/mcp sits outside the auth plugin: a deployment admin acting here
+  // through the grant is noted in the workspace's activity log here.
+  const role = (await accessNotingDeploymentAdmin(ws, user.id))?.role;
   if (!role) return null;
   return {
     actor: { userId: user.id, workspaceId: ws, isAdmin: role === "admin" },

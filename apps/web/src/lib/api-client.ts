@@ -137,18 +137,29 @@ export interface SignInProviderView {
   updatedAt: string | null;
 }
 
+/**
+ * Where a deployment setting's value comes from: saved in the app, the
+ * environment's default, or pinned by the deployment's config (`configEnv`
+ * names the variable; the app can't change it).
+ */
+type DeploymentSettingSource = "app" | "environment" | "config";
+
 /** An on / off deployment behaviour (Settings → Access). */
 interface DeploymentSwitch {
   value: boolean;
-  source: "app" | "environment";
+  source: DeploymentSettingSource;
   environment: boolean;
+  /** With source `config`: the env var in the deployment config that sets it. */
+  configEnv?: string;
 }
 
 /** A whole-number deployment limit (Settings → Access); null: no limit. */
 export interface DeploymentLimit {
   value: number | null;
-  source: "app" | "environment";
+  source: DeploymentSettingSource;
   environment: number | null;
+  /** With source `config`: the env var in the deployment config that sets it. */
+  configEnv?: string;
   min: number;
   max: number;
 }

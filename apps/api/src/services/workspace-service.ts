@@ -167,8 +167,8 @@ export interface WorkspaceAccess {
  * The role a user acts with in a workspace, or null when they have none
  * there: their membership's — or `admin` for a deployment admin while
  * deployment admins are admins of every workspace
- * ({@link DEPLOYMENT_ADMINS_ALL_WORKSPACES}: Settings → Access over Helm's
- * default), whether or not they belong to it and whatever lower role they
+ * ({@link DEPLOYMENT_ADMINS_ALL_WORKSPACES}: Settings → Access, or Helm's
+ * value, which wins when set), whether or not they belong to it and whatever lower role they
  * hold in it. The grant is read on every call (the switch is remembered for a
  * few seconds), so taking the role away or turning the switch off takes the
  * access away; nothing is stored on the workspace.

@@ -7,9 +7,12 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { deploymentSettingsRoutes } from "../routes/deployment-settings.js";
 import { workspaceRoutes } from "../routes/workspaces.js";
 import {
+  DEPLOYMENT_ADMINS_ALL_WORKSPACES,
   WORKSPACE_CREATION_KEY,
+  forgetSwitches,
   getDeploymentSetting,
   setDeploymentSetting,
+  switchEnabled,
 } from "./deployment-settings.js";
 
 beforeEach(async () => {
@@ -17,7 +20,10 @@ beforeEach(async () => {
   vi.stubEnv("OPTIO_DEPLOYMENT_ADMINS", "");
   vi.stubEnv("OPTIO_WORKSPACE_CREATION", "");
   vi.stubEnv("OPTIO_REMOTE_WORKSPACES", "false");
+  vi.stubEnv("OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES", "");
+  forgetSwitches();
   await setDeploymentSetting("remoteWorkspaces.enabled", null, null);
+  await setDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key, null, null);
   await setDeploymentSetting(WORKSPACE_CREATION_KEY, null, null);
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -220,4 +226,80 @@ describe("deployment workspace-creation policy", () => {
       await admin.close();
     }
   });
+});
+
+describe("a setting the deployment's config pins (deploymentAdminsAllWorkspaces)", () => {
+  it("follows the app's value while the config leaves it unset", async () => {
+    const admin = await appAs(true);
+    try {
+      const on = await admin.inject({
+        method: "PUT",
+        url: "/api/deployment-settings",
+        payload: { deploymentAdminsAllWorkspaces: true },
+      });
+      expect(on.statusCode).toBe(200);
+      expect(on.json().deploymentAdminsAllWorkspaces).toEqual({
+        value: true,
+        environment: false,
+        source: "app",
+      });
+      forgetSwitches();
+      expect(await switchEnabled(DEPLOYMENT_ADMINS_ALL_WORKSPACES)).toBe(true);
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it.each([
+    ["false", false, true],
+    ["true", true, false],
+  ])(
+    "lets config (%s) win over a saved value, reports it, and refuses a change with a 409",
+    async (env, value, saved) => {
+      await setDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key, saved, null);
+      vi.stubEnv("OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES", env);
+      forgetSwitches();
+      const admin = await appAs(true);
+      try {
+        const read = await admin.inject({ method: "GET", url: "/api/deployment-settings" });
+        expect(read.json().deploymentAdminsAllWorkspaces).toEqual({
+          value,
+          environment: value,
+          source: "config",
+          configEnv: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES",
+        });
+        expect(await switchEnabled(DEPLOYMENT_ADMINS_ALL_WORKSPACES)).toBe(value);
+
+        for (const payload of [
+          { deploymentAdminsAllWorkspaces: saved },
+          { deploymentAdminsAllWorkspaces: null },
+          // A change to another setting in the same body is refused with it.
+          { onboarding: true, deploymentAdminsAllWorkspaces: value },
+        ]) {
+          const put = await admin.inject({
+            method: "PUT",
+            url: "/api/deployment-settings",
+            payload,
+          });
+          expect(put.statusCode).toBe(409);
+          expect(put.json()).toMatchObject({
+            error: expect.stringContaining("OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES"),
+            details: "config_managed",
+          });
+        }
+        expect(await getDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key)).toBe(saved);
+        expect(await getDeploymentSetting("onboarding.enabled")).toBeUndefined();
+
+        // Settings the config doesn't pin still change.
+        const other = await admin.inject({
+          method: "PUT",
+          url: "/api/deployment-settings",
+          payload: { workspaceCreation: "admins" },
+        });
+        expect(other.statusCode).toBe(200);
+      } finally {
+        await admin.close();
+      }
+    },
+  );
 });

@@ -65,13 +65,21 @@ changes are logged (`sign_in.deployment_admin_added` / `_removed`). By default
 a deployment admin acts only in the workspaces they belong to.
 
 **Settings → Access → Admins of every workspace**
-(`deployment-admins.all-workspaces`; default from
-`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, Helm
-`auth.deploymentAdminsAllWorkspaces`; off by default) makes every deployment
+(`deployment-admins.all-workspaces`; off by default) makes every deployment
 admin an admin of **every** workspace as well — one they aren't a member of,
-and one they belong to with a lower role. Saved in the app it wins over the
-deployment's default; "Follow the deployment" goes back to Helm's value. Each
-change is logged (`deployment_settings.update`).
+and one they belong to with a lower role. Either place can turn it on:
+
+- **In the app.** A deployment admin turns it on or off there. Each change is
+  logged (`deployment_settings.update`).
+- **In the deployment's config.** `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`
+  (`true` or `false`; Helm `auth.deploymentAdminsAllWorkspaces`, which is
+  `null` by default and renders the variable only when set). When the config
+  sets it, **the config wins**: whatever was saved in the app no longer
+  applies, `GET /api/deployment-settings` reports
+  `source: "config"` and `configEnv: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES"`,
+  `PUT` refuses to change it (409, `details: "config_managed"`), and Settings
+  shows the value greyed out with "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES
+  in the deployment config". Unset (or empty), the app's value applies.
 
 It is a role, not a membership: nothing is written to the workspace, and it
 lasts only while both hold — the person is a deployment admin and the switch
@@ -87,14 +95,18 @@ work, secrets or connections.
 The workspace sees who can act in it:
 
 - **Members list.** `GET /api/workspaces/:id/members` returns
-  `deploymentAdmins` next to `members`: every deployment admin, with their own
-  membership role there or null. Workspace settings → Members lists them under
-  the members, marked "Deployment admin" ("not a member" / "also a viewer").
+  `deploymentAdmins` next to `members`: every deployment admin, with their
+  email and their own membership role there or null. Workspace settings →
+  Members lists them under the members, marked "Deployment admin" ("not a
+  member" / "also a viewer"). So while the switch is on, **every workspace's
+  members list shows every deployment admin's email** to the people in it.
 - **Activity log.** The first request each day that a deployment admin makes
   in a workspace through the grant (no membership, or a lower role) — from the
-  web, the CLI or a token — writes `workspace.deployment_admin_access` to that
-  workspace's activity (`services/deployment-admin-audit.ts`; one entry per
-  person, per workspace, per UTC day, remembered in Redis).
+  web, the CLI, a token, the controller MCP (`/api/mcp`) or a WebSocket —
+  writes `workspace.deployment_admin_access` to that workspace's activity
+  (`accessNotingDeploymentAdmin` in `services/deployment-admin-audit.ts`,
+  which every place resolving a caller's role for a request goes through; one
+  entry per person, per workspace, per UTC day, remembered in Redis).
 - **Workspace switcher.** `GET /api/workspaces` lists the workspaces the grant
   reaches marked `viaDeploymentAdmin: true` ("Deployment admin").
 

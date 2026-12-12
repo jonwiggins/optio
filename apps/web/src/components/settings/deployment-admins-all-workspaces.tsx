@@ -12,15 +12,16 @@ import { Tag } from "@/components/settings/settings-ui";
  * group managed under Sign-in → Deployment admins, and Helm's
  * `auth.deploymentAdmins` — become admins of every workspace, member or not
  * (`deployment-admins.all-workspaces`, docs/sign-in.md). Off by default.
- * Saved here, it wins over the deployment's own default
- * (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, chart
- * `auth.deploymentAdminsAllWorkspaces`); "Follow the deployment" removes the
- * saved value. Each change is logged. While it is on, every workspace's
- * members list shows them and its activity log records the days they act
- * there. Shown to deployment admins only; the API refuses anyone else.
+ * When the deployment's config sets it (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`,
+ * chart `auth.deploymentAdminsAllWorkspaces`), the config wins: the value is
+ * shown greyed out with the variable that sets it, and the API refuses a
+ * change. Otherwise it is turned on or off here; each change is logged. While
+ * it is on, every workspace's members list shows them (with their emails) and
+ * its activity log records the days they act there. Shown to deployment
+ * admins only; the API refuses anyone else.
  */
 
-type Choice = "on" | "off" | "deployment";
+type Choice = "on" | "off";
 
 const word = (on: boolean) => (on ? "On" : "Off");
 
@@ -46,15 +47,18 @@ export function DeploymentAdminsAllWorkspaces() {
 
   const sw = settings?.deploymentAdminsAllWorkspaces;
   if (!settings?.canEdit || !sw) return null;
-  const choice: Choice = sw.source === "app" ? (sw.value ? "on" : "off") : "deployment";
+  const choice: Choice = sw.value ? "on" : "off";
+  // The deployment's config sets it: shown, not changeable here.
+  const pinnedBy = sw.source === "config" ? (sw.configEnv ?? "an env var") : null;
 
   const pick = async (next: Choice) => {
-    if (saving || next === choice) return;
+    if (saving || pinnedBy || next === choice) return;
     setSaving(true);
     try {
       setSettings(
         await api.updateDeploymentSettings({
-          deploymentAdminsAllWorkspaces: next === "deployment" ? null : next === "on",
+          // Off removes the saved value: off is the default.
+          deploymentAdminsAllWorkspaces: next === "on" ? true : null,
         }),
       );
       toast.success("Saved");
@@ -76,25 +80,34 @@ export function DeploymentAdminsAllWorkspaces() {
     >
       <p className="text-xs text-text-muted">
         On: every deployment admin is an admin of every workspace, including ones they aren&apos;t a
-        member of. Each workspace&apos;s members list shows them, and its activity log records the
-        days they act there. Taking someone out of the deployment admins, or turning this off, ends
-        their access. Off: a deployment admin works only in the workspaces they belong to.
+        member of. Each workspace&apos;s members list shows them with their emails, and its activity
+        log records the days they act there. Taking someone out of the deployment admins, or turning
+        this off, ends their access. Off: a deployment admin works only in the workspaces they
+        belong to.
       </p>
-      <div data-testid="all-workspaces-switch">
+      <div
+        data-testid="all-workspaces-switch"
+        className={pinnedBy ? "opacity-60" : undefined}
+        aria-disabled={pinnedBy ? true : undefined}
+      >
         <Segmented
           value={choice}
           onChange={(next) => void pick(next)}
           aria-label="Make deployment admins admins of every workspace"
-          options={[
-            { value: "on", label: "On" },
-            { value: "off", label: "Off" },
-            {
-              value: "deployment",
-              label: `Follow the deployment (${word(sw.environment).toLowerCase()})`,
-            },
-          ]}
+          options={(["on", "off"] as const).map((value) => ({
+            value,
+            label: word(value === "on"),
+            ...(pinnedBy ? { disabled: `Set by ${pinnedBy} in the deployment config` } : {}),
+          }))}
         />
       </div>
+      {pinnedBy && (
+        <p className="text-[11px] text-text-muted" data-testid="all-workspaces-config-note">
+          Set by <code className="font-mono">{pinnedBy}</code> in the deployment config (Helm{" "}
+          <code className="font-mono">auth.deploymentAdminsAllWorkspaces</code>). Change it there,
+          or unset it to decide here.
+        </p>
+      )}
       {admins && admins.length > 0 && (
         <div className="space-y-1.5">
           <p className="text-[11px] text-text-muted">
