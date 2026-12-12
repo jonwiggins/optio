@@ -644,7 +644,22 @@ describe("run retention", () => {
     // link of their own, only their lineage.
     const resumed = await terminal(45, { resumedFromTerminalId: prOpenTerminal.id });
     const resumedAgain = await terminal(40, { resumedFromTerminalId: resumed.id });
+    // Even a long chain of resumes must still find the open PR at its root.
+    const links = Array.from({ length: 50 }, () => crypto.randomUUID());
+    await db.insert(localTerminals).values(
+      links.map((id, i) => ({
+        id,
+        hostId: prOpenTerminal.hostId,
+        title: "resume",
+        dir: "/w",
+        spec: {},
+        state: "exited" as const,
+        endedAt: ago(40),
+        resumedFromTerminalId: links[i - 1] ?? resumedAgain.id,
+      })),
+    );
     const kept = [
+      await terminal(40, { resumedFromTerminalId: links.at(-1) }),
       prOpenTerminal,
       resumed,
       resumedAgain,
@@ -765,35 +780,29 @@ describe("run retention", () => {
    */
   async function requeueUnderPendingMark(requeue: (id: string) => Promise<unknown>) {
     const old = await finishedTask(45, "failed");
-    let commitMark!: () => void;
-    const markMayCommit = new Promise<void>((resolve) => (commitMark = resolve));
-    let markWritten!: () => void;
-    const markHeld = new Promise<void>((resolve) => (markWritten = resolve));
-    const sweep = db.transaction(async (tx) => {
-      await tx.execute(sql`UPDATE tasks SET prompt = '',
+    let attempt!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      const [marker] = await tx.execute(sql`UPDATE tasks SET prompt = '',
         metadata = COALESCE(metadata, '{}'::jsonb)
           || '{"retention":{"prunedAt":"2026-12-01T00:00:00.000Z"}}'::jsonb
-        WHERE id = ${old.id}`);
-      markWritten();
-      await markMayCommit;
+        WHERE id = ${old.id} RETURNING pg_backend_pid() AS pid`);
+      attempt = requeue(old.id).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      // Prove the write is waiting on *this* transaction before committing.
+      // Otherwise the up-front check alone could make the test pass.
+      await vi.waitFor(
+        async () => {
+          const blocked = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND ${marker.pid}::int = ANY(pg_blocking_pids(pid))`);
+          expect(blocked).toHaveLength(1);
+        },
+        { timeout: 5000 },
+      );
     });
-    await markHeld;
-    const attempt = requeue(old.id).then(
-      () => null,
-      (err: unknown) => err,
-    );
-    // Wait until the re-queue's write is blocked on the row lock.
-    for (let i = 0; i < 100; i++) {
-      const [{ n }] = (await db.execute(sql`
-        SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'`)) as unknown as Array<{
-        n: number;
-      }>;
-      if (n > 0) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    commitMark();
-    await sweep;
     const err = await attempt;
     const r = await run(old.id);
     return { err, r };

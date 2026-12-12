@@ -67,8 +67,9 @@ however old:
 - the Optio Local terminal of a Local task or Job run that isn't finished by
   the rules above: a Local task with its PR open, one that needs attention or
   needs recovery keeps its transcript, subagent transcripts, final screen and
-  preview however long ago the terminal exited, and so does a chat someone resumed from that terminal (followed through `resumed_from_terminal_id`). The terminal goes once its run
-  qualifies (or the run is deleted);
+  preview however long ago the terminal exited. The same protection applies
+  to every chat resumed from that terminal, including later resumes of those
+  chats. The terminal data goes once its run qualifies or is deleted;
 - a PR review's chat while its pull request is open. Reviews don't record
   their PR's state, so Optio reads it from its own tasks on that PR; the chat
   of a review whose PR Optio never saw merged or closed is kept.
@@ -109,7 +110,9 @@ write once the mark is there. A run's logs and messages are deleted only after
 its prompt was cleared and marked. A caller can't set the marker: it is
 dropped from the metadata a new task is created with.
 
-A Job run can still be retried: it renders its prompt from the Job again.
+Retrying a Job run uses the Job's **current** template and the original run's
+params. Editing the template can therefore change the prompt or command on
+retry, even when retention is off.
 
 ## How it runs
 

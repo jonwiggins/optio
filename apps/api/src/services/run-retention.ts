@@ -157,20 +157,19 @@ const endedSession = (cutoff: Date) => sql`
  * machine) goes only once that run is finished by `finishedRun` too. A
  * task waiting on its PR, needing attention or needing recovery keeps its
  * terminal whole. A resumed chat (`resumeTerminal`) carries no run link of
- * its own, so its lineage (`resumed_from_terminal_id`, up to 50 hops) is
- * followed to the run the original terminal executed. (A run whose row is
- * gone no longer holds it.)
+ * its own. Follow `resumed_from_terminal_id` all the way to the original
+ * run. UNION stops on a repeated link even if the lineage has a cycle.
+ * A run whose row is gone no longer holds the terminal.
  */
 const endedTerminal = (cutoff: Date) => sql`
   lt.state IN ('exited', 'error')
   AND COALESCE(lt.ended_at, lt.updated_at) < ${cutoff.toISOString()}::timestamptz
   AND NOT EXISTS (
-    WITH RECURSIVE lineage (task_id, workflow_run_id, resumed_from, depth) AS (
-      SELECT lt.task_id, lt.workflow_run_id, lt.resumed_from_terminal_id, 0
-      UNION ALL
-      SELECT o.task_id, o.workflow_run_id, o.resumed_from_terminal_id, l.depth + 1
+    WITH RECURSIVE lineage (task_id, workflow_run_id, resumed_from) AS (
+      SELECT lt.task_id, lt.workflow_run_id, lt.resumed_from_terminal_id
+      UNION
+      SELECT o.task_id, o.workflow_run_id, o.resumed_from_terminal_id
       FROM lineage l JOIN local_terminals o ON o.id = l.resumed_from
-      WHERE l.depth < 50
     )
     SELECT 1 FROM lineage l JOIN tasks lr ON lr.id IN (l.task_id, l.workflow_run_id)
     WHERE NOT COALESCE((${finishedRun(cutoff, "lr")}), false)
