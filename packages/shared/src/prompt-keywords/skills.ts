@@ -13,15 +13,19 @@ export interface PromptSkill {
 
 /** A file-system-safe slug for a connection's skill directory. */
 export function connectionSlug(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug || "connection";
+  return (
+    name
+      .toLowerCase()
+      .match(/[a-z0-9]+/g)
+      ?.join("-") ?? "connection"
+  );
 }
 
 function noteName(name: string): string {
-  return `connection-${connectionSlug(name).slice(0, 160).replace(/-+$/, "")}`;
+  // Leave room for the prefix and a collision suffix. Joining alphanumeric
+  // runs means truncation can leave at most one trailing separator.
+  const slug = connectionSlug(name).slice(0, 160);
+  return `connection-${slug.endsWith("-") ? slug.slice(0, -1) : slug}`;
 }
 
 /**

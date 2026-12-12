@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   applyKeywordSuggestion,
   checkPromptKeywords,
+  connectionSlug,
+  connectionSkillNames,
   promptSkills,
   findPromptTokens,
   keywordSuggestions,
@@ -173,6 +175,36 @@ describe("promptDeliveryFor", () => {
 });
 
 describe("effective skills", () => {
+  it("normalizes long runs of punctuation without losing words or creating double separators", () => {
+    const punctuation = "-".repeat(100_000);
+    expect(connectionSlug(punctuation)).toBe("connection");
+    expect(connectionSlug(`${punctuation}AWS / 12${punctuation}East${punctuation}`)).toBe(
+      "aws-12-east",
+    );
+    expect(connectionSlug("")).toBe("connection");
+  });
+
+  it.each([159, 160])(
+    "keeps a distinct UUID suffix when the first %i characters collide",
+    (length) => {
+      const prefix = "x".repeat(length);
+      const notes = [
+        { name: `${prefix} East`, id: "b0081610-6e56-4098-bd7b-aed737208522" },
+        { name: `${prefix} West`, id: "8bb1a423-b392-4fc1-9a26-babc22ab1fb1" },
+      ];
+      const { names, reserved, ambiguous } = connectionSkillNames(notes);
+      const base = `connection-${prefix}`;
+      expect([...ambiguous]).toEqual([base]);
+      expect(reserved.has(base)).toBe(true);
+      for (const { id } of notes) {
+        const name = `${base}--${id}`;
+        expect(names.get(id)).toBe(name);
+        expect(reserved.has(name)).toBe(true);
+        expect(name.length).toBeLessThan(256);
+      }
+    },
+  );
+
   it("includes only note-bearing, enabled connections usable by this work", () => {
     const item = (id: string) => ({ id, name: id, scope: "workspace", default: true });
     const env = {
