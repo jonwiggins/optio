@@ -188,3 +188,92 @@ test("fits a phone", async ({ page }) => {
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("individual CI checks load only when expanded and stay open on refresh", async ({ page }) => {
+  await page.route("**/api/pr-inbox*", (route) => route.fulfill({ json: prInboxFixture() }));
+  const read: string[] = [];
+  const job = "https://github.com/acme/web/actions/runs/123/job/456";
+  await page.route("**/api/pull-requests/checks?*", (route) => {
+    read.push(new URL(route.request().url()).searchParams.get("prUrl") ?? "");
+    return route.fulfill({
+      json: {
+        headSha: "abc1234f",
+        partial: false,
+        checks: [
+          { name: "API integration", status: "success" },
+          { name: "Typecheck", status: "failure", url: job },
+          { name: "Web E2E (Playwright 3/6)", status: "failure" },
+          { name: "Mobile build", status: read.length === 1 ? "in_progress" : "success" },
+          { name: "Preview deploy", status: "queued" },
+          { name: "Visual regression", status: "pending" },
+          { name: "Publish artifacts", status: "skipped" },
+          { name: "Canary rollout", status: "cancelled", url: "https://other.example/job/9" },
+        ],
+      },
+    });
+  });
+  await page.goto("/reviews");
+  const trigger = page
+    .getByTestId("pr-section-you")
+    .getByTestId("pr-row")
+    .first()
+    .getByRole("button", { name: /CI: 2 failing/ });
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(read).toHaveLength(0);
+  await trigger.press("Enter");
+  const panel = page.getByRole("dialog", { name: "CI checks" });
+  await expect(panel.getByRole("listitem")).toHaveCount(8);
+  expect(read).toEqual(["https://github.com/acme/web/pull/742"]);
+  await expect(panel.getByRole("link")).toHaveAttribute("href", job);
+  await expect(panel.getByRole("listitem").first()).toContainText("Typecheck");
+  for (const label of ["Running", "Queued", "Pending", "Passed", "Skipped", "Cancelled"]) {
+    await expect(panel.getByText(label, { exact: true })).toBeVisible();
+  }
+  await page.keyboard.press("Tab");
+  const refresh = panel.getByRole("button", { name: "Refresh checks" });
+  await expect(refresh).toBeFocused();
+  await refresh.press("Enter");
+  await expect(panel.getByText("Passed", { exact: true })).toHaveCount(2);
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await page.setViewportSize({ width: 375, height: 740 });
+  await trigger.click();
+  await expect(panel.getByRole("listitem")).toHaveCount(8);
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  await page.mouse.click(4, 4);
+  await expect(panel).toBeHidden();
+});
+
+test("CI details distinguish unavailable, empty, and limited provider results", async ({
+  page,
+}) => {
+  await page.route("**/api/pr-inbox*", (route) => route.fulfill({ json: prInboxFixture() }));
+  let reads = 0;
+  await page.route("**/api/pull-requests/checks?*", (route) => {
+    reads++;
+    if (reads === 1) return route.fulfill({ status: 502, json: { error: "provider error" } });
+    if (reads === 2)
+      return route.fulfill({ json: { headSha: "abc1234", partial: false, checks: [] } });
+    return route.fulfill({
+      json: {
+        headSha: "def1234",
+        partial: true,
+        workflowsOnly: true,
+        checks: [{ name: "Smoke test", status: "neutral" }],
+      },
+    });
+  });
+  await page.goto("/reviews");
+  await page.getByRole("button", { name: "CI passing" }).first().click();
+  const panel = page.getByRole("dialog", { name: "CI checks" });
+  const refresh = panel.getByRole("button", { name: "Refresh checks" });
+  await expect(panel).toContainText("Couldn’t load CI checks");
+  await refresh.click();
+  await expect(panel).toContainText("No checks reported");
+  await refresh.click();
+  await expect(panel).toContainText("Some checks may be missing");
+  await expect(panel).toContainText("GitHub returned workflows");
+  await expect(panel.getByRole("listitem")).toContainText("Neutral");
+  await expect(panel).toContainText("def1234");
+});

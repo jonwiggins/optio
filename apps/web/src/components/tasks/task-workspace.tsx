@@ -852,6 +852,7 @@ export function TaskWorkspace({
                   <SectionCard label="Pull requests">
                     {" "}
                     <PrStatusBar
+                      prUrl={task.prUrl}
                       checksStatus={task.prChecksStatus}
                       reviewStatus={task.prReviewStatus}
                       prState={task.prState}
