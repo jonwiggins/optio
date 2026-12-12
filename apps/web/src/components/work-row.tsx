@@ -67,24 +67,7 @@ export function WorkRowView({ row, whereLabel }: { row: WorkRow; whereLabel?: st
         row.status === "needs_you" && "bg-success/[0.035]",
       )}
     >
-      <AgentAvatar
-        runtime={row.who}
-        origin={
-          row.origin ??
-          workOrigin({
-            source: row.source,
-            spawnedBy:
-              row.source === "local-terminal"
-                ? row.when === "now"
-                  ? "manual"
-                  : row.when
-                : undefined,
-            runTarget: row.where.target === "machine" ? "local" : "cluster",
-            triggers: row.triggers,
-          })
-        }
-        className="h-8 w-8"
-      />
+      <WorkAvatar row={row} />
       <div className="min-w-0 flex-1 basis-48">
         <div className="flex items-center gap-2 min-w-0">
           <Link
@@ -135,51 +118,85 @@ export function WorkRowView({ row, whereLabel }: { row: WorkRow; whereLabel?: st
           />
         </div>
       </div>
-      <div className="flex w-full items-center justify-between gap-2 text-xs text-text-muted sm:w-auto sm:shrink-0 sm:flex-col sm:items-end">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium",
-            row.status === "needs_you"
-              ? "bg-success/10 text-success"
-              : row.status === "failed"
-                ? "bg-warning/10 text-warning"
-                : "bg-bg-hover/50 text-text",
-          )}
-        >
-          <span aria-hidden className={cn("w-1.5 h-1.5 rounded-full", STATUS_DOT[row.status])} />
-          {row.statusLabel}
-        </span>
-        <div className="flex items-center gap-2">
-          {row.prUrl && (
-            <a
-              href={row.prUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="relative z-10 inline-flex min-h-7 items-center gap-1 text-text underline decoration-border-strong underline-offset-4 hover:text-text-heading"
-              title={`Pull request${row.prState ? ` (${row.prState})` : ""} · ${row.prUrl}`}
-            >
-              <PrIcon state={row.prState} className="w-3 h-3" />
-              PR <ExternalLink className="w-3 h-3" />
-            </a>
-          )}
-          {row.lastActivity && (
-            <time dateTime={row.lastActivity} title={new Date(row.lastActivity).toLocaleString()}>
-              {formatRelativeTime(row.lastActivity)}
-            </time>
-          )}
-          {row.editHref && (
-            <Link
-              href={row.editHref}
-              className="relative z-10 grid h-8 w-8 place-items-center rounded-md text-text-muted hover:text-text hover:bg-bg-hover transition-colors"
-              title={`Edit ${row.name}`}
-              aria-label={`Edit ${row.name}`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </Link>
-          )}
-        </div>
-      </div>
+      <WorkRowMeta row={row} className="sm:w-auto sm:shrink-0 sm:flex-col sm:items-end" />
     </article>
+  );
+}
+
+export function WorkAvatar({ row, className }: { row: WorkRow; className?: string }) {
+  return (
+    <AgentAvatar
+      runtime={row.who}
+      origin={
+        row.origin ??
+        workOrigin({
+          source: row.source,
+          spawnedBy:
+            row.source === "local-terminal"
+              ? row.when === "now"
+                ? "manual"
+                : row.when
+              : undefined,
+          runTarget: row.where.target === "machine" ? "local" : "cluster",
+          triggers: row.triggers,
+        })
+      }
+      className={className}
+    />
+  );
+}
+
+export function WorkRowMeta({ row, className }: { row: WorkRow; className?: string }) {
+  return (
+    <div
+      className={cn(
+        "flex w-full items-center justify-between gap-2 text-xs text-text-muted",
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium",
+          row.status === "needs_you"
+            ? "bg-success/10 text-success"
+            : row.status === "failed"
+              ? "bg-warning/10 text-warning"
+              : "bg-bg-hover/50 text-text",
+        )}
+      >
+        <span aria-hidden className={cn("w-1.5 h-1.5 rounded-full", STATUS_DOT[row.status])} />
+        {row.statusLabel}
+      </span>
+      <div className="flex items-center gap-2">
+        {row.prUrl && (
+          <a
+            href={row.prUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="relative z-10 inline-flex min-h-7 items-center gap-1 text-text underline decoration-border-strong underline-offset-4 hover:text-text-heading"
+            title={`Pull request${row.prState ? ` (${row.prState})` : ""} · ${row.prUrl}`}
+          >
+            <PrIcon state={row.prState} className="w-3 h-3" />
+            PR <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
+        {row.lastActivity && (
+          <time dateTime={row.lastActivity} title={new Date(row.lastActivity).toLocaleString()}>
+            {formatRelativeTime(row.lastActivity)}
+          </time>
+        )}
+        {row.editHref && (
+          <Link
+            href={row.editHref}
+            className="relative z-10 grid h-8 w-8 place-items-center rounded-md text-text-muted hover:text-text hover:bg-bg-hover transition-colors"
+            title={`Edit ${row.name}`}
+            aria-label={`Edit ${row.name}`}
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </Link>
+        )}
+      </div>
+    </div>
   );
 }
 
