@@ -86,9 +86,39 @@ it.each([null, "codex"])(
       "href",
       "https://github.com/acme/app/pull/25",
     );
+    expect(header.getByRole("button", { name: "CI checks for #25, passing" })).toBeVisible();
     expect(header.getByRole("link", { name: /acme\/app#12/ })).toBeVisible();
   },
 );
+
+it("keeps unsupported attached PRs as direct links without empty CI controls", async () => {
+  getSession.mockResolvedValue({
+    session: {
+      id: "session",
+      title: "Pod work",
+      state: "active",
+      createdAt: new Date().toISOString(),
+      links: extractWorkLinks("https://github.com/acme/app/issues/12"),
+    },
+  });
+  const codecommit =
+    "https://us-east-1.console.aws.amazon.com/codesuite/codecommit/repositories/app/pull-requests/25";
+  const manual = "https://internal.example/changes/26";
+  getSessionPrs.mockResolvedValue({
+    prs: [
+      { id: "cc", prUrl: codecommit, prNumber: 25, prState: "open", prChecksStatus: "none" },
+      { id: "custom", prUrl: manual, prNumber: 26, prState: "open", prChecksStatus: "passing" },
+    ],
+  });
+  render(<PodWorkDetail id="session" />);
+  const header = within(await screen.findByRole("banner"));
+  expect(await header.findByRole("link", { name: /#25/ })).toHaveAttribute("href", codecommit);
+  const linked = header.getByRole("link", { name: /#26/ });
+  expect(linked).toHaveAttribute("href", manual);
+  expect(linked.querySelector("svg.lucide.text-success")).toBeTruthy();
+  expect(screen.queryAllByText("CI")).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: /CI checks/ })).toBeNull();
+});
 
 it("keeps ended-session history and badges visible in read-only mode", async () => {
   getSession.mockResolvedValue({

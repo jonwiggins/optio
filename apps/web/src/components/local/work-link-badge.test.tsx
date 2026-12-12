@@ -78,6 +78,18 @@ describe("WorkLinkBadge", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("keeps a manual PR's mark and direct link without offering unavailable details", () => {
+    const link = { ...pr, url: "https://internal.example/changes/607" };
+    render(
+      <WorkLinkBadge link={link} status={{ url: link.url, state: "open", checks: "passing" }} />,
+    );
+    const badge = screen.getByRole("link");
+    expect(badge).toHaveAttribute("href", link.url);
+    expect(badge.querySelector("[data-mark]")).toHaveAttribute("data-mark", "bg-success");
+    expect(screen.queryByText("CI")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("keeps a draft grey", () => {
     render(<WorkLinkBadge link={pr} status={{ url: pr.url, state: "draft", checks: "none" }} />);
     const badge = screen.getByRole("link");

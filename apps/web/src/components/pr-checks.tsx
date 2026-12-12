@@ -201,6 +201,12 @@ function CheckList({
   );
 }
 
+/** Only add a new CI control where details can be requested. */
+export function prCheckTarget(prUrl?: string | null) {
+  const repo = prUrl && parsePrUrl(prUrl);
+  return repo && (repo.platform === "github" || repo.platform === "gitlab") ? repo : null;
+}
+
 /** A native popover keeps the card outside clipping containers, dismisses
  * on Escape/outside click and lets the keyboard reach job links with Tab. */
 export function PrChecks({
@@ -245,8 +251,8 @@ export function PrChecks({
     };
   }, [open]);
 
-  const repo = prUrl && parsePrUrl(prUrl);
-  if (!prUrl || !repo || repo.platform === "codecommit") return children ?? null;
+  const repo = prCheckTarget(prUrl);
+  if (!prUrl || !repo) return children ?? null;
   return (
     <>
       <button

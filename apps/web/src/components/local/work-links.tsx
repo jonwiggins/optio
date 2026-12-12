@@ -1,6 +1,6 @@
 "use client";
 
-import { PrChecks } from "@/components/pr-checks";
+import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Check, ChevronDown, ChevronUp, ExternalLink, Hash } from "lucide-react";
@@ -151,7 +151,12 @@ export function WorkLinkBadge({
   size?: "xs" | "sm";
 }) {
   const standing = describeWorkLinkStatus(status);
-  const checks = isPr(link, status) && (status?.state === "open" || status?.state === "draft");
+  const prUrl =
+    link.provider === "github" ? link.url.replace(/\/issues\/(\d+)$/, "/pull/$1") : link.url;
+  const checks =
+    isPr(link, status) &&
+    (status?.state === "open" || status?.state === "draft") &&
+    !!prCheckTarget(prUrl);
   return (
     <span className="inline-flex items-stretch max-w-full">
       <a
@@ -182,9 +187,7 @@ export function WorkLinkBadge({
       </a>
       {checks && (
         <PrChecks
-          prUrl={
-            link.provider === "github" ? link.url.replace(/\/issues\/(\d+)$/, "/pull/$1") : link.url
-          }
+          prUrl={prUrl}
           label={`CI checks for ${link.label}${status.checks ? `, ${status.checks}` : ""}`}
           className={cn(
             "rounded-l-none border border-l-0 px-1 text-[10px] font-medium bg-bg-card/60",

@@ -1,6 +1,6 @@
 "use client";
 
-import { PrChecks } from "@/components/pr-checks";
+import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { OpenTerminalButton } from "@/components/open-terminal-button";
@@ -461,6 +461,7 @@ export function PodWorkDetail({ id }: { id: string }) {
 
 /** Compact inline PR badge for the terminal footer */
 function PrBadge({ pr }: { pr: any }) {
+  const canExpand = !!prCheckTarget(pr.prUrl);
   const checksIcon =
     {
       passing: <CheckCircle2 className="w-3 h-3 text-success" />,
@@ -497,16 +498,19 @@ function PrBadge({ pr }: { pr: any }) {
         >
           {pr.prState ?? "open"}
         </span>
+        {!canExpand && checksIcon}
         {reviewIcon}
         <ExternalLink className="w-3 h-3 text-text-muted" />
       </a>
-      <PrChecks
-        prUrl={pr.prUrl}
-        label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
-        className="gap-1 rounded-l-none border-l border-border px-2"
-      >
-        {checksIcon} CI
-      </PrChecks>
+      {canExpand && (
+        <PrChecks
+          prUrl={pr.prUrl}
+          label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
+          className="gap-1 rounded-l-none border-l border-border px-2"
+        >
+          {checksIcon} CI
+        </PrChecks>
+      )}
     </span>
   );
 }

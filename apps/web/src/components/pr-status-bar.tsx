@@ -1,5 +1,4 @@
-import { parsePrUrl } from "@optio/shared";
-import { PrChecks } from "@/components/pr-checks";
+import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -32,8 +31,7 @@ export function PrStatusBar({
   // The watcher may have no native check runs even when commit statuses exist.
   const known =
     checksStatus === "passing" || checksStatus === "failing" || checksStatus === "pending";
-  const provider = prUrl && parsePrUrl(prUrl)?.platform;
-  const hasChecks = known || provider === "github" || provider === "gitlab";
+  const hasChecks = known || !!prCheckTarget(prUrl);
   const hasReview = reviewStatus && reviewStatus !== "none";
   const hasPrState = prState && prState !== "open";
   if (!hasChecks && !hasReview && !hasPrState && !actions) return null;
