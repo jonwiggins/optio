@@ -1080,7 +1080,9 @@ async function persistGithubCooldown(
   untilMs: number,
   opts: { incrementAttempts: boolean; errorMessage: string },
 ): Promise<void> {
-  const until = new Date(untilMs);
+  // postgres.js rejects non-string/Buffer template parameters: serialize the
+  // deadline to an ISO string ourselves (Postgres coerces it to timestamptz).
+  const until = new Date(untilMs).toISOString();
   if (kind === "repo") {
     const set: Record<string, unknown> = {
       reconcileBackoffUntil: sql`GREATEST(COALESCE(${tasks.reconcileBackoffUntil}, ${until}), ${until})`,
