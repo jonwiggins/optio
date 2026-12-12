@@ -90,10 +90,10 @@ export async function activityRoutes(rawApp: FastifyInstance) {
         description:
           "Merges user actions, task state transitions, auth events, and " +
           "infrastructure events into a single chronologically sorted feed. " +
-          "Scoped to the caller's workspace. Auth/infrastructure events (which " +
-          "have no tenant column) are only shown to admins; the deployment's " +
-          "own actions (no workspace) only to deployment admins. Supports " +
-          "filtering by type, user, and resource type.",
+          "Scoped to the caller's workspace. Infrastructure (pod health) " +
+          "events are shown to admins for their workspace's pods; auth " +
+          "events, and actions and pod events with no workspace, only to " +
+          "deployment admins. Supports filtering by type, user, and resource type.",
         tags: ["System"],
         querystring: activityQuerySchema,
         response: {
@@ -112,14 +112,19 @@ export async function activityRoutes(rawApp: FastifyInstance) {
       const wsId = req.user?.workspaceId ?? null;
       const isOperator = !req.user;
       const isAdmin = isOperator || req.user?.workspaceRole === "admin";
+      // What has no workspace is the deployment's: anyone can create a
+      // workspace and be its admin, so it takes a deployment admin.
+      const isDeploymentAdmin = isOperator || (await callerIsDeploymentAdmin(req));
 
       // Restrict a tenant-scoped source (`col`) to the caller's workspace.
-      // Admins additionally see legacy rows with a null workspace;
-      // members see strictly their own workspace. Operators (auth disabled)
-      // get no filter at all.
+      // A row with no workspace (a legacy task, the deployment's own action,
+      // a pod whose workspace is unknown) goes to deployment admins only.
+      // Operators (auth disabled) get no filter at all.
       const scopeTo = (col: SQL): SQL | null => {
         if (isOperator) return null;
-        return isAdmin ? sql`(${col} = ${wsId} OR ${col} IS NULL)` : sql`${col} = ${wsId}`;
+        return isDeploymentAdmin
+          ? sql`(${col} = ${wsId} OR ${col} IS NULL)`
+          : sql`${col} = ${wsId}`;
       };
 
       try {
@@ -129,17 +134,8 @@ export async function activityRoutes(rawApp: FastifyInstance) {
 
         if (typeFilters.includes("action")) {
           const conds: SQL[] = [sql`oa.created_at >= ${since}`];
-          // Actions with no workspace are the deployment's own (usage
-          // exports, restores, key rotations, sign-in changes), not a legacy
-          // tenant's: anyone can create a workspace and be its admin, so they
-          // take a deployment admin.
-          if (!isOperator) {
-            conds.push(
-              (await callerIsDeploymentAdmin(req))
-                ? sql`(oa.workspace_id = ${wsId} OR oa.workspace_id IS NULL)`
-                : sql`oa.workspace_id = ${wsId}`,
-            );
-          }
+          const wsCond = scopeTo(sql`oa.workspace_id`);
+          if (wsCond) conds.push(wsCond);
           if (userId) conds.push(sql`oa.user_id = ${userId}`);
           if (resourceType) conds.push(sql`split_part(oa.action, '.', 1) = ${resourceType}`);
           parts.push(sql`
@@ -190,9 +186,10 @@ export async function activityRoutes(rawApp: FastifyInstance) {
           `);
         }
 
-        // auth_events and pod_health_events have no tenant column — they are
-        // deployment-global. Only admins (and dev operators) may see them.
-        if (typeFilters.includes("auth_event") && !resourceType && !userId && isAdmin) {
+        // auth_events are about the deployment's agent and git credentials
+        // (and ticket providers, which deployment admins manage): no
+        // workspace of their own, so deployment admins only.
+        if (typeFilters.includes("auth_event") && !resourceType && !userId && isDeploymentAdmin) {
           parts.push(sql`
             SELECT
               ae.id::text AS id,
@@ -211,7 +208,16 @@ export async function activityRoutes(rawApp: FastifyInstance) {
           `);
         }
 
-        if (typeFilters.includes("infra_event") && !resourceType && !userId && isAdmin) {
+        // pod_health_events carry their pod's workspace: a workspace admin
+        // sees their workspace's pods; an event whose pod's workspace is
+        // unknown goes to deployment admins only.
+        if (
+          typeFilters.includes("infra_event") &&
+          !resourceType &&
+          !userId &&
+          (isAdmin || isDeploymentAdmin)
+        ) {
+          const podScope = scopeTo(sql`phe.workspace_id`) ?? sql`TRUE`;
           parts.push(sql`
             SELECT
               phe.id::text AS id,
@@ -226,7 +232,7 @@ export async function activityRoutes(rawApp: FastifyInstance) {
               'Pod ' || COALESCE(phe.pod_name, 'unknown') || ' ' || phe.event_type AS summary,
               jsonb_build_object('eventType', phe.event_type, 'podName', phe.pod_name, 'message', phe.message) AS details
             FROM pod_health_events phe
-            WHERE phe.created_at >= ${since}
+            WHERE phe.created_at >= ${since} AND ${podScope}
           `);
         }
 

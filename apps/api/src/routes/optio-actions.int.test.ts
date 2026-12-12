@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../db/client.js";
-import { optioActions, users } from "../db/schema.js";
+import { optioActions, podHealthEvents, users } from "../db/schema.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { activityRoutes } from "./activity.js";
@@ -120,6 +120,53 @@ describe("Optio action log scope (integration)", () => {
       "task.retry",
       "usage.export",
     ]);
+  });
+
+  it("keeps the system status's pod alerts to the caller's workspace", async () => {
+    await db.insert(podHealthEvents).values([
+      {
+        workspaceId: wsA,
+        repoPodId: randomUUID(),
+        repoUrl: "https://g.test/a",
+        eventType: "crashed",
+        podName: "pod-a",
+        message: "A crashed",
+      },
+      {
+        workspaceId: wsB,
+        repoPodId: randomUUID(),
+        repoUrl: "https://g.test/b",
+        eventType: "oom_killed",
+        podName: "pod-b",
+        message: "B oom",
+      },
+      {
+        workspaceId: null,
+        repoPodId: randomUUID(),
+        repoUrl: "https://g.test/x",
+        eventType: "crashed",
+        podName: "pod-x",
+        message: "unattributed",
+      },
+    ]);
+    async function alerts(user: { id: string; workspaceId: string; role: Role }) {
+      const app = await buildRouteTestApp(optioRoutes, {
+        user: { id: user.id, workspaceId: user.workspaceId, workspaceRole: user.role },
+      });
+      const res = await app.inject({ method: "GET", url: "/api/optio/system-status" });
+      await app.close();
+      expect(res.statusCode, res.body).toBe(200);
+      return res
+        .json<{ alerts: { message: string }[] }>()
+        .alerts.map((a) => a.message)
+        .sort();
+    }
+    expect(await alerts({ id: member.id, workspaceId: wsA, role: "admin" })).toEqual(["A crashed"]);
+    expect(await alerts({ id: deploymentAdmin.id, workspaceId: wsA, role: "member" })).toEqual([
+      "A crashed",
+      "unattributed",
+    ]);
+    await db.delete(podHealthEvents);
   });
 
   it("lets the operator read everything with auth disabled (local dev)", async () => {

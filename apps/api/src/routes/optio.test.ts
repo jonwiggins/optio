@@ -21,6 +21,12 @@ vi.mock("@kubernetes/client-node", () => {
   };
 });
 
+vi.mock("../services/sign-in-config-service.js", () => ({
+  isDeploymentAdmin: vi.fn().mockResolvedValue(false),
+  hasDeploymentAdmin: vi.fn().mockResolvedValue(true),
+  isFoundingWorkspaceAdmin: vi.fn().mockResolvedValue(false),
+}));
+
 vi.mock("../db/client.js", () => ({
   db: {
     execute: (...args: unknown[]) => mockExecute(...args),

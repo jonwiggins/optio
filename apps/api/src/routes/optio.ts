@@ -277,7 +277,14 @@ export async function optioRoutes(rawApp: FastifyInstance) {
           ${wsFilter}
       `);
 
-        // Recent alerts: OOM kills and crashes in the last 24 hours
+        // Recent alerts: OOM kills and crashes in the last 24 hours, of the
+        // caller's workspace's pods; a pod whose workspace is unknown is the
+        // deployment's, for a deployment admin only.
+        const alertScope = !req.user
+          ? sql``
+          : (await callerIsDeploymentAdmin(req))
+            ? sql`AND (workspace_id = ${workspaceId} OR workspace_id IS NULL)`
+            : sql`AND workspace_id = ${workspaceId}`;
         const alertRows = await db.execute<{
           event_type: string;
           message: string;
@@ -288,6 +295,7 @@ export async function optioRoutes(rawApp: FastifyInstance) {
         FROM pod_health_events
         WHERE created_at >= NOW() - INTERVAL '24 hours'
           AND event_type IN ('crashed', 'oom_killed')
+          ${alertScope}
         ORDER BY created_at DESC
         LIMIT 10
       `);
