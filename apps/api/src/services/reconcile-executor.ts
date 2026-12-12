@@ -227,9 +227,15 @@ async function applyRepoTransition(
     await scheduleBackoffReconcile(snapshot.run.ref, patch.reconcileBackoffUntil);
     return { status: "applied", reason: `transition:${action.to}` };
   } catch (err) {
-    // StateRaceError means another worker won; treat as stale.
+    // StateRaceError means another worker won; treat as stale. So is an
+    // invalid transition, a run the retention emptied included
+    // (RunPrunedError, services/pruned-run.ts, whose message is its reason).
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("StateRace") || msg.includes("Invalid state transition")) {
+    if (
+      msg.includes("StateRace") ||
+      msg.includes("Invalid state transition") ||
+      (err instanceof Error && err.name === "InvalidTransitionError")
+    ) {
       return { status: "stale", reason: msg };
     }
     return { status: "error", reason: msg, error: err };

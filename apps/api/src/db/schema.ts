@@ -2339,6 +2339,8 @@ export const localTerminals = pgTable(
     // icon carry over; lists show the latest of a chain in the original's place.
     resumedFromTerminalId: uuid("resumed_from_terminal_id"),
     resumedByTerminalId: uuid("resumed_by_terminal_id"),
+    // A pruned terminal must never backfill its deleted content from the machine.
+    contentPrunedAt: timestamp("content_pruned_at", { withTimezone: true }),
     preview: text("preview"),
     // PR / ticket links the daemon extracted from the output, first-seen order.
     links: jsonb("links")

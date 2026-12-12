@@ -1,3 +1,4 @@
+import { writeTerminalContent } from "./local-terminal-content.js";
 import { storeSubagent } from "./local-subagent-service.js";
 import { runBudgetHold, usageBudgetHold } from "./usage-budget-service.js";
 /**
@@ -1055,7 +1056,13 @@ export async function handlePreview(
       lastActivityAt: isNaN(at.getTime()) ? new Date() : at,
       updatedAt: new Date(),
     })
-    .where(and(eq(localTerminals.id, terminalId), eq(localTerminals.hostId, hostId)));
+    .where(
+      and(
+        eq(localTerminals.id, terminalId),
+        eq(localTerminals.hostId, hostId),
+        isNull(localTerminals.contentPrunedAt),
+      ),
+    );
   // Previews are wall-view sugar — no nudge per preview (they're throttled
   // daemon-side but would still swamp the events channel across terminals).
 }
@@ -1091,21 +1098,21 @@ export async function handleSnapshot(
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return false;
   const data = Buffer.from(dataB64, "base64");
   if (data.length === 0 || data.length > MAX_SNAPSHOT_BYTES) return false;
-  const row = await getTerminal(terminalId);
-  if (!row || row.hostId !== hostId) return false;
-  if (row.state !== "running" && row.state !== "launching") return false;
-  const grid = {
-    cols: Math.min(cols, MAX_SNAPSHOT_DIMENSION),
-    rows: Math.min(rows, MAX_SNAPSHOT_DIMENSION),
-  };
-  await db
-    .insert(localTerminalSnapshots)
-    .values({ terminalId, data, ...grid })
-    .onConflictDoUpdate({
-      target: localTerminalSnapshots.terminalId,
-      set: { data, ...grid, createdAt: new Date() },
-    });
-  return true;
+  const saved = await writeTerminalContent(hostId, terminalId, false, async (tx) => {
+    const grid = {
+      cols: Math.min(cols, MAX_SNAPSHOT_DIMENSION),
+      rows: Math.min(rows, MAX_SNAPSHOT_DIMENSION),
+    };
+    await tx
+      .insert(localTerminalSnapshots)
+      .values({ terminalId, data, ...grid })
+      .onConflictDoUpdate({
+        target: localTerminalSnapshots.terminalId,
+        set: { data, ...grid, createdAt: new Date() },
+      });
+    return true;
+  });
+  return saved ?? false;
 }
 
 /** The recorded final screen of an exited terminal, if the daemon sent one. */
@@ -1200,10 +1207,9 @@ export async function handleTranscript(
 ): Promise<number> {
   const clean = sanitizeTranscriptEntries(entries);
   if (clean.length === 0) return 0;
-  const row = await getTerminalRecord(terminalId);
-  if (!row || row.hostId !== hostId) return 0;
-  if (row.state !== "running" && row.state !== "launching") return 0;
-  const inserted = await insertTranscriptEntries(terminalId, clean);
+  const result = await insertTranscriptEntries(hostId, terminalId, clean, false);
+  if (!result) return 0;
+  const { row, inserted } = result;
   if (
     inserted > 0 &&
     clean.some(
@@ -1227,29 +1233,33 @@ export async function handleTranscript(
 }
 
 async function insertTranscriptEntries(
+  hostId: string,
   terminalId: string,
   entries: LocalTranscriptEntry[],
-): Promise<number> {
-  const inserted = await db
-    .insert(localTerminalTranscripts)
-    .values(
-      entries.map((e) => ({
-        terminalId,
-        seq: e.seq,
-        role: e.role,
-        kind: e.kind,
-        source: e.source ?? null,
-        text: e.text,
-        detail: e.detail,
-        toolName: e.toolName,
-        toolUseId: e.toolUseId,
-        isError: e.isError,
-        at: e.at ? new Date(e.at) : null,
-      })),
-    )
-    .onConflictDoNothing()
-    .returning({ seq: localTerminalTranscripts.seq });
-  return inserted.length;
+  backfill: boolean,
+) {
+  return writeTerminalContent(hostId, terminalId, backfill, async (tx, row) => {
+    const inserted = await tx
+      .insert(localTerminalTranscripts)
+      .values(
+        entries.map((e) => ({
+          terminalId,
+          seq: e.seq,
+          role: e.role,
+          kind: e.kind,
+          source: e.source ?? null,
+          text: e.text,
+          detail: e.detail,
+          toolName: e.toolName,
+          toolUseId: e.toolUseId,
+          isError: e.isError,
+          at: e.at ? new Date(e.at) : null,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ seq: localTerminalTranscripts.seq });
+    return { row, inserted: inserted.length };
+  });
 }
 
 // ── Transcript backfill ─────────────────────────────────────────────────────
@@ -1292,7 +1302,7 @@ export async function requestTranscriptBackfill(
 ): Promise<boolean> {
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (row.state !== "exited" && row.state !== "error") return false;
-  if (spec.kind !== "agent" || !row.agentSessionId) return false;
+  if (row.contentPrunedAt || spec.kind !== "agent" || !row.agentSessionId) return false;
   // The CLIs whose transcripts the daemon can read off disk.
   if (spec.agent !== "claude-code" && spec.agent !== "codex") return false;
   for (const [id, b] of backfills) {
@@ -1301,11 +1311,26 @@ export async function requestTranscriptBackfill(
   // An inspector may be opened before the session transcript itself. A
   // child-only read must never suppress that independent parent backfill.
   const key = subagentsOnly ? `children:${row.id}` : row.id;
+  // The caller may have read the terminal before another replica pruned
+  // it. Recheck before considering even an outstanding request. A sweep
+  // after this point cannot re-import data: each reply locks and rechecks.
+  const capable = subagentsOnly ? relay.hostCanBackfillSubagents : relay.hostCanBackfillTranscripts;
+  if (!(await capable(row.hostId))) return false;
+  const [eligible] = await db
+    .select({ id: localTerminals.id })
+    .from(localTerminals)
+    .where(
+      and(
+        eq(localTerminals.id, row.id),
+        eq(localTerminals.hostId, row.hostId),
+        isNull(localTerminals.contentPrunedAt),
+      ),
+    )
+    .for("share");
+  if (!eligible) return false;
   const prev = backfills.get(key);
   if (prev?.finishedAt === null && now - prev.requestedAt < BACKFILL_TIMEOUT_MS) return true;
   if (prev?.finishedAt != null && now - prev.finishedAt < BACKFILL_RETRY_MS) return false;
-  const capable = subagentsOnly ? relay.hostCanBackfillSubagents : relay.hostCanBackfillTranscripts;
-  if (!(await capable(row.hostId))) return false;
   const requestId = randomUUID();
   // In flight before the frame goes out: the daemon may answer before the
   // owner's acknowledgement does, and a concurrent read must not ask again.
@@ -1356,7 +1381,10 @@ export async function handleTranscriptBackfill(
   }
   if (msg.subagent) await storeSubagent(hostId, msg.terminalId, msg.subagent, true);
   const clean = sanitizeTranscriptEntries(msg.entries);
-  const inserted = clean.length > 0 ? await insertTranscriptEntries(msg.terminalId, clean) : 0;
+  const inserted =
+    clean.length > 0
+      ? ((await insertTranscriptEntries(hostId, msg.terminalId, clean, true))?.inserted ?? 0)
+      : 0;
   if (msg.done === true) {
     pending.finishedAt = Date.now();
     if (typeof msg.error === "string") {

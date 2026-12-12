@@ -210,6 +210,8 @@ export interface DeploymentSettings {
   cliKeyMaxDays?: DeploymentLimit;
   /** Deployment admins are admins of every workspace, member or not (off by default). */
   deploymentAdminsAllWorkspaces?: DeploymentSwitch;
+  /** Days to keep logs, transcripts and prompts (null = keep forever). */
+  runRetention?: DeploymentLimit;
   canEdit: boolean;
   mayCreateWorkspace: boolean;
 }
@@ -274,6 +276,7 @@ export const api = {
     sessionIdleMinutes?: number | null;
     cliKeyMaxDays?: number | null;
     deploymentAdminsAllWorkspaces?: boolean | null;
+    runRetentionDays?: number | null;
   }) =>
     request<DeploymentSettings>("/api/deployment-settings", {
       method: "PUT",

@@ -4,13 +4,21 @@
  * by seq, re-sends are no-ops, only the owning host may write, only while
  * the terminal is live, and deleting the terminal takes the rows with it.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LOCAL_TRANSCRIPT_TEXT_MAX,
   codexQuestions,
   codexQuestionReplyText,
   type LocalTranscriptEntry,
 } from "@optio/shared";
+import { eq, sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { localTerminals } from "../db/schema.js";
+import { insertWorkflow, insertWorkflowRun } from "../test-utils/integration/fixtures.js";
+import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
+import { localRoutes } from "../routes/local.js";
+import { pruneRunData, resetRetentionRest } from "./run-retention.js";
+import { listSubagents, subagentHistory } from "./local-subagent-service.js";
 import * as relay from "./local-relay.js";
 import { registerHost } from "./local-host-service.js";
 import {
@@ -21,6 +29,7 @@ import {
   getTranscript,
   getTranscriptBefore,
   handleExit,
+  handlePreview,
   handleAttention,
   killTerminal,
   listTerminals,
@@ -60,7 +69,7 @@ async function makeHost(capabilities: { transcriptBackfill?: boolean } = {}) {
     dirs: [{ path: "/home/dev/scratch" }],
   });
   const daemon = new FakeDaemonSocket();
-  relay.registerDaemon(host.id, null, daemon, capabilities);
+  relay.registerDaemon(host.id, null, daemon, { ...capabilities, subagentBackfill: true });
   return Object.assign(host, { daemon });
 }
 
@@ -522,5 +531,200 @@ describe("child history", () => {
     expect(await listSubagents(terminal.id)).toHaveLength(1);
     await deleteTerminal((await getTerminal(terminal.id))!);
     expect(await subagentHistory(terminal.id, "native-id", 0, 20)).toEqual([]);
+  });
+});
+
+describe("Local run retention", () => {
+  const sweep = () => {
+    resetRetentionRest();
+    return pruneRunData(new Date(Date.now() + 3 * 86_400_000), 1);
+  };
+  it("scrubs the agent prompt and display command even without a preview", async () => {
+    const { terminal } = await finishedSession();
+    expect(terminal.spec.prompt).toBe("hi");
+    expect(terminal.command).toContain("hi");
+    expect(terminal.preview).toBeNull();
+    await sweep();
+    const row = await getTerminal(terminal.id);
+    expect(row?.command).toBeNull();
+    expect(row?.spec).toEqual({ kind: "agent", agent: "claude-code" });
+    expect(row?.title).toBe(terminal.title);
+  });
+
+  it("scrubs both copies of a command Job's rendered command", async () => {
+    const host = await makeHost();
+    const job = await insertWorkflow({ agentType: null });
+    const run = await insertWorkflowRun(job.id, { state: "completed", finishedAt: new Date() });
+    const command = "echo sensitive";
+    const terminal = await createTerminal({
+      host,
+      userId: null,
+      workspaceId: null,
+      dir: "/home/dev/scratch",
+      title: "nightly check",
+      spawnedBy: "job",
+      workflowRunId: run.id,
+      spec: { kind: "command", command },
+    });
+    expect(terminal.command).toBe(command);
+    expect(terminal.spec.command).toBe(command);
+    await db
+      .update(localTerminals)
+      .set({ state: "exited", endedAt: new Date() })
+      .where(eq(localTerminals.id, terminal.id));
+    await sweep();
+    const row = await getTerminal(terminal.id);
+    expect(row?.command).toBeNull();
+    expect(row?.spec).toEqual({ kind: "command" });
+    expect(row?.title).toBe("nightly check");
+  });
+
+  const longCommand = "echo 🔒 sensitive-text-before-more-than-forty-characters";
+  it.each([
+    { command: "echo sensitive", prefix: "echo sensitive" },
+    { command: longCommand, prefix: longCommand.slice(0, 40) },
+    // The 40th UTF-16 unit is a lone high surrogate, stored as U+FFFD.
+    { command: "a".repeat(39) + "🔒 tail", prefix: "a".repeat(39) + "\uFFFD" },
+  ])("clears the generated title for $command", async ({ command, prefix }) => {
+    const host = await makeHost();
+    const terminal = await createTerminal({
+      host,
+      userId: null,
+      workspaceId: null,
+      dir: "/home/dev/scratch",
+      spec: { kind: "command", command },
+    });
+    expect(terminal.title).toBe(`${prefix} · scratch`);
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    await sweep();
+    expect((await getTerminal(terminal.id))?.title).toBe("Command");
+  });
+
+  it("also clears a code-point prefix and preserves custom titles with the same suffix", async () => {
+    const host = await makeHost();
+    const generated = Array.from(longCommand).slice(0, 40).join("") + " · scratch";
+    const custom = "echo 🔒 · scratch";
+    const create = async (title: string) => {
+      const terminal = await createTerminal({
+        host,
+        title,
+        userId: null,
+        workspaceId: null,
+        dir: "/home/dev/scratch",
+        spec: { kind: "command", command: longCommand },
+      });
+      await handleStarted(host.id, terminal.id);
+      await handleExit(host.id, terminal.id, 0);
+      return terminal.id;
+    };
+    const generatedId = await create(generated);
+    const customId = await create(custom);
+    await sweep();
+    expect((await getTerminal(generatedId))?.title).toBe("Command");
+    expect((await getTerminal(customId))?.title).toBe(custom);
+  });
+
+  it("serializes a backfill write and a fresh request against the sweep's uncommitted mark", async () => {
+    const { host, terminal } = await finishedSession();
+    expect(await requestTranscriptBackfill(terminal)).toBe(true);
+    const [parent] = host.daemon.requests();
+    let write!: Promise<number>;
+    let request!: Promise<boolean>;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(localTerminals)
+        .set({ contentPrunedAt: new Date() })
+        .where(eq(localTerminals.id, terminal.id));
+      write = handleTranscriptBackfill(host.id, {
+        terminalId: terminal.id,
+        requestId: parent.requestId,
+        entries: [entry(1)],
+      });
+      request = requestTranscriptBackfill(terminal, Date.now(), true);
+      // Both calls must wait on the mark. A plain read or KEY SHARE
+      // would see the old row, then put the conversation back.
+      await vi.waitFor(
+        async () => {
+          const waiting = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND query LIKE '%local_terminals%'`);
+          expect(waiting).toHaveLength(2);
+        },
+        { timeout: 5000 },
+      );
+    });
+    expect(await write).toBe(0);
+    expect(await request).toBe(false);
+    expect(await countTranscript(terminal.id)).toBe(0);
+    expect(host.daemon.requests()).toHaveLength(1);
+  });
+
+  it("never requests a pruned transcript or its children on read, even from a stale terminal", async () => {
+    const { host, terminal } = await finishedSession();
+    await sweep();
+    const app = await buildRouteTestApp(localRoutes, {
+      user: { id: crypto.randomUUID(), workspaceId: null, workspaceRole: "admin" },
+    });
+    try {
+      for (const path of ["transcript", "subagents"]) {
+        const res = await app.inject({
+          method: "GET",
+          url: `/api/local/terminals/${terminal.id}/${path}`,
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().backfilling).toBe(false);
+      }
+      expect(await requestTranscriptBackfill(terminal)).toBe(false);
+      expect(await requestTranscriptBackfill(terminal, Date.now(), true)).toBe(false);
+      expect(host.daemon.requests()).toHaveLength(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects replies already in flight at pruning and late preview frames", async () => {
+    const { host, terminal } = await finishedSession();
+    expect(await requestTranscriptBackfill(terminal)).toBe(true);
+    expect(await requestTranscriptBackfill(terminal, Date.now(), true)).toBe(true);
+    const [parent, child] = host.daemon.requests();
+    const subagent = {
+      agent: {
+        id: "child",
+        parentId: null,
+        runtime: "claude",
+        name: "sensitive",
+        status: "completed",
+        startedAt: null,
+        lastActivityAt: null,
+        entryCount: 1,
+        toolCalls: 0,
+        usage: null,
+      },
+      entries: [entry(1)],
+    };
+    const reply = (seq: number) =>
+      Promise.all([
+        handleTranscriptBackfill(host.id, {
+          terminalId: terminal.id,
+          requestId: parent.requestId,
+          entries: [entry(seq)],
+        }),
+        handleTranscriptBackfill(host.id, {
+          terminalId: terminal.id,
+          requestId: child.requestId,
+          subagent,
+        }),
+      ]);
+    await reply(1);
+    expect(await countTranscript(terminal.id)).toBe(1);
+    expect(await listSubagents(terminal.id)).toHaveLength(1);
+    await sweep();
+    await reply(2);
+    await handlePreview(host.id, terminal.id, "late", new Date().toISOString());
+    expect(await countTranscript(terminal.id)).toBe(0);
+    expect(await listSubagents(terminal.id)).toHaveLength(0);
+    expect(await subagentHistory(terminal.id, "child", 0, 10)).toEqual([]);
+    expect((await getTerminal(terminal.id))?.preview).toBeNull();
   });
 });
