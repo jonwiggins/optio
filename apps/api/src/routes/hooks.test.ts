@@ -262,6 +262,25 @@ describe("POST /api/hooks/:webhookPath", () => {
     expect(res.json().error).toContain("Invalid signature");
   });
 
+  it("refuses a keyless trigger under the deployment policy, even with a signature header", async () => {
+    vi.stubEnv("OPTIO_REQUIRE_SIGNED_WEBHOOKS", "true");
+    try {
+      mockGetWebhookTriggerByPath.mockResolvedValue({ ...TRIGGER, config: { path: "open-hook" } });
+      for (const signature of [undefined, hmacSign("{}", "arbitrary")]) {
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/hooks/open-hook",
+          headers: signature ? { "x-optio-signature": signature } : {},
+          payload: {},
+        });
+        expect(res.statusCode).toBe(401);
+      }
+      expect(mockFireTrigger).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("skips HMAC verification when no secret is configured", async () => {
     const triggerNoSecret = {
       ...TRIGGER,

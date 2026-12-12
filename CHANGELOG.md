@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- New generic webhooks in the web UI get a signing key by default. Copy it before saving. After configuring existing senders, admins can [require signatures](docs/trigger-delivery.md#requiring-signatures-across-a-deployment) for all generic hooks with Helm `webhook.requireSigned: true`. Keyless deliveries then return HTTP 401.
 - Signed generic webhooks verify the exact HTTP body. Senders must sign the same bytes they send. Optio encrypts existing signing keys at startup and stores only digests of Pylon, Alertmanager, Datadog and Jenkins tokens. See [upgrade and rollback notes](docs/trigger-delivery.md#authenticating-incoming-hooks).
 - Optio Local authenticates Claude Code hooks with a separate random token for each terminal. Upgrade the CLI and restart the daemon to use it.
 - **Private Job and connection activity is visible only to its owner.** This includes actions by admins, such as deleting a private resource. The action log and activity feed also protect older entries. When a deployment admin deletes a workspace through the cross-workspace grant, the deployment log records who deleted it and the workspace's ID and name.

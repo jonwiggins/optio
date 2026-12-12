@@ -186,7 +186,10 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
         newTrigger.type === "schedule"
           ? { cronExpression: newTrigger.cronExpression!.trim() }
           : newTrigger.type === "webhook"
-            ? { path: newTrigger.webhookPath }
+            ? {
+                path: newTrigger.webhookPath,
+                ...(newTrigger.webhookKey ? { secret: newTrigger.webhookKey } : {}),
+              }
             : newTrigger.type === "ticket"
               ? {
                   source: newTrigger.ticketSource ?? "github",
@@ -198,6 +201,7 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
         config: cfg,
         enabled: true,
       });
+      setNewTrigger({ type: "schedule", cronExpression: "0 9 * * *" });
       setAddingTrigger(false);
       await load();
     } catch (err) {
@@ -470,7 +474,14 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
                   <Button size="sm" onClick={addTrigger}>
                     Add
                   </Button>
-                  <Button variant="secondary" size="sm" onClick={() => setAddingTrigger(false)}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setNewTrigger({ type: "schedule", cronExpression: "0 9 * * *" });
+                      setAddingTrigger(false);
+                    }}
+                  >
                     Cancel
                   </Button>
                 </div>

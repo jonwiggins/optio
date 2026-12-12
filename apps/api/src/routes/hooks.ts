@@ -214,7 +214,8 @@ export async function hookRoutes(rawApp: FastifyInstance) {
         description:
           "Public webhook ingress for workflow triggers. Each configured " +
           "webhook trigger has a unique `webhookPath` the upstream caller " +
-          "posts to. If the trigger has a secret configured, the request " +
+          "posts to. Deployments can block triggers without a signing key. " +
+          "If the trigger has a secret configured, the request " +
           "must include an `X-Optio-Signature` header with an HMAC-SHA256 " +
           "digest of the raw request body. The body is passed through the " +
           "trigger's `paramMapping` to build workflow params, then a " +
@@ -239,6 +240,14 @@ export async function hookRoutes(rawApp: FastifyInstance) {
       }
 
       const { trigger, signingKey } = match;
+      // Apply the deployment policy at ingress for every writer, including
+      // legacy triggers and manifests that carry only the webhook path.
+      if (
+        signingKey === null &&
+        process.env.OPTIO_REQUIRE_SIGNED_WEBHOOKS?.trim().toLowerCase() === "true"
+      ) {
+        return reply.status(401).send({ error: "This deployment requires a webhook signing key" });
+      }
       if (signingKey !== null) {
         const signature = req.headers["x-optio-signature"];
 
