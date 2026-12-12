@@ -1486,6 +1486,24 @@ data class CICheck(
     }
 }
 
+/** Provider statuses for display, separate from the watcher's merge-policy inputs. */
+@Serializable
+data class PrCheckDetails(
+    val checks: List<Check>,
+    /** One source was unavailable or the page limit may have hidden checks. */
+    val partial: Boolean,
+    /** GitHub only granted access to workflow summaries. */
+    val workflowsOnly: Boolean? = null,
+) {
+    @Serializable
+    data class Check(
+        val name: String,
+        val status: String,
+        val url: String? = null,
+        val optional: Boolean? = null,
+    )
+}
+
 @Serializable
 data class Review(
     val author: String,

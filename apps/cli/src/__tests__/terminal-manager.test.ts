@@ -197,6 +197,22 @@ describe("session claim checks at spawn", () => {
   });
 });
 
+it("issues a distinct hook token per spawn and forgets it with the terminal", () => {
+  const { manager, sent } = setup();
+  spawnTerminal(manager, "t-1");
+  spawnTerminal(manager, "t-2");
+  const token = h.spawned[0].spawnOpts.env.OPTIO_LOCAL_HOOK_TOKEN;
+  expect(token).toMatch(/^[a-f0-9]{64}$/);
+  expect(manager.hookTokenFor("t-1")).toBe(token);
+  expect(manager.hookTokenFor("t-2")).not.toBe(token);
+  expect(JSON.stringify(sent)).not.toContain(token);
+  manager.killAll();
+  expect(manager.hookTokenFor("t-1")).toBeUndefined();
+  spawnTerminal(manager, "t-1");
+  expect(manager.hookTokenFor("t-1")).not.toBe(token);
+  manager.killAll();
+});
+
 describe("output subscription", () => {
   it("does not send output frames before an attach", () => {
     const { sent, manager } = setup();

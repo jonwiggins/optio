@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 const mockGetTrigger = vi.fn();
@@ -38,7 +39,11 @@ const TRIGGER = {
   targetType: "task_config",
   targetId: "cfg-1",
   type: "jenkins",
-  config: { secret: "jk-shared", events: ["failed", "unstable"], jobs: ["platform/api/*"] },
+  config: {
+    secret: triggerSecretDigest("jk-shared"),
+    events: ["failed", "unstable"],
+    jobs: ["platform/api/*"],
+  },
   paramMapping: null,
   enabled: true,
   createdAt: new Date(),

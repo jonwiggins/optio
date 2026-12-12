@@ -28,7 +28,7 @@ import * as controls from "./controller-controls.js";
 import * as reviews from "./controller-reviews.js";
 import * as work from "./controller-service.js";
 import { createControllerMcp } from "./controller-mcp.js";
-import { createTrigger, getTrigger } from "./trigger-service.js";
+import { createTrigger, getTrigger, getWebhookTriggerByPath } from "./trigger-service.js";
 import { createSession } from "./interactive-session-service.js";
 import { claimSessionTurn, finishSessionTurn } from "./session-turn-service.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
@@ -210,12 +210,14 @@ describe("Controller workflow and library parity", () => {
       type: "webhook",
       config: { path: randomUUID(), secret: "must-not-leak" },
     });
+    const path = randomUUID();
     const updated = await triggers.updateControllerTrigger(p, job.id, webhook.id, {
-      config: { path: randomUUID() },
+      config: { path },
     });
     expect(JSON.stringify(updated)).not.toContain("must-not-leak");
     expect(updated.trigger?.config).toMatchObject({ hasSecret: true });
-    expect((await getTrigger(webhook.id))?.config).toMatchObject({ secret: "must-not-leak" });
+    expect((await getTrigger(webhook.id))?.config).toEqual({ path, secret: { sealed: true } });
+    expect((await getWebhookTriggerByPath(path))?.signingKey).toBe("must-not-leak");
     await expect(
       triggers.updateControllerTrigger(p, job.id, webhook.id, {
         config: { path: "x", secret: "new" },

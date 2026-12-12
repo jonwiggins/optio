@@ -164,7 +164,7 @@ operator runs it.
 
 What the key protects: every value sealed in the database, listed in one
 place, `apps/api/src/services/encrypted-columns.ts` (stored secrets, model
-provider credentials, connection secrets, webhook signing secrets, repo Slack
+provider credentials, connection secrets, webhook signing secrets, trigger signing keys, repo Slack
 webhooks, sign-in client secrets and remote workspace tokens). Rotation
 re-seals all of them under a new key, each with the AAD its service uses.
 
@@ -252,7 +252,13 @@ then cover it.
 
 ### Webhook secrets
 
-- **Per-webhook**: Each webhook has its own secret, stored AES-256-GCM encrypted
+- **Inbound triggers** use two storage formats. Pylon, Alertmanager, Datadog
+  and Jenkins send a bearer secret. Optio stores its SHA-256 digest and returns
+  the secret only on creation. Use the randomly generated value. Generic
+  webhook triggers with a signing key use AES-256-GCM in `trigger_signing_keys`,
+  bound to the trigger ID by `trigger-signing-key|{id}`. Rotation and restore
+  checks include this table.
+- **Outbound webhooks** each have their own secret, stored AES-256-GCM encrypted
   in the database with AAD bound to `webhook:{url}:secret`.
 - **GitHub inbound**: `GITHUB_WEBHOOK_SECRET` is stored as a global secret,
   configured during setup.

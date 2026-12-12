@@ -400,6 +400,9 @@ Layered, best signal wins per terminal:
 1. **Claude Code hooks** (exact). For `agent: "claude-code"` spawns the daemon injects a
    settings file (`--settings`) whose `Stop` / `Notification` / `UserPromptSubmit` hooks
    POST to the daemon's localhost hook server (`http://127.0.0.1:$OPTIO_LOCAL_DAEMON_PORT/hook/$OPTIO_LOCAL_TERMINAL_ID`).
+   Each spawn gets its own random bearer token in `OPTIO_LOCAL_HOOK_TOKEN`.
+   The hook sends it in an authorization header. The daemon forgets it after
+   the terminal’s final frames. Processes in the terminal can read this token.
    `Stop` → `needs_you` (reason `stop`), `Notification` → `needs_you` (reason
    `notification`), `UserPromptSubmit` → `working`. Once a hook fires, heuristics are
    disabled for that terminal. **Codex** has no hooks Optio can use, but its rollout marks

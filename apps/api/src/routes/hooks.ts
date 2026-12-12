@@ -1,7 +1,6 @@
 import { receiverFor } from "../services/feature-guard.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { timingSafeEqual, createHmac } from "node:crypto";
 import { z } from "zod";
 import type { SelfSecretTriggerType } from "@optio/shared";
 import { getTrigger, getWebhookTriggerByPath } from "../services/trigger-service.js";
@@ -20,7 +19,14 @@ import {
   jenkinsDeliveryKey,
   type EventOf,
 } from "../services/event-trigger-service.js";
-import { presentedSecret, verifySharedSecret } from "../utils/webhook-signature.js";
+import {
+  captureRawBody,
+  hmacHex,
+  presentedSecret,
+  rawBodyOf,
+  safeEqualHex,
+  verifyTriggerSecret,
+} from "../utils/webhook-signature.js";
 import { logger } from "../logger.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
 
@@ -189,18 +195,13 @@ function applyParamMapping(
   return params;
 }
 
-function verifyHmac(payload: string, secret: string, signature: string): boolean {
-  const expected = createHmac("sha256", secret).update(payload).digest("hex");
-  if (expected.length !== signature.length) return false;
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
-}
-
 export async function hookRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
   receiverFor(app, "webhook").post(
     "/api/hooks/:webhookPath",
     {
+      preParsing: captureRawBody,
       config: {
         rateLimit: {
           max: 60,
@@ -213,7 +214,8 @@ export async function hookRoutes(rawApp: FastifyInstance) {
         description:
           "Public webhook ingress for workflow triggers. Each configured " +
           "webhook trigger has a unique `webhookPath` the upstream caller " +
-          "posts to. If the trigger has a secret configured, the request " +
+          "posts to. Deployments can block triggers without a signing key. " +
+          "If the trigger has a secret configured, the request " +
           "must include an `X-Optio-Signature` header with an HMAC-SHA256 " +
           "digest of the raw request body. The body is passed through the " +
           "trigger's `paramMapping` to build workflow params, then a " +
@@ -232,17 +234,22 @@ export async function hookRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const { webhookPath } = req.params;
 
-      const trigger = await getWebhookTriggerByPath(webhookPath);
-      if (!trigger || !trigger.enabled) {
+      const match = await getWebhookTriggerByPath(webhookPath);
+      if (!match?.trigger.enabled) {
         return reply.status(404).send({ error: "Webhook trigger not found" });
       }
 
-      const config = trigger.config;
-      const secret = config?.secret as string | undefined;
-
-      if (secret) {
-        const rawBody = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
-        const signature = req.headers["x-optio-signature"] as string | undefined;
+      const { trigger, signingKey } = match;
+      // Apply the deployment policy at ingress for every writer, including
+      // legacy triggers and manifests that carry only the webhook path.
+      if (
+        signingKey === null &&
+        process.env.OPTIO_REQUIRE_SIGNED_WEBHOOKS?.trim().toLowerCase() === "true"
+      ) {
+        return reply.status(401).send({ error: "This deployment requires a webhook signing key" });
+      }
+      if (signingKey !== null) {
+        const signature = req.headers["x-optio-signature"];
 
         if (!signature) {
           return reply
@@ -250,7 +257,11 @@ export async function hookRoutes(rawApp: FastifyInstance) {
             .send({ error: "Missing X-Optio-Signature header — signature required" });
         }
 
-        if (!verifyHmac(rawBody, secret, signature)) {
+        if (
+          !signingKey ||
+          typeof signature !== "string" ||
+          !safeEqualHex(hmacHex(signingKey, rawBodyOf(req)), signature)
+        ) {
           return reply.status(401).send({ error: "Invalid signature" });
         }
       }
@@ -325,7 +336,7 @@ export async function hookRoutes(rawApp: FastifyInstance) {
           return reply.status(404).send({ error: `${receiver.name} trigger not found` });
         }
         const config = trigger.config ?? {};
-        const secret = typeof config.secret === "string" ? config.secret : "";
+        const secret = config.secret;
         if (!secret) {
           logger.error(
             { triggerId: trigger.id, type },
@@ -333,7 +344,7 @@ export async function hookRoutes(rawApp: FastifyInstance) {
           );
           return reply.status(401).send({ error: `${receiver.name} trigger has no secret` });
         }
-        if (!verifySharedSecret(presentedSecret(req.headers), secret)) {
+        if (!verifyTriggerSecret(presentedSecret(req.headers), secret)) {
           return reply.status(401).send({ error: "Invalid or missing X-Optio-Secret" });
         }
 

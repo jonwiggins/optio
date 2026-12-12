@@ -73,7 +73,9 @@ Pod work's **Where** also says what its pod has besides the code. The repo's and
 | `done`      | Completed, merged, or exited cleanly                                |
 | `failed`    | Failed, cancelled, closed without merge, or the pod / terminal died |
 
-Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). Rows sort needs-you first, then live, then by recency. The Overview's board and the iOS app's Work tab consume the same projection.
+Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). The Overview and the iOS app’s Work tab use the same projection.
+
+On **Work → Active**, switch from **List** to **Board** to see ongoing sessions and runs grouped by **Needs you**, **Running**, **Queued**, and **Waiting**. Each column keeps the list’s order and shows its filtered count. Cards move automatically as statuses change. Open a card to respond or control the session. Search, owner filters, and summary filters apply to either layout. Bookmark `/work?layout=board` to open the board directly. Other tabs keep their list layout.
 
 The server scopes each kind the way its own endpoint does — workspace rows by workspace, a person's machines and pod sessions by person — and `GET /api/work/:id` resolves an id of any kind. The iOS and Android apps still merge the per-kind endpoints client-side: they also talk to self-hosted servers older than `/api/work`, and every endpoint they read keeps its shape.
 

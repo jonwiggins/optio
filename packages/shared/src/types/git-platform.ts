@@ -49,6 +49,15 @@ export interface CICheck {
     | null;
 }
 
+/** Provider statuses for display, separate from the watcher's merge-policy inputs. */
+export interface PrCheckDetails {
+  checks: { name: string; status: string; url?: string; optional?: boolean }[];
+  /** One source was unavailable or the page limit may have hidden checks. */
+  partial: boolean;
+  /** GitHub only granted access to workflow summaries. */
+  workflowsOnly?: boolean;
+}
+
 export interface Review {
   author: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
@@ -139,6 +148,7 @@ export interface GitPlatform {
    * newest pages first, bounded. Platforms that can't filter return [].
    */
   findPullRequestsByHeadPrefix(ri: RepoIdentifier, prefix: string): Promise<PullRequest[]>;
+  getCheckDetails?(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails>;
   getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]>;
   getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]>;
   getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]>;

@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from "./strip-trailing-slashes.js";
+
 /**
  * Normalizes a git repository URL to a canonical HTTPS form.
  *
@@ -37,16 +39,7 @@ export function normalizeRepoUrl(url: string): string {
     u = `https://${u}`;
   }
 
-  // Strip trailing slashes, then .git suffix (order matters for "foo.git/")
-  u = u.replace(/\/+$/, "");
-  u = u.replace(/\.git$/, "");
-  u = u.replace(/\/+$/, "");
-
-  // GitHub is case-insensitive for owner/repo, so lowercase everything for matching
-  u = u.toLowerCase();
-
-  // Strip trailing slash again (URL parsing may re-add it)
-  u = u.replace(/\/+$/, "");
-
-  return u;
+  // Normalize both "repo.git///" and "repo/.git/" before case folding.
+  u = stripTrailingSlashes(u).replace(/\.git$/, "");
+  return stripTrailingSlashes(u).toLowerCase();
 }

@@ -3451,6 +3451,48 @@ public struct CICheck: Codable, Hashable, Sendable {
     }
 }
 
+/// Provider statuses for display, separate from the watcher's merge-policy inputs.
+public struct PrCheckDetails: Codable, Hashable, Sendable {
+    public struct Check: Codable, Hashable, Sendable {
+        public let name: String
+        public let status: String
+        public let url: String?
+        public let optional: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case name = "name"
+            case status = "status"
+            case url = "url"
+            case optional = "optional"
+        }
+
+        public init(name: String, status: String, url: String? = nil, optional: Bool? = nil) {
+            self.name = name
+            self.status = status
+            self.url = url
+            self.optional = optional
+        }
+    }
+
+    public let checks: [Check]
+    /// One source was unavailable or the page limit may have hidden checks.
+    public let partial: Bool
+    /// GitHub only granted access to workflow summaries.
+    public let workflowsOnly: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case checks = "checks"
+        case partial = "partial"
+        case workflowsOnly = "workflowsOnly"
+    }
+
+    public init(checks: [Check], partial: Bool, workflowsOnly: Bool? = nil) {
+        self.checks = checks
+        self.partial = partial
+        self.workflowsOnly = workflowsOnly
+    }
+}
+
 public struct Review: Codable, Hashable, Sendable {
     public enum State: String, Codable, Hashable, Sendable, CaseIterable {
         case approved = "APPROVED"

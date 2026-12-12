@@ -21,12 +21,11 @@ export function hmacHex(secret: string, message: string | Buffer): string {
 }
 
 export function safeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length || a.length === 0) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
-  } catch {
+  // Buffer.from(..., "hex") silently truncates invalid or odd-length input.
+  if (a.length !== b.length || a.length % 2 || !/^[a-f0-9]+$/i.test(a) || !/^[a-f0-9]+$/i.test(b)) {
     return false;
   }
+  return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 }
 
 /** Slack request signing: `v0=` + HMAC-SHA256(`v0:${ts}:${rawBody}`). */
@@ -75,6 +74,20 @@ export function verifyPagerDutySignature(
     .map((s) => s.trim())
     .filter((s) => s.startsWith("v1="))
     .some((s) => safeEqualHex(expected, s.slice(3)));
+}
+
+/** Self-secret triggers only need to recognize a token. The object shape
+ * distinguishes the verifier from a caller-supplied string, even a hex one. */
+export function triggerSecretDigest(token: string) {
+  return { sha256: createHash("sha256").update(token).digest("hex") };
+}
+
+export function verifyTriggerSecret(given: string | undefined, stored: unknown): boolean {
+  if (!given || !stored || typeof stored !== "object" || !("sha256" in stored)) return false;
+  return (
+    typeof stored.sha256 === "string" &&
+    safeEqualHex(triggerSecretDigest(given).sha256, stored.sha256)
+  );
 }
 
 /**
