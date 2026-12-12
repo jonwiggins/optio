@@ -116,7 +116,7 @@ describe("GET /api/optio/actions", () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockListActions).toHaveBeenCalledWith(
-      { workspaceId: "ws-1", includeDeployment: false },
+      { workspaceId: "ws-1", viewerId: "user-1", includeDeployment: false },
       expect.anything(),
     );
   });
@@ -129,7 +129,7 @@ describe("GET /api/optio/actions", () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockListActions).toHaveBeenCalledWith(
-      { workspaceId: "ws-1", includeDeployment: true },
+      { workspaceId: "ws-1", viewerId: "user-1", includeDeployment: true },
       expect.anything(),
     );
   });

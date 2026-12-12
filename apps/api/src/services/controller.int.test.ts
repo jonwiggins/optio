@@ -21,6 +21,7 @@ import {
   insertWorkflow,
   insertWorkflowRun,
 } from "../test-utils/integration/fixtures.js";
+import { listActions } from "./optio-action-service.js";
 import { createControllerMcp } from "./controller-mcp.js";
 import {
   authenticateController,
@@ -308,6 +309,31 @@ describe("controller MCP against Postgres and Redis", () => {
       senderName: "Alice",
       replyTo: null,
     });
+  });
+
+  it("scopes the controller's create_work audit to the resulting Job without logging its spec", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
+    const { ws, alice, bob, p } = await world();
+    const client = await mcp(p);
+    const entries = (viewerId: string) =>
+      listActions(
+        { workspaceId: ws.id, viewerId, includeDeployment: false },
+        { action: "mcp.create_work" },
+      );
+    for (const owner of ["me", "workspace"]) {
+      const result = await client.callTool({
+        name: "optio_create_work",
+        arguments: { spec: { ...spec(), owner } },
+      });
+      expect(result.isError).not.toBe(true);
+      const { id } = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      const { actions } = await entries(alice.id);
+      expect(actions[0].params).toEqual({ id, kind: "standalone" });
+      expect(actions[0].result).toBeNull();
+      const peer = await entries(bob.id);
+      expect(peer.total).toBe(owner === "me" ? 0 : 1);
+      if (owner === "workspace") expect(peer.actions[0].params).toEqual({ id, kind: "standalone" });
+    }
   });
 
   it("discovers tools, creates scheduled work atomically, edits its schedule and pauses it", async () => {

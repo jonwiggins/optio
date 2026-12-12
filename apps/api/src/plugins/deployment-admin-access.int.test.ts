@@ -386,6 +386,44 @@ describe("the workspace's activity log", () => {
     return entries(workspaceId, userId);
   }
 
+  it("keeps a deployment record only for a successful deletion through the grant", async () => {
+    const operator = await person("operator", { deploymentAdmin: true });
+    const own = await workspaceService.createWorkspace(
+      { name: "Own", slug: `o-${tag()}` },
+      operator.id,
+    );
+    const other = await team("Elsewhere");
+    const remove = (id: string) =>
+      app.inject({
+        method: "DELETE",
+        url: `/api/workspaces/${id}`,
+        headers: bearer(operator.pat),
+      });
+    const deletions = () =>
+      db
+        .select()
+        .from(optioActions)
+        .where(
+          and(eq(optioActions.userId, operator.id), eq(optioActions.action, "workspace.deleted")),
+        );
+
+    expect((await remove(other.id)).statusCode).toBe(403);
+    helmDefault(true);
+    expect((await remove(own.id)).statusCode).toBe(204);
+    expect(await deletions()).toEqual([]);
+    expect((await remove(other.id)).statusCode).toBe(204);
+    expect(await workspaceService.getWorkspace(other.id)).toBeNull();
+    expect((await remove(other.id)).statusCode).toBe(403);
+    expect(await deletions()).toMatchObject([
+      {
+        workspaceId: null,
+        params: { id: other.id, name: "Elsewhere" },
+        result: { workspaceId: other.id, via: "deployment_admin" },
+        success: true,
+      },
+    ]);
+  });
+
   it("records a deployment admin's access through the grant once a day, and nothing for members", async () => {
     helmDefault(true);
     const t = await team();

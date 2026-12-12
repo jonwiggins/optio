@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { eq, and, asc, isNull, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { workspaces, workspaceMembers, users } from "../db/schema.js";
+import { optioActions, workspaces, workspaceMembers, users } from "../db/schema.js";
 import { revokeAllUserSessions } from "./session-service.js";
 import { deleteWorkspaceDefinitions } from "./work-definition-service.js";
 import { envDeploymentAdmins, holdsDeploymentAdmin } from "./deployment-admin-grant.js";
@@ -96,10 +96,25 @@ export async function updateWorkspace(
 }
 
 /** Delete a workspace, and with it its scheduled Tasks and Jobs (and their triggers). */
-export async function deleteWorkspace(id: string): Promise<void> {
+export async function deleteWorkspace(id: string, viaDeploymentAdminId?: string): Promise<void> {
   await db.transaction(async (tx) => {
     await deleteWorkspaceDefinitions(id, tx);
-    await tx.delete(workspaces).where(eq(workspaces.id, id));
+    const [removed] = await tx
+      .delete(workspaces)
+      .where(eq(workspaces.id, id))
+      .returning({ id: workspaces.id, name: workspaces.name });
+    // Its own activity log is no longer reachable. Keep the evidence with
+    // the deployment and commit it atomically with the actual deletion.
+    if (removed && viaDeploymentAdminId) {
+      await tx.insert(optioActions).values({
+        workspaceId: null,
+        userId: viaDeploymentAdminId,
+        action: "workspace.deleted",
+        params: removed,
+        result: { workspaceId: removed.id, via: "deployment_admin" },
+        success: true,
+      });
+    }
   });
 }
 

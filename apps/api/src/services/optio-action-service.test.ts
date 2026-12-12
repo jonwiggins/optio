@@ -182,7 +182,7 @@ describe("listActions", () => {
     });
 
     const result = await listActions(
-      { workspaceId: "ws-1", includeDeployment: false },
+      { workspaceId: "ws-1", viewerId: "user-1", includeDeployment: false },
       { limit: 10, offset: 0 },
     );
 
