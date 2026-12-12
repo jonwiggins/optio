@@ -44,6 +44,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   // API share the same host).
   const publicApiUrl = process.env.PUBLIC_API_URL ?? "";
 
+  const requireSignedWebhooks =
+    process.env.OPTIO_REQUIRE_SIGNED_WEBHOOKS?.trim().toLowerCase() === "true" ? true : undefined;
+
   // Default to dark; ThemeProvider applies the correct class on mount
   return (
     <html
@@ -55,7 +58,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Runtime config for client-side JS (WebSocket URL derivation) */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `window.__OPTIO_CONFIG=${JSON.stringify({ publicApiUrl, ...featuresConfig(), ...offlineUiConfig() }).replace(/</g, "\\u003c")}`,
+            __html: `window.__OPTIO_CONFIG=${JSON.stringify({ publicApiUrl, requireSignedWebhooks, ...featuresConfig(), ...offlineUiConfig() }).replace(/</g, "\\u003c")}`,
           }}
         />
         {/* Inline script to prevent flash of wrong theme */}

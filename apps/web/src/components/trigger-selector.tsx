@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { featureAllows, featureFilter, type DeploymentFeatures } from "@optio/shared";
 import { useFeatures } from "@/hooks/use-features";
+import { newTriggerSecret } from "@/components/triggers/pylon-secret-dialog";
+import { WebhookSigning } from "@/components/triggers/webhook-signing";
 import { randomSlug } from "@/lib/random-slug";
 
 export type TriggerType = "manual" | "schedule" | "webhook" | "ticket";
@@ -44,6 +46,8 @@ export interface TriggerConfig {
   cronExpression?: string;
   timezone?: string;
   webhookPath?: string;
+  webhookKey?: string;
+  hasWebhookKey?: boolean;
   ticketSource?: TicketSource;
   ticketLabels?: string[];
 }
@@ -71,6 +75,8 @@ const PILLS_PER_ROW = 6;
 
 interface Props {
   value: TriggerConfig;
+  /** Restore the saved hook if an edit switches away from Webhook and back. */
+  savedWebhook?: TriggerConfig;
   onChange: (next: TriggerConfig) => void;
   /** When true, hide the "manual" option (e.g. on pages where manual is implicit). */
   hideManual?: boolean;
@@ -93,6 +99,7 @@ interface Props {
 export function TriggerSelector({
   value,
   onChange,
+  savedWebhook,
   hideManual = false,
   label,
   extra,
@@ -117,7 +124,12 @@ export function TriggerSelector({
   const setType = (t: TriggerType) => {
     const next: TriggerConfig = { type: t };
     if (t === "schedule") next.cronExpression = value.cronExpression ?? "0 9 * * *";
-    if (t === "webhook") next.webhookPath = value.webhookPath ?? `hook-${randomSlug()}`;
+    if (t === "webhook") {
+      if (value.type === "webhook") return onChange(value);
+      if (savedWebhook?.type === "webhook") return onChange(savedWebhook);
+      next.webhookPath = `hook-${randomSlug()}`;
+      next.webhookKey = newTriggerSecret();
+    }
     if (t === "ticket") {
       next.ticketSource = value.ticketSource ?? defaultTicketSource(features);
       next.ticketLabels = value.ticketLabels ?? [];
@@ -223,8 +235,13 @@ export function TriggerSelector({
             />
           </div>
           <p className="text-xs text-text-muted/60">
-            POST to this path to trigger a run. Path must be unique across the workspace.
+            POST to this path to trigger a run. The path must be unique across the deployment.
           </p>
+          <WebhookSigning
+            pending={value.webhookKey}
+            hasKey={value.hasWebhookKey}
+            onChange={(webhookKey) => onChange({ ...value, webhookKey })}
+          />
         </div>
       )}
 

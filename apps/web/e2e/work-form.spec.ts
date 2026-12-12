@@ -9,6 +9,7 @@
  * Seeded by launch-stack.ts: one repo (e2e-org/e2e-repo) and one offline
  * machine ("E2E laptop") with a checkout of it plus a plain directory.
  */
+import { createHmac } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 import { API } from "./stack-ports";
@@ -127,6 +128,47 @@ test.describe("New work form creates every kind", () => {
     expect(triggers).toHaveLength(1);
     expect(triggers[0].type).toBe("schedule");
     expect(triggers[0].config.cronExpression).toBe("0 9 * * *");
+  });
+
+  test("a new webhook requires the signing key shown in the form and keeps it on edit", async ({
+    page,
+  }) => {
+    await open(page);
+    await choosePreset(page, "Open a PR");
+    await when(page, "Webhook").click();
+    const key = page.getByLabel("Webhook signing key");
+    await expect(key).toHaveAttribute("type", "password");
+    const secret = await key.inputValue();
+    expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    await prompt(page).fill("Review the change [[mock:pr]]");
+    await nameInput(page).fill(named("signed hook"));
+    await submit(page).click();
+    await expect(page).toHaveURL(/\/tasks\/scheduled\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+    const id = page.url().split("/").pop()!;
+    const { triggers } = await api(`/api/work/${id}/triggers`);
+    const { path } = triggers[0].config;
+    expect(triggers[0].config).toEqual({ path, hasSecret: true });
+    await page.goto(`/work/${id}/edit`);
+    await expect(page.getByText(/A signing key is configured/)).toBeVisible();
+    await expect(page.getByLabel("Webhook signing key")).toHaveCount(0);
+    await nameInput(page).fill(named("edited hook"));
+    await submit(page).click();
+    await expect(page).toHaveURL(`/tasks/scheduled/${id}`);
+    const body = JSON.stringify({ ref: "main" });
+    const deliver = (headers: Record<string, string>) =>
+      fetch(`${API}/api/hooks/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body,
+      });
+    expect((await deliver({})).status).toBe(401);
+    expect(
+      (
+        await deliver({
+          "x-optio-signature": createHmac("sha256", secret).update(body).digest("hex"),
+        })
+      ).status,
+    ).toBe(202);
   });
 
   test("standalone now: a Job with no repo starts a run", async ({ page }) => {

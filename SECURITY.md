@@ -77,6 +77,7 @@ If you plan to deploy Optio beyond a local development environment, consider the
 
 ### Secrets Management
 
+- Set a signing key on each generic webhook and [require signatures across the deployment](docs/trigger-delivery.md#requiring-signatures-across-a-deployment) with `webhook.requireSigned: true`.
 - Use a dedicated secrets manager (HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager) instead of the built-in encrypted-at-rest storage for high-sensitivity credentials
 - Rotate the encryption key periodically
 - Never log or expose secret values — Optio already enforces this in code, but verify in your deployment

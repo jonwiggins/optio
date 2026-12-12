@@ -14,6 +14,7 @@ import RootLayout from "./layout";
 beforeEach(() => {
   for (const setting of FEATURE_SETTINGS) vi.stubEnv(setting, "");
   vi.stubEnv("PUBLIC_API_URL", "");
+  vi.stubEnv("OPTIO_REQUIRE_SIGNED_WEBHOOKS", "");
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -25,6 +26,13 @@ const runtimeConfig = () => {
 describe("layout feature injection", () => {
   it("keeps the default runtime config identical to the existing public API URL config", () => {
     expect(runtimeConfig().config).toEqual({ publicApiUrl: "" });
+  });
+
+  it("only advertises mandatory webhook signatures when the policy is enabled", () => {
+    vi.stubEnv("OPTIO_REQUIRE_SIGNED_WEBHOOKS", "true");
+    expect(runtimeConfig().config.requireSignedWebhooks).toBe(true);
+    vi.stubEnv("OPTIO_REQUIRE_SIGNED_WEBHOOKS", "false");
+    expect(runtimeConfig().config).not.toHaveProperty("requireSignedWebhooks");
   });
 
   it("injects independent restrictions for the first paint and escapes script delimiters", () => {
