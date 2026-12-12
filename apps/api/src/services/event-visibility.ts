@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
@@ -134,7 +134,10 @@ export async function globalEventFor(
             ? and(eq(optioActions.workspaceId, actor.workspaceId), visibleAction(actor.userId))
             : // The local operator has no workspace and a synthetic, non-UUID
               // user id. Only forward its own unscoped, resolved actions.
-              and(isNull(optioActions.workspaceId), eq(optioActions.audience, "shared")),
+              and(
+                isNull(optioActions.workspaceId),
+                inArray(optioActions.audience, ["shared", "local-only"]),
+              ),
         ),
       );
     if (!action) return null;

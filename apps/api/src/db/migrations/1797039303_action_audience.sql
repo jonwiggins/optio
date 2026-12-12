@@ -22,7 +22,9 @@ DECLARE
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.audience IS NOT NULL THEN
     IF NEW.action IN ('workflow.delete','connection.delete','connection_assignment.delete','mcp.delete_work') THEN
-      IF NEW.action = 'mcp.delete_work' AND NEW.params ? 'runId' AND NEW.user_id IS NOT NULL THEN
+      IF NEW.workspace_id IS NULL AND NEW.user_id IS NULL AND NEW.audience = 'shared' THEN
+        NEW.audience := 'local-only';
+      ELSIF NEW.action = 'mcp.delete_work' AND NEW.params ? 'runId' AND NEW.user_id IS NOT NULL THEN
         NEW.audience := NEW.user_id::text;
       END IF;
       RETURN NEW;
@@ -49,7 +51,7 @@ BEGIN
     target := COALESCE(NEW.params->>'workflowRunId', NEW.result->>'runId', NEW.result->>'id', NEW.params->>'id')::uuid;
     SELECT t.work_id, t.owner_user_id, d.owner_user_id, t.workspace_id
       INTO subject, run_owner, owner_id, tenant
-      FROM tasks t LEFT JOIN work_definitions d ON d.id = t.work_id AND d.workspace_id = t.workspace_id
+      FROM tasks t LEFT JOIN work_definitions d ON d.id = t.work_id AND d.workspace_id IS NOT DISTINCT FROM t.workspace_id
       WHERE t.id = target AND (t.kind = 'standalone' OR NEW.action = 'mcp.control_run')
         AND (t.kind = 'repo' OR d.id IS NOT NULL);
     IF run_owner IS NOT NULL AND owner_id IS NOT NULL AND run_owner <> owner_id THEN RETURN NEW; END IF;
@@ -77,7 +79,17 @@ BEGIN
   -- Older Job and connection actions sometimes lacked a workspace. Repair
   -- only those whose target still proves it. Never move a conflicting row.
   IF TG_OP = 'UPDATE' AND NEW.workspace_id IS NULL THEN NEW.workspace_id := tenant; END IF;
-  IF tenant IS NULL OR tenant IS DISTINCT FROM NEW.workspace_id THEN RETURN NEW; END IF;
+  IF tenant IS DISTINCT FROM NEW.workspace_id THEN RETURN NEW; END IF;
+  -- Auth-disabled Jobs and connections have neither a tenant nor a user.
+  -- Distinguish a verified local target from a missing one. This audience
+  -- must never match a signed-in reader, including a deployment admin.
+  IF tenant IS NULL THEN
+    IF subject IS NOT NULL AND NEW.user_id IS NULL AND owner_id IS NULL AND prior_owner IS NULL THEN
+      NEW.subject_id := subject;
+      NEW.audience := 'local-only';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF prior_owner IS NOT NULL AND owner_id IS NOT NULL AND prior_owner <> owner_id THEN RETURN NEW; END IF;
   NEW.subject_id := subject;
   NEW.audience := COALESCE(prior_owner::text, owner_id::text, 'shared');

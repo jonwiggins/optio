@@ -311,12 +311,10 @@ describe("controller MCP against Postgres and Redis", () => {
     });
   });
 
-  it("scopes a PAT's create_work audit to the resulting Job without logging its spec", async () => {
+  it("scopes the controller's create_work audit to the resulting Job without logging its spec", async () => {
     vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
-    const { ws, alice, bob } = await world();
-    const pat = await createApiKey(alice.id, "audited creation");
-    const principal = await authenticateController(`Bearer ${pat.token}`, ws.id);
-    const client = await mcp(principal!);
+    const { ws, alice, bob, p } = await world();
+    const client = await mcp(p);
     const entries = (viewerId: string) =>
       listActions(
         { workspaceId: ws.id, viewerId, includeDeployment: false },

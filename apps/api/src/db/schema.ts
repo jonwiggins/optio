@@ -1618,7 +1618,7 @@ export const optioActions = pgTable(
     userId: uuid("user_id").references(() => users.id),
     // Captured at write time by optio_action_audience. Never clear a
     // private audience because the resource or its owner was deleted.
-    audience: text("audience"), // "shared" | owner UUID | null (unresolved, hidden)
+    audience: text("audience"), // "shared" | "local-only" | owner UUID | null (unresolved, hidden)
     subjectId: uuid("subject_id"), // Job or connection, also check its current owner
     action: text("action").notNull(), // tool name e.g. "retry_task", "bulk_cancel_active"
     params: jsonb("params").$type<Record<string, unknown>>(), // allowlisted, non-secret tool call parameters

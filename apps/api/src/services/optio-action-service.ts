@@ -128,7 +128,10 @@ export async function logAction(input: LogActionInput): Promise<OptioAction> {
     },
     {
       workspaceId: row.workspaceId,
-      ownerUserId: row.audience === "shared" ? (input.userId ?? null) : row.audience,
+      ownerUserId:
+        row.audience === "shared" || row.audience === "local-only"
+          ? (input.userId ?? null)
+          : row.audience,
       actionId: row.id,
     },
   ).catch(() => {});
