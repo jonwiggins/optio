@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Claim a Claude Code or Codex session you started outside Optio.** Paste the session's resume key (the id in `claude --resume <id>` or `codex resume <id>`, or the command itself) into **Claim a session** on the Work list or on a machine on the Machines page, or run `optio local claim <id>` on the machine, and Optio continues it there as an Optio Local session you can watch and chat with from the web and the apps, earlier conversation included. The machine's daemon finds the session in the agent's own transcripts (nothing is uploaded) and resumes it in the directory it ran in, which must be one the machine shares with Optio (the dialog offers to add it). A session that still looks open in another terminal is refused unless you claim it anyway. `POST /api/local/hosts/:id/claim`; restart `optio local up` after upgrading the CLI. Claiming into a pod is not supported yet. See "Claim a session started outside Optio" in `docs/optio-local.md`.
+
 - **A deployment-wide usage and cost report.** Deployment admins get an **All workspaces** panel on `/usage`: pick a range of whole UTC days (up to 366) and group the usage ledger by workspace, person, repository, model, agent or month, then read the table or download it as CSV. The same report is `GET /api/admin/usage/report` (JSON) and `GET /api/admin/usage/report.csv`; both take the deployment admin role alone, whatever the caller's role in the current workspace, and every CSV download is recorded in the action log. CSV cells that a spreadsheet would read as a formula are prefixed with an apostrophe. See `docs/usage.md` (#758).
 
 ## [0.27.0] - 2026-12-11

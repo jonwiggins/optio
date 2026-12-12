@@ -2431,6 +2431,28 @@ export const api = {
       { method: "DELETE" },
     ),
 
+  /**
+   * Claim a Claude Code or Codex session started outside Optio on a machine:
+   * its daemon finds the session (`key` is the id, or the resume command
+   * holding it) and Optio opens it as a terminal resuming it. Errors carry
+   * `details` (`not_found`, `outside_allowlist`, `session_live`, …) and the
+   * session as the machine found it in `body.session`.
+   */
+  claimLocalSession: (
+    hostId: string,
+    body: {
+      key: string;
+      agent?: "claude-code" | "codex";
+      force?: boolean;
+      title?: string;
+      permissionMode?: "auto" | "bypassPermissions" | "default";
+    },
+  ) =>
+    request<{ terminal: any; reused: boolean; session?: any }>(`/api/local/hosts/${hostId}/claim`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   /** One computer registered twice (its hostname changed): fold `id` (offline) into `intoHostId`. */
   mergeLocalHost: (id: string, intoHostId: string) =>
     request<{

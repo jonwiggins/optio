@@ -29,6 +29,7 @@ import { OwnerSegments } from "@/components/ui/owner-segments";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import { WorkRowView } from "@/components/work-row";
+import { ClaimSessionButton } from "@/components/local/claim-session";
 import { WorkListSkeleton } from "@/components/skeleton";
 import { countByOwner, inOwnerFilter, parseOwnerFilter, type OwnerFilter } from "@/lib/owner";
 import { countWork, inView, sessionScreenTarget, type WorkView } from "@/lib/work-feed";
@@ -223,6 +224,7 @@ function WorkList() {
                 )}
               </ButtonLink>
             )}
+            {canMutate && <ClaimSessionButton />}
             {canMutate && (
               <ButtonLink href="/work/new">
                 <Plus /> New work

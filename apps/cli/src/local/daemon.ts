@@ -38,6 +38,7 @@ import { TranscriptTracker } from "./transcript-tracker.js";
 import { CodexSessionFinder } from "./codex-sessions.js";
 import { codexThreadIdFromPath } from "./codex-transcript.js";
 import { readSessionTranscript } from "./transcript-backfill.js";
+import { lookupSession } from "./session-lookup.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
 import {
@@ -374,8 +375,41 @@ export async function runDaemon(opts: {
       case "limits-refresh":
         void answerLimitsRefresh(msg.requestId);
         return;
+      case "session-lookup":
+        void answerSessionLookup(msg);
+        return;
       case "pong":
         return;
+    }
+  }
+
+  /**
+   * Optio asked whether this machine has a Claude Code or Codex session
+   * started outside Optio, to claim it (see session-lookup.ts): read-only,
+   * and only a session that ran in an allowlisted dir comes back with a dir.
+   */
+  async function answerSessionLookup(
+    msg: Extract<LocalServerMessage, { type: "session-lookup" }>,
+  ): Promise<void> {
+    try {
+      const result = await lookupSession({
+        sessionId: msg.sessionId,
+        agent: msg.agent,
+        allowedDirs: allowedDirs().map((d) => d.path),
+      });
+      sendRaw({ type: "session-lookup-result", requestId: msg.requestId, ...result });
+      status(
+        result.error !== undefined
+          ? dim(`session ${msg.sessionId.slice(0, 8)} can't be claimed: ${result.error}`)
+          : `found session ${msg.sessionId.slice(0, 8)} to claim in ${result.session.dir}`,
+      );
+    } catch (err) {
+      sendRaw({
+        type: "session-lookup-result",
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : String(err),
+        code: "not_found",
+      });
     }
   }
 
@@ -602,6 +636,7 @@ export async function runDaemon(opts: {
           manageDirs: remoteDirs,
           modelProviders: true,
           refreshLimits: true,
+          claimSessions: true,
           answersQueries: true,
           awsProfiles: listAwsProfiles(),
         };
