@@ -28,6 +28,13 @@ vi.mock("../services/optio-action-service.js", () => ({
   listActions: (...args: unknown[]) => mockListActions(...args),
 }));
 
+const mockIsDeploymentAdmin = vi.fn().mockResolvedValue(false);
+vi.mock("../services/sign-in-config-service.js", () => ({
+  isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),
+  hasDeploymentAdmin: vi.fn().mockResolvedValue(true),
+  isFoundingWorkspaceAdmin: vi.fn().mockResolvedValue(false),
+}));
+
 import { optioRoutes } from "./optio.js";
 
 // ─── Helpers ───
@@ -91,6 +98,7 @@ describe("GET /api/optio/actions", () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockListActions).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         userId: "550e8400-e29b-41d4-a716-446655440000",
         action: "cancel_task",
@@ -98,6 +106,31 @@ describe("GET /api/optio/actions", () => {
         limit: 25,
         offset: 10,
       }),
+    );
+  });
+
+  it("scopes the list to the caller's workspace, without deployment rows", async () => {
+    mockListActions.mockResolvedValue({ actions: [], total: 0 });
+
+    const res = await app.inject({ method: "GET", url: "/api/optio/actions" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockListActions).toHaveBeenCalledWith(
+      { workspaceId: "ws-1", includeDeployment: false },
+      expect.anything(),
+    );
+  });
+
+  it("adds the deployment's own rows for a deployment admin", async () => {
+    mockListActions.mockResolvedValue({ actions: [], total: 0 });
+    mockIsDeploymentAdmin.mockResolvedValueOnce(true);
+
+    const res = await app.inject({ method: "GET", url: "/api/optio/actions" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockListActions).toHaveBeenCalledWith(
+      { workspaceId: "ws-1", includeDeployment: true },
+      expect.anything(),
     );
   });
 
@@ -111,6 +144,7 @@ describe("GET /api/optio/actions", () => {
 
     expect(res.statusCode).toBe(200);
     expect(mockListActions).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         limit: 50,
         offset: 0,
@@ -154,7 +188,7 @@ describe("GET /api/optio/actions", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    const call = mockListActions.mock.calls[0][0];
+    const call = mockListActions.mock.calls[0][1];
     expect(call.after).toBeInstanceOf(Date);
     expect(call.before).toBeInstanceOf(Date);
   });

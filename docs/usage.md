@@ -58,7 +58,8 @@ selected workspace doesn't matter, since the report spans every workspace.
   input, output, cached input) and cost (total, reported, estimated), plus the
   runs without a price.
   Each download is written to the action log (`usage.export`, with the range,
-  grouping and row count) before the file is sent. Text cells that a
+  grouping and row count) before the file is sent. The entry has no workspace,
+  so only deployment admins see it in the action log. Text cells that a
   spreadsheet would treat as a formula get a leading apostrophe.
 
 The report reads the same `usage_ledger` totals as the rest of this page, so the

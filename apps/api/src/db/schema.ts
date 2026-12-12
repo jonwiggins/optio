@@ -571,6 +571,8 @@ export const agentPods = pgTable(
 
 export const podHealthEvents = pgTable("pod_health_events", {
   id: uuid("id").primaryKey().defaultRandom(),
+  /** The pod's workspace when the event was recorded; null = deployment admins only. */
+  workspaceId: uuid("workspace_id"),
   repoPodId: uuid("repo_pod_id").notNull(),
   repoUrl: text("repo_url").notNull(),
   eventType: text("event_type").notNull(), // "crashed" | "oom_killed" | "restarted" | "healthy" | "orphan_cleaned"
@@ -2333,6 +2335,8 @@ export const localTerminals = pgTable(
     // icon carry over; lists show the latest of a chain in the original's place.
     resumedFromTerminalId: uuid("resumed_from_terminal_id"),
     resumedByTerminalId: uuid("resumed_by_terminal_id"),
+    // A pruned terminal must never backfill its deleted content from the machine.
+    contentPrunedAt: timestamp("content_pruned_at", { withTimezone: true }),
     preview: text("preview"),
     // PR / ticket links the daemon extracted from the output, first-seen order.
     links: jsonb("links")

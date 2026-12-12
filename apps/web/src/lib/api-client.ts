@@ -156,18 +156,29 @@ export interface SignInProviderView {
   updatedAt: string | null;
 }
 
+/**
+ * Where a deployment setting's value comes from: saved in the app, the
+ * environment's default, or pinned by the deployment's config (`configEnv`
+ * names the variable; the app can't change it).
+ */
+type DeploymentSettingSource = "app" | "environment" | "config";
+
 /** An on / off deployment behaviour (Settings → Access). */
 interface DeploymentSwitch {
   value: boolean;
-  source: "app" | "environment";
+  source: DeploymentSettingSource;
   environment: boolean;
+  /** With source `config`: the env var in the deployment config that sets it. */
+  configEnv?: string;
 }
 
 /** A whole-number deployment limit (Settings → Access); null: no limit. */
 export interface DeploymentLimit {
   value: number | null;
-  source: "app" | "environment";
+  source: DeploymentSettingSource;
   environment: number | null;
+  /** With source `config`: the env var in the deployment config that sets it. */
+  configEnv?: string;
   min: number;
   max: number;
 }
@@ -197,8 +208,22 @@ export interface DeploymentSettings {
   sessionMaxHours?: DeploymentLimit;
   sessionIdleMinutes?: DeploymentLimit;
   cliKeyMaxDays?: DeploymentLimit;
+  /** Deployment admins are admins of every workspace, member or not (off by default). */
+  deploymentAdminsAllWorkspaces?: DeploymentSwitch;
+  /** Days to keep logs, transcripts and prompts (null = keep forever). */
+  runRetention?: DeploymentLimit;
   canEdit: boolean;
   mayCreateWorkspace: boolean;
+}
+
+/** A deployment admin who is an admin of a workspace through the grant (members list). */
+export interface WorkspaceDeploymentAdminRow {
+  userId: string;
+  email: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** Their own membership role there; null when they aren't a member. */
+  membershipRole: "admin" | "member" | "viewer" | null;
 }
 
 export interface DeploymentAdmin {
@@ -250,6 +275,8 @@ export const api = {
     sessionMaxHours?: number | null;
     sessionIdleMinutes?: number | null;
     cliKeyMaxDays?: number | null;
+    deploymentAdminsAllWorkspaces?: boolean | null;
+    runRetentionDays?: number | null;
   }) =>
     request<DeploymentSettings>("/api/deployment-settings", {
       method: "PUT",
@@ -1391,6 +1418,8 @@ export const api = {
         name: string;
         slug: string;
         role: string;
+        /** Admin because the caller is a deployment admin, not by membership. */
+        viaDeploymentAdmin?: boolean;
       }>;
       /** The workspace this request was served in (absent from older APIs). */
       currentWorkspaceId?: string | null;
@@ -1443,6 +1472,8 @@ export const api = {
         avatarUrl: string | null;
         createdAt: string;
       }>;
+      /** Deployment admins who are admins here through the grant (empty while that is off). */
+      deploymentAdmins?: WorkspaceDeploymentAdminRow[];
     }>(`/api/workspaces/${id}/members`),
 
   addWorkspaceMember: (workspaceId: string, userId: string, role?: string) =>

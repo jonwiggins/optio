@@ -656,6 +656,14 @@ auth:
     maxHours: 0       # a session ends this long after sign-in, 1-720 (OPTIO_SESSION_MAX_HOURS)
     idleMinutes: 0    # a session unused this long ends, 5-10080 (OPTIO_SESSION_IDLE_MINUTES)
   cliKeyMaxDays: 0    # a new CLI key expires after this, 1-3650 (OPTIO_CLI_KEY_MAX_DAYS)
+  # Make deployment admins also admins of every workspace, including ones they
+  # don't belong to (the deployment's "Optio admin"): each workspace's members
+  # list shows them (with their emails) and its activity log records their
+  # access. Off: they act only in workspaces they're members of.
+  # null (the default): Settings → Access decides, off until turned on there.
+  # true or false: this config decides, and Settings → Access shows it greyed
+  # out (docs/sign-in.md). (OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES)
+  deploymentAdminsAllWorkspaces: null
   # OAuth provider credentials — optional (see above).
   github:
     clientId: ""
@@ -1026,6 +1034,17 @@ metrics:
     labels:
       grafana_dashboard: "1"
     annotations: {}
+
+# Retention for what finished work leaves behind (docs/log-retention.md).
+retention:
+  # Days after which the logs, session transcripts and prompts of finished
+  # work are deleted, in every workspace (the run rows, their cost and the
+  # audit trail stay). Unset (the default): deployment admins choose on
+  # Settings -> Access -> Run retention, which keeps everything until they do.
+  # Set, it wins over the app, which then shows it read-only: whole days from
+  # 1 to 36500, or 0 to keep everything; any other value also keeps
+  # everything (with a warning in the API log). (OPTIO_RUN_LOG_RETENTION_DAYS)
+  runLogsDays: null
 
 # Starter prompts are added only on demand unless enabled here.
 prompts:

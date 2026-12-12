@@ -6,6 +6,7 @@
  * agent with a pending message would not load. Only a real database shows
  * this, so these run against Postgres.
  */
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { db } from "../db/client.js";
 import { persistentAgentMessages, persistentAgents, podHealthEvents } from "../db/schema.js";
@@ -25,8 +26,11 @@ import { analyticsRoutes } from "./analytics.js";
 /** What Date#toJSON produces — and what strict ISO-8601 decoders accept. */
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
+// A user id is a uuid: routes that look the caller up (is this a deployment
+// admin?) query `users` by it.
+const IT_USER_ID = randomUUID();
 const admin = (workspaceId: string) => ({
-  user: { id: "u-it", workspaceId, workspaceRole: "admin" as const },
+  user: { id: IT_USER_ID, workspaceId, workspaceRole: "admin" as const },
 });
 
 describe("timestamps from raw SQL reach responses as ISO-8601", () => {
@@ -92,6 +96,8 @@ describe("timestamps from raw SQL reach responses as ISO-8601", () => {
     const [event] = await db
       .insert(podHealthEvents)
       .values({
+        // A pod in the caller's workspace: alerts are scoped to it.
+        workspaceId: ws.id,
         repoPodId: ws.id,
         repoUrl: "https://github.com/it-org/iso",
         eventType: "oom_killed",

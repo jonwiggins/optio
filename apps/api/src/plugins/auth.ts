@@ -4,6 +4,7 @@ import { validateSession, type SessionUser } from "../services/session-service.j
 import { validateApiKey } from "../services/api-key-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import { getUserRole, ensureUserHasWorkspace } from "../services/workspace-service.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
 import type { WorkspaceRole } from "@optio/shared";
 import { emitAuthFailureLog } from "../telemetry/logs.js";
 import { browserOriginAllowed } from "../utils/browser-origin.js";
@@ -52,12 +53,22 @@ export function requireRole(minimumRole: WorkspaceRole) {
 export async function requireDeploymentAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (isAuthDisabled()) return;
   if (!req.user) return reply.status(401).send({ error: "Authentication required" });
+  if (await callerIsDeploymentAdmin(req)) return;
+  return reply.status(403).send({ error: "Forbidden: requires a deployment admin" });
+}
+
+/**
+ * Whether the request's person passes `requireDeploymentAdmin`, for a route
+ * that shows a deployment admin more rather than refusing everyone else
+ * (everyone, with auth disabled: the local dev user acts as the admin).
+ */
+export async function callerIsDeploymentAdmin(req: FastifyRequest): Promise<boolean> {
+  if (isAuthDisabled()) return true;
+  if (!req.user) return false;
   const { isDeploymentAdmin, hasDeploymentAdmin, isFoundingWorkspaceAdmin } =
     await import("../services/sign-in-config-service.js");
-  if (req.user && (await isDeploymentAdmin(req.user))) return;
-  if (req.user && !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id)))
-    return;
-  return reply.status(403).send({ error: "Forbidden: requires a deployment admin" });
+  if (await isDeploymentAdmin(req.user)) return true;
+  return !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id));
 }
 
 const SESSION_COOKIE_NAME = process.env.PUBLIC_URL?.startsWith("https://")
@@ -296,10 +307,12 @@ async function authPlugin(app: FastifyInstance) {
       parseCookie(req.headers.cookie, "optio_workspace");
     const workspaceId = requestedWorkspaceId || user.workspaceId;
 
-    const role = workspaceId ? await getUserRole(workspaceId, user.id) : null;
-    if (workspaceId && role) {
+    // A deployment admin acting here through the grant, not a membership:
+    // the workspace's activity log records it (once a day; never waited on).
+    const access = workspaceId ? await accessNotingDeploymentAdmin(workspaceId, user.id) : null;
+    if (workspaceId && access) {
       user.workspaceId = workspaceId;
-      user.workspaceRole = role;
+      user.workspaceRole = access.role;
     } else if (requestedWorkspaceId) {
       return reply.status(403).send({
         error: "Forbidden: not a member of requested workspace",
