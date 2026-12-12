@@ -29,7 +29,8 @@
  * agent recorded as started; queued, running and waiting work is never
  * touched, nor is a session that is still active, a run whose PR is still
  * open, or a run whose outcome is unknown (`recovery_required`: it waits for
- * someone to inspect it). Each step deletes or clears at most
+ * someone to inspect it), nor the Local terminal of a run that isn't
+ * finished, nor a review's chat while its PR is open. Each step deletes or clears at most
  * `RETENTION_BATCH` rows per tick, so locks stay short and a large backlog
  * drains over a few ticks; once a pass finds nothing left it rests for
  * `RETENTION_REST_MS`.
@@ -119,12 +120,18 @@ export async function runRetentionDays(): Promise<number | null> {
  * review), so it isn't finished yet; nor is one whose outcome is unknown
  * (`recovery_required`), which is kept whole for someone to inspect.
  */
-const finishedRun = (cutoff: Date) => sql`
-  t.state IN ('completed', 'failed', 'cancelled')
-  AND COALESCE(t.completed_at, t.updated_at) < ${cutoff.toISOString()}::timestamptz
-  AND t.exec_state IS DISTINCT FROM 'started'
-  AND t.recovery_required IS NOT TRUE
-  AND (t.pr_url IS NULL OR t.pr_state IN ('merged', 'closed'))`;
+const finishedRun = (cutoff: Date, alias = "t") => {
+  const t = sql.raw(alias);
+  return sql`
+  ${t}.state IN ('completed', 'failed', 'cancelled')
+  AND COALESCE(${t}.completed_at, ${t}.updated_at) < ${cutoff.toISOString()}::timestamptz
+  AND ${t}.exec_state IS DISTINCT FROM 'started'
+  AND ${t}.recovery_required IS NOT TRUE
+  AND (${t}.pr_url IS NULL OR ${t}.pr_state IN ('merged', 'closed'))`;
+};
+
+/** A run (alias `t`) the "run prompts" step already cleared and marked. */
+const markedRun = sql`t.metadata -> 'retention' ->> 'prunedAt' IS NOT NULL`;
 
 /** A PR-review run, alias `r`. */
 const finishedReviewRun = (cutoff: Date) => sql`
@@ -143,18 +150,39 @@ const endedSession = (cutoff: Date) => sql`
   s.state = 'ended' AND s.ended_at IS NOT NULL
   AND s.ended_at < ${cutoff.toISOString()}::timestamptz`;
 
-/** An Optio Local terminal, alias `lt`. */
+/**
+ * An Optio Local terminal, alias `lt`, that ended before the cutoff and that
+ * no run still needs: a terminal executing a Repo Task or Job run
+ * (`task_id` / `workflow_run_id`, set when the run is dispatched to the
+ * machine) goes only once that run is finished by `finishedRun` too. A
+ * task waiting on its PR, needing attention or needing recovery keeps its
+ * terminal whole. (A run whose row is gone no longer holds it.)
+ */
 const endedTerminal = (cutoff: Date) => sql`
   lt.state IN ('exited', 'error')
-  AND COALESCE(lt.ended_at, lt.updated_at) < ${cutoff.toISOString()}::timestamptz`;
+  AND COALESCE(lt.ended_at, lt.updated_at) < ${cutoff.toISOString()}::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM tasks lr
+    WHERE lr.id IN (lt.task_id, lt.workflow_run_id)
+      AND NOT COALESCE((${finishedRun(cutoff, "lr")}), false)
+  )`;
 
-/** A PR review, alias `pr`, with no run of it still going. */
+/**
+ * A PR review, alias `pr`, with no run of it still going, whose PR is known
+ * to be merged or closed. Reviews don't record their PR's state, so it is
+ * read from Optio's tasks on the same PR (their `pr_state` and `task_prs`);
+ * a review of a PR Optio never saw closed keeps its chat.
+ */
 const settledReview = (cutoff: Date) => sql`
   pr.state IN ('submitted', 'cancelled', 'failed')
   AND pr.updated_at < ${cutoff.toISOString()}::timestamptz
   AND NOT EXISTS (
     SELECT 1 FROM pr_review_runs r2
     WHERE r2.pr_review_id = pr.id AND r2.state IN ('queued', 'provisioning', 'running')
+  )
+  AND (
+    EXISTS (SELECT 1 FROM tasks pt WHERE pt.pr_url = pr.pr_url AND pt.pr_state IN ('merged', 'closed'))
+    OR EXISTS (SELECT 1 FROM task_prs tp WHERE tp.url = pr.pr_url AND tp.state IN ('merged', 'closed'))
   )`;
 
 type Step = (cutoff: Date, now: Date) => SQL;
@@ -164,13 +192,39 @@ type Step = (cutoff: Date, now: Date) => SQL;
  * in a subquery and returns one row per row it deleted or cleared. A
  * clearing step only picks rows that still hold something, so a pass
  * that has caught up selects nothing.
+ *
+ * A clearing step re-checks its predicate on the row it updates (the outer
+ * WHERE), not only in the subquery: a retry that commits `queued` while the
+ * statement waits for the row's lock then leaves the row alone (Postgres
+ * re-evaluates the outer WHERE on the newest row version, never the
+ * subquery). A run's prompt is cleared and marked first; its logs and
+ * messages go only once it is marked, so a run whose logs are gone can't be
+ * re-queued (the mark refuses it).
  */
 const STEPS: Array<[string, Step]> = [
+  [
+    "run prompts",
+    // A repo run's prompt is NOT NULL (tasks_repo_check): it becomes "".
+    // The marker tells every way back to the queue that the run can't run again.
+    (c, now) => sql`UPDATE tasks t SET
+        prompt = CASE WHEN t.kind = 'repo' THEN '' ELSE NULL END,
+        result_summary = NULL, error_message = NULL, pr_review_comments = NULL, output = NULL,
+        metadata = COALESCE(t.metadata, '{}'::jsonb)
+          || jsonb_build_object('retention', jsonb_build_object('prunedAt', ${now.toISOString()}::text))
+      WHERE t.id IN (
+        SELECT t.id FROM tasks t WHERE ${finishedRun(c)}
+          AND (COALESCE(t.prompt, '') <> '' OR t.result_summary IS NOT NULL
+            OR t.error_message IS NOT NULL OR t.pr_review_comments IS NOT NULL
+            OR t.output IS NOT NULL OR NOT (${markedRun}))
+        LIMIT ${RETENTION_BATCH})
+        AND ${finishedRun(c)}
+      RETURNING 1`,
+  ],
   [
     "run logs",
     (c) => sql`DELETE FROM task_logs WHERE id IN (
       SELECT l.id FROM task_logs l JOIN tasks t ON t.id = l.task_id
-      WHERE ${finishedRun(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+      WHERE ${markedRun} AND ${finishedRun(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
     "review run logs",
@@ -188,7 +242,7 @@ const STEPS: Array<[string, Step]> = [
     "task messages",
     (c) => sql`DELETE FROM task_messages WHERE id IN (
       SELECT m.id FROM task_messages m JOIN tasks t ON t.id = m.task_id
-      WHERE ${finishedRun(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+      WHERE ${markedRun} AND ${finishedRun(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
     "session chat events",
@@ -248,60 +302,56 @@ const STEPS: Array<[string, Step]> = [
       WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
-    "run prompts",
-    // A repo run's prompt is NOT NULL (tasks_repo_check): it becomes "".
-    // The marker tells retry and redo that the run can't run again.
-    (c, now) => sql`UPDATE tasks SET
-        prompt = CASE WHEN kind = 'repo' THEN '' ELSE NULL END,
-        result_summary = NULL, error_message = NULL, pr_review_comments = NULL, output = NULL,
-        metadata = COALESCE(metadata, '{}'::jsonb)
-          || jsonb_build_object('retention', jsonb_build_object('prunedAt', ${now.toISOString()}::text))
-      WHERE id IN (
-        SELECT t.id FROM tasks t WHERE ${finishedRun(c)}
-          AND (COALESCE(t.prompt, '') <> '' OR t.result_summary IS NOT NULL
-            OR t.error_message IS NOT NULL OR t.pr_review_comments IS NOT NULL
-            OR t.output IS NOT NULL)
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
-  ],
-  [
     "review run prompts",
-    (c) => sql`UPDATE pr_review_runs SET prompt = NULL, result_summary = NULL, error_message = NULL
-      WHERE id IN (
+    (
+      c,
+    ) => sql`UPDATE pr_review_runs r SET prompt = NULL, result_summary = NULL, error_message = NULL
+      WHERE r.id IN (
         SELECT r.id FROM pr_review_runs r WHERE ${finishedReviewRun(c)}
           AND (r.prompt IS NOT NULL OR r.result_summary IS NOT NULL OR r.error_message IS NOT NULL)
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+        LIMIT ${RETENTION_BATCH})
+        AND ${finishedReviewRun(c)}
+      RETURNING 1`,
   ],
   [
     "turn prompts",
-    (c) => sql`UPDATE persistent_agent_turns
+    (c) => sql`UPDATE persistent_agent_turns p
       SET prompt_used = NULL, wake_payload = NULL, summary = NULL, error_message = NULL
-      WHERE id IN (
+      WHERE p.id IN (
         SELECT p.id FROM persistent_agent_turns p WHERE ${finishedTurn(c)}
           AND (p.prompt_used IS NOT NULL OR p.wake_payload IS NOT NULL
             OR p.summary IS NOT NULL OR p.error_message IS NOT NULL)
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+        LIMIT ${RETENTION_BATCH})
+        AND ${finishedTurn(c)}
+      RETURNING 1`,
   ],
   [
     "session turn prompts",
-    (c) => sql`UPDATE session_chat_turns SET prompt = NULL
-      WHERE id IN (
+    (c) => sql`UPDATE session_chat_turns ct SET prompt = NULL
+      WHERE ct.id IN (
         SELECT ct.id FROM session_chat_turns ct JOIN interactive_sessions s ON s.id = ct.session_id
         WHERE ${endedSession(c)} AND ct.prompt IS NOT NULL
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+        LIMIT ${RETENTION_BATCH})
+        AND EXISTS (SELECT 1 FROM interactive_sessions s WHERE s.id = ct.session_id AND ${endedSession(c)})
+      RETURNING 1`,
   ],
   [
     "session prompts",
-    (c) => sql`UPDATE interactive_sessions SET initial_prompt = ''
-      WHERE id IN (
+    (c) => sql`UPDATE interactive_sessions s SET initial_prompt = ''
+      WHERE s.id IN (
         SELECT s.id FROM interactive_sessions s WHERE ${endedSession(c)} AND s.initial_prompt <> ''
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+        LIMIT ${RETENTION_BATCH})
+        AND ${endedSession(c)}
+      RETURNING 1`,
   ],
   [
     "terminal previews",
-    (c) => sql`UPDATE local_terminals SET preview = NULL
-      WHERE id IN (
+    (c) => sql`UPDATE local_terminals lt SET preview = NULL
+      WHERE lt.id IN (
         SELECT lt.id FROM local_terminals lt WHERE ${endedTerminal(c)} AND lt.preview IS NOT NULL
-        LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+        LIMIT ${RETENTION_BATCH})
+        AND ${endedTerminal(c)}
+      RETURNING 1`,
   ],
 ];
 

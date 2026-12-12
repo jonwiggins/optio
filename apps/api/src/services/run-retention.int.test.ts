@@ -97,7 +97,7 @@ async function finishedTask(
   return task;
 }
 
-async function reviewRun(endedDaysAgo: number, state: "completed" | "running") {
+async function reviewRun(endedDaysAgo: number, state: "completed" | "running", prClosed = true) {
   const [review] = await db
     .insert(prReviews)
     .values({
@@ -122,6 +122,13 @@ async function reviewRun(endedDaysAgo: number, state: "completed" | "running") {
       updatedAt: ago(endedDaysAgo),
     })
     .returning();
+  // Optio knows the PR's state from a task on it (reviews don't record it).
+  await insertTask({
+    state: "completed",
+    completedAt: ago(1),
+    prUrl: review.prUrl,
+    prState: prClosed ? "merged" : "open",
+  });
   await addLogs({ prReviewRunId: r.id });
   await db
     .insert(prReviewChatMessages)
@@ -178,7 +185,10 @@ async function session(endedDaysAgo: number | null) {
   return s;
 }
 
-async function terminal(endedDaysAgo: number | null) {
+async function terminal(
+  endedDaysAgo: number | null,
+  link: { taskId?: string; workflowRunId?: string } = {},
+) {
   const [host] = await db
     .insert(localHosts)
     .values({ name: "h", hostname: "h", platform: "linux" })
@@ -193,6 +203,7 @@ async function terminal(endedDaysAgo: number | null) {
       state: endedDaysAgo === null ? "running" : "exited",
       endedAt: endedDaysAgo === null ? null : ago(endedDaysAgo),
       preview: "screen text",
+      ...link,
     })
     .returning();
   await db.insert(localTerminalTranscripts).values({
@@ -603,5 +614,138 @@ describe("run retention", () => {
     }
     await stillFailed();
     expect((await run(other.id)).state).toBe("queued");
+  });
+
+  it("keeps a Local run's terminal while its run still needs it", async () => {
+    // Each task ran on a terminal that exited long ago.
+    const localTask = (overrides: Parameters<typeof insertTask>[0]) =>
+      insertTask({ runTarget: "local", prompt: "local plan", ...overrides });
+    const prOpen = await localTask({
+      state: "pr_opened",
+      prUrl: "https://github.com/o/r/pull/11",
+      prState: "open",
+    });
+    const attention = await localTask({ state: "needs_attention" });
+    const uncertain = await localTask({
+      state: "failed",
+      completedAt: ago(90),
+      recoveryRequired: true,
+    });
+    const failedOpenPr = await localTask({
+      state: "failed",
+      completedAt: ago(90),
+      prUrl: "https://github.com/o/r/pull/12",
+      prState: "open",
+    });
+    const job = await insertWorkflow();
+    const runningJobRun = await insertWorkflowRun(job.id, { state: "running" });
+    const kept = [
+      await terminal(60, { taskId: prOpen.id }),
+      await terminal(60, { taskId: attention.id }),
+      await terminal(60, { taskId: uncertain.id }),
+      await terminal(60, { taskId: failedOpenPr.id }),
+      await terminal(60, { workflowRunId: runningJobRun.id }),
+    ];
+    // A finished Local task's terminal goes, as does one whose run is gone.
+    const done = await localTask({ state: "completed", completedAt: ago(60) });
+    const doneTerminal = await terminal(60, { taskId: done.id });
+    const orphan = await terminal(60, { taskId: crypto.randomUUID() });
+
+    await pruneRunData(NOW, RETAIN);
+
+    for (const t of kept) {
+      expect(
+        await db
+          .select()
+          .from(localTerminalTranscripts)
+          .where(eq(localTerminalTranscripts.terminalId, t.id)),
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(localTerminalSnapshots)
+          .where(eq(localTerminalSnapshots.terminalId, t.id)),
+      ).toHaveLength(1);
+      const sub = await subagentsOf(t.id);
+      expect(sub.agents).toHaveLength(1);
+      expect(sub.entries).toHaveLength(2);
+      const [row] = await db.select().from(localTerminals).where(eq(localTerminals.id, t.id));
+      expect(row.preview).toBe("screen text");
+    }
+    for (const t of [doneTerminal, orphan]) {
+      expect(
+        await db
+          .select()
+          .from(localTerminalTranscripts)
+          .where(eq(localTerminalTranscripts.terminalId, t.id)),
+      ).toEqual([]);
+      expect(await subagentsOf(t.id)).toEqual({ agents: [], entries: [] });
+    }
+  });
+
+  it("keeps a submitted review's chat while its PR is still open", async () => {
+    const open = await reviewRun(60, "completed", false);
+    await pruneRunData(NOW, RETAIN);
+    expect(
+      await db
+        .select()
+        .from(prReviewChatMessages)
+        .where(eq(prReviewChatMessages.prReviewId, open.review.id)),
+    ).toHaveLength(1);
+  });
+
+  it("leaves a run alone that a retry re-queues while the sweep waits for its row", async () => {
+    const old = await finishedTask(45, "failed");
+    let releaseLock!: () => void;
+    const locked = new Promise<void>((resolve) => (releaseLock = resolve));
+    let rowLocked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (rowLocked = resolve));
+    // A retry's transaction: it holds the row while the sweep reaches it,
+    // then commits `queued`.
+    const retry = db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM tasks WHERE id = ${old.id} FOR UPDATE`);
+      rowLocked();
+      await locked;
+      await tx.execute(
+        sql`UPDATE tasks SET state = 'queued', completed_at = NULL WHERE id = ${old.id}`,
+      );
+    });
+    await lockTaken;
+    const sweep = pruneRunData(NOW, RETAIN);
+    // Wait until the sweep is blocked on the row lock.
+    for (let i = 0; i < 100; i++) {
+      const [{ n }] = (await db.execute(sql`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`)) as unknown as Array<{
+        n: number;
+      }>;
+      if (n > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    releaseLock();
+    await retry;
+    await sweep;
+
+    const r = await run(old.id);
+    expect(r.state).toBe("queued");
+    expect(r.prompt).toBe("the secret plan");
+    expect(isPromptPruned(r)).toBe(false);
+    // Its logs and messages stay too: they go only after the mark.
+    expect(await logsOf(old.id)).toHaveLength(2);
+  });
+
+  it("ignores a caller's own retention marker when a task is created", async () => {
+    const taskService = await import("./task-service.js");
+    const task = await taskService.createTask({
+      title: "mine",
+      prompt: "do it",
+      repoUrl: "https://github.com/o/r",
+      repoBranch: "main",
+      agentType: "claude-code",
+      metadata: { retention: { prunedAt: "2026-01-01T00:00:00Z" }, keep: 1 },
+    });
+    const r = await run(task.id);
+    expect(isPromptPruned(r)).toBe(false);
+    expect(r.metadata).toEqual({ keep: 1 });
   });
 });

@@ -48,7 +48,7 @@ For work that **finished** more than N days ago:
 | Kind of work            | Deleted rows                                                                     | Cleared text (the row stays)                               |
 | ----------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Repo tasks and Job runs | log lines, messages sent to the task                                             | prompt, result summary, error, review comments, Job output |
-| PR review runs          | log lines; the review's chat once the review settled                             | prompt, result summary, error                              |
+| PR review runs          | log lines; the review's chat once the review settled and its PR closed           | prompt, result summary, error                              |
 | Persistent agent turns  | log lines; inbox messages the turn processed                                     | prompt, wake payload, summary, error                       |
 | Interactive sessions    | chat events                                                                      | first prompt, each turn's prompt                           |
 | Optio Local terminals   | transcript, subagent transcripts and summaries (`local_subagent*`), final screen | output preview                                             |
@@ -63,7 +63,15 @@ however old:
   resumed);
 - a run whose outcome is unknown (`recovery_required`: the instance running it
   went away mid-run). It is kept whole for someone to inspect before deciding
-  what to do with it.
+  what to do with it;
+- the Optio Local terminal of a Local task or Job run that isn't finished by
+  the rules above: a Local task with its PR open, one that needs attention or
+  needs recovery keeps its transcript, subagent transcripts, final screen and
+  preview however long ago the terminal exited. The terminal goes once its run
+  qualifies (or the run is deleted);
+- a PR review's chat while its pull request is open. Reviews don't record
+  their PR's state, so Optio reads it from its own tasks on that PR; the chat
+  of a review whose PR Optio never saw merged or closed is kept.
 
 ## What stays
 
@@ -93,6 +101,13 @@ without its task, its earlier context gone too. Create a new task instead. The
 refusal is in `transitionTask` and `forceRedoTask`, which every path goes
 through, and the task worker fails such a task rather than start an agent on
 an empty prompt should one reach the queue anyway.
+
+The sweep and a retry can't cross either: the sweep re-checks that the run is
+still finished on the row it clears, so a retry that commits first keeps its
+prompt; and a retry that reads the run before the sweep marks it fails its
+write once the mark is there. A run's logs and messages are deleted only after
+its prompt was cleared and marked. A caller can't set the marker: it is
+dropped from the metadata a new task is created with.
 
 A Job run can still be retried: it renders its prompt from the Job again.
 
