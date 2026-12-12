@@ -130,3 +130,72 @@ test("phone layout stays within the viewport and keeps filters reachable", async
     .click();
   await expect(page.getByRole("link", { name: "Add workspace invitations" })).toBeVisible();
 });
+
+test("Active can switch layouts without losing its filters or session links", async ({ page }) => {
+  await page.goto("/work?owner=organization&focus=running");
+  const layouts = page.getByRole("group", { name: "Work layout" });
+  const list = layouts.getByRole("button", { name: "List" });
+  const board = layouts.getByRole("button", { name: "Board" });
+  const search = page.getByRole("searchbox", { name: "Search work" });
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+  await search.fill("onboarding");
+  await board.press("Enter");
+  await expect(board).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/owner=organization&focus=running&layout=board/);
+  const work = page.getByRole("group", { name: "Active work board" });
+  await expect(work.getByRole("article")).toHaveCount(1);
+  await expect(work.getByRole("region", { name: "Running" })).toContainText("Improve onboarding");
+  await search.fill("no such session");
+  await expect(page.getByRole("heading", { name: "No matching work" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/work\?layout=board$/);
+  await page.reload();
+  await expect(work.getByRole("article")).toHaveCount(4);
+  await expect(work.getByRole("link", { name: "Explore the new API" })).toHaveAttribute(
+    "href",
+    "/work/session",
+  );
+  await expect(work.getByRole("link", { name: "PR", exact: true })).toHaveAttribute(
+    "href",
+    rows[0].prUrl!,
+  );
+  await expect(work.locator("a a, a button")).toHaveCount(0);
+  const views = page.getByRole("navigation", { name: "Work views" });
+  await views.getByRole("button", { name: /^History/ }).click();
+  await expect(page.getByRole("link", { name: "Add workspace invitations" })).toBeVisible();
+  await expect(layouts).toHaveCount(0);
+  await page.goBack();
+  await expect(work).toBeVisible();
+  await list.click();
+  await expect(page).toHaveURL(/\/work$/);
+  await expect(work).toHaveCount(0);
+  await expect(page.getByRole("article")).toHaveCount(4);
+});
+
+test("a refresh moves the card on a phone without losing the owner filter", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const title = "My session " + "x".repeat(100);
+  const session = row("mine", title, "queued", {
+    ownerUserId: "me",
+    where: { target: "machine", detail: "long-directory".repeat(20) },
+  });
+  await page.route("**/api/work", (route) => route.fulfill({ json: { rows: [...rows, session] } }));
+  await page.goto("/work?owner=private&layout=board");
+  const board = page.getByRole("group", { name: "Active work board" });
+  await expect(board.getByRole("region", { name: "Queued" })).toContainText(title);
+  await expect(board.getByRole("article")).toHaveCount(1);
+  await expect(board.getByText("Private")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const taskActions = page.locator("summary").filter({ hasText: "Task actions" });
+  await taskActions.click();
+  await expect(page.getByRole("button", { name: "Cancel all active tasks" })).toBeInViewport({
+    ratio: 1,
+  });
+  await taskActions.click();
+  session.status = "running";
+  session.statusLabel = "working";
+  await page.getByRole("button", { name: "Refresh work" }).click();
+  await expect(board.getByRole("region", { name: "Running" })).toContainText(title);
+  await expect(board.getByRole("region", { name: "Queued" })).toContainText("Queue is empty");
+  await expect(board.getByRole("article")).toHaveCount(1);
+});

@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 const mockGetWebhookTriggerByPath = vi.fn();
@@ -69,12 +70,12 @@ const trigger = (id: string, type: string, config: Record<string, unknown>) => (
   updatedAt: new Date(),
 });
 const AM_TRIGGER = trigger(AM_ID, "alertmanager", {
-  secret: "am-shared",
+  secret: triggerSecretDigest("am-shared"),
   events: ["firing"],
   severities: ["critical"],
 });
 const DD_TRIGGER = trigger(DD_ID, "datadog", {
-  secret: "dd-shared",
+  secret: triggerSecretDigest("dd-shared"),
   events: ["triggered"],
   priorities: ["P1", "P2"],
 });

@@ -63,6 +63,33 @@ describe("WorkLinkBadge", () => {
     expect(badge.getAttribute("title")).toContain("open · CI passing · approved");
   });
 
+  it("keeps the direct link separate from CI checks for open PRs and resolved references", () => {
+    const { rerender } = render(
+      <WorkLinkBadge link={pr} status={{ url: pr.url, state: "open", checks: "pending" }} />,
+    );
+    const button = screen.getByRole("button", { name: "CI checks for acme/app#607, pending" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("link").contains(button)).toBe(false);
+    expect(screen.getByRole("link").getAttribute("href")).toBe(pr.url);
+    const ref = { ...pr, kind: "ref" as const, url: "https://github.com/acme/app/issues/607" };
+    rerender(<WorkLinkBadge link={ref} status={{ url: ref.url, state: "open", checks: "none" }} />);
+    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("false");
+    rerender(<WorkLinkBadge link={ref} status={{ url: ref.url, state: "open" }} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("keeps a manual PR's mark and direct link without offering unavailable details", () => {
+    const link = { ...pr, url: "https://internal.example/changes/607" };
+    render(
+      <WorkLinkBadge link={link} status={{ url: link.url, state: "open", checks: "passing" }} />,
+    );
+    const badge = screen.getByRole("link");
+    expect(badge).toHaveAttribute("href", link.url);
+    expect(badge.querySelector("[data-mark]")).toHaveAttribute("data-mark", "bg-success");
+    expect(screen.queryByText("CI")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("keeps a draft grey", () => {
     render(<WorkLinkBadge link={pr} status={{ url: pr.url, state: "draft", checks: "none" }} />);
     const badge = screen.getByRole("link");

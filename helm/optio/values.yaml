@@ -725,9 +725,12 @@ auth:
     requireTls: false
 
 # ──────────────────────────────────────────────────────────────────────────────
-# GitHub webhook signature validation
+# Inbound webhook authentication
 # ──────────────────────────────────────────────────────────────────────────────
 webhook:
+  # Block POST /api/hooks/<path> without a configured HMAC key, including
+  # existing triggers. Configure senders before enabling this.
+  requireSigned: false
   # The receivers (/api/webhooks/github, /api/webhooks/slack/events,
   # /api/webhooks/slack/actions, /api/webhooks/linear, /api/webhooks/pagerduty,
   # /api/webhooks/gitlab, /api/webhooks/jira, /api/webhooks/sentry) take no

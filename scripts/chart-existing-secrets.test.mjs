@@ -14,7 +14,7 @@ const require = createRequire(new URL("../apps/cli/package.json", import.meta.ur
 const { parse } = require("yaml");
 
 const helmAvailable = spawnSync("helm", ["version", "--short"]).status === 0;
-describe("built-in database passwords from existing Secrets", { skip: !helmAvailable }, () => {
+describe("deployment environment and built-in database passwords", { skip: !helmAvailable }, () => {
   const render = (...extra) => {
     const result = spawnSync(
       "helm",
@@ -54,6 +54,26 @@ describe("built-in database passwords from existing Secrets", { skip: !helmAvail
     "--set",
     "redis.auth.existingSecret=redis-creds",
   ];
+
+  it("passes the signed webhook policy to both API and web only when enabled", () => {
+    for (const enabled of [false, true]) {
+      const docs = render(...existing, ...(enabled ? ["--set", "webhook.requireSigned=true"] : []));
+      const deployment = find(docs, "Deployment", "optio-api");
+      for (const name of ["api", "web"]) {
+        assert.equal(
+          env(container(deployment, name), "OPTIO_REQUIRE_SIGNED_WEBHOOKS")?.value,
+          enabled ? "true" : undefined,
+        );
+      }
+    }
+  });
+
+  it("rejects a string in place of a webhook policy boolean", () => {
+    assert.throws(
+      () => render(...existing, "--set-string", "webhook.requireSigned=false"),
+      /webhook.requireSigned must be true or false/,
+    );
+  });
 
   it("renders the chart's own Secrets and a URL with the password by default", () => {
     const docs = render("--set", "postgresql.auth.password=render-only");

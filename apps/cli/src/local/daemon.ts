@@ -285,22 +285,24 @@ export async function runDaemon(opts: {
     send({ type: "session", terminalId, agentSessionId });
   };
 
-  const hookServer = await startHookServer((terminalId, eventName, payload) => {
-    if (!manager.has(terminalId)) return;
-    // A hook from a terminal whose process just exited (the final Stop) still
-    // carries its session id, usage and transcript, sent ahead of its `exit`;
-    // attention is over for it.
-    if (manager.isLive(terminalId)) attention.hookEvent(terminalId, eventName);
-    // The agent's own session id makes the run resumable (`claude --resume`).
-    if (payload.sessionId) reportSession(terminalId, payload.sessionId);
-    // Every hook names the transcript; Stop is when a turn's usage is
-    // complete, but folding on each event keeps the header fresh mid-turn too.
-    if (payload.transcriptPath) {
-      const next = usage.update(terminalId, payload.transcriptPath);
-      if (next) send({ type: "usage", terminalId, usage: next });
-      sendTranscript(terminalId, transcript.update(terminalId, payload.transcriptPath));
-    }
-  });
+  const hookServer = await startHookServer(
+    (id) => manager.hookTokenFor(id),
+    (terminalId, eventName, payload) => {
+      // A hook from a terminal whose process just exited (the final Stop) still
+      // carries its session id, usage and transcript, sent ahead of its `exit`;
+      // attention is over for it.
+      if (manager.isLive(terminalId)) attention.hookEvent(terminalId, eventName);
+      // The agent's own session id makes the run resumable (`claude --resume`).
+      if (payload.sessionId) reportSession(terminalId, payload.sessionId);
+      // Every hook names the transcript; Stop is when a turn's usage is
+      // complete, but folding on each event keeps the header fresh mid-turn too.
+      if (payload.transcriptPath) {
+        const next = usage.update(terminalId, payload.transcriptPath);
+        if (next) send({ type: "usage", terminalId, usage: next });
+        sendTranscript(terminalId, transcript.update(terminalId, payload.transcriptPath));
+      }
+    },
+  );
 
   // Codex has no hooks Optio can use without asking the person to trust them;
   // its session is the rollout file its process holds open (codex-sessions.ts).

@@ -963,6 +963,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
               <Section step={1} label="When" hint="What starts it?" id="session-when">
                 <TriggerSelector
                   value={draft.trigger}
+                  savedWebhook={edit?.draft.trigger}
                   onChange={(trigger) => setDraft({ trigger, when: trigger.type })}
                   manualLabel="Now"
                   inset

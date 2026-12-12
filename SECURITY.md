@@ -44,6 +44,8 @@ Every agent runs with its permission checks skipped (Claude Code's `--dangerousl
 
 Agents read untrusted text (issues, PR diffs, web pages) and must be assumed prompt-injectable. Agent pods get no Kubernetes token, a separate service account, and GitHub App tokens limited to their repo. Enable `networkPolicy.enabled` in production so agent pods reach only the API and the internet (cloud metadata is denied by default). Ask Optio always runs in an agent pod of its own, never as a child of the API process (`docs/optio-assistant.md`).
 
+The [December security review](docs/audits/security-review-2026-12-11.md) covers trigger secrets, webhook signatures and Local hook authentication.
+
 Past reviews and their open items: `docs/security-review-2026-10.md`, `docs/audits/security-audit-2026-10-26.md`, `docs/security-audit-2026-10-26.md`, `docs/audits/code-hygiene-2026-11-07.md` (headers, cookies, CORS, secret scanning, risky-pattern sweep).
 
 ### Supply chain
@@ -75,6 +77,7 @@ If you plan to deploy Optio beyond a local development environment, consider the
 
 ### Secrets Management
 
+- Set a signing key on each generic webhook and [require signatures across the deployment](docs/trigger-delivery.md#requiring-signatures-across-a-deployment) with `webhook.requireSigned: true`.
 - Use a dedicated secrets manager (HashiCorp Vault, AWS Secrets Manager, GCP Secret Manager) instead of the built-in encrypted-at-rest storage for high-sensitivity credentials
 - Rotate the encryption key periodically
 - Never log or expose secret values — Optio already enforces this in code, but verify in your deployment
