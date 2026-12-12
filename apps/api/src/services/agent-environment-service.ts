@@ -379,6 +379,7 @@ export async function buildAgentEnvironment(
     connections
       .filter((c) => c.note?.trim())
       .map((c) => ({ id: c.connectionId, name: c.connectionName })),
+    agentType,
   );
   for (const conn of connections) {
     const entry = await connectionMcpEntry(conn, input);

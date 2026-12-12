@@ -416,7 +416,7 @@ function TemplateEditor({
     api
       .getWorkEnvironment({ agentType: known, owner: ownerOf(scope) })
       .then((o) => {
-        if (live) setSkills(promptSkills(o));
+        if (live) setSkills(promptSkills(o, known));
       })
       .catch(() => {});
     return () => {

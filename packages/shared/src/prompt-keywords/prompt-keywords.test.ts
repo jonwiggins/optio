@@ -192,7 +192,7 @@ describe("effective skills", () => {
         { name: `${prefix} East`, id: "b0081610-6e56-4098-bd7b-aed737208522" },
         { name: `${prefix} West`, id: "8bb1a423-b392-4fc1-9a26-babc22ab1fb1" },
       ];
-      const { names, reserved, ambiguous } = connectionSkillNames(notes);
+      const { names, reserved, ambiguous } = connectionSkillNames(notes, "claude-code");
       const base = `connection-${prefix}`;
       expect([...ambiguous]).toEqual([base]);
       expect(reserved.has(base)).toBe(true);
@@ -204,6 +204,41 @@ describe("effective skills", () => {
       }
     },
   );
+
+  it("keeps Codex collision groups distinct even when their shortened prefixes match", () => {
+    const prefix = "x".repeat(14);
+    const notes = ["East", "West"].flatMap((region, i) =>
+      ["a", "b"].map((zone, j) => ({
+        id: `b0081610-6e56-4098-bd7b-aed7372085${i}${j}`,
+        name: `${prefix} ${region} ${"y".repeat(32)} ${zone}`,
+      })),
+    );
+    const lookalike = { id: "other", name: `${prefix}--${notes[0].id}` };
+    const { names, ambiguous, reserved } = connectionSkillNames([...notes, lookalike], "codex");
+    expect(ambiguous.size).toBe(2);
+    expect(new Set(names.values()).size).toBe(5);
+    for (const note of notes) {
+      const value = `connection-${prefix}--${note.id}`;
+      expect(names.get(note.id)).toBe(value);
+      expect(reserved.has(value)).toBe(true);
+    }
+    expect(names.get(lookalike.id)).toBe(`connection-${prefix}-${notes[0].id}`);
+  });
+
+  it("warns on oversized Codex skill mentions and excludes them from suggestions", () => {
+    const valid = "s".repeat(64);
+    const long = valid + "s";
+    const skills = [valid, long].map((name) => ({ name, on: true }));
+    const ctx = { ...codex, skills };
+    expect(one(`$${valid}`, ctx).severity).toBe("active");
+    expect(one(`$${long}`, ctx)).toMatchObject({
+      severity: "warning",
+      message: expect.stringContaining("64 characters"),
+    });
+    expect(one(`/${long}`, ctx).message).toContain("64 characters");
+    expect(keywordSuggestions("", ctx).map((s) => s.label)).toEqual(["Request goal", `$${valid}`]);
+    expect(one(`/${long}`, { ...claude, skills }).severity).toBe("active");
+  });
 
   it("includes only note-bearing, enabled connections usable by this work", () => {
     const item = (id: string) => ({ id, name: id, scope: "workspace", default: true });
@@ -219,13 +254,13 @@ describe("effective skills", () => {
         enabled: id !== "off",
       })),
     };
-    const ctx = { ...codex, skills: promptSkills(env) };
+    const ctx = { ...codex, skills: promptSkills(env, "codex") };
     expect(ctx.skills).toEqual([{ name: "connection-work", on: true }]);
     expect(one("$connection-work", ctx).severity).toBe("active");
     expect(
       one("$connection-work", {
         ...ctx,
-        skills: promptSkills(env, { connections: { remove: ["work"] } }),
+        skills: promptSkills(env, "codex", { connections: { remove: ["work"] } }),
       }).severity,
     ).toBe("warning");
     expect(

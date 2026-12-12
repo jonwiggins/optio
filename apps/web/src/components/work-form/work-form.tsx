@@ -768,7 +768,8 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     () => ({
       harness: isCommand(draft) ? "" : draft.runtime,
       delivery: promptDeliveryFor(kind, local),
-      skills: podWork && envOptions ? promptSkills(envOptions, draft.settings) : null,
+      skills:
+        podWork && envOptions ? promptSkills(envOptions, draft.runtime, draft.settings) : null,
     }),
     [draft, kind, local, podWork, envOptions],
   );

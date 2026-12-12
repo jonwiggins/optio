@@ -21,11 +21,21 @@ export function connectionSlug(name: string): string {
   );
 }
 
-function noteName(name: string): string {
+// Codex validates the normalized name in SKILL.md (including the prefix).
+// https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/skills/src/parser.rs
+export const CODEX_SKILL_NAME_LIMIT = 64;
+
+export function codexSkillNameTooLong(name: string): boolean {
+  return [...name.trim().replace(/\s+/g, " ")].length > CODEX_SKILL_NAME_LIMIT;
+}
+
+function noteName(name: string, harness: string | null, suffix = ""): string {
   // Leave room for the prefix and a collision suffix. Joining alphanumeric
   // runs means truncation can leave at most one trailing separator.
-  const slug = connectionSlug(name).slice(0, 160);
-  return `connection-${slug.endsWith("-") ? slug.slice(0, -1) : slug}`;
+  const prefix = "connection-";
+  const limit = harness === "codex" ? CODEX_SKILL_NAME_LIMIT - prefix.length - suffix.length : 160;
+  const slug = connectionSlug(name).slice(0, limit);
+  return `${prefix}${slug.endsWith("-") ? slug.slice(0, -1) : slug}${suffix}`;
 }
 
 /**
@@ -33,18 +43,23 @@ function noteName(name: string): string {
  * both under distinct names. A normal slug can never contain the double dash.
  * The IDs are the same UUIDs the work already uses for its overrides.
  */
-export function connectionSkillNames(notes: { id: string; name: string }[]) {
+export function connectionSkillNames(
+  notes: { id: string; name: string }[],
+  harness: string | null,
+) {
   const taken = new Set<string>();
   const ambiguous = new Set<string>();
   for (const note of notes) {
-    const base = noteName(note.name);
+    const base = noteName(note.name, harness);
     if (taken.has(base)) ambiguous.add(base);
     taken.add(base);
   }
   const names = new Map<string, string>();
   for (const note of notes) {
-    const base = noteName(note.name);
-    const name = ambiguous.has(base) ? `${base}--${connectionSlug(note.id)}` : base;
+    const base = noteName(note.name, harness);
+    const name = ambiguous.has(base)
+      ? noteName(note.name, harness, `--${connectionSlug(note.id)}`)
+      : base;
     names.set(note.id, name);
     taken.add(name);
   }
@@ -53,7 +68,11 @@ export function connectionSkillNames(notes: { id: string; name: string }[]) {
 }
 
 /** The same owner-scoped resources and effective overrides used to build the pod. */
-export function promptSkills(env: WorkEnvironmentOptions, settings?: WorkSettings): PromptSkill[] {
+export function promptSkills(
+  env: WorkEnvironmentOptions,
+  harness: string | null,
+  settings?: WorkSettings,
+): PromptSkill[] {
   const enabledIds = (items: WorkEnvironmentItem[], part: "connections" | "skills") =>
     new Set(
       applyIdOverrides(
@@ -74,6 +93,7 @@ export function promptSkills(env: WorkEnvironmentOptions, settings?: WorkSetting
   const on = enabledIds(available, "connections");
   const { names, reserved, ambiguous } = connectionSkillNames(
     available.filter((c) => on.has(c.id)),
+    harness,
   );
   const skills = enabledIds(env.skills, "skills");
   const conflicts = new Set(
@@ -89,7 +109,7 @@ export function promptSkills(env: WorkEnvironmentOptions, settings?: WorkSetting
     });
   }
   for (const conn of available) {
-    const name = names.get(conn.id) ?? noteName(conn.name);
+    const name = names.get(conn.id) ?? noteName(conn.name, harness);
     if (!on.has(conn.id) && reserved.has(name)) continue;
     out.push({
       name,

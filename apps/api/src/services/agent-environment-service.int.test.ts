@@ -144,14 +144,18 @@ describe("buildAgentEnvironment", () => {
     const admin = { workspaceId: w.ws.id, userId: null, isAdmin: true };
     const org = await environmentOptions({ ...base, ownerUserId: null }, admin);
     expect(org.catalog.some((e) => e.id === note.id)).toBe(true);
-    expect(promptSkills(org).map((s) => s.name)).not.toContain("connection-acme-aws");
+    expect(promptSkills(org, base.agentType).map((s) => s.name)).not.toContain(
+      "connection-acme-aws",
+    );
     const mine = await environmentOptions(base);
     const token = "$connection-acme-aws";
     const checked = (skills: ReturnType<typeof promptSkills>) =>
       checkPromptKeywords(token, { harness: "codex", delivery: "start", skills })[0];
-    expect(checked(promptSkills(mine)).severity).toBe("active");
+    expect(checked(promptSkills(mine, base.agentType)).severity).toBe("active");
     const settings = { connections: { remove: [note.id] } };
-    expect(checked(promptSkills(mine, settings)).message).toContain("off for this work");
+    expect(checked(promptSkills(mine, base.agentType, settings)).message).toContain(
+      "off for this work",
+    );
     expect(
       filesOf(await build({ ...base, settings })).some((f) =>
         f.path.includes("connection-acme-aws"),
@@ -164,7 +168,7 @@ describe("buildAgentEnvironment", () => {
     );
     expect(files).toHaveLength(1);
     expect(files[0].content).toContain("aws sts get-caller-identity");
-    expect(checked(promptSkills(await environmentOptions(base))).message).toContain(
+    expect(checked(promptSkills(await environmentOptions(base), base.agentType)).message).toContain(
       "takes precedence",
     );
     expect(
@@ -181,7 +185,7 @@ describe("buildAgentEnvironment", () => {
     const b = await make("My-AWS");
     const opts = await environmentOptions(base);
     const settings = { connections: { add: [a.id, b.id] } };
-    const skills = promptSkills(opts, settings);
+    const skills = promptSkills(opts, base.agentType, settings);
     const context = { harness: "codex", delivery: "start" as const, skills };
     expect(checkPromptKeywords("$connection-my-aws", context)[0].message).toMatch(
       /Multiple connection/,
@@ -193,10 +197,53 @@ describe("buildAgentEnvironment", () => {
       expect(file?.content).toContain(`# ${conn.name}`);
       expect(checkPromptKeywords(`$${name}`, context)[0].severity).toBe("active");
     }
-    const one = promptSkills(opts, { connections: { add: [a.id] } });
+    const one = promptSkills(opts, base.agentType, { connections: { add: [a.id] } });
     expect(checkPromptKeywords("$connection-my-aws", { ...context, skills: one })[0].severity).toBe(
       "active",
     );
+  });
+
+  it("uses the same shortened Codex names in setup and the editor, keeping both IDs after a collision", async () => {
+    const ws = await insertWorkspace();
+    const base = { repoUrl: null, workspaceId: ws.id, agentType: "codex", ownerUserId: null };
+    const common = "x".repeat(53);
+    const make = (name: string) =>
+      createConnection({ name, providerSlug: "aws", config: { AWS_REGION: "us-east-1" } }, ws.id);
+    const a = await make(`${common} East`);
+    const b = await make(`${common} West`);
+    const oversized = "z".repeat(65);
+    await createSkill({ name: oversized, prompt: "too long for Codex" }, ws.id);
+    const opts = await environmentOptions(base);
+    const single = { connections: { add: [a.id] } };
+    const short = `connection-${common}`;
+    const files = filesOf(await build({ ...base, settings: single }));
+    expect(files.some((f) => f.path.includes(oversized))).toBe(false);
+    expect(files.find((f) => f.path.endsWith(`/skills/${short}/SKILL.md`))?.content).toContain(
+      `name: ${short}\n`,
+    );
+    const context = {
+      harness: base.agentType,
+      delivery: "start" as const,
+      skills: promptSkills(opts, base.agentType, single),
+    };
+    expect(checkPromptKeywords(`$${short}`, context)[0].severity).toBe("active");
+    expect(checkPromptKeywords(`$${oversized}`, context)[0].message).toContain("64 characters");
+
+    const settings = { connections: { add: [a.id, b.id] } };
+    const both = { ...context, skills: promptSkills(opts, base.agentType, settings) };
+    expect(checkPromptKeywords(`$${short}`, both)[0].message).toMatch(/Multiple connection/);
+    const notes = filesOf(await build({ ...base, settings }));
+    for (const conn of [a, b]) {
+      const name = `connection-${common.slice(0, 15)}--${conn.id}`;
+      const file = notes.find((f) => f.path.endsWith(`/skills/${name}/SKILL.md`));
+      expect(file?.content).toContain(`name: ${name}\n`);
+      expect(file?.content).toContain(`# ${conn.name}`);
+      expect(checkPromptKeywords(`$${name}`, both)[0].severity).toBe("active");
+    }
+
+    const claude = skillPaths(await build({ ...base, agentType: "claude-code", settings }));
+    expect(claude).toContain(`.claude/skills/${short}-east/SKILL.md`);
+    expect(claude).toContain(`.claude/commands/${oversized}.md`);
   });
 
   it("isolates Codex skills by run even without MCP servers or a repo", async () => {

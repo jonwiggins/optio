@@ -4,7 +4,7 @@
  * the work doesn't have, or a prompt Optio doesn't hand over as the agent's
  * first message.
  */
-import type { PromptSkill } from "./skills.js";
+import { CODEX_SKILL_NAME_LIMIT, codexSkillNameTooLong, type PromptSkill } from "./skills.js";
 import type { WorkKind } from "../work/spec.js";
 import {
   CLAUDE_COMMANDS,
@@ -440,7 +440,10 @@ export function checkPromptKeywords(prompt: string, ctx: KeywordContext): Checke
     }
     if (checked) {
       if (checked.kind === "skill") {
-        const warning = skillNamed(ctx, t.name)?.warning;
+        const warning =
+          ctx.harness === "codex" && codexSkillNameTooLong(t.name)
+            ? `Codex skips skills with names longer than ${CODEX_SKILL_NAME_LIMIT} characters. Shorten the skill name.`
+            : skillNamed(ctx, t.name)?.warning;
         if (warning) checked = { ...checked, severity: "warning", message: warning };
       }
       // Jobs substitute simple parameters only. A literal {{#if}} before a
@@ -504,7 +507,9 @@ export function keywordSuggestions(prompt: string, ctx: KeywordContext): Keyword
     .filter((name) =>
       harness === "claude-code"
         ? /^[A-Za-z][\w:.-]*$/.test(name) && name !== "goal" && !CLAUDE_COMMANDS.has(name)
-        : /^[A-Za-z][\w:-]*$/.test(name) && !CODEX_IGNORED_MENTIONS.has(name.toUpperCase()),
+        : /^[A-Za-z][\w:-]*$/.test(name) &&
+          !codexSkillNameTooLong(name) &&
+          !CODEX_IGNORED_MENTIONS.has(name.toUpperCase()),
     )
     .slice(0, 6);
   if (harness === "claude-code") {

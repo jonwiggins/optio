@@ -54,6 +54,12 @@ slug, each note gets a separate name ending in `--<connection-id>`. The editor
 warns when the shorter name would be ambiguous. Renaming a connection or
 changing its toggle updates these names.
 
+[Codex limits skill names to 64 characters](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/skills/src/parser.rs).
+Optio shortens connection names to fit, including the `connection-` prefix.
+If the shortened names collide, Optio reserves space for the full ID suffix.
+Custom skills keep their configured names. Codex pods skip oversized custom
+skills and the editor warns on mentions of them.
+
 ## Set a goal
 
 **Claude Code** supports [`/goal`](https://code.claude.com/docs/en/goal)

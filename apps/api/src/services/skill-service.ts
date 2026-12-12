@@ -4,6 +4,7 @@ import { db } from "../db/client.js";
 import { customSkills } from "../db/schema.js";
 import { usableBy, visibleOwner, type Actor } from "./ownership.js";
 import { isSafeSkillName } from "../utils/skill-name.js";
+import { codexSkillNameTooLong } from "@optio/shared";
 import type {
   CreateCustomSkillInput,
   CustomSkillConfig,
@@ -176,7 +177,8 @@ export function buildSkillSetupFiles(
 ): Array<{ path: string; content: string }> {
   const out: Array<{ path: string; content: string }> = [];
   for (const skill of skills) {
-    if (!isSafeSkillName(skill.name)) continue;
+    if (!isSafeSkillName(skill.name) || (codexSkillsDir && codexSkillNameTooLong(skill.name)))
+      continue;
     if (skill.layout === "skill-dir" || codexSkillsDir) {
       const baseDir = `${codexSkillsDir ?? ".claude/skills"}/${skill.name}`;
       out.push({
