@@ -31,6 +31,10 @@ BEGIN
   END IF;
   NEW.audience := NULL;
 
+  -- Older create_work records had neither a target nor its kind. The
+  -- caller alone cannot tell us whether this created a private Job.
+  IF NEW.action = 'mcp.create_work' AND NEW.params->>'kind' IS NULL THEN RETURN NEW; END IF;
+
   IF family = 'connection' THEN
     target := COALESCE(NEW.params->>'connectionId', NEW.params->>'id', NEW.result->>'id')::uuid;
     SELECT id, owner_user_id, workspace_id INTO subject, owner_id, tenant
@@ -51,7 +55,7 @@ BEGIN
     IF run_owner IS NOT NULL AND owner_id IS NOT NULL AND run_owner <> owner_id THEN RETURN NEW; END IF;
     owner_id := COALESCE(run_owner, owner_id);
   ELSIF family IN ('workflow', 'workflow_trigger')
-     OR (NEW.action = 'work.create' AND NEW.params->>'kind' = 'standalone')
+     OR (NEW.action IN ('work.create','mcp.create_work') AND NEW.params->>'kind' = 'standalone')
      OR (NEW.action = 'task.create' AND NEW.params->>'type' = 'standalone')
      OR NEW.action IN ('mcp.update_work','mcp.run_work','mcp.set_work_enabled','mcp.delete_work',
                        'mcp.set_schedule','mcp.delete_schedule','mcp.create_trigger','mcp.update_trigger','mcp.delete_trigger') THEN

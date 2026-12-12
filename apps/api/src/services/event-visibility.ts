@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
@@ -10,6 +10,7 @@ import {
   workDefinitions,
   workflowRuns,
 } from "../db/schema.js";
+import { isAuthDisabled } from "./oauth/index.js";
 import { visibleAction } from "./optio-action-service.js";
 import { canSee, type Actor } from "./ownership.js";
 
@@ -115,7 +116,7 @@ export async function globalEventFor(
       return null;
     if (
       !actor.userId ||
-      !actor.workspaceId ||
+      (!actor.workspaceId && !isAuthDisabled()) ||
       workspaceId !== actor.workspaceId ||
       !("actionId" in audience) ||
       typeof audience.actionId !== "string"
@@ -129,8 +130,11 @@ export async function globalEventFor(
       .where(
         and(
           eq(optioActions.id, audience.actionId),
-          eq(optioActions.workspaceId, actor.workspaceId),
-          visibleAction(actor.userId),
+          actor.workspaceId
+            ? and(eq(optioActions.workspaceId, actor.workspaceId), visibleAction(actor.userId))
+            : // The local operator has no workspace and a synthetic, non-UUID
+              // user id. Only forward its own unscoped, resolved actions.
+              and(isNull(optioActions.workspaceId), eq(optioActions.audience, "shared")),
         ),
       );
     if (!action) return null;

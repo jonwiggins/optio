@@ -1,3 +1,4 @@
+import type { FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -16,6 +17,8 @@ import {
   insertWorkflowRun,
   insertWorkspace,
 } from "../test-utils/integration/fixtures.js";
+import { authenticateWs } from "../ws/ws-auth.js";
+import { wsActor } from "../ws/ws-authz.js";
 import { globalEventFor } from "../services/event-visibility.js";
 import { activityRoutes } from "./activity.js";
 import { connectionRoutes } from "./connections.js";
@@ -230,6 +233,45 @@ describe("private audit entries", () => {
     await waitForAction(workspaceId, "connection.delete");
     await visible(workspaceId, owner, [...names, "connection.update", "connection.delete"]);
     await visible(workspaceId, admin, ["connection.update"]);
+  });
+
+  it("delivers null-workspace activity only to the auth-disabled operator", async () => {
+    const [row] = await db
+      .insert(optioActions)
+      .values({ workspaceId: null, action: "usage.export", success: true })
+      .returning();
+    const event = {
+      type: "activity:new",
+      action: row.action,
+      audience: { workspaceId: null, ownerUserId: null, actionId: row.id },
+    };
+    process.env.OPTIO_AUTH_DISABLED = "true";
+    try {
+      const local = await authenticateWs(
+        {
+          close() {
+            throw new Error("closed");
+          },
+        },
+        { headers: {} } as FastifyRequest,
+      );
+      const actor = wsActor(local!);
+      expect(await globalEventFor(event, actor)).toMatchObject({ action: row.action });
+      expect(
+        await globalEventFor(
+          { ...event, audience: { ...event.audience, workspaceId: randomUUID() } },
+          actor,
+        ),
+      ).toBeNull();
+    } finally {
+      delete process.env.OPTIO_AUTH_DISABLED;
+    }
+    expect(
+      await globalEventFor(event, { userId: admin, workspaceId: null, isAdmin: true }),
+    ).toBeNull();
+    expect(
+      await globalEventFor(event, { userId: "local", workspaceId: null, isAdmin: true }),
+    ).toBeNull();
   });
 
   it("keeps private live activity from non-owners, including admins", async () => {
