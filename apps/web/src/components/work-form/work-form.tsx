@@ -333,9 +333,20 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const [ownerNote, setOwnerNote] = useState<string | null>(null);
   // What the runtime can sign in with — its keys and tokens, Bedrock providers —
   // for the work's owner (never values), and what `+` can add.
-  const [credentials, setCredentials] = useState<AgentCredential[]>([]);
-  const [addable, setAddable] = useState<AgentCredentialMethodOption[]>([]);
-  const [credentialsLoaded, setCredentialsLoaded] = useState(false);
+  const [credentialResult, setCredentialResult] = useState<{
+    runtime: string;
+    owner: WorkDraft["owner"];
+    credentials: AgentCredential[];
+    addable: AgentCredentialMethodOption[];
+    failed?: boolean;
+  } | null>(null);
+  const [credentialAttempt, setCredentialAttempt] = useState(0);
+  // A previous runtime or owner may still have a result until the effect runs.
+  const signIns =
+    credentialResult?.runtime === draft.runtime && credentialResult.owner === draft.owner
+      ? credentialResult
+      : null;
+  const credentials = signIns?.credentials ?? [];
   const [addCredential, setAddCredential] = useState(false);
   const { hosts, loading: hostsLoading } = useLocalHosts();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -386,34 +397,30 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   }, []);
 
   // The sign-ins follow the runtime and the owner (yours are offered for your work).
+  const { runtime, owner } = draft;
   useEffect(() => {
-    if (draft.runtime === TERMINAL) {
-      setCredentials([]);
-      setAddable([]);
-      setCredentialsLoaded(true);
-      return;
-    }
+    setCredentialResult(null);
+    if (runtime === TERMINAL) return;
     let live = true;
-    setCredentialsLoaded(false);
     api
-      .listAgentCredentials(draft.runtime, draft.owner)
-      .then((res) => {
-        if (!live) return;
-        setCredentials(res.credentials ?? []);
-        setAddable(res.addable ?? []);
+      .listAgentCredentials(runtime, owner)
+      .then(({ credentials, addable }) => {
+        if (live)
+          setCredentialResult({
+            runtime,
+            owner,
+            credentials: credentials ?? [],
+            addable: addable ?? [],
+          });
       })
       .catch(() => {
-        if (!live) return;
-        setCredentials([]);
-        setAddable([]);
-      })
-      .finally(() => {
-        if (live) setCredentialsLoaded(true);
+        if (live)
+          setCredentialResult({ runtime, owner, credentials: [], addable: [], failed: true });
       });
     return () => {
       live = false;
     };
-  }, [draft.runtime, draft.owner]);
+  }, [runtime, owner, credentialAttempt]);
 
   // Someone else's private work (an admin's view): read-only, named in the banner.
   const foreignOwnerId = edit?.foreignOwnerId ?? null;
@@ -542,13 +549,6 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const gaps = missingFields(draft, sentenceCtx);
   const prPlan = followThrough(draft, policyRepo);
   const available = !!edit || draftAvailable(draft, features);
-  const canSubmit =
-    !readOnly &&
-    !submitting &&
-    available &&
-    (!!edit || featuresLoaded) &&
-    gaps.length === 0 &&
-    (!draft.withRepo || !!effectiveRepoUrl);
   // Named for what it is ("Job 12", "Terminal 12"), numbered after everything
   // the unified list counts; while the count is unknown (or the API predates
   // `total`) fall back to a timestamp so two unnamed rows never collide.
@@ -809,15 +809,41 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     const p = c.kind === "provider" ? providers.find((x) => x.id === c.providerId) : undefined;
     return { credential: c, disabled: p ? providerDisabled(draft, p, machine) : undefined };
   });
+  // A selected sign-in must have a matching, usable option. Never run
+  // under a saved identity the picker can't show. Default stays selectable.
+  const signInId = isTerminal ? null : signInValue(draft);
+  const selected = signInOptions.find((o) => o.credential.id === signInId);
+  const loadingSignIn = !signIns || (signInId?.startsWith("provider:") && !providersLoaded);
+  const signInProblem = !signInId
+    ? null
+    : loadingSignIn
+      ? "Loading saved credential…"
+      : signIns.failed
+        ? "Could not load the saved credential."
+        : !selected
+          ? "The saved credential is unavailable."
+          : selected.disabled
+            ? `${selected.disabled}.`
+            : null;
+  const canSubmit =
+    !readOnly &&
+    !submitting &&
+    available &&
+    !signInProblem &&
+    (!!edit || featuresLoaded) &&
+    gaps.length === 0 &&
+    (!draft.withRepo || !!effectiveRepoUrl);
   const defaultCredential = credentials.find((c) => c.default);
-  const signInHint = credential
-    ? `Signs in with ${credential.label}.`
-    : provider
-      ? `Reaches its models through ${provider.name} (${provider.region}).`
-      : `Default uses the agent's usual sign-in${
-          defaultCredential ? ` (${defaultCredential.label})` : ""
-        }.`;
-  const showSignIn = !isTerminal && (local ? signInOptions.length > 0 : true);
+  const signInHint =
+    signInProblem ??
+    (credential
+      ? `Signs in with ${credential.label}.`
+      : provider
+        ? `Reaches its models through ${provider.name} (${provider.region}).`
+        : `Default uses the agent's usual sign-in${
+            defaultCredential ? ` (${defaultCredential.label})` : ""
+          }.`);
+  const showSignIn = !isTerminal && (!local || signInOptions.length > 0 || !!signInId);
   const summaries = {
     when: WHEN_META[draft.when].label,
     where: local
@@ -843,12 +869,18 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
         <AddCredentialDialog
           agentType={draft.runtime}
           agentLabel={runtimeLabel(draft.runtime)}
-          addable={addable}
+          addable={signIns?.addable ?? []}
           isAdmin={isAdmin}
           initialOwner={draft.owner}
           onClose={() => setAddCredential(false)}
           onAdded={(c) => {
-            setCredentials((list) => [c, ...list.filter((x) => x.id !== c.id)]);
+            setCredentialResult(
+              (current) =>
+                current && {
+                  ...current,
+                  credentials: [c, ...current.credentials.filter((x) => x.id !== c.id)],
+                },
+            );
             if (c.owner === "me" && draft.owner !== "me") {
               setOwnerNote(`${c.label} is yours, so this work now runs as you.`);
             }
@@ -1292,8 +1324,8 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                         <SignInRow
                           compact={compact}
                           options={signInOptions}
-                          value={signInValue(draft)}
-                          loading={!credentialsLoaded}
+                          value={signInId}
+                          loading={!!loadingSignIn}
                           hint={signInHint}
                           onPick={(c) => {
                             if (c && c.owner === "me" && !local && draft.owner !== "me") {
@@ -1923,7 +1955,23 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     : "border-t border-border pt-4"
                 }
               >
-                {!available ? (
+                {signInProblem ? (
+                  <p role="status" className="text-xs text-warning">
+                    {signInProblem}{" "}
+                    {loadingSignIn
+                      ? "Wait or choose Default."
+                      : "Choose another sign-in or Default."}
+                    {signIns?.failed && (
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => setCredentialAttempt((n) => n + 1)}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </p>
+                ) : !available ? (
                   <p role="alert" className="text-xs text-warning">
                     This combination is unavailable. Choose another runtime or run location.
                   </p>

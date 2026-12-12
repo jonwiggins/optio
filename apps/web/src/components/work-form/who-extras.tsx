@@ -53,11 +53,12 @@ export function SignInRow({
   compact?: boolean;
 }) {
   const known = value === null || options.some((o) => o.credential.id === value);
-  const reasons = options.filter((o) => o.disabled);
-  const pick = (id: string) =>
-    onPick(
-      id === DEFAULT ? null : (options.find((o) => o.credential.id === id)?.credential ?? null),
-    );
+  const reasons = options.filter((o) => o.disabled && o.credential.id !== value);
+  const pick = (id: string) => {
+    if (id === DEFAULT) return onPick(null);
+    const option = options.find((o) => o.credential.id === id);
+    if (option && !option.disabled) onPick(option.credential);
+  };
   const choices = [
     { value: DEFAULT, label: "Default", testId: "credential-default", disabled: undefined },
     ...options.map((o) => ({
@@ -66,13 +67,13 @@ export function SignInRow({
       disabled: o.disabled,
       testId: `credential-${o.credential.id}`,
     })),
-    ...(value !== null && !known && !loading
+    ...(value !== null && !known
       ? [
           {
             value,
-            label: "Removed credential",
-            disabled: "It was removed — pick another",
-            testId: "credential-removed",
+            label: loading ? "Loading saved credential…" : "Credential unavailable",
+            disabled: loading ? "Wait or choose Default" : "Choose another sign-in or Default",
+            testId: loading ? "credential-loading" : "credential-removed",
           },
         ]
       : []),

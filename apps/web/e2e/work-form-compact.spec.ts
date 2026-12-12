@@ -227,3 +227,120 @@ for (const layout of ["Compact", "Standard"]) {
     });
   });
 }
+
+const savedId = "59faca69-900f-4de6-bf37-af3fef4176ad";
+const signIn = (page: Page) => page.getByLabel("Signed in with", { exact: true });
+const savedSecret = { credential: `secret:${savedId}` };
+
+for (const kind of ["secret", "provider"] as const) {
+  test(`a saved ${kind} stays selected and blocks submission until confirmed in both layouts`, async ({
+    page,
+  }) => {
+    const id = `${kind}:${savedId}`;
+    const isProvider = kind === "provider";
+    const saved = isProvider ? { modelProvider: savedId } : savedSecret;
+    const label = isProvider ? "Bedrock account" : "Service account";
+    if (isProvider) {
+      await page.route("**/api/model-providers", (route) =>
+        route.fulfill({
+          json: {
+            providers: [
+              {
+                id: savedId,
+                name: label,
+                agents: ["codex"],
+                ownerUserId: null,
+                region: "us-east-1",
+                podCredential: "ambient",
+                models: { codex: [{ id: "test", label: "Test" }] },
+              },
+            ],
+          },
+        }),
+      );
+    }
+    let release!: () => void;
+    const delay = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/agents/credentials?*agentType=codex*", async (route) => {
+      await delay;
+      await route.fulfill({
+        json: {
+          credentials: [
+            {
+              id,
+              label,
+              kind,
+              method: isProvider ? "bedrock" : "api-key",
+              providerId: isProvider ? savedId : undefined,
+              owner: "workspace",
+              default: false,
+            },
+          ],
+          addable: [],
+        },
+      });
+    });
+    await open(page, { runtime: "codex", agentOptions: { codex: saved } });
+    await layoutButton(page, "Compact").click();
+    const selected = signIn(page).locator("option:checked");
+    try {
+      await expect(signIn(page)).toHaveValue(id);
+      await prompt(page).fill("Check the retry.");
+      await page.getByLabel("Work name").fill("Retry check");
+      await expect(selected).toContainText("Loading saved credential");
+      await expect(submit(page)).toBeDisabled();
+      await layoutButton(page, "Standard").click();
+      await page.getByTestId("credential-loading").click();
+      await expect(page.getByTestId("credential-loading")).toHaveAttribute("aria-pressed", "true");
+      await expect(submit(page)).toBeDisabled();
+      await layoutButton(page, "Compact").click();
+    } finally {
+      release();
+    }
+    await expect(selected).toHaveText(label);
+    await expect(submit(page)).toBeEnabled();
+    expect((await submitDraft(page)).who.agentOptions).toMatchObject(saved);
+
+    if (isProvider) {
+      // The seeded machine can't use the pod's provider. Keep it visible
+      // until the user explicitly chooses the machine's own sign-in.
+      await page.getByRole("button", { name: "My machine" }).click();
+      await page.getByLabel("Directory", { exact: true }).selectOption("/Users/e2e/notes");
+      await expect(signIn(page)).toHaveValue(id);
+      await expect(selected).toContainText("Update Optio Local");
+      await expect(
+        page.getByRole("status").filter({ hasText: "choose another sign-in" }),
+      ).toBeVisible();
+      await expect(submit(page)).toBeDisabled();
+      await signIn(page).selectOption({ label: "Default" });
+      await expect(selected).toHaveText("Default");
+      await expect(submit(page)).toBeEnabled();
+      expect((await submitDraft(page)).who.agentOptions?.modelProvider).toBeUndefined();
+    }
+  });
+}
+
+test("a failed credential lookup allows retry and explicit clearing without sending the saved key", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/api/agents/credentials?*agentType=codex*", async (route) => {
+    if (++attempts === 1) await route.fulfill({ status: 503, json: { error: "Offline" } });
+    else await route.fulfill({ json: { credentials: [], addable: [] } });
+  });
+  await open(page, { runtime: "codex", agentOptions: { codex: savedSecret } });
+  await layoutButton(page, "Compact").click();
+  const selected = signIn(page).locator("option:checked");
+  await expect(selected).toContainText("Credential unavailable");
+  await prompt(page).fill("Check the retry.");
+  await page.getByLabel("Work name").fill("Retry check");
+  await expect(submit(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText(/The saved credential is unavailable/)).toBeVisible();
+  await expect(submit(page)).toBeDisabled();
+  await signIn(page).selectOption({ label: "Default" });
+  await expect(submit(page)).toBeEnabled();
+  expect((await submitDraft(page)).who.agentOptions?.credential).toBeUndefined();
+});
