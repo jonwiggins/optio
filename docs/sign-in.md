@@ -77,7 +77,7 @@ and one they belong to with a lower role. Either place can turn it on:
   sets it, **the config wins**: whatever was saved in the app no longer
   applies, `GET /api/deployment-settings` reports
   `source: "config"` and `configEnv: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES"`,
-  `PUT` refuses to change it (409, `details: "config_managed"`), and Settings
+  `PUT` refuses to change it (409, "Set by … in the deployment config; change it there"), and Settings
   shows the value greyed out with "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES
   in the deployment config". Unset (or empty), the app's value applies.
 

@@ -29,7 +29,7 @@ describe("pinnedBy", () => {
 });
 
 describe("configPinnedRefusal", () => {
-  it("names the field and the variable of the first pinned change", () => {
+  it("names the variable of the first pinned change", () => {
     expect(
       configPinnedRefusal(
         [
@@ -38,7 +38,7 @@ describe("configPinnedRefusal", () => {
         ],
         { OPTIO_A: "true", OPTIO_C: "true" },
       ),
-    ).toBe("mine is set by OPTIO_A in the deployment config; change it there");
+    ).toBe("Set by OPTIO_A in the deployment config; change it there");
   });
 
   it("is null when nothing asked for is pinned", () => {

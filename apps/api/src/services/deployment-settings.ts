@@ -105,16 +105,17 @@ export function pinnedBy(
 
 /**
  * The message refusing a change to settings the deployment's config pins
- * (the route answers 409 with it), or null when none of `changes` is pinned.
+ * (the route answers 409 `{ error }` with it — the same words and shape as
+ * PR #751's `ConfigManagedError`), or null when none of `changes` is pinned.
  * `changes` pairs each field in the request body with its setting.
  */
 export function configPinnedRefusal(
   changes: ReadonlyArray<readonly [field: string, setting: ConfigPinnable]>,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  for (const [field, setting] of changes) {
+  for (const [, setting] of changes) {
     const by = pinnedBy(setting, env);
-    if (by) return `${field} is set by ${by} in the deployment config; change it there`;
+    if (by) return `Set by ${by} in the deployment config; change it there`;
   }
   return null;
 }

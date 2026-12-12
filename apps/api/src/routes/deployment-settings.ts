@@ -241,7 +241,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         PINNABLE.filter(([field]) => req.body[field] !== undefined),
       );
       if (pinned) {
-        return reply.status(409).send({ error: pinned, details: "config_managed" });
+        return reply.status(409).send({ error: pinned });
       }
       const changes: Array<[string, unknown]> = [];
       if (req.body.remoteWorkspaces !== undefined)

@@ -282,9 +282,9 @@ describe("a setting the deployment's config pins (deploymentAdminsAllWorkspaces)
             payload,
           });
           expect(put.statusCode).toBe(409);
-          expect(put.json()).toMatchObject({
-            error: expect.stringContaining("OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES"),
-            details: "config_managed",
+          expect(put.json()).toEqual({
+            error:
+              "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES in the deployment config; change it there",
           });
         }
         expect(await getDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key)).toBe(saved);
