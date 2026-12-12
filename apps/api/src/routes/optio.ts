@@ -280,9 +280,17 @@ export async function optioRoutes(rawApp: FastifyInstance) {
         // Recent alerts: OOM kills and crashes in the last 24 hours, of the
         // caller's workspace's pods; a pod whose workspace is unknown is the
         // deployment's, for a deployment admin only.
+        // A failed lookup only drops the deployment's alerts (fail closed),
+        // not the whole status.
+        const deploymentAdmin =
+          !!req.user &&
+          (await callerIsDeploymentAdmin(req).catch((err: unknown) => {
+            app.log.warn(err, "Deployment admin lookup failed; showing workspace alerts only");
+            return false;
+          }));
         const alertScope = !req.user
           ? sql``
-          : (await callerIsDeploymentAdmin(req))
+          : deploymentAdmin
             ? sql`AND (workspace_id = ${workspaceId} OR workspace_id IS NULL)`
             : sql`AND workspace_id = ${workspaceId}`;
         const alertRows = await db.execute<{

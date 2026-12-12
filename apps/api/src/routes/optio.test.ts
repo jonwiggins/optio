@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import type { FastifyInstance } from "fastify";
@@ -21,8 +23,9 @@ vi.mock("@kubernetes/client-node", () => {
   };
 });
 
+const mockIsDeploymentAdmin = vi.fn().mockResolvedValue(false);
 vi.mock("../services/sign-in-config-service.js", () => ({
-  isDeploymentAdmin: vi.fn().mockResolvedValue(false),
+  isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),
   hasDeploymentAdmin: vi.fn().mockResolvedValue(true),
   isFoundingWorkspaceAdmin: vi.fn().mockResolvedValue(false),
 }));
@@ -245,6 +248,23 @@ describe("GET /api/optio/system-status", () => {
     expect(body.queueDepth).toBe(0);
     expect(body.costToday).toBe(0);
     expect(body.alerts).toHaveLength(0);
+  });
+
+  it("keeps the status when the deployment-admin lookup fails, with workspace alerts only", async () => {
+    mockIsDeploymentAdmin.mockRejectedValueOnce(new Error("lookup failed"));
+    mockExecute
+      .mockResolvedValueOnce([]) // task counts
+      .mockResolvedValueOnce([{ failed_today: "0", completed_today: "0" }]) // today counts
+      .mockResolvedValueOnce([]) // pod health
+      .mockResolvedValueOnce([{ cost_today: "0" }]) // cost
+      .mockResolvedValueOnce([]); // alerts
+
+    const res = await app.inject({ method: "GET", url: "/api/optio/system-status" });
+
+    expect(res.statusCode, res.body).toBe(200);
+    const alertsQuery = new PgDialect().sqlToQuery(mockExecute.mock.calls[4][0] as SQL);
+    expect(alertsQuery.sql.toLowerCase()).not.toContain("is null");
+    expect(alertsQuery.params).toContain("ws-1");
   });
 
   it("returns 500 when DB fails", async () => {
