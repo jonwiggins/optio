@@ -7,12 +7,14 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { optioActions, podHealthEvents, users } from "../db/schema.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { activityRoutes } from "./activity.js";
 import { optioRoutes } from "./optio.js";
+import { workflowRoutes } from "./workflows.js";
 
 async function person(displayName: string, deploymentAdmin = false) {
   const [u] = await db
@@ -120,6 +122,31 @@ describe("Optio action log scope (integration)", () => {
       "task.retry",
       "usage.export",
     ]);
+  });
+
+  it("files a Job's actions under its workspace, for that workspace's admin", async () => {
+    const app = await buildRouteTestApp(workflowRoutes, {
+      user: { id: member.id, workspaceId: wsA, workspaceRole: "admin" },
+    });
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/jobs",
+      payload: { name: `audit-${randomUUID()}`, promptTemplate: "Say hi" },
+    });
+    await app.close();
+    expect(res.statusCode, res.body).toBe(201);
+    const jobId = res.json<{ workflow: { id: string } }>().workflow.id;
+
+    // logAction is fire-and-forget: wait for the row.
+    await expect
+      .poll(async () => (await db.select().from(optioActions)).find((a) => a.result?.id === jobId))
+      .toMatchObject({ action: "workflow.create", workspaceId: wsA });
+    const seen = await listed({ id: member.id, workspaceId: wsA, role: "admin" });
+    expect(seen.names).toContain("workflow.create");
+    expect(
+      (await listed({ id: coworker.id, workspaceId: wsB, role: "admin" })).names,
+    ).not.toContain("workflow.create");
+    await db.delete(optioActions).where(eq(optioActions.action, "workflow.create"));
   });
 
   it("keeps the system status's pod alerts to the caller's workspace", async () => {
