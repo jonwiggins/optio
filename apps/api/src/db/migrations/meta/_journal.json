@@ -1002,6 +1002,13 @@
       "when": 1797010000000,
       "tag": "1797010000_local_subagents",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797036139000,
+      "tag": "1797036139_activity_workspace_scope",
+      "breakpoints": true
     }
   ]
 }

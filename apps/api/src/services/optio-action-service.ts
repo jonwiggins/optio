@@ -1,4 +1,4 @@
-import { eq, desc, and, gte, lte, sql, type SQL } from "drizzle-orm";
+import { eq, desc, and, gte, lte, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { optioActions, users } from "../db/schema.js";
 import type { OptioAction } from "@optio/shared";
@@ -81,7 +81,7 @@ function filterParams(
 
 export interface LogActionInput {
   userId?: string;
-  /** Tenant the action belongs to. Null = operator/legacy (admin-only visibility). */
+  /** Tenant the action belongs to. Null = the deployment's own (deployment admins only). */
   workspaceId?: string | null;
   action: string;
   params?: Record<string, unknown> | null;
@@ -139,16 +139,37 @@ export interface ListActionsInput {
 }
 
 /**
- * List Optio actions with optional filters, ordered newest-first.
- * Joins user info for display.
+ * Which rows of the action log a caller may read. The log is deployment-wide:
+ * one workspace's rows (`workspaceId`), plus, for a deployment admin, the
+ * deployment's own rows (`workspace_id` null: usage exports, restores, key
+ * rotations, sign-in changes). `"unscoped"` reads everything and is only for
+ * auth-disabled local development, where there is no person to scope to.
+ */
+export type ActionScope = { workspaceId: string | null; includeDeployment: boolean } | "unscoped";
+
+function scopeCondition(scope: ActionScope): SQL | undefined {
+  if (scope === "unscoped") return undefined;
+  const allowed: SQL[] = [];
+  if (scope.workspaceId) allowed.push(eq(optioActions.workspaceId, scope.workspaceId));
+  if (scope.includeDeployment) allowed.push(isNull(optioActions.workspaceId));
+  // Nothing to show (no current workspace, not a deployment admin): match no row.
+  return allowed.length > 0 ? or(...allowed) : sql`false`;
+}
+
+/**
+ * List Optio actions the caller may read (`scope`), with optional filters,
+ * ordered newest-first. Joins user info for display.
  */
 export async function listActions(
+  scope: ActionScope,
   filters: ListActionsInput = {},
 ): Promise<{ actions: OptioAction[]; total: number }> {
   const limit = Math.min(filters.limit ?? 50, 500);
   const offset = filters.offset ?? 0;
 
   const conditions: SQL[] = [];
+  const scoped = scopeCondition(scope);
+  if (scoped) conditions.push(scoped);
   if (filters.userId) {
     conditions.push(eq(optioActions.userId, filters.userId));
   }
