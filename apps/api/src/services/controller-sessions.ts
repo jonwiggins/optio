@@ -158,12 +158,46 @@ export async function sendControllerSessionMessage(
 export async function controlControllerSession(
   p: ControllerPrincipal,
   id: string,
-  action: "interrupt" | "end" | "cancel_queued",
+  action: "interrupt" | "end" | "cancel_queued" | "resume",
   requestId?: string,
 ) {
   requireManage(p);
   const target = await resolveSession(p, id);
   if (id === p.run?.sessionId) throw new ControllerError(409, "Cannot control your own session");
+  if (action === "resume") {
+    // The UI's "Resume chat": a fresh interactive terminal that picks the
+    // agent's own session back up (`claude --resume`, `codex resume`). Ended
+    // pod sessions have no resume in the UI either.
+    if (target.kind !== "local")
+      throw new ControllerError(
+        409,
+        "Only Local agent sessions can be resumed. Start new work for an ended pod session.",
+      );
+    // Only a finished session, as in every UI: resuming a live one would put a
+    // second agent process on the same conversation.
+    if (target.row.state !== "exited")
+      throw new ControllerError(
+        409,
+        "Only a finished session can be resumed. Message it with send_session_message while it runs.",
+      );
+    const { resumeTerminal } = await import("./local-terminal-service.js");
+    let resumed: Awaited<ReturnType<typeof resumeTerminal>>;
+    try {
+      resumed = await resumeTerminal(target.row);
+    } catch (err) {
+      throw new ControllerError(409, err instanceof Error ? err.message : "Unable to resume");
+    }
+    return {
+      id,
+      action,
+      accepted: true,
+      resumedId: resumed.terminal.id,
+      reused: resumed.reused,
+      state: resumed.terminal.state,
+      href: `/work/${resumed.terminal.id}`,
+      note: "The resumed conversation is a new session id: send messages and read history there.",
+    };
+  }
   if (target.kind === "local") {
     if (action === "cancel_queued")
       throw new ControllerError(400, "Local sessions do not have a pod message queue");

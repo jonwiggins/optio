@@ -48,8 +48,7 @@ struct ModelProvidersView: View {
         .toolbar {
             if context.isMember {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { editing = .new } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add model provider")
+                    Button { editing = .new } label: { Label("Add model provider", systemImage: "plus") }
                 }
             }
         }
@@ -100,7 +99,7 @@ struct ModelProvidersView: View {
                 Spacer()
                 if scope == .others {
                     Label(p.ownerName ?? "Someone", systemImage: "person")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Text("\(p.agents.filter { $0 != .unknown }.map(F.agentLabel).joined(separator: ", ")) · \(p.region) · Pods: \(F.podCredentialLabel(p.podCredential))")

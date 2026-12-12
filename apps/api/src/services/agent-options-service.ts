@@ -12,15 +12,33 @@ import {
   type AgentType,
 } from "@optio/shared";
 import { getRedisClient } from "./event-bus.js";
-import { redisDeleteKeys, redisScanKeys } from "./redis-config.js";
 import { codexModelsFor } from "./local-host-service.js";
-import { retrieveSecret } from "./secret-service.js";
+import { retrieveSecretWithFallback } from "./secret-service.js";
+import { guardedFetch } from "../utils/outbound-url.js";
+import { logger } from "../logger.js";
 
 /** Cache TTL for live-probed model lists. ~1h matches the task spec. */
 const CACHE_TTL_SECONDS = 60 * 60;
 
 /** Redis key prefix for cached live model lists. */
 const CACHE_KEY_PREFIX = "optio:agent-options";
+
+/**
+ * How often one credential may be probed on demand. A forced refresh inside
+ * this window serves the ordinary (cached) result instead. The cache and the
+ * window are both keyed on the credential, not the caller, so every workspace
+ * that falls back to the deployment's credential shares one budget: a refresh
+ * moments after another one would fetch the same list anyway.
+ */
+const FORCE_REFRESH_INTERVAL_SECONDS = 30;
+
+/**
+ * What callers see when a live probe fails. The probe's own message can name
+ * the gateway (`ANTHROPIC_BASE_URL` is a secret, possibly the deployment's),
+ * so it goes to the API log and to `errorDetail`, which only the route's
+ * deployment admins receive.
+ */
+const PROBE_ERROR_MESSAGE = "Couldn't reach the model provider";
 
 /**
  * Credential used for an upstream list-models probe. `api-key` is sent in the
@@ -33,7 +51,7 @@ interface ProbeCredential {
   kind: "api-key" | "oauth";
 }
 
-type LiveProbe = (credential: ProbeCredential) => Promise<LiveModel[]>;
+type LiveProbe = (credential: ProbeCredential, baseUrl?: string) => Promise<LiveModel[]>;
 
 /** Safety bound on list-models pagination — well above any real model count. */
 const MAX_PROBE_PAGES = 10;
@@ -74,8 +92,40 @@ export function anthropicEfforts(
   return levels.sort((a, b) => rank(a) - rank(b));
 }
 
-/** Anthropic: GET /v1/models → data[].{id,display_name}, paginated via after_id. */
-async function probeAnthropic(credential: ProbeCredential): Promise<LiveModel[]> {
+const ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com";
+
+/**
+ * Normalize a configured gateway base URL (e.g. `ANTHROPIC_BASE_URL`): an
+ * http(s) URL without credentials or trailing slashes, or undefined when unset
+ * or invalid so the probe falls back to the provider's own endpoint.
+ */
+function normalizeBaseUrl(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    // fetch rejects credentials in a URL; treat them like any other invalid shape.
+    if (url.username || url.password) return undefined;
+    url.search = "";
+    url.hash = "";
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Anthropic: GET /v1/models → data[].{id,display_name}, paginated via after_id.
+ * `baseUrl` is the `ANTHROPIC_BASE_URL` the agents use (an Anthropic-compatible
+ * gateway), so the catalog lists what the agents can actually run.
+ *
+ * The request goes through the outbound guard: the base URL is whatever
+ * somebody stored in a secret, and the request carries the credential. The
+ * deployment's outbound policy applies, the connection is pinned to the vetted
+ * addresses, and redirects are refused so the key never follows one.
+ */
+async function probeAnthropic(credential: ProbeCredential, baseUrl?: string): Promise<LiveModel[]> {
   const headers: Record<string, string> = { "anthropic-version": "2023-06-01" };
   if (credential.kind === "oauth") {
     headers.Authorization = `Bearer ${credential.value}`;
@@ -87,10 +137,14 @@ async function probeAnthropic(credential: ProbeCredential): Promise<LiveModel[]>
   const models: LiveModel[] = [];
   let afterId: string | undefined;
   for (let page = 0; page < MAX_PROBE_PAGES; page++) {
-    const url = new URL("https://api.anthropic.com/v1/models");
+    const url = new URL(`${baseUrl ?? ANTHROPIC_DEFAULT_BASE_URL}/v1/models`);
     url.searchParams.set("limit", "100");
     if (afterId) url.searchParams.set("after_id", afterId);
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const res = await guardedFetch(url.toString(), {
+      headers,
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      redirect: "error",
+    });
     if (!res.ok) throw new Error(`Anthropic /v1/models returned ${res.status}`);
     const body = (await res.json()) as {
       data?: Array<{
@@ -128,10 +182,14 @@ async function probeOpenAI(credential: ProbeCredential): Promise<LiveModel[]> {
   return (body.data ?? []).flatMap((m) => (m.id ? [{ id: m.id }] : []));
 }
 
-/** A model id Codex can run: GPT-5.x (not its audio / image / realtime variants) or a Codex model. */
-export function isCodexModelId(id: string): boolean {
+/**
+ * A model id Codex can run: GPT-5 and every generation after it (not their
+ * audio / image / realtime variants) or a Codex model.
+ */
+function isCodexModelId(id: string): boolean {
   if (/(audio|image|realtime|transcribe|tts|search|embedding)/i.test(id)) return false;
-  return /^gpt-5/i.test(id) || /codex/i.test(id);
+  const generation = /^gpt-(\d{1,3})(?!\d)/i.exec(id);
+  return (generation !== null && Number(generation[1]) >= 5) || /codex/i.test(id);
 }
 
 /** Gemini: GET /v1beta/models?key=... → models[].{name,displayName} (strip "models/" prefix). */
@@ -156,6 +214,14 @@ interface ProbeConfig {
   probeKey: AgentProviderId;
   /** Ordered credential sources for the upstream probe — first one found wins. */
   secretCandidates: Array<{ name: string; kind: ProbeCredential["kind"] }>;
+  /**
+   * Secret holding a gateway base URL the agents use for this provider
+   * (e.g. `ANTHROPIC_BASE_URL`). When set, the probe goes there instead of the
+   * provider's own endpoint — a gateway key is not valid upstream. Only used
+   * with an `api-key` credential: a gateway works only in api-key mode, and an
+   * OAuth subscription token stays on the provider's own host.
+   */
+  baseUrlSecret?: string;
   /** Probe function that returns a list of upstream models. */
   probe: LiveProbe;
   /** Which listed models the picker offers (applied to cached lists too). */
@@ -171,6 +237,7 @@ const PROBE_CONFIG: Partial<Record<AgentProviderId, ProbeConfig>> = {
       { name: "ANTHROPIC_API_KEY", kind: "api-key" },
       { name: "CLAUDE_CODE_OAUTH_TOKEN", kind: "oauth" },
     ],
+    baseUrlSecret: "ANTHROPIC_BASE_URL",
     probe: probeAnthropic,
   },
   openai: {
@@ -213,8 +280,13 @@ export interface ProviderOptionsResult {
   cached: boolean;
   /** Unix seconds when the cache entry was refreshed, or null when baseline-only. */
   refreshedAt: number | null;
-  /** User-visible error if the live probe failed (cache-miss fallback to baseline). */
+  /** User-visible error if the live probe failed (cache-miss fallback to baseline): always `PROBE_ERROR_MESSAGE`. */
   error?: string;
+  /**
+   * The probe's own error message (may name the gateway host). Never hand it
+   * to an ordinary caller: the route passes it to deployment admins only.
+   */
+  errorDetail?: string;
   /** Where a machine-reported list came from ("Codex on MacBook-Pro"), when one was merged. */
   liveFrom?: string;
 }
@@ -222,7 +294,11 @@ export interface ProviderOptionsResult {
 interface GetOptions {
   /** Workspace scope for secret resolution. */
   workspaceId?: string | null;
-  /** If true, skip the Redis cache and always probe upstream. */
+  /**
+   * If true, skip the Redis cache and probe upstream — at most once per
+   * credential every `FORCE_REFRESH_INTERVAL_SECONDS`; a refresh inside that
+   * window is served like an ordinary request. Callers gate who may ask.
+   */
   forceRefresh?: boolean;
   /**
    * OpenAI (Codex): merge the model catalog these machines' daemons read
@@ -344,11 +420,13 @@ async function probeProviderOptions(
   }
 
   // Look up a configured credential for the probe (first candidate that
-  // resolves wins). None found → baseline only.
+  // resolves wins). None found → baseline only. The lookup is the one a pod
+  // run signs its agent in with: the deployment's secrets have no workspace,
+  // so filtering them by the caller's would never find one.
   let credential: ProbeCredential | null = null;
   for (const candidate of probeConfig.secretCandidates) {
     try {
-      const value = await retrieveSecret(candidate.name, "global", opts.workspaceId ?? undefined);
+      const value = await retrieveSecretWithFallback(candidate.name, "global", opts.workspaceId);
       if (value) {
         credential = { value, kind: candidate.kind };
         break;
@@ -367,9 +445,21 @@ async function probeProviderOptions(
     };
   }
 
-  const keyHash = hashKey(credential.value);
+  let baseUrl: string | undefined;
+  if (probeConfig.baseUrlSecret && credential.kind === "api-key") {
+    try {
+      baseUrl = normalizeBaseUrl(
+        await retrieveSecretWithFallback(probeConfig.baseUrlSecret, "global", opts.workspaceId),
+      );
+    } catch {
+      // Not configured — probe the provider directly.
+    }
+  }
 
-  if (!opts.forceRefresh) {
+  // The base URL is part of the cache key, so switching gateways refreshes the list.
+  const keyHash = hashKey(baseUrl ? `${baseUrl}\n${credential.value}` : credential.value);
+
+  if (!opts.forceRefresh || !(await claimForcedProbe(provider, keyHash))) {
     const cached = await readLiveModelsFromCache(provider, keyHash);
     if (cached) {
       return {
@@ -382,7 +472,7 @@ async function probeProviderOptions(
   }
 
   try {
-    const models = await probeConfig.probe(credential);
+    const models = await probeConfig.probe(credential, baseUrl);
     const refreshedAt = await writeLiveModelsToCache(provider, keyHash, models);
     return {
       catalog: mergeLiveModels(baseline, offered(probeConfig, models)),
@@ -391,14 +481,39 @@ async function probeProviderOptions(
       refreshedAt,
     };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const detail = err instanceof Error ? err.message : String(err);
+    // The message comes from the fetch / outbound guard / our own status line:
+    // it can name the gateway, never the credential (that is in a header).
+    logger.warn({ provider, err: detail }, "Live model list probe failed; serving the baseline");
     return {
       catalog: baseline,
       source: "baseline",
       cached: false,
       refreshedAt: null,
-      error,
+      error: PROBE_ERROR_MESSAGE,
+      errorDetail: detail,
     };
+  }
+}
+
+/**
+ * Take this credential's forced-probe slot for the next
+ * `FORCE_REFRESH_INTERVAL_SECONDS`. False when another forced refresh took it
+ * (serve the ordinary result); true when Redis can't say, so a Redis outage
+ * doesn't break an admin's Refresh button.
+ */
+async function claimForcedProbe(provider: AgentProviderId, keyHash: string): Promise<boolean> {
+  try {
+    const taken = await getRedisClient().set(
+      `${buildCacheKey(provider, keyHash)}:forced`,
+      "1",
+      "EX",
+      FORCE_REFRESH_INTERVAL_SECONDS,
+      "NX",
+    );
+    return taken === "OK";
+  } catch {
+    return true;
   }
 }
 
@@ -443,19 +558,5 @@ export async function modelBelongsToAgent(
     return Object.hasOwn(catalog.aliases, model) || catalog.models.some((m) => m.id === model);
   } catch {
     return false;
-  }
-}
-
-/** Invalidate the cached list for a provider across every tracked API-key hash. */
-export async function invalidateProviderCache(provider: AgentProviderId): Promise<void> {
-  const redis = getRedisClient();
-  try {
-    // The cache keys carry no hash tag (one per provider + key hash), so
-    // scan and delete per node / per key — a plain multi-key DEL would be a
-    // CROSSSLOT error in cluster mode.
-    const toDelete = await redisScanKeys(redis, `${CACHE_KEY_PREFIX}:${provider}:*`);
-    await redisDeleteKeys(redis, toDelete);
-  } catch {
-    // Cache invalidation failures are non-fatal.
   }
 }

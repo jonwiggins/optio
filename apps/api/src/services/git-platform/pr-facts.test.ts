@@ -101,6 +101,38 @@ function ghNode(over: Record<string, unknown> = {}) {
 }
 
 describe("mapGitHubPrNode", () => {
+  it("names every check run whose conclusion fails, stale and neutral as the shared classifier reads them", () => {
+    const run = (name: string, conclusion: string) => ({
+      __typename: "CheckRun",
+      name,
+      status: "COMPLETED",
+      conclusion,
+    });
+    const node = ghNode({
+      commits: {
+        nodes: [
+          {
+            commit: {
+              committedDate: "2026-10-30T12:00:00Z",
+              statusCheckRollup: {
+                state: "FAILURE",
+                contexts: {
+                  nodes: [
+                    run("stale", "STALE"),
+                    run("timed-out", "TIMED_OUT"),
+                    run("scanner", "NEUTRAL"),
+                    run("skipped", "SKIPPED"),
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(mapGitHubPrNode(node, gh).failingChecks).toEqual(["stale", "timed-out"]);
+  });
+
   it("maps everything the panel reads", () => {
     const f = mapGitHubPrNode(ghNode(), gh);
     expect(f).toMatchObject({

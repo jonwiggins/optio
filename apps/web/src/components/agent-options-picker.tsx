@@ -62,6 +62,8 @@ interface LiveState {
   cached: boolean;
   refreshedAt: number | null;
   error?: string;
+  /** The probe's own error, sent to deployment admins only. */
+  errorDetail?: string;
   /** Where a machine-reported list came from ("Codex on MacBook-Pro"). */
   liveFrom?: string;
 }
@@ -123,6 +125,7 @@ export function AgentOptionsPicker({
           cached: res.cached,
           refreshedAt: res.refreshedAt,
           error: res.error,
+          errorDetail: res.errorDetail,
           liveFrom: res.liveFrom,
         });
       } catch (err) {
@@ -411,7 +414,8 @@ export function AgentOptionsPicker({
       {live?.error && (
         <p className="flex items-start gap-1 text-[10px] text-warning">
           <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
-          Live model list unavailable — showing built-in defaults. ({live.error})
+          Live model list unavailable — showing built-in defaults.{" "}
+          {`(${live.errorDetail ?? live.error})`}
         </p>
       )}
     </div>

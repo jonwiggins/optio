@@ -52,7 +52,7 @@ struct MoreHubView: View {
                                     Text(session.hasMultipleServers ? "\(active.shortName) · \(session.servers.count)" : active.shortName)
                                 }
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(2).multilineTextAlignment(.trailing)
                             }
                         }
                     }
@@ -64,7 +64,7 @@ struct MoreHubView: View {
                             Spacer()
                             Text(currentWorkspaceName ?? "Default")
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(2).multilineTextAlignment(.trailing)
                         }
                     }
                     .foregroundStyle(.primary)
@@ -135,7 +135,7 @@ struct MoreHubView: View {
                         StatusBadge(text: role, tone: .working)
                     }
                     if let host = session.serverURL?.host() {
-                        Text(host).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                        Text(host).font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
                     }
                 }
             }

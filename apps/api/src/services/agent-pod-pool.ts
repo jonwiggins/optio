@@ -15,6 +15,7 @@ import { agentPods } from "../db/schema.js";
 import { getRuntime } from "./container-service.js";
 import { logger } from "../logger.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
+import { preservedWorktreeRetentionMs } from "./preserved-worktree-retention.js";
 
 export type PodPool = "repo" | "standalone" | "persistent-agent";
 export type AgentPod = typeof agentPods.$inferSelect;
@@ -27,6 +28,11 @@ export type AgentPod = typeof agentPods.$inferSelect;
  * Shorter in the scale-out e2e tier, where pods start at once.
  */
 export const STALE_PROVISIONING_MS = parseIntEnv("OPTIO_STALE_PROVISIONING_MS", 10 * 60 * 1000);
+/**
+ * A row this young with no pod name yet is its creator's, between inserting
+ * the row and creating the workload: a missing workload says nothing then.
+ */
+const WORKLOAD_CREATE_GRACE_MS = 30_000;
 /** How many times a scale-up retries after losing an instance-index race. */
 const CREATE_RACE_RETRIES = 3;
 
@@ -88,8 +94,31 @@ export interface PickPodOpts {
   preferredPodId?: string;
   maxAgentsPerPod: number;
   maxPodInstances: number;
+  /**
+   * Take a slot on the pod as part of picking it, so runs picking at once
+   * can't all be given the same free slot: the caller holds a slot on the pod
+   * it gets (and gives it back with `releaseSlot`) instead of calling
+   * `acquireSlot` when its run starts.
+   */
+  reserveSlot?: boolean;
   /** Provision instance `instanceIndex` of the pool (insert its row, create the pod). */
   create: (instanceIndex: number) => Promise<AgentPod>;
+  /**
+   * For pods a controller keeps (a StatefulSet's replicas), whose rows are
+   * never removed here because their workspace outlives the pod: how to tell
+   * that the controller object itself no longer exists, and how to make it
+   * again under the same row.
+   */
+  restore?: {
+    /**
+     * True only on definitive evidence that the workload object is gone (the
+     * cluster answered 404). False while it exists, whatever its pod is
+     * doing; throws when it can't tell.
+     */
+    workloadGone: (pod: AgentPod) => Promise<boolean>;
+    /** Provision the pod again under its existing row (same id, same index). */
+    recreate: (pod: AgentPod) => Promise<AgentPod>;
+  };
 }
 
 /**
@@ -103,6 +132,22 @@ export interface PickPodOpts {
  *   4. otherwise a new instance at the lowest free index (StatefulSet scaling
  *      only ever grows to `index + 1` replicas, so this maps onto the ordinal
  *      the controller keeps).
+ *
+ * A StatefulSet pod's row is kept through all of this (its workspace is
+ * retained for recovery), with one exception to the waiting: when the
+ * StatefulSet itself is definitively gone (`restore.workloadGone`), nothing
+ * will ever bring the pod back, so it is made again under the same row
+ * (`restore.recreate`) — the row's id, which runs and sessions point at, and
+ * the volume claims, which are found again by name, both survive. A pod that
+ * is slow, restarting or failing, or a cluster that can't be asked, changes
+ * nothing.
+ *
+ * With `reserveSlot` a free slot is taken, not just seen (`takeFreeSlot`): a
+ * caller that loses the last one to another picks again from the pool as it
+ * is by then — a pod another caller began bringing up meanwhile is waited
+ * for, before a new one is made and before a full one is shared. Each loss is
+ * another caller's slot taken, so this ends: at the latest at the instance
+ * limit with nothing coming up, where a full pod is shared.
  */
 export async function pickPod(
   pool: PodPool,
@@ -110,6 +155,34 @@ export async function pickPod(
   opts: PickPodOpts,
   attempt = 0,
 ): Promise<AgentPod> {
+  const take = async (pod: AgentPod): Promise<AgentPod | null> =>
+    opts.reserveSlot ? takeFreeSlot(pod.id, opts.maxAgentsPerPod) : pod;
+  // After losing a pod's last slot: the rows read so far are stale. Losing is
+  // not a creation race (others got somewhere), so those retries start over.
+  const pickAgain = () => pickPod(pool, poolKey, opts, 0);
+  // The pod again, under the same row, when its StatefulSet no longer exists;
+  // null (nothing done) when it exists, can't be checked, or is being created.
+  const restoreIfGone = async (pod: AgentPod): Promise<AgentPod | null> => {
+    if (!opts.restore || pod.managedBy !== "statefulset") return null;
+    const beingCreated =
+      pod.state === "provisioning" &&
+      !pod.podName &&
+      Date.now() - pod.createdAt.getTime() < WORKLOAD_CREATE_GRACE_MS;
+    if (beingCreated) return null;
+    try {
+      if (!(await opts.restore.workloadGone(pod))) return null;
+    } catch (err) {
+      // An API outage is not evidence that the workload has disappeared.
+      logger.warn({ err, podId: pod.id, pool }, "Workload check failed; keeping the pod's row");
+      return null;
+    }
+    logger.warn(
+      { podId: pod.id, pool, poolKey, state: pod.state, statefulSetName: pod.statefulSetName },
+      "Pod's StatefulSet no longer exists; creating it again under the same row",
+    );
+    return opts.restore.recreate(pod);
+  };
+
   if (opts.preferredPodId) {
     const preferred = await getPod(opts.preferredPodId);
     if (
@@ -120,7 +193,8 @@ export async function pickPod(
       preferred.activeCount < opts.maxAgentsPerPod &&
       (await isRunning(preferred))
     ) {
-      return preferred;
+      const taken = await take(preferred);
+      if (taken) return taken;
     }
   }
 
@@ -138,14 +212,22 @@ export async function pickPod(
 
   for (const pod of pods) {
     if (pod.state === "ready" && pod.podName && pod.activeCount < opts.maxAgentsPerPod) {
-      if (await isRunning(pod)) return pod;
-      if (pod.managedBy === "statefulset")
+      if (await isRunning(pod)) {
+        return (await take(pod)) ?? pickAgain();
+      }
+      if (pod.managedBy === "statefulset") {
+        const restored = await restoreIfGone(pod);
+        if (restored) return (await take(restored)) ?? pickAgain();
         throw new Error("Pod is recovering; its persistent workspace is retained");
+      }
       await deletePod(pod.id);
     } else if (pod.state === "provisioning") {
+      const restored = await restoreIfGone(pod);
+      if (restored) return (await take(restored)) ?? pickAgain();
       if (!provisioningAbandoned(pod)) {
         const ready = await waitForProvisioning(pod);
-        if (ready) return ready;
+        // Up — and maybe full already of the runs that waited for it with us.
+        if (ready) return (await take(ready)) ?? pickAgain();
       }
       logger.warn(
         { podId: pod.id, pool, ageMs: Date.now() - pod.createdAt.getTime() },
@@ -153,8 +235,11 @@ export async function pickPod(
       );
       await deletePod(pod.id);
     } else if (pod.state === "error") {
-      if (pod.managedBy === "statefulset")
+      if (pod.managedBy === "statefulset") {
+        const restored = await restoreIfGone(pod);
+        if (restored) return (await take(restored)) ?? pickAgain();
         throw new Error("Pod needs recovery; its persistent workspace is retained");
+      }
       await deletePod(pod.id);
     }
   }
@@ -172,10 +257,25 @@ export async function pickPod(
     .orderBy(asc(agentPods.activeCount));
   if (live.length >= opts.maxPodInstances) {
     const busy = live.find((p) => p.state === "ready");
-    if (busy) return busy;
     const coming = live.find((p) => p.state === "provisioning");
+    if (opts.reserveSlot) {
+      // A full pod is shared only when no pod has a slot and none is coming
+      // up: one that began provisioning since the rows above were read has
+      // room for this run in a moment.
+      for (const pod of live) {
+        const taken = pod.state === "ready" ? await take(pod) : null;
+        if (taken) return taken;
+      }
+      if (coming) {
+        if (!(await restoreIfGone(coming)) && !(await waitForProvisioning(coming)))
+          await deletePod(coming.id);
+        return pickAgain();
+      }
+      if (busy) return (await acquireSlot(busy.id)) ?? pickAgain();
+    }
+    if (busy) return busy;
     if (coming) {
-      const ready = await waitForProvisioning(coming);
+      const ready = (await restoreIfGone(coming)) ?? (await waitForProvisioning(coming));
       if (ready) return ready;
       await deletePod(coming.id);
       return pickPod(pool, poolKey, opts, attempt + 1);
@@ -186,8 +286,9 @@ export async function pickPod(
   const taken = new Set(live.map((p) => p.instanceIndex));
   let instanceIndex = 0;
   while (taken.has(instanceIndex)) instanceIndex++;
+  let created: AgentPod;
   try {
-    return await opts.create(instanceIndex);
+    created = await opts.create(instanceIndex);
   } catch (err: unknown) {
     if (isUniqueViolation(err) && attempt < CREATE_RACE_RETRIES) {
       logger.info({ pool, poolKey, instanceIndex }, "Concurrent pod creation detected, retrying");
@@ -195,10 +296,12 @@ export async function pickPod(
     }
     throw err;
   }
+  // The runs that waited for this pod to come up may have filled it already.
+  return (await take(created)) ?? pickAgain();
 }
 
 /** Block until a provisioning pod is ready (or failed, or gone). */
-export async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<AgentPod> {
+async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<AgentPod> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const pod = await getPod(podId);
@@ -236,6 +339,16 @@ export async function markPodReady(
   return row;
 }
 
+/** The pod is being provisioned again under its existing row. Null when the row is gone. */
+export async function markPodProvisioning(podId: string): Promise<AgentPod | null> {
+  const [row] = await db
+    .update(agentPods)
+    .set({ state: "provisioning", errorMessage: null, updatedAt: new Date() })
+    .where(eq(agentPods.id, podId))
+    .returning();
+  return row ?? null;
+}
+
 /** The pod could not be provisioned. */
 export async function markPodError(podId: string, err: unknown): Promise<void> {
   await db
@@ -267,16 +380,42 @@ export async function deletePod(id: string): Promise<void> {
 
 // ── Slots ───────────────────────────────────────────────────────────────────
 
-/** A run starts on the pod. */
-export async function acquireSlot(podId: string): Promise<void> {
-  await db
+/** A run starts on the pod, whatever its load. Returns the pod. */
+export async function acquireSlot(podId: string): Promise<AgentPod | null> {
+  const [row] = await db
     .update(agentPods)
     .set({
       activeCount: sql`${agentPods.activeCount} + 1`,
       lastUsedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(agentPods.id, podId));
+    .where(eq(agentPods.id, podId))
+    .returning();
+  return row ?? null;
+}
+
+/**
+ * Takes a slot on a ready pod only while it has one free — the check and the
+ * increment are one statement, so of the callers racing for the last slot one
+ * gets it. Null for the others (and for a pod that is gone or not ready).
+ */
+async function takeFreeSlot(podId: string, maxAgentsPerPod: number): Promise<AgentPod | null> {
+  const [row] = await db
+    .update(agentPods)
+    .set({
+      activeCount: sql`${agentPods.activeCount} + 1`,
+      lastUsedAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(agentPods.id, podId),
+        eq(agentPods.state, "ready"),
+        lt(agentPods.activeCount, maxAgentsPerPod),
+      ),
+    )
+    .returning();
+  return row ?? null;
 }
 
 /**
@@ -297,6 +436,15 @@ export async function releaseSlot(podId: string): Promise<AgentPod | null> {
 
 /** Ready pods with nothing running and no use since `cutoff` — candidates for the idle reaper. */
 export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]> {
+  // With OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
+  // task's preserved worktree stops holding its pod once the task has not
+  // been touched for that long (off by default: it holds it indefinitely).
+  const retentionMs = preservedWorktreeRetentionMs();
+  const expired =
+    retentionMs > 0
+      ? sql`AND NOT (t.state IN ('cancelled', 'failed')
+            AND t.updated_at < ${new Date(Date.now() - retentionMs).toISOString()}::timestamptz)`
+      : sql``;
   return db
     .select()
     .from(agentPods)
@@ -307,9 +455,15 @@ export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]>
         eq(agentPods.state, "ready"),
         lt(agentPods.updatedAt, cutoff),
         // Keep uncertain work reachable, including ephemeral Job/bare-pod files.
+        // A preserved worktree holds its pod only while the task can still
+        // use it: `completed` is final (a merged PR), so nothing resumes there.
         sql`NOT EXISTS (SELECT 1 FROM tasks t
           WHERE (t.last_pod_id = ${agentPods.id} OR t.pod_id = ${agentPods.id})
-          AND (t.recovery_required = true OR t.worktree_state = 'preserved'))`,
+          AND (t.recovery_required = true
+            OR (t.worktree_state = 'preserved' AND t.state <> 'completed' ${expired})))`,
+        sql`NOT EXISTS (SELECT 1 FROM pr_review_runs r
+          WHERE r.pod_id = ${agentPods.id}
+          AND r.state IN ('running', 'provisioning'))`,
       ),
     );
 }

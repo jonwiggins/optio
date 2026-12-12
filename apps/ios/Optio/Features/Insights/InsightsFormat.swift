@@ -126,7 +126,7 @@ struct RateBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(label).font(.footnote).lineLimit(1)
+                Text(label).font(.footnote).lineLimit(2)
                 Spacer()
                 Text(valueText).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).contentTransition(.numericText())
             }

@@ -15,7 +15,9 @@ Each Optio Agent conversation is an ordinary **waits for me** pod work session w
 controller MCP access. The floating panel and its **Open in session** icon show
 the same saved conversation at `/work/:id`. Older `/sessions/:id` links redirect there,
 including terminal pane selections. Use **All work** to return to the unified list. It supports Claude Code, Codex, Copilot, Gemini,
-OpenCode and Cursor through the existing harness command and credential machinery.
+OpenCode, Cursor and Pi through the existing harness command and credential machinery
+(Pi needs an Anthropic, OpenAI or Gemini API key secret in the workspace — the turn
+fails with "Pi needs one of … as a secret" without one).
 Changing the harness applies on the next request. Each request launches a harness
 turn with the saved conversation; it does not migrate a provider's native session
 or automatically replay an interrupted request.
@@ -51,13 +53,18 @@ Neither operation automatically retries a message or an action.
 
 ## Multiple sessions and panel layout
 
-The web panel has a tab for each active conversation. **+** starts an independent
+The web panel keeps the selected conversation and nearby tabs in a single header.
+Tabs adapt to the panel width without horizontal scrolling. **All sessions** opens
+a searchable list inside the panel; its indicator calls out approvals or replies
+in sessions outside the visible tabs. **+** starts an independent
 session: its own history, pod, queue, approvals, and connection. Several sessions
 can work at once. Tabs show working, approval, disconnected, and unread-reply
 indicators, including while another tab is selected. Switching tabs or minimizing
 the panel keeps their connections running. The sidebar shows when an agent is working.
 
-Open **Session options** (the three dots) to rename or end a session; an unnamed session takes its first request as its
+Open **Details** in the footer to rename, clear, or end a session in an inline view;
+Escape or the back arrow returns to the conversation without losing its draft.
+An unnamed session takes its first request as its
 title. Ending an idle session removes its tab; its saved history
 remains in Work. Running sessions and sessions with queued messages or pending
 approvals must finish before the panel offers this action. Sessions are private to
@@ -65,10 +72,12 @@ the exact user and workspace, including when selected by id. The server lists th
 again after refresh; the browser remembers the selected tab and keeps a separate
 draft for each conversation in session storage.
 
-The session tabs and panel controls share one header row. On desktop, drag the panel's right edge, top edge, or top-right corner to resize it.
+The header contains session navigation, new session, and minimize. The footer keeps
+agent identity, docking, opening the full workspace, and session details directly
+accessible. There are no floating control menus. On desktop, drag the panel's right edge, top edge, or top-right corner to resize it.
 The same handles accept arrow keys (Shift for larger steps). The floating panel
 opens at the bottom left beside the sidebar launcher, leaves a 12px margin, and follows the sidebar's width. Size is remembered and constrained again when the viewport changes.
-**Dock assistant** in Session options places it between the sidebar and the page, where the right edge resizes its width.
+**Dock assistant** in the footer places it between the sidebar and the page, where the right edge resizes its width.
 Below 1024px it floats; on phones it fills the screen.
 
 Each conversation reconnects its viewer with bounded exponential backoff after a

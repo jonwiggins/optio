@@ -45,6 +45,44 @@ the ingress's address for the per-client rate limits (the auth routes' 10 a
 minute among them). List only proxies: an address a client can reach the API
 from directly could then choose its own `X-Forwarded-For`.
 
+The TLS that browsers, the CLI and the mobile apps see ends at your ingress
+controller or load balancer, and the chart sets no TLS policy on it. On AWS the
+hybrid post-quantum key exchange (`X25519MLKEM768`) is on only under a security
+policy with `PQ` in its name: a listener created in the console defaults to
+`ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, but one created any other way (the
+CLI, CloudFormation, the CDK, and the AWS Load Balancer Controller's
+`alb.ingress.kubernetes.io/ssl-policy` annotation) defaults to
+`ELBSecurityPolicy-2016-08`, which is not a PQ policy. Name the policy:
+
+```yaml
+ingress:
+  annotations:
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09
+```
+
+(`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09` if the listener should stay TLS 1.3
+only: the policy above also accepts TLS 1.2, which is always classical.) The
+chart's Ingress keeps `/api/internal/*` (for agent pods, which use the API's
+Service) away from the API with a path rule of its own, listed first, that
+sends it to the web, which answers 404. It needs no snippet annotation, so an
+ALB and ingress-nginx with snippets disallowed both apply it.
+
+An nginx-family controller needs OpenSSL 3.5 or later and a curve list left at
+`auto` or one that includes `X25519MLKEM768`. Then check the public URL from a
+machine with OpenSSL 3.5 or later:
+
+```bash
+HOST=optio.example.com
+openssl s_client -connect "$HOST:443" -servername "$HOST" -groups X25519MLKEM768 -brief </dev/null 2>&1 \
+  | grep -E 'Negotiated TLS1.3 group|alert'
+```
+
+`Negotiated TLS1.3 group: X25519MLKEM768` means the edge is hybrid; a handshake
+failure alert means it is not. `docs/pq-readiness.md` has the sources for the
+policy names, the nginx details, and `pq:smoke`, the check for the group your
+managed PostgreSQL and Redis negotiate with the API (a managed service decides
+that, not Optio; PostgreSQL 16 cannot be configured for the hybrid, 18 can).
+
 Redis can be a single server (`externalRedis.mode: standalone`, the default) or a
 Redis Cluster (`externalRedis.mode: cluster`). **ElastiCache Serverless always runs
 in cluster mode**: set `mode: cluster`, use its TLS endpoint (`rediss://`) with an
@@ -85,7 +123,8 @@ continue to work. Restart the deployment after rotating an external Secret:
 Kubernetes does not refresh existing environment variables in running containers.
 
 Generate the encryption key once (`openssl rand -hex 32`) and back it up separately
-from the database. **Keep the same key across upgrades and restores**: replacing
+from the database. Use that output as it is (64 hex characters): any other value
+is treated as a passphrase and hashed into the key, and the API warns at startup. **Keep the same key across upgrades and restores**: replacing
 it makes saved credentials unreadable and invalidates pod credential-helper keys.
 Changing a value in the secret manager is not an encryption-key migration.
 
@@ -164,8 +203,13 @@ the pod starts; a policy-creation error fails provisioning. The chart's
 restricted repo's policy requirement. Docker Desktop does not enforce these rules.
 
 Review egress requirements for git providers, model APIs, Connections, DNS and
-the internal credential endpoint. Private services or nonstandard DNS require
-explicit destination/port rules under `networkPolicy.extraEgress`; those grants
+the internal credential endpoint. Private services can be listed by address
+or namespace in `networkPolicy.internalEgress` (see
+[Agent network policy](air-gapped.md#agent-network-policy); host names,
+ranges wider than `/8`, loopback, link-local/metadata ranges and Optio's own
+namespace are refused at render time); other private
+destinations or nonstandard DNS require explicit destination/port rules under
+`networkPolicy.extraEgress`; those grants
 apply to every agent pod. Do not grant PostgreSQL, Redis or instance metadata.
 Review custom pod/service CIDRs and CNI behavior before production traffic.
 Standard NetworkPolicy is IP/port based and does not enforce a provider-domain
@@ -175,6 +219,48 @@ are useful process/filesystem boundaries, not a VM boundary against hostile tena
 For mutually untrusted tenants, use separate clusters/accounts or an independently
 validated sandbox runtime. See [Kubernetes multi-tenancy](https://kubernetes.io/docs/concepts/security/multi-tenancy/)
 and [AWS tenant isolation guidance](https://docs.aws.amazon.com/eks/latest/best-practices/tenant-isolation.html).
+
+### Docker-in-Docker repo pods
+
+A repo with `dockerInDocker` gets a repo pod that runs dockerd, if its
+workspace allows it (`allowDockerInDocker`, set by a workspace admin). What
+that pod may do depends on one deployment setting, `dockerInDocker.privileged`
+(the API's `OPTIO_DIND_PRIVILEGED`), which no one in the app can change:
+
+- **Off (default)**: the base spec, SYS_CHROOT in a pod user namespace
+  (`hostUsers: false`). This is all a workspace admin's opt-in can grant.
+- **On**: the spec rootful dockerd needs: uid 0, Docker's default capabilities
+  plus `SYS_ADMIN`, `SYS_PTRACE` and `NET_ADMIN`, Unconfined seccomp and
+  AppArmor, tmpfs `/var/lib/docker` and `/var/run`. These are root on the node
+  unless the pod has its own user namespace, so turn it on only on a cluster
+  that runs pods in user namespaces: Kubernetes 1.33 or later (or 1.30+ with the
+  `UserNamespacesSupport` feature gate on the API server and kubelets), nodes
+  whose kernel and container runtime support them (Linux 6.3+, containerd 2.0+
+  or CRI-O 1.25+), and no admission policy that strips `hostUsers`. A namespace
+  enforcing the baseline Pod Security Standard rejects these pods.
+
+Optio does not take the cluster's word for it. With the gate on, each DinD pod
+is checked three times: the runtime refuses the privileged fields on any spec
+without `hostUsers: false`; it reads back the object the API server stored (the
+Pod, or the StatefulSet, which is created at zero replicas so that no pod exists
+until it has been read back) and deletes it if the field was dropped, failing
+the run with "does not honour pod user namespaces"; and the pod's `userns-guard`
+init container reads its uid map and refuses to start the pod when uid 0 in it
+is uid 0 on the node, which catches a kubelet that ignored the field.
+
+StatefulSets use `OnDelete` updates: after turning the gate off, delete running
+DinD repo pods (or let them go idle) so they come back with the base spec.
+`dockerInDocker.caCert` (a PEM bundle) is installed into privileged DinD pods
+for TLS-inspecting networks (the base pod runs as `agent` and cannot install it).
+
+The two modes behave differently when dockerd does not come up: the base pod
+goes on without Docker, so the repo's tasks still run; the privileged pod fails
+and restarts, since it exists to run dockerd. In the privileged pod agents run
+as uid 0 inside the user namespace, with `IS_SANDBOX=1` (Claude Code refuses to
+skip its permission checks as root without it) and `HOME=/home/agent`. Without
+a writable `/proc/sys` (the runtime may refuse a fresh procfs mount), dockerd
+runs with `--ip-forward=false` and its containers' networking is limited;
+`docker run -p` port publishing does not work in that pod.
 
 ## Upgrade and recovery behavior
 
@@ -195,7 +281,9 @@ The base image also pins npm and Copilot to audited releases. Experimental
 OpenClaw remains on its Node 22 compatible release; `images/openclaw/package.json`
 and its lockfile override its MCP SDK, Undici and Zod dependencies to fixed
 versions. Audit that separate dependency tree with
-`npm audit --prefix images/openclaw --omit=dev` when updating the agent image.
+`node scripts/audit-openclaw-image.mjs` when updating the agent image (`npm audit`
+for `images/openclaw`, less the 22 node-tar advisories accepted for the `tar` 7.5.24
+pinned under OpenClaw; the script lists them and says when the exception goes).
 Pi also has a separate lockfile at `images/pi`, with its Undici dependency fixed;
 `npm audit --prefix images/pi --omit=dev` checks that tree. The `PI_VERSION` build
 argument still permits explicit overrides, which need their own validation.
@@ -230,6 +318,7 @@ session banner distinguish live, reconnecting, resumable, lost and ended session
 | API restart/upgrade                    | Local daemons reconnect with their existing PTYs. Chat receipts become interrupted. Pod Jobs and agents with uncertain execution stop for inspection; Repo Tasks preserve worktrees and become needs-attention/failed, or retain an already-created PR. |
 | Worker/exec stream lost                | A missing process-exit receipt is an uncertain outcome, not successful completion. Uncertain Jobs do not auto-retry; persistent agents require explicit resume.                                                                                         |
 | Repo StatefulSet pod loss              | Kubernetes can recreate the pod with retained home/workspace claims. Processes are lost; files survive if the volume survives. Review saved output before continuing.                                                                                   |
+| Repo StatefulSet deleted               | Once the cluster reports it not found, the repo's next run creates it again under the same pod record and it reattaches the retained claims by name. A slow, restarting or failing pod is left to recover. Processes are lost; nothing is replayed.     |
 | Bare pod or machine process loss       | Recorded output remains. Resume an agent conversation only when its files still exist; otherwise start fresh deliberately.                                                                                                                              |
 | Kubernetes API temporarily unavailable | Retain work and report reconnecting; a failed status request is not evidence the pod is gone.                                                                                                                                                           |
 

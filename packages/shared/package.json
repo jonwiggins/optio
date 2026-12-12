@@ -11,21 +11,21 @@
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "gen:swift": "tsx scripts/gen-swift.ts",
     "gen:kotlin": "tsx scripts/gen-kotlin.ts"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.12",
+    "vitest": "^5.1.1",
     "vite": "^7.3.7"
   },
   "dependencies": {
-    "undici": "^8.12.3"
+    "undici": "^8.13.1"
   }
 }

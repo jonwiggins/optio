@@ -25,7 +25,7 @@ struct JobRunDetailView: View {
                         VStack(spacing: 8) {
                             if run.isActive { ProgressView() }
                             Text(run.isActive ? "Waiting for output…" : "No logs recorded").foregroundStyle(.secondary).font(.footnote)
-                            if let e = logs.error { Text(e.localizedDescription).font(.caption).foregroundStyle(.red) }
+                            if let e = logs.error { ErrorRow(error: e, what: "the log") }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -35,7 +35,7 @@ struct JobRunDetailView: View {
                     details(run)
                 }
             } else if let error = model.error {
-                List { ErrorRow(error: error, what: "run") { Task { await model.load(runId, jobId: jobId, api: api) } } }.listStyle(.plain)
+                ErrorPage(error: error, what: "run") { Task { await model.load(runId, jobId: jobId, api: api) } }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -154,7 +154,7 @@ final class JobRunDetailModel {
             error = nil
             if jobName == nil { jobName = try? await api.getJob(jobId).name }
         } catch {
-            if run == nil { self.error = error }
+            if run == nil { if !ErrorText.isCancellation(error) { self.error = error } }
         }
     }
 

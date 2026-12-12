@@ -6,6 +6,7 @@ import { agentPods, podHealthEvents, prReviewRuns, tasks, repos } from "../db/sc
 import { deletePod } from "../services/agent-pod-pool.js";
 import {
   cleanupIdleRepoPods,
+  claimWorktreeRemoval,
   updateWorktreeState,
   reconcileActiveTaskCounts,
   listRepoPods,
@@ -21,8 +22,7 @@ import {
   cleanupOrphanedRepoTasks,
 } from "../services/zombie-cleanup-service.js";
 import { getRuntime } from "../services/container-service.js";
-import { isStatefulSetEnabled, getWorkloadManager } from "../services/k8s-workload-service.js";
-import { TaskState, DEFAULT_STALL_THRESHOLD_MS, parseIntEnv, describeError } from "@optio/shared";
+import { TaskState, parseIntEnv, describeError } from "@optio/shared";
 import * as taskService from "../services/task-service.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { cleanupExpiredSessions } from "../services/session-service.js";
@@ -37,6 +37,7 @@ import { scheduleRepeat } from "../services/repeat-jobs.js";
 import { underPollerLease } from "../services/poller-lease.js";
 import { removeRunHome } from "../utils/harness-config.js";
 import { sweepFinishedRunHomes } from "../services/run-home-sweep-service.js";
+import { preservedWorktreeExpired } from "../services/preserved-worktree-retention.js";
 
 const bullmqOpts = getBullMQOptions();
 
@@ -60,7 +61,7 @@ async function recordHealthEvent(
 
   // Telemetry: record pod health event metric and log
   recordPodHealthEvent(eventType, repoUrl);
-  emitPodHealthEventLog(eventType, podName ?? "unknown", repoUrl, message);
+  emitPodHealthEventLog(eventType, podName ?? "unknown", repoUrl);
 }
 
 /**
@@ -257,7 +258,10 @@ export async function sweepPods(): Promise<void> {
       if (worktreeIds.length === 0) continue;
 
       // State-aware worktree cleanup:
-      // - "active" / "preserved" worktrees: leave alone
+      // - "active" / "preserved" worktrees: leave alone, except a completed
+      //   task's preserved one (its PR merged; nothing can resume in it) and,
+      //   with OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
+      //   task's preserved one untouched for longer than that
       // - "dirty" worktrees for failed tasks WITH retries remaining: leave for same-pod retry
       // - "dirty" worktrees for failed tasks WITHOUT retries: remove after grace period
       // - completed/cancelled tasks: remove after grace period
@@ -270,6 +274,7 @@ export async function sweepPods(): Promise<void> {
             state: tasks.state,
             updatedAt: tasks.updatedAt,
             worktreeState: tasks.worktreeState,
+            recoveryRequired: tasks.recoveryRequired,
             retryCount: tasks.retryCount,
             maxRetries: tasks.maxRetries,
           })
@@ -319,8 +324,20 @@ export async function sweepPods(): Promise<void> {
           continue;
         }
 
-        // Preserve worktrees for active tasks and tasks awaiting resume
-        if (task.worktreeState === "active" || task.worktreeState === "preserved") continue;
+        // Preserve worktrees for active tasks and tasks awaiting resume.
+        // `completed` is final: a worktree preserved while the PR was open
+        // is no longer awaited by anything once it merged. A cancelled or
+        // failed task's is released only past the opt-in retention. That
+        // gives up whatever the worktree held that was never pushed: a later
+        // run starts from the repo branch or the task's pushed PR branch.
+        if (task.worktreeState === "active") continue;
+        if (
+          task.worktreeState === "preserved" &&
+          task.state !== "completed" &&
+          !preservedWorktreeExpired(task)
+        ) {
+          continue;
+        }
         if (["running", "provisioning", "pr_opened", "needs_attention"].includes(task.state)) {
           continue;
         }
@@ -338,6 +355,11 @@ export async function sweepPods(): Promise<void> {
         const age = task.updatedAt ? Date.now() - new Date(task.updatedAt).getTime() : 0;
         if (age > WORKTREE_GRACE_MS) {
           try {
+            // The row was read a moment ago. Claim the removal against what
+            // was read, before deleting anything: a retry or resume that
+            // landed since keeps its worktree, and its state is not
+            // overwritten with `removed`.
+            if (!(await claimWorktreeRemoval(taskId, task))) continue;
             const cleanSession = await rt.exec(
               { id: pod.podId ?? pod.podName, name: pod.podName },
               [
@@ -351,7 +373,6 @@ export async function sweepPods(): Promise<void> {
             }
             cleanSession.close();
 
-            await updateWorktreeState(taskId, "removed");
             await recordHealthEvent(
               pod.id,
               pod.repoUrl,
@@ -371,11 +392,6 @@ export async function sweepPods(): Promise<void> {
   // Flag running tasks that have been silent beyond their threshold.
   // This does NOT fail/retry the task — it's an observable warning only.
   try {
-    const globalThreshold = parseInt(
-      process.env.OPTIO_STALL_THRESHOLD_MS ?? String(DEFAULT_STALL_THRESHOLD_MS),
-      10,
-    );
-
     // Local runs report activity on their terminal, not the pod task row.
     // Their daemon and local-run-service own liveness and completion.
     const runningTasks = await db

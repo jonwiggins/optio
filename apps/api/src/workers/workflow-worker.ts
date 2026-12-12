@@ -94,6 +94,14 @@ export function renderWorkflowPrompt(
 }
 
 /**
+ * The `output` a completed Job run stores: the agent's summary, NUL-free
+ * (Postgres refuses a NUL inside a jsonb string — see `stripNul`).
+ */
+export function jobRunOutput(result: { summary?: string }): { summary: string | undefined } {
+  return { summary: result.summary === undefined ? undefined : stripNul(result.summary) };
+}
+
+/**
  * What a Job run executes, rendered with its params: the agent's prompt, or
  * — for a command Job — the shell command, its params passed as shell
  * variables so the shell running it never parses a payload as code (a
@@ -349,7 +357,12 @@ export function startWorkflowWorker() {
           cpuLimit: envSpec?.cpuLimit ?? null,
           memoryRequest: envSpec?.memoryRequest ?? null,
           memoryLimit: envSpec?.memoryLimit ?? null,
+          reserveSlot: true,
         });
+        // The attempt holds a slot on the pod from here (taken with the pick,
+        // so runs picking at once never share one free slot); the finally
+        // gives it back unless the run goes on without this instance.
+        workflowPodId = pod.id;
 
         // Record the assigned pod on the run so reconcile/zombie code can find
         // it, and remember it as lastPodId for retry affinity.
@@ -377,15 +390,13 @@ export function startWorkflowWorker() {
         // run's output from here on, and this one does so right away.
         executionAttempted = true;
         const started = await workflowPool.startRunInPod(pod, workflowRunId, agentCommand, env, {
+          slotReserved: true,
           // For claude-code, the prompt arrives via stdin (stream-json mode).
           initialStdin:
             !command && workflow.agentRuntime === "claude-code"
               ? buildInitialClaudeStreamMessage(rendered)
               : "",
         });
-        // The attempt holds a slot on the pod from here; the finally gives it
-        // back unless the run goes on without this instance.
-        workflowPodId = pod.id;
         if (started.output.trim()) {
           log.debug({ setup: started.output.slice(-2000) }, "Run setup output");
         }
@@ -528,7 +539,7 @@ export function startWorkflowWorker() {
 // ── The run protocol: attaching to a Job run's agent and finishing the run ───
 
 /** The attachment columns of a Job run's row (run-attachment.ts). */
-export function workflowRunRef(workflowRunId: string): AttachRef {
+function workflowRunRef(workflowRunId: string): AttachRef {
   return { kind: "work-run", id: workflowRunId };
 }
 
@@ -713,7 +724,7 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
         workflowRunId,
         WorkflowRunState.RUNNING,
         WorkflowRunState.COMPLETED,
-        { output: { summary: result.summary }, finishedAt: new Date() },
+        { output: jobRunOutput(result), finishedAt: new Date() },
         { startedAt: attemptStartedAt },
       )
     : await transitionWorkflowRunCas(

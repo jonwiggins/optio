@@ -4,6 +4,8 @@ import { Fragment, useEffect, useRef, useState, useCallback, useMemo } from "rea
 import { useLogs, type LogEntry } from "@/hooks/use-logs";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
+import type { SubagentBatch, LocalTranscriptEntry } from "@optio/shared";
+import { ChildTranscript, SubagentInspector } from "./subagent-inspector";
 import { LogMarkdown } from "./log-markdown";
 import {
   ArrowDown,
@@ -111,6 +113,7 @@ export interface UserMessage {
 
 interface LogViewerProps {
   /** Edge-to-edge within a session workspace. */
+  subagentOwner?: string;
   embedded?: boolean;
   taskId?: string;
   externalLogs?: {
@@ -140,6 +143,7 @@ interface LogViewerProps {
 }
 
 export function LogViewer({
+  subagentOwner,
   embedded = false,
   taskId,
   externalLogs,
@@ -149,7 +153,29 @@ export function LogViewer({
   emptyMessage,
 }: LogViewerProps) {
   const internal = useLogs(taskId ?? "");
-  const { logs, connected, capped, clear } = externalLogs ?? internal;
+  const { logs: allLogs, connected, capped, clear } = externalLogs ?? internal;
+  const { logs, children } = useMemo(() => {
+    const logs: LogEntry[] = [];
+    const children = new Map<
+      string,
+      { agent: SubagentBatch["agent"]; entries: Map<number, LocalTranscriptEntry> }
+    >();
+    for (const log of allLogs) {
+      const frame = log.metadata?.frame as { type?: string; batch?: SubagentBatch } | undefined;
+      const batch = (log.metadata?.subagent ?? (frame?.type === "subagent" && frame.batch)) as
+        SubagentBatch | undefined;
+      if (!batch?.agent?.id || !Array.isArray(batch.entries)) {
+        logs.push(log);
+        continue;
+      }
+      const child = children.get(batch.agent.id) ?? { agent: batch.agent, entries: new Map() };
+      child.agent = batch.agent;
+      for (const entry of batch.entries) child.entries.set(entry.seq, entry);
+      children.set(child.agent.id, child);
+    }
+    return { logs, children };
+  }, [allLogs]);
+  const childAgents = useMemo(() => Array.from(children.values(), (c) => c.agent), [children]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showThinking, setShowThinking] = useState(false);
@@ -394,6 +420,20 @@ export function LogViewer({
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 border-b border-border/70 bg-bg-card/40">
+        {children.size > 0 && (
+          <SubagentInspector
+            owner={subagentOwner ?? taskId ?? children.keys().next().value!}
+            agents={childAgents}
+            history={(agent) => (
+              <ChildTranscript
+                runtime={agent.runtime}
+                entries={Array.from(children.get(agent.id)!.entries.values()).sort(
+                  (a, b) => a.seq - b.seq,
+                )}
+              />
+            )}
+          />
+        )}
         {status && <div className="w-full text-xs text-text-muted pb-1">{status}</div>}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-text-muted">
           <span

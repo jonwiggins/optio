@@ -226,7 +226,7 @@ describe("reviewed SAML boundaries", () => {
       resolveSamlIdp({ metadataUrl: "https://idp.example.test/redirect" }),
     ).rejects.toThrow("Could not read valid");
     expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]![1]).toMatchObject({ redirect: "error" });
+    expect(send.mock.calls[0][1]).toMatchObject({ redirect: "error" });
   });
   it("limits metadata while streaming, cancels the body, and hides parse/status details", async () => {
     const cancel = vi.fn();
@@ -253,6 +253,122 @@ describe("reviewed SAML boundaries", () => {
       ).rejects.toThrow(/^Could not read valid identity-provider metadata$/);
     }
     expect(cancel).toHaveBeenCalledOnce();
+  });
+});
+describe("IdP metadata that isn't well-formed XML", () => {
+  const MD = "urn:oasis:names:tc:SAML:2.0:metadata";
+  const REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
+  const sso = `<SingleSignOnService Binding="${REDIRECT}" Location="${idpEntityId}/sso"/>`;
+  const key = `<KeyDescriptor use="signing"><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><X509Data><X509Certificate>${idpCert.replace(/-----[^-]+-----|\s/g, "")}</X509Certificate></X509Data></KeyInfo></KeyDescriptor>`;
+  const good = `<EntityDescriptor xmlns="${MD}" entityID="${idpEntityId}"><IDPSSODescriptor>${key}${sso}</IDPSSODescriptor></EntityDescriptor>`;
+  const evil = good.replaceAll(idpEntityId, "https://evil.example.test");
+  const read = { entityId: idpEntityId, entryPoint: `${idpEntityId}/sso` };
+
+  it.each([
+    ["as it is", good],
+    ["with an XML declaration", `<?xml version="1.0" encoding="UTF-8"?>\n${good}\n`],
+    ["with a byte-order mark", `\uFEFF${good}`],
+    [
+      "with a byte-order mark and a declaration",
+      `\uFEFF<?xml version="1.0" encoding="utf-8"?>${good}`,
+    ],
+    // Pasted into the settings as people paste: main read these, and the
+    // stored value is parsed again at every sign-in.
+    ["with a blank line before the declaration", `\n<?xml version="1.0" encoding="UTF-8"?>${good}`],
+    ["with spaces before the declaration", `  <?xml version="1.0" encoding="UTF-8"?>\n${good}`],
+    [
+      "with a byte-order mark and a blank line before the declaration",
+      `\uFEFF\n<?xml version="1.0" encoding="utf-8"?>${good}`,
+    ],
+    ["with white space around the root", `\n  ${good}\n`],
+    ["with comments around the root", `<!-- exported -->${good}<!-- end -->`],
+    [
+      "with prefixed names",
+      good
+        .replace(
+          /<(\/?)(EntityDescriptor|IDPSSODescriptor|KeyDescriptor|SingleSignOnService)/g,
+          "<$1md:$2",
+        )
+        .replace(`xmlns="${MD}"`, `xmlns:md="${MD}"`),
+    ],
+  ])("reads well-formed metadata %s", async (_label, xml) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const idp = await parseIdpMetadata(xml);
+    expect(idp).toMatchObject(read);
+    expect(idp.certs).toHaveLength(1);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["nothing", ""],
+    ["whitespace", " \n"],
+    ["text that isn't XML", "INTERNAL-PARSER-DETAIL"],
+    ["JSON", '{"entityID":"x"}'],
+    ["a document cut short", good.slice(0, -30)],
+    ["an unclosed root", good.replace("</EntityDescriptor>", "")],
+    ["a mismatched end tag", good.replace("</IDPSSODescriptor>", "</SPSSODescriptor>")],
+    ["a second root element", good + evil],
+    ["a second root element first", evil + good],
+    ["text after the root", `${good}trailing`],
+    ["text before the root", `leading${good}`],
+    ["text after leading white space", `\n leading${good}`],
+    ["a second root element after leading white space", `\n${evil}${good}`],
+    ["a CDATA section after leading white space", `\n<![CDATA[x]]>${good}`],
+    ["text before the declaration", `x<?xml version="1.0"?>${good}`],
+    ["two declarations", `<?xml version="1.0"?>\n<?xml version="1.0"?>${good}`],
+    ["a CDATA section after the root", `${good}<![CDATA[${evil}]]>`],
+    ["a CDATA section before the root", `<![CDATA[x]]>${good}`],
+    ["an undeclared entity", good.replace("/sso", "/&xxe;")],
+    ["a bare ampersand", good.replace("/sso", "/sso?a=1&b=2")],
+    [
+      "a repeated attribute",
+      good.replace(
+        `Location="${idpEntityId}/sso"`,
+        `Location="${idpEntityId}/sso" Location="https://evil.example.test/sso"`,
+      ),
+    ],
+    ["a < inside an attribute", good.replace("/sso", "/<sso")],
+    ["a comment that never ends", good.replace("<IDPSSODescriptor>", "<!-- <IDPSSODescriptor>")],
+    [
+      "an end tag with trailing content",
+      good.replace("</IDPSSODescriptor>", '</IDPSSODescriptor foo="bar">'),
+    ],
+    [
+      "an undeclared namespace prefix",
+      good.replace(/(<\/?)IDPSSODescriptor/g, "$1x:IDPSSODescriptor"),
+    ],
+    ["an XML declaration inside the document", good.replace(key, `<?xml version="1.0"?>${key}`)],
+    ["HTML", `<html><body><p>Sign in<br></body></html>`],
+  ])("refuses %s", async (_label, xml) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(parseIdpMetadata(xml)).rejects.toThrow("The metadata isn't valid XML");
+    // Nothing of it reaches a caller of the settings either.
+    await expect(resolveSamlIdp({ metadataXml: xml })).rejects.toThrow();
+    // The parser reports to Optio, not to the process's stderr.
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a document type", `<!DOCTYPE EntityDescriptor>${good}`],
+    [
+      "an entity declaration",
+      `<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>${good.replace("/sso", "/&xxe;")}`,
+    ],
+    ["a document type inside the document", good.replace(key, `<!doctype x>${key}`)],
+  ])("refuses %s before parsing", async (_label, xml) => {
+    await expect(parseIdpMetadata(xml)).rejects.toThrow(
+      "must not declare document types or entities",
+    );
+  });
+
+  it("refuses a fetched document the same way, without the parser's words", async () => {
+    restoreOutbound = setOutboundDefaults({
+      resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async () => new Response(good + evil),
+    });
+    await expect(
+      resolveSamlIdp({ metadataUrl: `${idpEntityId}/metadata` }, { fresh: true }),
+    ).rejects.toThrow(/^Could not read valid identity-provider metadata$/);
   });
 });
 function settingsForSchema() {

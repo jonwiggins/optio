@@ -98,7 +98,7 @@ function decryptRepoRow(row: typeof repos.$inferSelect): RepoRecord {
     slackWebhookUrlAlg: _alg,
     ...rest
   } = row;
-  return { ...rest, slackWebhookUrl } as RepoRecord;
+  return { ...rest, slackWebhookUrl };
 }
 
 export async function listRepos(workspaceId?: string | null): Promise<RepoRecord[]> {
@@ -149,6 +149,20 @@ export async function getRepoByUrl(
     .where(and(...conditions));
   if (!repo) return null;
   return decryptRepoRow(repo);
+}
+
+/**
+ * The repo row for a URL when exactly one workspace registered it. Only for
+ * a deployment-wide ticket provider (one with no workspace of its own), whose
+ * tickets follow the repo; a provider with a workspace reads that
+ * workspace's row (`getRepoByUrl(url, workspaceId)`).
+ */
+export async function getUniqueRepoByUrl(repoUrl: string): Promise<RepoRecord | null> {
+  const matches = await db
+    .select()
+    .from(repos)
+    .where(eq(repos.repoUrl, normalizeRepoUrl(repoUrl)));
+  return matches.length === 1 ? decryptRepoRow(matches[0]) : null;
 }
 
 export async function createRepo(data: {

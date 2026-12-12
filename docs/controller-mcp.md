@@ -229,7 +229,13 @@ receipt means input was sent, not that an agent has replied; check history later
 Pod messages accept a stable `requestId` UUID to prevent duplicate delivery.
 Never resend an uncertain Local delivery automatically. These tools preserve exact
 workspace and owner boundaries, including for admins, and reject self-input,
-finished sessions and shell-only Local terminals. Headless run credentials cannot
+finished sessions and shell-only Local terminals. A finished Local Claude Code /
+Codex session that reported its agent's session id (`canResume` in its listing)
+is continued the way the UI's **Resume chat** does it: `optio_control_session`
+with `action: "resume"` opens a new interactive terminal that resumes the agent's
+own conversation and returns its id (`resumedId`), which history and input use
+from then on; a resume that hasn't ended is returned (`reused: true`) rather than
+a second one. Ended pod sessions have no resume. Headless run credentials cannot
 use interactive session tools.
 
 Arbitrary machine control, broadcasts, PR submission/merge actions and credential
@@ -305,7 +311,7 @@ historical; it is not a claim that newly implemented operations are still missin
 | `control_run`                                                                                     | Cancel/retry task and Job runs; resume or restart tasks, force redo and override the off-peak hold. Task HTTP routes and MCP share `task-control-service.ts`. |
 | `delete_work`, `control_agent`                                                                    | Delete recurring definitions; pause/resume/archive/restart persistent agents.                                                                                 |
 | `create_trigger`, `update_trigger`, `delete_trigger`                                              | Event triggers, parameter mappings, enabled state, cron and webhook configuration using the common trigger service. Review schedules are supported too.       |
-| `get_session_history`, `control_session`                                                          | Follow `nextBeforeSeq` to read older messages; interrupt/end owned sessions or cancel queued pod messages.                                                    |
+| `get_session_history`, `control_session`                                                          | Follow `nextBeforeSeq` to read older messages; interrupt/end/resume owned sessions or cancel queued pod messages.                                             |
 | `list_prompts`, `get_prompt`, `preview_prompt`, `create_prompt`, `update_prompt`, `delete_prompt` | Browse, render and manage reusable prompt templates. New prompts inherit the caller's owner.                                                                  |
 | `get_environment`, `get_models`                                                                   | Discover usable connection/MCP/skill references and runtime model/options. Raw commands, credentials and setup scripts are omitted.                           |
 | `create_review`, `update_review`, `control_review`                                                | Launch reviews, edit ready/stale drafts, cancel/re-review and submit the draft to the git provider.                                                           |

@@ -75,7 +75,7 @@ const NOUN: Record<WorkKind, string> = {
 };
 
 /** The page about a piece of work. */
-export function workHref(kind: WorkKind, id: string): string {
+function workHref(kind: WorkKind, id: string): string {
   switch (kind) {
     case "repo-task":
       return `/tasks/${id}`;
@@ -656,7 +656,7 @@ export async function getOwnDefinition(id: string, actor: Actor): Promise<WorkDe
 /**
  * What a trigger keeps when its work is saved: the parts its config holds
  * that the attributes don't carry — a webhook's or a self-secret trigger's
- * (Pylon, Alertmanager, Datadog) shared secret, set through the trigger API
+ * (Pylon, Alertmanager, Datadog, Jenkins) shared secret, set through the trigger API
  * or minted on create. Dropping it would let unsigned requests start the
  * work. `updateTrigger` keeps the stored secret itself whenever the new
  * config carries none; this only makes the merge explicit, and strips a
@@ -676,7 +676,7 @@ function kept(trigger: { type: string; config: unknown }): Record<string, unknow
  * once. Every later read shows `hasSecret` instead.
  */
 function madeTrigger(row: triggerService.TriggerRow): NonNullable<WorkCreated["trigger"]> {
-  const secret = (row.config as Record<string, unknown> | null)?.secret;
+  const secret = row.config?.secret;
   return isSelfSecretTriggerType(row.type) && typeof secret === "string" && secret
     ? { id: row.id, secret }
     : { id: row.id };
@@ -870,7 +870,7 @@ export async function deleteWork(id: string, actor: Actor): Promise<boolean> {
 }
 
 /** Throws 403 unless the actor may change this definition (personal work is its owner's). */
-export async function assertMayChange(
+async function assertMayChange(
   definition: Pick<WorkDefinition, "kind" | "ownerUserId">,
   actor: Actor,
   action: "edit" | "run" | "delete",

@@ -1,5 +1,5 @@
 # Optional offline inputs; defaults retain the upstream base images.
-ARG NODE_SLIM_IMAGE=node:26.12.1-bookworm-slim@sha256:28147155d47dc31abe0a46e0d12b59b2fb3d0a2dcc5dc65fce76a074180b16fe
+ARG NODE_SLIM_IMAGE=node:26.13.1-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1
 
 # Replaced with a directory or image containing store/ and pnpm.tgz.
 FROM scratch AS pnpm-offline
@@ -58,9 +58,10 @@ RUN if [ "$PNPM_OFFLINE" = 1 ]; then \
       TURBO_TELEMETRY_DISABLED=1 pnpm turbo build --filter=@optio/shared; \
     else pnpm turbo build --filter=@optio/shared; fi
 ARG OPTIO_OFFLINE_FONTS=0
+WORKDIR /app/apps/web
 RUN if [ "$OPTIO_OFFLINE_FONTS" = 1 ]; then \
-      cd apps/web && OPTIO_OFFLINE_FONTS=1 TURBO_TELEMETRY_DISABLED=1 pnpm exec next build; \
-    else cd apps/web && npx next build; fi
+      OPTIO_OFFLINE_FONTS=1 TURBO_TELEMETRY_DISABLED=1 pnpm exec next build; \
+    else npx next build; fi
 
 # ---- Runtime stage ----
 FROM ${NODE_SLIM_IMAGE}
@@ -88,7 +89,7 @@ COPY --from=builder /app/apps/web/public ./apps/web/public
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://localhost:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+  CMD ["node", "-e", "fetch('http://localhost:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
 
 USER node
 

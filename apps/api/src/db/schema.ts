@@ -15,6 +15,7 @@ import {
   index,
   uniqueIndex,
   primaryKey,
+  foreignKey,
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -474,21 +475,41 @@ export const repos = pgTable(
   ],
 );
 
-export const ticketProviders = pgTable("ticket_providers", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  source: text("source").notNull(),
-  config: jsonb("config").$type<Record<string, unknown>>().notNull(),
-  enabled: boolean("enabled").notNull().default(true),
-  lastError: text("last_error"),
-  lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
-  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
-  // NULL until the first successful sync completes. Tickets swept while this
-  // is NULL are backfill: their tasks are created pending, not auto-queued
-  // (issue #579).
-  initialSyncAt: timestamp("initial_sync_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const ticketProviders = pgTable(
+  "ticket_providers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // The one workspace this provider's tickets become tasks and fire ticket
+    // triggers in (issue #867): its creator's, or the one a deployment admin
+    // named. Null on a `deploymentWide` provider, and after its workspace was
+    // deleted (a provider that then syncs nothing).
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    // A provider with no workspace of its own that routes each ticket by who
+    // registered its repo URL, as every provider did before #867: the ones
+    // that existed at the upgrade, until a deployment admin gives them a
+    // workspace, and the ones added with sign-in off (one tenant, no
+    // workspace to file them under). Never true together with a workspace.
+    deploymentWide: boolean("deployment_wide").notNull().default(false),
+    source: text("source").notNull(),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    lastError: text("last_error"),
+    lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    // NULL until the first successful sync completes. Tickets swept while this
+    // is NULL are backfill: their tasks are created pending, not auto-queued
+    // (issue #579).
+    initialSyncAt: timestamp("initial_sync_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      "ticket_providers_scope_check",
+      sql`NOT (${table.deploymentWide} AND ${table.workspaceId} IS NOT NULL)`,
+    ),
+  ],
+);
 
 export const agentPodStateEnum = pgEnum("agent_pod_state", [
   "provisioning",
@@ -566,6 +587,8 @@ export const sessions = pgTable("sessions", {
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Last validated: the idle timeout counts from here (null: from `createdAt`). */
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
 });
 
 export const webhookEventEnum = pgEnum("webhook_event", [
@@ -2397,6 +2420,35 @@ export const localTerminalTranscripts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.terminalId, table.seq] })],
+);
+
+export const localSubagents = pgTable(
+  "local_subagents",
+  {
+    terminalId: uuid("terminal_id")
+      .notNull()
+      .references(() => localTerminals.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    summary: jsonb("summary").$type<import("@optio/shared").SessionSubagent>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.terminalId, t.agentId] })],
+);
+
+export const localSubagentEntries = pgTable(
+  "local_subagent_entries",
+  {
+    terminalId: uuid("terminal_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    seq: integer("seq").notNull(),
+    entry: jsonb("entry").$type<import("@optio/shared").LocalTranscriptEntry>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.terminalId, t.agentId, t.seq] }),
+    foreignKey({
+      columns: [t.terminalId, t.agentId],
+      foreignColumns: [localSubagents.terminalId, localSubagents.agentId],
+    }).onDelete("cascade"),
+  ],
 );
 
 // Durable trigger ingress and per-target dispatch receipts.

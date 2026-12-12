@@ -5,6 +5,7 @@ import type { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { installTouchWheel } from "@/lib/terminal-touch";
+import { installWheel } from "@/lib/terminal-wheel";
 import { installTerminalLinks } from "@/lib/terminal-links";
 import { installTerminalClipboard } from "@/lib/terminal-clipboard";
 import { createTerminal, silenceQueryReplies } from "@/lib/xterm-setup";
@@ -30,6 +31,7 @@ import {
   CONN_DOT,
   CONN_LABEL,
   SHIFT_ENTER_SEQUENCE,
+  altArrowSequence,
   isShiftEnter,
   type ConnState,
 } from "./conn-state";
@@ -119,6 +121,13 @@ export function LocalTerminal({
     // Shift+Enter → newline in agent REPLs (see SHIFT_ENTER_SEQUENCE). Only
     // the bare Shift chord: Ctrl/⌘+Shift+Enter belongs to the rail.
     term.attachCustomKeyEventHandler((e) => {
+      // ⌥←/⌥→ and Alt+arrows as they were before xterm.js 6 (altArrowSequence).
+      const arrow = altArrowSequence(e);
+      if (arrow !== null) {
+        e.preventDefault();
+        term.input(arrow, true);
+        return false;
+      }
       if (!isShiftEnter(e)) return true;
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "input", data: SHIFT_ENTER_SEQUENCE }));
@@ -360,8 +369,12 @@ export function LocalTerminal({
     container.addEventListener("pointerdown", claim);
     // Moving over, scrolling, or touching the terminal is using this screen.
     const activity = ["pointermove", "wheel", "touchstart"] as const;
-    for (const type of activity) container.addEventListener(type, touched, { passive: true });
+    // In the capture phase: the wheel handler below keeps wheel events from
+    // going any further once it has acted on them.
+    const listening = { passive: true, capture: true } as const;
+    for (const type of activity) container.addEventListener(type, touched, listening);
     const uninstallTouchScroll = installTouchWheel(term, container);
+    const uninstallWheel = installWheel(term, container);
     document.addEventListener("visibilitychange", onVisibility);
     // Open on the next frame, after React's commit has been laid out: WebKit
     // otherwise syncs xterm's viewport against a renderer that doesn't exist
@@ -608,8 +621,9 @@ export function LocalTerminal({
       if (replayTimer) clearTimeout(replayTimer);
       resizeObserver.disconnect();
       container.removeEventListener("pointerdown", claim);
-      for (const type of activity) container.removeEventListener(type, touched);
+      for (const type of activity) container.removeEventListener(type, touched, listening);
       uninstallTouchScroll();
+      uninstallWheel();
       uninstallClipboard();
       unsilence();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -695,12 +709,3 @@ function loadWebglRenderer(term: XTerm): void {
     // No WebGL2 here: the DOM renderer draws instead.
   }
 }
-
-/**
- * A finger drag over a program that tracks the mouse (Claude Code's
- * fullscreen UI, less, vim): xterm.js leaves touches alone then, so on a
- * phone or tablet the drag scrolled nothing at all. Turn it into the wheel
- * the program listens for — xterm encodes each one as the program asked
- * (SGR reports, say). Without mouse tracking xterm scrolls on its own.
- */
-export { installTouchWheel } from "@/lib/terminal-touch";

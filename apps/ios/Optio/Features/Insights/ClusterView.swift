@@ -23,7 +23,7 @@ final class ClusterModel {
         } catch let e as APIError where e.status == 403 {
             forbidden = true
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         if !forbidden {
             async let pods = api.clusterPods()
@@ -50,7 +50,7 @@ struct ClusterView: View {
                 }
             } else if model.loading, model.overview == nil {
                 if let error = model.error {
-                    List { ErrorRow(error: error, what: "the cluster") { Task { await model.load(api: api) } } }.listStyle(.insetGrouped)
+                    ErrorPage(error: error, what: "the cluster") { Task { await model.load(api: api) } }
         .scrollContentBackground(.hidden)
         .background(Surface.page)
                 } else {
@@ -61,7 +61,7 @@ struct ClusterView: View {
             } else if let ov = model.overview {
                 content(ov)
             } else if let error = model.error {
-                List { ErrorRow(error: error, what: "the cluster") { Task { await model.load(api: api) } } }.listStyle(.insetGrouped)
+                ErrorPage(error: error, what: "the cluster") { Task { await model.load(api: api) } }
         .scrollContentBackground(.hidden)
         .background(Surface.page)
             }

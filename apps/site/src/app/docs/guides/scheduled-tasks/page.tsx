@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { CodeBlock } from "@/components/docs/code-block";
 import { Callout } from "@/components/docs/callout";
 
@@ -50,26 +49,30 @@ export default function ScheduledTasksPage() {
       <h2 className="mt-10 text-2xl font-bold text-text-heading">From the dashboard</h2>
       <ol className="mt-3 list-decimal pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
-          Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong>.
+          Navigate to <strong className="text-text-heading">Work &rarr; New work</strong>. (The{" "}
+          <strong className="text-text-heading">Scheduled run</strong> starting point sets up a cron
+          run with no repo, a scheduled Standalone Task; pick a repository under Where to make it a
+          scheduled Repo Task.)
         </li>
         <li>
-          At the top of the form, switch from <strong className="text-text-heading">Run now</strong>{" "}
-          to <strong className="text-text-heading">Schedule</strong>.
-        </li>
-        <li>Fill in the usual repo + title + prompt + agent fields.</li>
-        <li>
-          Pick a trigger type (schedule, webhook, or ticket) and provide its config. For ticket
-          triggers, choose the source (GitHub, Linear, Jira, or Notion) and optionally filter by
-          labels.
+          Under <strong className="text-text-heading">When</strong>, choose a trigger instead of{" "}
+          <strong className="text-text-heading">Now</strong>.
         </li>
         <li>
-          Click <strong className="text-text-heading">Create Schedule</strong>.
+          Pick the trigger (a schedule, a webhook, a ticket, or an event from GitHub, GitLab, Slack,
+          Linear, Jira, Sentry, PagerDuty and others) and fill in its config. For ticket triggers,
+          optionally filter by labels.
+        </li>
+        <li>Fill in the usual Where (repo), Who (agent) and What (prompt) answers.</li>
+        <li>
+          Click <strong className="text-text-heading">Save</strong>.
         </li>
       </ol>
       <p className="mt-3 text-text-muted leading-relaxed">
-        The task config is saved and visible at{" "}
-        <code className="text-text-heading">/tasks/scheduled</code>. Each firing produces a regular
-        Task at <code>/tasks/:id</code> with a <code>taskConfigId</code> link in its metadata.
+        The definition is saved and listed under{" "}
+        <code className="text-text-heading">/work?view=recurring</code> (its page is{" "}
+        <code>/tasks/scheduled/:id</code>). Each firing produces a regular Task at{" "}
+        <code>/work/:id</code> that points back at the definition.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">API</h2>
@@ -109,8 +112,9 @@ Content-Type: application/json
   "enabled": true
 }`}</CodeBlock>
       <p className="mt-3 text-text-muted text-[14px]">
-        Cron expressions are five-field UTC (minute, hour, day, month, weekday). The worker polls
-        every 60s by default (configure via <code>OPTIO_WORKFLOW_TRIGGER_INTERVAL</code>).
+        Cron expressions are five-field (minute, hour, day, month, weekday), in UTC unless the
+        config also names an IANA <code>timezone</code>. The worker polls every 60s by default
+        (configure via <code>OPTIO_WORKFLOW_TRIGGER_INTERVAL</code>).
       </p>
 
       <h3 className="mt-6 text-lg font-semibold text-text-heading">Add a webhook trigger</h3>
@@ -160,19 +164,18 @@ Response:
         Title and prompt fields support <code>{`{{param}}`}</code> substitution and{" "}
         <code>{`{{#if param}}...{{/if}}`}</code> blocks. When a trigger fires, the trigger's payload
         (webhook body, ticket fields) is passed as params and substituted into the prompt. Link a
-        named template from{" "}
-        <Link href="/docs/guides" className="text-primary hover:underline">
-          the template library
-        </Link>{" "}
-        via <code>promptTemplateId</code> to share a template across multiple task configs.
+        saved prompt from <strong>Library &rarr; Prompts</strong> via <code>promptTemplateId</code>{" "}
+        to share one prompt across several scheduled Tasks.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Pausing and running</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Every task config has an <code>enabled</code> flag, and every trigger has its own enabled
-        flag. Pausing the config stops all triggers from firing; pausing an individual trigger stops
-        just that one. The <code>/tasks/scheduled</code> page and the per-config detail page at{" "}
-        <code>/tasks/scheduled/:id</code> expose one-click pause/resume and manual-run controls.
+        Every scheduled Task has an <code>enabled</code> flag, and every trigger has its own enabled
+        flag. Pausing the scheduled Task stops all triggers from firing; pausing an individual
+        trigger stops just that one. Open the row under <code>/work?view=recurring</code>: its page
+        at <code>/tasks/scheduled/:id</code> has <strong>Pause</strong> / <strong>Resume</strong>{" "}
+        and <strong>Run now</strong>, and a per-trigger toggle on its Triggers tab. (The old{" "}
+        <code>/tasks/scheduled</code> list now redirects to the Recurring view.)
       </p>
     </>
   );

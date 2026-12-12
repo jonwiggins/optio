@@ -88,9 +88,19 @@ if (mode === "standalone" && rawUrls.length > 1) {
   );
 }
 
+// An entry that does not start with a scheme is most likely the tail of a
+// password that held a comma, and the entry before it that password's head:
+// refuse the list before any entry is parsed (or named in a log line).
+const schemeless = rawUrls.findIndex((raw) => !/^[a-z][a-z0-9+.-]*:\/\//i.test(raw));
+if (schemeless !== -1) {
+  throw new RedisConfigError(
+    `REDIS_URL entry ${schemeless + 1} of ${rawUrls.length} is not a URL (percent-encode a "," in a password as %2C)`,
+  );
+}
+
 /** Each seed URL with the shared credentials applied. */
 const urls = rawUrls.map(withCredentials);
-const primaryUrl = urls[0]!;
+const primaryUrl = urls[0];
 
 interface ParsedNode {
   host: string;
@@ -100,16 +110,37 @@ interface ParsedNode {
   tls: boolean;
 }
 
-function parseNodeUrl(url: string): ParsedNode {
+/**
+ * An entry is named by its position (and its scheme, when it is one Redis
+ * takes), never by its text: a password with a character that ends the
+ * URL's authority or splits the list (`/ ? # ,`) leaves part of it in
+ * whatever text the entry would otherwise show.
+ */
+function entryLabel(url: string, index: number): string {
+  const scheme = /^rediss?:\/\//i.exec(url)?.[0].toLowerCase();
+  return `REDIS_URL entry ${index + 1} of ${rawUrls.length}${scheme ? ` (${scheme})` : ""}`;
+}
+
+function parseNodeUrl(url: string, index: number): ParsedNode {
+  const label = entryLabel(url, index);
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    throw new RedisConfigError(`REDIS_URL entry is not a URL: ${redact(url)}`);
+    throw new RedisConfigError(
+      `${label} is not a URL (percent-encode special characters in the password)`,
+    );
   }
   if (parsed.protocol !== "redis:" && parsed.protocol !== "rediss:") {
+    throw new RedisConfigError(`${label} must use redis:// or rediss://`);
+  }
+  // A URL can parse with its credentials split in the wrong place (a "/",
+  // "?" or "#" in the password ends the authority early): then the host is
+  // missing, or an "@" is left in the path, query or fragment. Refuse it
+  // rather than log a host that is really part of the password.
+  if (!parsed.hostname || /@/.test(`${parsed.pathname}${parsed.search}${parsed.hash}`)) {
     throw new RedisConfigError(
-      `REDIS_URL entry must use redis:// or rediss:// (got ${parsed.protocol})`,
+      `${label} is not a URL Redis can use (percent-encode special characters in the password)`,
     );
   }
   return {
@@ -119,16 +150,6 @@ function parseNodeUrl(url: string): ParsedNode {
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
     tls: parsed.protocol === "rediss:",
   };
-}
-
-/** `host:port` of a URL with its credentials dropped — for logs. */
-export function redact(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? `:${parsed.port}` : ""}`;
-  } catch {
-    return url.replace(/[^@\s/]*@/, "***@");
-  }
 }
 
 const parsedNodes = urls.map(parseNodeUrl);
@@ -236,7 +257,7 @@ const natMap = parseNatMap();
 
 /** Per-node options shared by every cluster client. */
 function clusterRedisOptions(connectionName?: string): RedisOptions {
-  const first = parsedNodes[0]!;
+  const first = parsedNodes[0];
   return {
     ...(first.username ? { username: first.username } : {}),
     ...(first.password ? { password: first.password } : {}),
@@ -399,7 +420,7 @@ export function publishOrdered(
   message: string | Buffer,
 ): Promise<number> {
   if (isClusterClient(client)) {
-    return (client.spublish(channel, message) as Promise<unknown>).then(Number);
+    return client.spublish(channel, message).then(Number);
   }
   return client.publish(channel, message);
 }
@@ -427,7 +448,7 @@ export function getBullMQConnectionOptions(): ConnectionOptions {
     }
     // BullMQ bundles its own ioredis type declarations; the instance is the
     // same runtime shape (duplicate(), options.redisOptions, isCluster).
-    return bullmqCluster as unknown as ConnectionOptions;
+    return bullmqCluster;
   }
   return {
     url: primaryUrl,
@@ -552,7 +573,7 @@ export async function inspectRedisEviction(client: RedisClient): Promise<RedisEv
     const info = await node.info("memory");
     const field = (name: string): string | null => {
       const m = info.match(new RegExp(`^${name}:(.*)$`, "m"));
-      return m ? m[1]!.trim() : null;
+      return m ? m[1].trim() : null;
     };
     const num = (v: string | null) => (v == null || v === "" ? null : Number(v));
     reports.push({

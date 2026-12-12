@@ -98,7 +98,7 @@ final class LogHistory {
                     guard generation == current, !Task.isCancelled else { return }
                     // Keep both old history and live rows; the next reconnect
                     // retries from the last page that actually succeeded.
-                    self.error = error
+                    if !ErrorText.isCancellation(error) { self.error = error }
                 }
             } while refreshAgain && generation == current && !Task.isCancelled
         }

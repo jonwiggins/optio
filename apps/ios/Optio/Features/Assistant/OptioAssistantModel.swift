@@ -25,6 +25,9 @@ final class OptioAssistantModel {
         var id: String { requestId }
     }
     enum Status: String { case disconnected, connecting, ready, thinking, executing, waitingForApproval }
+    let conversationID: String?
+    init(conversationID: String? = nil) { self.conversationID = conversationID }
+
     var rows: [Row] = []
     var draft = ""
     var status: Status = .disconnected
@@ -44,6 +47,27 @@ final class OptioAssistantModel {
     private var streamId: UUID?
     private var generation = UUID()
 
+    var needsApproval: Bool { rows.contains { $0.proposal != nil && $0.proposal?.decision == nil } }
+    var signature: String { "\(rows.count):\(rows.last?.text ?? ""):\(rows.last?.proposal?.decision ?? "")" }
+    var statusLabel: String {
+        if !hasLoadedHistory, status != .disconnected { return "Syncing conversation" }
+        if needsApproval { return "Needs your approval" }
+        if !queue.isEmpty { return "Working · \(queue.count) queued" }
+        return switch status {
+        case .ready: "Ready"
+        case .waitingForApproval: "Needs your approval"
+        case .thinking: "Thinking…"
+        case .executing: "Working…"
+        case .connecting: "Connecting…"
+        case .disconnected: "Offline"
+        }
+    }
+    func socketURL(api: APIClient) -> URL {
+        var url = URLComponents(url: api.wsURL("/ws/optio/chat"), resolvingAgainstBaseURL: false)!
+        if let conversationID { url.queryItems = [URLQueryItem(name: "sessionId", value: conversationID)] }
+        return url.url!
+    }
+
     var canSend: Bool { hasLoadedHistory && status != .disconnected && status != .connecting && !isClearing && !isSending }
     var canReset: Bool { hasLoadedHistory && status == .ready && !isClearing && !isSending && queue.isEmpty && !rows.contains { $0.proposal != nil && $0.proposal?.decision == nil } }
     var identity: String? {
@@ -59,7 +83,7 @@ final class OptioAssistantModel {
         status = .connecting
         let token = api.token
         // Use the selected server and workspace to attach to the saved session.
-        let client = WebSocketClient(url: api.wsURL("/ws/optio/chat"), tokenProvider: { token }, autoReconnect: true, headers: api.workspaceId.map { ["x-workspace-id": $0] } ?? [:], maximumMessageSize: 16 * 1024 * 1024)
+        let client = WebSocketClient(url: socketURL(api: api), tokenProvider: { token }, autoReconnect: true, headers: api.workspaceId.map { ["x-workspace-id": $0] } ?? [:], maximumMessageSize: 16 * 1024 * 1024)
         socket = client
         let current = generation
         pump = Task { [weak self] in
@@ -114,7 +138,7 @@ final class OptioAssistantModel {
                     return QueuedMessage(requestId: id, content: content)
                 }
                 cancellingRequests = cancellingRequests.intersection(Set(queue.map(\.requestId)))
-                if let pendingSend, queue.contains(where: { $0.requestId == pendingSend.requestId }) { acknowledge(pendingSend.requestId) }
+                if let pendingSend, queue.contains(where: { Self.sameRequest($0.requestId, pendingSend.requestId) }) { acknowledge(pendingSend.requestId) }
             case "history":
                 guard let frames = obj["frames"] as? [[String: Any]] else { return }
                 hasLoadedHistory = true
@@ -149,7 +173,7 @@ final class OptioAssistantModel {
                 guard let content = obj["content"] as? String else { return }
                 streamId = nil
                 if let id = obj["requestId"] as? String {
-                    queue.removeAll { $0.requestId == id }
+                    queue.removeAll { Self.sameRequest($0.requestId, id) }
                     acknowledge(id)
                 }
                 appendUserMessage(content, requestId: obj["requestId"] as? String)
@@ -183,7 +207,7 @@ final class OptioAssistantModel {
                     isClearing = false
                     if let id = obj["requestId"] as? String {
                         cancellingRequests.remove(id)
-                        if pendingSend?.requestId == id { pendingSend = nil; isSending = false }
+                        if let pendingSend, Self.sameRequest(pendingSend.requestId, id) { self.pendingSend = nil; isSending = false }
                     }
                 }
                 streamId = nil
@@ -206,7 +230,7 @@ final class OptioAssistantModel {
 
     /// Saved history and live messages use the same request identity.
     func appendUserMessage(_ content: String, requestId: String?) {
-        if let requestId, rows.contains(where: { $0.requestId == requestId }) { return }
+        if let requestId, rows.contains(where: { $0.requestId.map { Self.sameRequest($0, requestId) } ?? false }) { return }
         rows.append(Row(role: "user", text: content, requestId: requestId))
     }
 
@@ -223,8 +247,14 @@ final class OptioAssistantModel {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Request ids are UUIDs, and the server keeps them in a `uuid` column: it
+    /// echoes them lowercase whatever case they were sent in. Compare them as UUIDs.
+    static func sameRequest(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
     private func acknowledge(_ id: String) {
-        guard let pendingSend, pendingSend.requestId == id else { return }
+        guard let pendingSend, Self.sameRequest(pendingSend.requestId, id) else { return }
         if draft.trimmingCharacters(in: .whitespacesAndNewlines) == pendingSend.content { draft = "" }
         self.pendingSend = nil
         isSending = false
@@ -234,7 +264,9 @@ final class OptioAssistantModel {
     func prepareSend() -> [String: Any]? {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return nil }
-        let requestId = UUID().uuidString
+        // Lowercase, the way the server echoes it back in queue and user_message
+        // frames (`UUID().uuidString` is uppercase).
+        let requestId = UUID().uuidString.lowercased()
         pendingSend = QueuedMessage(requestId: requestId, content: text)
         isSending = true
         return ["type": "message", "content": text, "requestId": requestId]

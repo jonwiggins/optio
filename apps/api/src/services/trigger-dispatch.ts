@@ -2,7 +2,7 @@
  * Trigger dispatch — one path from "a trigger fired" to "its target started
  * something", whatever the trigger type (schedule, webhook, ticket, GitHub /
  * GitLab / Slack / Linear / Jira / Pylon / PagerDuty / Sentry / Alertmanager /
- * Datadog event) and whatever it targets:
+ * Datadog / Jenkins event) and whatever it targets:
  *
  *   job              → a Job run
  *   task_config      → a task (the full Repo Task pipeline)
@@ -184,6 +184,7 @@ const SOURCE_SENDER: Record<TriggerFiring["source"], string> = {
   sentry: "Sentry",
   alertmanager: "Alertmanager",
   datadog: "Datadog",
+  jenkins: "Jenkins",
 };
 
 function defaultAgentMessage(triggerId: string, firing: TriggerFiring): string {
@@ -205,30 +206,38 @@ export type TicketFireResult = TriggerFireResult & { triggerId: string };
  * `labels`) match the ticket, whatever it targets. Failures are per-trigger:
  * logged, and the sweep goes on.
  *
- * Ticket providers are deployment-wide, so `repoUrl` (the repo the ticket
- * was resolved to) scopes the fan-out like the event ingress does: a ticket
- * for a repo registered in a workspace never reaches — and never hands its
- * title and body to — work in another workspace.
+ * A ticket provider with a workspace passes it as `workspaceId` (the same
+ * one the sweep creates the ticket's task in): the ticket never reaches —
+ * and never hands its title and body to — work in another workspace,
+ * whichever workspaces registered its repo. A deployment-wide provider (no
+ * workspace of its own, see `TicketRoute`) passes `repoUrl` instead and the
+ * fan-out is scoped as it was before #867, to the workspace of a repo row
+ * with that URL. Work with no workspace at all (rows from before workspaces,
+ * or a deployment running with sign-in off) belongs to no other tenant and
+ * fires either way.
  */
 export async function fireTicketTriggers(
   ticket: TicketFiring,
-  opts: { repoUrl?: string } = {},
+  opts: { workspaceId?: string; repoUrl?: string } = {},
 ): Promise<TicketFireResult[]> {
   const candidates = await listEnabledTriggersOfType("ticket");
   const results: TicketFireResult[] = [];
   if (candidates.length === 0) return results;
-  const { workspaceOfRepo } = await import("./event-trigger-service.js");
-  const repoWorkspace = await workspaceOfRepo(opts.repoUrl);
+  let providerWorkspace: string | null | undefined = opts.workspaceId;
+  if (!providerWorkspace && opts.repoUrl) {
+    const { workspaceOfRepo } = await import("./event-trigger-service.js");
+    providerWorkspace = await workspaceOfRepo(opts.repoUrl);
+  }
   for (const trigger of candidates) {
-    if (!ticketTriggerMatches((trigger.config ?? {}) as Record<string, unknown>, ticket)) continue;
+    if (!ticketTriggerMatches(trigger.config ?? {}, ticket)) continue;
     try {
       const { fireTriggerDurably, deliveryTargetScope } = await import("./trigger-delivery.js");
-      if (repoWorkspace) {
+      if (providerWorkspace) {
         const scope = await deliveryTargetScope(trigger.targetId);
-        if (scope?.workspace_id && scope.workspace_id !== repoWorkspace) {
+        if (scope?.workspace_id && scope.workspace_id !== providerWorkspace) {
           logger.info(
             { triggerId: trigger.id, targetType: trigger.targetType },
-            "Ticket trigger skipped: the ticket's repo belongs to another workspace",
+            "Ticket trigger skipped: the ticket belongs to another workspace",
           );
           continue;
         }

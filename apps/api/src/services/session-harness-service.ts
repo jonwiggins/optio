@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { getAdapter } from "@optio/agent-adapters";
-import { getProviderCatalog, providerForAgentType } from "@optio/shared";
+import { DEFAULT_MAX_TURNS_CODING, getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { STDIN_EOF_SENTINEL } from "@optio/container-runtime";
 import { db } from "../db/client.js";
 import { interactiveSessions, repos } from "../db/schema.js";
@@ -29,7 +29,7 @@ import {
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
 
-export const OPTIO_SESSION_PROMPT = `You are Optio, the user's assistant for managing work in Optio.
+const OPTIO_SESSION_PROMPT = `You are Optio, the user's assistant for managing work in Optio.
 Use the optio-controller MCP tools to discover, create and manage work. Work has five independent attributes: Who (harness/model), What (prompt), When (manual now or a trigger), Where (pod or the user's machine, optionally a repo), and Then (how the work ends).
 Choose Then from the user's intent:
 - waits-for-me: an interactive conversation/session the user can return to and send more messages. Use this when asked to open/start a session, chat with an agent, or work interactively. A session is saved; it does not need to be a persistent agent to keep its history.
@@ -223,8 +223,12 @@ export async function runHarnessSession(
         logger,
       ),
     );
+    // The assistant's step limit (5–50) is meant for chat. A repo session does
+    // coding work and gets the same limit as a coding task.
     const command = buildPooledAgentCommand(runtime, env, {
-      maxTurns: settings.maxTurns,
+      maxTurns: session.assistant
+        ? settings.maxTurns
+        : (repo?.maxTurnsCoding ?? DEFAULT_MAX_TURNS_CODING),
       label: "interactive session",
     });
     const runDir = runHome(turnId).podDir;
@@ -287,8 +291,16 @@ export async function runHarnessSession(
     const usage = getAdapter(runtime).createResultParser();
     let buffer = "";
     const line = async (value: string) => {
-      usage.push(value);
+      if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
       for (const entry of parse(value, sessionId).entries) {
+        if (entry.metadata?.subagent) {
+          await sessionFrame(sessionId, {
+            type: "subagent",
+            content: entry.content,
+            batch: entry.metadata.subagent,
+          });
+          continue;
+        }
         if (entry.type === "text" && entry.content && !entry.content.startsWith("[optio]"))
           await sessionFrame(sessionId, { type: "text", content: entry.content + "\n" });
         if (entry.type === "error")

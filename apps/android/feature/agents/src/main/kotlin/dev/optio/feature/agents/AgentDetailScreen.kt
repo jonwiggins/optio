@@ -58,6 +58,7 @@ import dev.optio.core.navigation.routes.AgentTurnRoute
 import dev.optio.core.network.LocalApiClient
 import dev.optio.core.ui.auth.Roles
 import dev.optio.core.ui.components.ChatComposer
+import dev.optio.core.ui.components.ComposerDraft
 import dev.optio.core.ui.components.ConfirmHost
 import dev.optio.core.ui.components.DetailHeader
 import dev.optio.core.ui.components.DetailTabs
@@ -130,6 +131,7 @@ fun AgentDetailScreen(
     AgentDetailContent(
         ui = AgentDetailUi(header, messages, turns, triggers, live, connected),
         actions = vm,
+        composerDraft = vm.composerDraft,
         focusComposer = compose,
         onRetry = vm::retry,
         modifier = modifier,
@@ -145,6 +147,7 @@ fun AgentDetailContent(
     focusComposer: Boolean = false,
     initialSection: AgentSection = AgentSection.CHAT,
     onRetry: () -> Unit = {},
+    composerDraft: ComposerDraft? = null,
 ) {
     val navigator = LocalNavigator.current
     val confirm = rememberConfirmState()
@@ -245,6 +248,7 @@ fun AgentDetailContent(
                     enabled = composerEnabled,
                     // A disabled field can't take focus: hold the request until the agent has loaded.
                     autofocus = pendingFocus && composerEnabled,
+                    draft = composerDraft,
                 )
                 LaunchedEffect(composerEnabled) { if (composerEnabled) pendingFocus = false }
             }

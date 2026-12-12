@@ -13,7 +13,10 @@ Database URL
 */}}
 {{- define "optio.databaseUrl" -}}
 {{- if .Values.postgresql.enabled -}}
-{{- $base := printf "postgres://%s:%s@%s-postgres:5432/%s" .Values.postgresql.auth.username .Values.postgresql.auth.password .Release.Name .Values.postgresql.auth.database -}}
+{{- $auth := .Values.postgresql.auth -}}
+{{- /* With auth.existingSecret the password comes from PGPASSWORD (optio.pgPasswordEnv). */ -}}
+{{- $userinfo := ternary $auth.username (printf "%s:%s" $auth.username $auth.password) (not (empty $auth.existingSecret)) -}}
+{{- $base := printf "postgres://%s@%s-postgres:5432/%s" $userinfo .Release.Name $auth.database -}}
 {{- if .Values.postgresql.tls.enabled -}}
 {{- printf "%s?sslmode=verify-full&sslrootcert=/etc/optio/pg-ca.crt" $base -}}
 {{- else -}}
@@ -21,6 +24,88 @@ Database URL
 {{- end -}}
 {{- else -}}
 {{- required "externalDatabase.url is required when postgresql.enabled=false" .Values.externalDatabase.url -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The bundled PostgreSQL's major version: "16" or "18". values.yaml says "18";
+a release whose values predate the key (`helm upgrade --reuse-values` from an
+older chart, whose values have no postgresql.image18) stays on "16".
+*/}}
+{{- define "optio.postgresMajor" -}}
+{{- $major := toString (.Values.postgresql.majorVersion | default "16") -}}
+{{- if not (has $major (list "16" "18")) -}}
+{{- fail (printf "postgresql.majorVersion must be \"16\" or \"18\" (got %q)" $major) -}}
+{{- end -}}
+{{- $major -}}
+{{- end }}
+
+{{/*
+The superuser the bundled PostgreSQL's image makes, and its password: the
+server's env, and the upgrade init containers' (the same role and password).
+*/}}
+{{- define "optio.postgresServerEnv" -}}
+- name: POSTGRES_USER
+  value: {{ .Values.postgresql.auth.username }}
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      {{- include "optio.postgresPasswordSecret" . | nindent 6 }}
+{{- end }}
+
+{{/*
+"repository:tag" of a PostgreSQL image value (postgresql.image or
+postgresql.image18). A missing or null part fails the render instead of
+rendering an image named "postgres:<nil>". Call with (list <image> "<key>").
+*/}}
+{{- define "optio.postgresImage" -}}
+{{- $img := index . 0 | default dict -}}
+{{- $key := index . 1 -}}
+{{- range $part := list "repository" "tag" -}}
+{{- $v := index $img $part -}}
+{{- if or (kindIs "invalid" $v) (eq (toString $v) "") -}}
+{{- fail (printf "%s.%s must be set (got %s)" $key $part (ternary "null" "\"\"" (kindIs "invalid" $v))) -}}
+{{- end -}}
+{{- end -}}
+{{- printf "%s:%s" (toString $img.repository) (toString $img.tag) -}}
+{{- end }}
+
+{{/*
+The Secret (name and key, for a secretKeyRef) holding the built-in
+PostgreSQL / Redis password: auth.existingSecret when set, else the one the
+chart renders.
+*/}}
+{{- define "optio.postgresPasswordSecret" -}}
+{{- with .Values.postgresql.auth.existingSecret -}}
+name: {{ . | quote }}
+key: {{ $.Values.postgresql.auth.existingSecretKey | default "POSTGRES_PASSWORD" | quote }}
+{{- else -}}
+name: {{ .Release.Name }}-postgres-credentials
+key: POSTGRES_PASSWORD
+{{- end -}}
+{{- end }}
+
+{{- define "optio.redisPasswordSecret" -}}
+{{- with .Values.redis.auth.existingSecret -}}
+name: {{ . | quote }}
+key: {{ $.Values.redis.auth.existingSecretKey | default "REDIS_PASSWORD" | quote }}
+{{- else -}}
+name: {{ .Release.Name }}-redis-auth
+key: REDIS_PASSWORD
+{{- end -}}
+{{- end }}
+
+{{/*
+PGPASSWORD for a container that reads the chart's DATABASE_URL, which carries
+no password when postgresql.auth.existingSecret is set (postgres.js and
+pg_dump read PGPASSWORD then). Empty otherwise.
+*/}}
+{{- define "optio.pgPasswordEnv" -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret (not (hasKey (.Values.existingSecrets | default dict) "DATABASE_URL")) -}}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      {{- include "optio.postgresPasswordSecret" . | nindent 6 }}
 {{- end -}}
 {{- end }}
 
@@ -100,5 +185,135 @@ Called from gateway.yaml / ingress.yaml guards.
 {{- with index $features $key }}
 {{ $env }}: {{ join "," . | quote }}
 {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+networkPolicy.internalEgress, checked and flattened for network-policy.yaml
+and NOTES.txt (docs/air-gapped.md#agent-network-policy). Every list also takes
+comma-separated strings, which is how the Zarf package and a single form field
+pass several values. Returns YAML: cidrs (strings), namespaces
+({namespace, podLabels}) and ports (ints; empty means every port).
+*/}}
+{{- define "optio.internalEgress" -}}
+{{- $ie := .Values.networkPolicy.internalEgress | default dict -}}
+{{- $v4 := "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$" -}}
+{{- $v6 := "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" -}}
+{{- $cidrs := list -}}
+{{- range ($ie.cidrs | default list) -}}
+  {{- range (splitList "," (toString .)) -}}
+    {{- $c := trim . -}}
+    {{- if $c -}}
+      {{- if not (or (regexMatch $v4 $c) (regexMatch $v6 $c)) -}}
+        {{- fail (printf "networkPolicy.internalEgress.cidrs: %q isn't a CIDR (address/prefix, e.g. 10.20.0.15/32). NetworkPolicy matches addresses, not host names" $c) -}}
+      {{- end -}}
+      {{- /* Ranges no internal service lives in. Prefixes of /8 and longer fix
+           the first octet (and the first two from /16), so the text checks
+           below are complete for what they refuse. */ -}}
+      {{- $addr := lower (index (splitList "/" $c) 0) -}}
+      {{- $bits := atoi (index (splitList "/" $c) 1) -}}
+      {{- if lt $bits 8 -}}
+        {{- fail (printf "networkPolicy.internalEgress.cidrs: %q is wider than /8 and would allow most of the internet; list the ranges the services use, e.g. 10.20.0.0/24" $c) -}}
+      {{- end -}}
+      {{- if contains ":" $addr -}}
+        {{- if or (eq $addr "::1") (eq $addr "0:0:0:0:0:0:0:1") (eq $addr "::") -}}
+          {{- fail (printf "networkPolicy.internalEgress.cidrs: %q is the IPv6 loopback (::1); agents run in their own pod, so nothing of yours is there" $c) -}}
+        {{- end -}}
+        {{- if or (regexMatch "^fe[89ab][0-9a-f]:" $addr) (and (hasPrefix "fe" $addr) (lt $bits 10)) -}}
+          {{- fail (printf "networkPolicy.internalEgress.cidrs: %q contains the IPv6 link-local range (fe80::/10), which no service outside the node uses" $c) -}}
+        {{- end -}}
+      {{- else -}}
+        {{- $octets := splitList "." $addr -}}
+        {{- if eq (index $octets 0) "127" -}}
+          {{- fail (printf "networkPolicy.internalEgress.cidrs: %q is in the loopback range (127.0.0.0/8); agents run in their own pod, so nothing of yours is there" $c) -}}
+        {{- end -}}
+        {{- if and (eq (index $octets 0) "169") (or (lt $bits 16) (eq (index $octets 1) "254")) -}}
+          {{- fail (printf "networkPolicy.internalEgress.cidrs: %q contains the link-local range (169.254.0.0/16), where the cloud instance metadata endpoint lives" $c) -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $cidrs = append $cidrs $c -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $namespaces := list -}}
+{{- range ($ie.namespaces | default list) -}}
+  {{- $entries := list -}}
+  {{- if kindIs "map" . -}}
+    {{- range $k, $_ := . -}}
+      {{- if not (has $k (list "namespace" "podLabels")) -}}
+        {{- fail (printf "networkPolicy.internalEgress.namespaces: unknown key %q (use namespace and podLabels)" $k) -}}
+      {{- end -}}
+    {{- end -}}
+    {{- if and .podLabels (not (kindIs "map" .podLabels)) -}}
+      {{- fail "networkPolicy.internalEgress.namespaces: podLabels must be a map" -}}
+    {{- end -}}
+    {{- $entries = list (dict "namespace" (toString (.namespace | default "")) "podLabels" (.podLabels | default dict)) -}}
+  {{- else -}}
+    {{- range (splitList "," (toString .)) -}}
+      {{- if trim . -}}{{- $entries = append $entries (dict "namespace" (trim .) "podLabels" dict) -}}{{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $entries -}}
+    {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" .namespace) -}}
+      {{- fail (printf "networkPolicy.internalEgress.namespaces: %q isn't a namespace name" .namespace) -}}
+    {{- end -}}
+    {{- if eq .namespace $.Values.namespace -}}
+      {{- fail (printf "networkPolicy.internalEgress.namespaces: %q is Optio's own namespace, where PostgreSQL and Redis run; agents reach the Optio API without it" .namespace) -}}
+    {{- end -}}
+    {{- $namespaces = append $namespaces . -}}
+  {{- end -}}
+{{- end -}}
+{{- $ports := list -}}
+{{- range ($ie.ports | default list) -}}
+  {{- range (splitList "," (toString .)) -}}
+    {{- $p := trim . -}}
+    {{- if $p -}}
+      {{- if or (not (regexMatch "^[0-9]+$" $p)) (lt (atoi $p) 1) (gt (atoi $p) 65535) -}}
+        {{- fail (printf "networkPolicy.internalEgress.ports: %q isn't a port (1-65535)" $p) -}}
+      {{- end -}}
+      {{- $ports = append $ports (atoi $p) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- toYaml (dict "cidrs" $cidrs "namespaces" $namespaces "ports" (uniq $ports)) -}}
+{{- end }}
+
+{{/* A label map as "k=v,k=v" (NOTES.txt). */}}
+{{- define "optio.labelList" -}}
+{{- $out := list -}}
+{{- range $k, $v := . }}{{ $out = append $out (printf "%s=%v" $k $v) }}{{ end -}}
+{{- join "," $out -}}
+{{- end }}
+
+{{/*
+The bundled PostgreSQL's TLS certificate, as redis.tls: the chart generates it
+unless postgresql.tls.autoGenerateCert is false (unset, as in values kept from
+an older release, counts as true); otherwise postgresql.tls.existingSecret names
+the Secret holding tls.crt, tls.key and ca.crt, and the render fails without it.
+*/}}
+{{- define "optio.postgresTlsAutoGenerate" -}}
+{{- $auto := .Values.postgresql.tls.autoGenerateCert -}}
+{{- if not (and (kindIs "bool" $auto) (not $auto)) }}true{{ end -}}
+{{- end }}
+
+{{- define "optio.postgresTlsSecret" -}}
+{{- if include "optio.postgresTlsAutoGenerate" . -}}
+{{- printf "%s-postgres-tls" .Release.Name -}}
+{{- else -}}
+{{- required "postgresql.tls.existingSecret is required when postgresql.tls.autoGenerateCert is false (the chart generates no certificate then)" .Values.postgresql.tls.existingSecret -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The Secret the bundled Redis's TLS certificate is in: redis.tls.existingSecret
+when autoGenerateCert is false, else <release>-redis-tls (generated by
+redis-tls.yaml, or, with autoGenerateCert false and no existingSecret, a Secret
+of that name created by hand).
+*/}}
+{{- define "optio.redisTlsSecret" -}}
+{{- if and .Values.redis.tls.existingSecret (not .Values.redis.tls.autoGenerateCert) -}}
+{{- .Values.redis.tls.existingSecret -}}
+{{- else -}}
+{{- printf "%s-redis-tls" .Release.Name -}}
 {{- end -}}
 {{- end }}

@@ -1,9 +1,9 @@
 /**
  * Crypto-agility: Signer / Verifier interfaces and concrete implementations.
  *
- * Today only RSA-SHA256 (for GitHub App JWTs) and HMAC-SHA256 (for webhooks)
- * are wired in. The interface is designed so that adding ML-DSA-65 or a hybrid
- * scheme later is a single-file change.
+ * Only RSA-SHA256 (for GitHub App JWTs) and HMAC-SHA256 (for webhooks) are
+ * wired in. `ml-dsa-65` and `hybrid-rsa-mldsa` in `SignerKty` name algorithms
+ * nothing implements: see `MlDsa65Signer` below and docs/cryptography.md.
  */
 import { createHmac, createPrivateKey, createSign, timingSafeEqual } from "node:crypto";
 
@@ -20,7 +20,7 @@ export interface Signer {
   sign(message: Buffer): Promise<Buffer>;
 }
 
-export interface Verifier {
+interface Verifier {
   readonly kty: SignerKty;
   /** MUST use timingSafeEqual for MAC-based verification. */
   verify(message: Buffer, signature: Buffer): Promise<boolean>;
@@ -75,7 +75,13 @@ export class HmacSha256Verifier implements Verifier {
 }
 
 // ---------------------------------------------------------------------------
-// ML-DSA-65 stub (not yet available in Node's crypto)
+// ML-DSA-65 placeholder: throws, and nothing constructs it.
+//
+// Node's crypto does have ML-DSA (`generateKeyPairSync("ml-dsa-65")` and
+// `crypto.sign` work on the pinned Node), so that is not what is missing. No
+// service Optio signs for accepts an ML-DSA signature: GitHub App JWTs must be
+// RS256, and webhooks are HMAC. The error message below still says otherwise
+// and is left as it is.
 // ---------------------------------------------------------------------------
 
 export class NotImplementedError extends Error {

@@ -17,8 +17,7 @@ import {
   V1Service,
   V1ServiceSpec,
   V1ServicePort,
-  V1LabelSelector,
-  V1PodTemplateSpec,
+  type V1PodTemplateSpec,
   V1PodSpec,
   V1Container,
   V1EnvVar,
@@ -36,7 +35,11 @@ import {
   PatchStrategy,
 } from "@kubernetes/client-node";
 import type { ContainerSpec } from "@optio/shared";
-import { parseIntEnv } from "@optio/shared";
+import {
+  assertStoredUserNamespace,
+  assertUserNamespaceForPrivileges,
+  parseIntEnv,
+} from "@optio/shared";
 import { logger } from "../logger.js";
 
 const NAMESPACE = process.env.OPTIO_NAMESPACE ?? "optio";
@@ -70,7 +73,9 @@ export const WORKLOAD_ALLOWED_CAPABILITIES = new Set([
   "SETGID",
   "SETPCAP",
   "SETUID",
+  "SYS_ADMIN",
   "SYS_CHROOT",
+  "SYS_PTRACE",
 ]);
 
 export function validateWorkloadCapabilities(capabilities: string[]): void {
@@ -114,6 +119,10 @@ export class K8sWorkloadManager {
     homePvcStorageClass?: string;
   }): Promise<{ name: string; replicas: number }> {
     const { name, spec, homePvcSize, homePvcStorageClass } = opts;
+    // A spec with user-namespace-only privileges (the privileged DinD pod)
+    // must carry hostUsers: false, and the stored StatefulSet must still say
+    // so before any pod of it is allowed to exist (checkStoredUserNamespace).
+    const needsUserNamespace = assertUserNamespaceForPrivileges(spec);
 
     logger.info({ name, serviceAccountName: spec.serviceAccountName }, "ensureStatefulSet called");
 
@@ -141,23 +150,29 @@ export class K8sWorkloadManager {
 
       const envChanged = JSON.stringify(currentEnv) !== JSON.stringify(desiredEnv);
       const serviceAccountChanged = currentServiceAccount !== desiredServiceAccount;
+      // A template made with the privileged DinD spec must not keep it once
+      // the deployment gate is off (or the other way round).
+      const securityChanged =
+        podSecurityShape(existingSts.spec?.template) !== podSecurityShape(desiredPodTemplate);
 
-      if (envChanged || serviceAccountChanged) {
+      let stored: V1StatefulSet = existingSts;
+      if (envChanged || serviceAccountChanged || securityChanged) {
         logger.info(
-          { name, envChanged, serviceAccountChanged },
+          { name, envChanged, serviceAccountChanged, securityChanged },
           "StatefulSet pod template needs update",
         );
 
         // Update the StatefulSet's pod template
         existingSts.spec!.template = desiredPodTemplate;
 
-        await this.appsApi.replaceNamespacedStatefulSet({
+        stored = await this.appsApi.replaceNamespacedStatefulSet({
           name,
           namespace: this.namespace,
           body: existingSts,
         });
         logger.info({ name }, "StatefulSet pod template updated");
       }
+      if (needsUserNamespace) await this.checkStoredUserNamespace(name, stored);
 
       return {
         name,
@@ -193,12 +208,16 @@ export class K8sWorkloadManager {
       "optio.type": "repo-statefulset",
     };
 
+    // The privileged spec starts at zero replicas: no pod exists until the
+    // stored template has been read back with hostUsers: false; the caller
+    // then scales it up.
+    const initialReplicas = needsUserNamespace ? 0 : 1;
     sts.spec = {
       serviceName: name,
-      replicas: 1,
+      replicas: initialReplicas,
       podManagementPolicy: "Parallel",
       updateStrategy: { type: "OnDelete" },
-      selector: { matchLabels } as V1LabelSelector,
+      selector: { matchLabels },
       template: podTemplate,
       volumeClaimTemplates: this.buildVolumeClaimTemplates(homePvcSize, homePvcStorageClass),
     };
@@ -212,11 +231,12 @@ export class K8sWorkloadManager {
       "Creating StatefulSet",
     );
     try {
-      await this.appsApi.createNamespacedStatefulSet({
+      const created = await this.appsApi.createNamespacedStatefulSet({
         namespace: this.namespace,
         body: sts,
       });
       logger.info({ name }, "StatefulSet created successfully");
+      if (needsUserNamespace) await this.checkStoredUserNamespace(name, created);
     } catch (err: unknown) {
       logger.error({ err, name, namespace: this.namespace }, "Error creating StatefulSet");
       // Another API replica may have created it concurrently (409 Conflict)
@@ -226,12 +246,30 @@ export class K8sWorkloadManager {
           name,
           namespace: this.namespace,
         });
+        if (needsUserNamespace) await this.checkStoredUserNamespace(name, existing);
         return { name, replicas: existing.spec?.replicas ?? 0 };
       }
       throw err;
     }
 
-    return { name, replicas: 1 };
+    return { name, replicas: initialReplicas };
+  }
+
+  /**
+   * The StatefulSet as the API server stored it must still say
+   * `hostUsers: false`; one that lost the field (user namespaces not enabled
+   * on the API server) is deleted before it runs a pod, and the create fails.
+   */
+  private async checkStoredUserNamespace(name: string, stored: V1StatefulSet): Promise<void> {
+    try {
+      assertStoredUserNamespace(stored.spec?.template?.spec, `StatefulSet "${name}"`);
+    } catch (err) {
+      logger.error({ name }, "StatefulSet lost hostUsers: false; deleting it");
+      await this.deleteStatefulSet(name).catch((deleteErr: unknown) =>
+        logger.warn({ err: deleteErr, name }, "Could not delete the refused StatefulSet"),
+      );
+      throw err;
+    }
   }
 
   /**
@@ -260,6 +298,22 @@ export class K8sWorkloadManager {
       replicas: sts.spec?.replicas ?? 0,
       ready: sts.status?.readyReplicas ?? 0,
     };
+  }
+
+  /**
+   * Whether a StatefulSet definitively no longer exists: true only when the
+   * cluster answers 404 for it. False when it is there (whatever state its
+   * pods are in); any other failure — an outage, a timeout, a refusal — is
+   * thrown, because it says nothing about the object.
+   */
+  async statefulSetGone(name: string): Promise<boolean> {
+    try {
+      await this.appsApi.readNamespacedStatefulSet({ name, namespace: this.namespace });
+      return false;
+    } catch (err: unknown) {
+      if (this.isNotFoundError(err)) return true;
+      throw err;
+    }
   }
 
   /**
@@ -319,7 +373,7 @@ export class K8sWorkloadManager {
     job.spec = {
       backoffLimit: 0,
       ttlSecondsAfterFinished: 300,
-      selector: { matchLabels } as V1LabelSelector,
+      selector: { matchLabels },
       manualSelector: true,
       template: podTemplate,
     };
@@ -355,7 +409,7 @@ export class K8sWorkloadManager {
         name: jobName,
         namespace: this.namespace,
         propagationPolicy: "Foreground",
-      } as any);
+      });
       logger.info({ jobName }, "Job deleted");
     } catch (err: unknown) {
       if (!this.isNotFoundError(err)) throw err;
@@ -543,7 +597,9 @@ export class K8sWorkloadManager {
       container.lifecycle = { preStop: { exec: { command: spec.preStop } } };
     }
 
-    // Security context
+    // Security context. Privileges that are only safe in a user namespace
+    // are refused here for every caller (StatefulSets and Jobs alike).
+    assertUserNamespaceForPrivileges(spec);
     const secCtx = new V1SecurityContext();
     const caps = new V1Capabilities();
     caps.drop = ["ALL"];
@@ -553,7 +609,17 @@ export class K8sWorkloadManager {
     }
     secCtx.capabilities = caps;
     secCtx.allowPrivilegeEscalation = false;
-    secCtx.seccompProfile = { type: "RuntimeDefault" };
+    if (spec.seccompProfile) {
+      secCtx.seccompProfile = { type: spec.seccompProfile };
+    } else {
+      secCtx.seccompProfile = { type: "RuntimeDefault" };
+    }
+    if (spec.runAsUser !== undefined) {
+      secCtx.runAsUser = spec.runAsUser;
+    }
+    if (spec.appArmorProfile) {
+      secCtx.appArmorProfile = { type: spec.appArmorProfile };
+    }
     container.securityContext = secCtx;
 
     // Build volumes and mounts
@@ -666,14 +732,17 @@ export class K8sWorkloadManager {
     if (restartPolicy === "Always") {
       const podSecCtx = new V1PodSecurityContext();
       podSecCtx.fsGroup = 1001;
-      podSecCtx.runAsUser = 1001;
+      podSecCtx.runAsUser = spec.runAsUser ?? 1001;
       podSecCtx.runAsGroup = 1001;
-      if (isRootlessEnabled()) {
+      if (isRootlessEnabled() && spec.runAsUser === undefined) {
         podSecCtx.runAsNonRoot = true;
         // Let the kubelet/CSI driver fix volume ownership instead of the
         // root chown initContainer (which rootless clusters can't run).
         podSecCtx.fsGroupChangePolicy = "OnRootMismatch";
         podSecCtx.seccompProfile = { type: "RuntimeDefault" };
+      }
+      if (spec.seccompProfile) {
+        podSecCtx.seccompProfile = { type: spec.seccompProfile };
       }
       podSpec.securityContext = podSecCtx;
     }
@@ -866,4 +935,25 @@ export function getWorkloadManager(): K8sWorkloadManager {
 /** Whether the StatefulSet/Job workload mode is enabled. */
 export function isStatefulSetEnabled(): boolean {
   return process.env.OPTIO_STATEFULSET_ENABLED !== "false";
+}
+
+/**
+ * The parts of a pod template that decide what its pods may do: the user
+ * namespace, the main container's security context, pod-level seccomp and
+ * the init containers. Two templates with the same shape grant the same; a
+ * StatefulSet whose shape differs from the desired one is rewritten.
+ */
+export function podSecurityShape(template: V1PodTemplateSpec | undefined): string {
+  const podSpec = template?.spec;
+  const sc = podSpec?.containers?.[0]?.securityContext;
+  return JSON.stringify({
+    hostUsers: podSpec?.hostUsers ?? null,
+    runAsUser: sc?.runAsUser ?? null,
+    caps: [...(sc?.capabilities?.add ?? [])].sort(),
+    seccomp: sc?.seccompProfile?.type ?? null,
+    appArmor: sc?.appArmorProfile?.type ?? null,
+    podRunAsUser: podSpec?.securityContext?.runAsUser ?? null,
+    podSeccomp: podSpec?.securityContext?.seccompProfile?.type ?? null,
+    init: (podSpec?.initContainers ?? []).map((c) => c.name),
+  });
 }

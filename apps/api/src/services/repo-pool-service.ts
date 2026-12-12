@@ -1,10 +1,11 @@
 import { commitTrailerHookSetup } from "./commit-trailers.js";
 import { agentNodePlacement } from "./agent-node-placement.js";
-import { dindPodFields } from "./dind-pod.js";
+import { dindPodEnv, dindRepoPodFields } from "./dind-pod.js";
+import { withAgentOfflineEnv } from "./agent-offline-env.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods, tasks, interactiveSessions, workspaces } from "../db/schema.js";
+import { agentPods, tasks, interactiveSessions, prReviewRuns, workspaces } from "../db/schema.js";
 import * as podPool from "./agent-pod-pool.js";
 import { podIsolationKey, isolatedPodResource, type PodIsolation } from "./pod-isolation.js";
 import { getRuntime } from "./container-service.js";
@@ -33,7 +34,7 @@ import {
   PROXIED_SECRET_ENV_VARS,
   type SecretProxySecrets,
 } from "./envoy-sidecar.js";
-import { parseIntEnv } from "@optio/shared";
+import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
@@ -43,7 +44,8 @@ import {
   gitBotEnv,
   gitBotIdentity,
 } from "../utils/pod-env.js";
-import { removeRunHome, runHome } from "../utils/harness-config.js";
+import { runHome } from "../utils/harness-config.js";
+import { taskWorktreeSetupLines } from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
@@ -114,7 +116,7 @@ export type RepoPod = podPool.AgentPod;
  * A repo pod in the shape the cluster API has always served it (the web's
  * cluster pages and the apps' Insights decode these field names).
  */
-export function repoPodView(pod: RepoPod) {
+function repoPodView(pod: RepoPod) {
   return {
     id: pod.id,
     repoUrl: pod.poolKey,
@@ -173,6 +175,11 @@ export async function getOrCreateRepoPod(
     ownerUserId?: string | null;
     isolationPurpose?: string;
     credentialProfile?: unknown;
+    /**
+     * Hold a slot on the pod from the pick on (agent-pod-pool's `reserveSlot`):
+     * the caller starts its run with `slotReserved` and gives the slot back.
+     */
+    reserveSlot?: boolean;
   },
 ): Promise<RepoPod> {
   // The legacy CONNECT sidecar does not terminate client TLS or keep per-run
@@ -186,31 +193,48 @@ export async function getOrCreateRepoPod(
   }
   return withSpan("k8s.pod.get_or_create", { "k8s.repo_url": rawRepoUrl }, async () => {
     const repoUrl = normalizeRepoUrl(rawRepoUrl);
-    const createFn = isStatefulSetEnabled() ? createRepoPodViaStatefulSet : createRepoPod;
+    const statefulSets = isStatefulSetEnabled();
+    const createFn = statefulSets ? createRepoPodViaStatefulSet : createRepoPod;
+    const createArgs = (instanceIndex: number) =>
+      [
+        repoUrl,
+        repoBranch,
+        env,
+        imageConfig,
+        instanceIndex,
+        opts?.networkPolicy,
+        {
+          cpuRequest: opts?.cpuRequest ?? undefined,
+          cpuLimit: opts?.cpuLimit ?? undefined,
+          memoryRequest: opts?.memoryRequest ?? undefined,
+          memoryLimit: opts?.memoryLimit ?? undefined,
+        },
+        opts?.dockerInDocker,
+        opts?.secretProxy,
+        opts?.workspaceId,
+        opts,
+      ] as const;
     return podPool.pickPod("repo", repoUrl, {
       isolationKey: podIsolationKey(opts ?? {}),
       preferredPodId: opts?.preferredPodId,
       maxAgentsPerPod: opts?.maxAgentsPerPod ?? 2,
       maxPodInstances: opts?.maxPodInstances ?? 1,
-      create: (instanceIndex) =>
-        createFn(
-          repoUrl,
-          repoBranch,
-          env,
-          imageConfig,
-          instanceIndex,
-          opts?.networkPolicy,
-          {
-            cpuRequest: opts?.cpuRequest ?? undefined,
-            cpuLimit: opts?.cpuLimit ?? undefined,
-            memoryRequest: opts?.memoryRequest ?? undefined,
-            memoryLimit: opts?.memoryLimit ?? undefined,
-          },
-          opts?.dockerInDocker,
-          opts?.secretProxy,
-          opts?.workspaceId,
-          opts,
-        ),
+      reserveSlot: opts?.reserveSlot,
+      create: (instanceIndex) => createFn(...createArgs(instanceIndex)),
+      // A StatefulSet deleted behind Optio's back is made again under the
+      // pod's row: only on the cluster's 404 for it, never on a slow or
+      // failing pod (agent-pod-pool's `restore`).
+      restore: statefulSets
+        ? {
+            // Only a row named the way the create path names it, so the
+            // StatefulSet asked about is the one that would be made.
+            workloadGone: async (pod) =>
+              pod.statefulSetName ===
+                isolatedPodResource("optio-repo", repoUrl, pod.isolationKey ?? "") &&
+              (await getWorkloadManager().statefulSetGone(pod.statefulSetName)),
+            recreate: (pod) => createRepoPodViaStatefulSet(...createArgs(pod.instanceIndex), pod),
+          }
+        : undefined,
     });
   });
 }
@@ -356,11 +380,11 @@ spec:
       : undefined;
 
     // Build base agent env, stripping proxied secrets when secret proxy is enabled
-    const agentEnv: Record<string, string> = {
+    const agentEnv: Record<string, string> = withAgentOfflineEnv({
       ...env,
       OPTIO_REPO_URL: repoUrl,
       OPTIO_REPO_BRANCH: repoBranch,
-    };
+    });
     if (secretProxy) {
       Object.assign(agentEnv, getAgentProxyEnv());
       agentEnv.OPTIO_SECRET_PROXY = "true";
@@ -388,7 +412,7 @@ spec:
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       volumes,
@@ -405,17 +429,10 @@ spec:
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
-      // Docker-in-Docker (rootless): user namespace isolation + minimal capabilities + tmpfs
-      // Uses rootless Docker (runc + fuse-overlayfs) so SYS_ADMIN is NOT required.
-      // SYS_CHROOT is the only extra capability needed for rootless container runtimes.
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -443,6 +460,7 @@ spec:
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -451,22 +469,25 @@ spec:
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        // Patch the configMap volume to use the actual ConfigMap name
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          // Patch the configMap volume to use the actual ConfigMap name
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       // Strip raw secret values from the agent container env
       for (const key of PROXIED_SECRET_ENV_VARS) {
@@ -550,6 +571,8 @@ async function createRepoPodViaStatefulSet(
   secretProxy?: boolean,
   workspaceId?: string | null,
   isolation: PodIsolation = {},
+  /** The pod's row, when its StatefulSet is being made again (pickPod's `restore`). */
+  existing?: RepoPod,
 ): Promise<RepoPod> {
   // Admission check: Docker-in-Docker requires explicit workspace admin opt-in
   if (dockerInDocker) {
@@ -572,27 +595,36 @@ async function createRepoPodViaStatefulSet(
   const stsName = isolatedPodResource("optio-repo", repoUrl, isolationKey);
   const podName = K8sWorkloadManager.podNameForOrdinal(stsName, instanceIndex);
 
-  const record = await podPool.insertPod({
-    pool: "repo",
-    poolKey: repoUrl,
-    repoBranch,
-    instanceIndex,
-    isolationKey,
-    workspaceId,
-    statefulSetName: stsName,
-    managedBy: "statefulset",
-  });
+  let record: RepoPod;
+  if (existing) {
+    // Same row, so what points at it (runs, sessions, the idle reaper's
+    // recovery guard) still does; the StatefulSet finds its claims by name.
+    const row = await podPool.markPodProvisioning(existing.id);
+    if (!row) throw new Error(`Pod record ${existing.id} disappeared`);
+    record = row;
+  } else {
+    record = await podPool.insertPod({
+      pool: "repo",
+      poolKey: repoUrl,
+      repoBranch,
+      instanceIndex,
+      isolationKey,
+      workspaceId,
+      statefulSetName: stsName,
+      managedBy: "statefulset",
+    });
+  }
 
   try {
     const image = resolveImage(imageConfig);
     const manager = getWorkloadManager();
 
     // Build the base agent env
-    const agentEnv: Record<string, string> = {
+    const agentEnv: Record<string, string> = withAgentOfflineEnv({
       ...env,
       OPTIO_REPO_URL: repoUrl,
       OPTIO_REPO_BRANCH: repoBranch,
-    };
+    });
     if (secretProxy) {
       Object.assign(agentEnv, getAgentProxyEnv());
       agentEnv.OPTIO_SECRET_PROXY = "true";
@@ -603,7 +635,7 @@ async function createRepoPodViaStatefulSet(
       name: podName,
       image,
       command: ["/opt/optio/repo-init.sh"],
-      env: agentEnv,
+      env: dockerInDocker ? { ...agentEnv, ...dindPodEnv() } : agentEnv,
       workDir: "/workspace",
       imagePullPolicy: (process.env.OPTIO_IMAGE_PULL_POLICY as any) ?? "Never",
       cpuRequest: resources?.cpuRequest,
@@ -619,14 +651,10 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // dockerd via the dind entrypoint, stopped by a preStop hook; the
+      // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
-        ? {
-            hostUsers: false,
-            capabilities: ["SYS_CHROOT"],
-            tmpfsMounts: [{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }],
-            // dockerd via the dind entrypoint, stopped by a preStop hook (dind-pod.ts).
-            ...dindPodFields(),
-          }
+        ? dindRepoPodFields(image, process.env.OPTIO_IMAGE_PULL_POLICY ?? "Never")
         : {}),
       ...agentNodePlacement(),
       ...(getServiceAccountName() ? { serviceAccountName: getServiceAccountName() } : {}),
@@ -650,6 +678,7 @@ async function createRepoPodViaStatefulSet(
         { raw: buildEnvoySidecarContainer({ envoyImage, imagePullPolicy: pullPolicy }) },
       ];
       spec.initContainers = [
+        ...(spec.initContainers ?? []),
         {
           raw: buildSecretInitContainer({
             envoyImage,
@@ -658,21 +687,24 @@ async function createRepoPodViaStatefulSet(
           }),
         },
       ];
-      spec.extraVolumes = buildEnvoyVolumes(envoyConfig).map((v) => {
-        if (v.name === "envoy-config") {
-          return {
-            raw: {
-              name: "envoy-config",
-              configMap: {
-                name: configMapName,
-                items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+      spec.extraVolumes = [
+        ...(spec.extraVolumes ?? []),
+        ...buildEnvoyVolumes(envoyConfig).map((v) => {
+          if (v.name === "envoy-config") {
+            return {
+              raw: {
+                name: "envoy-config",
+                configMap: {
+                  name: configMapName,
+                  items: [{ key: "envoy.yaml", path: "envoy.yaml" }],
+                },
               },
-            },
-          };
-        }
-        return { raw: v };
-      });
-      spec.extraVolumeMounts = [getAgentCaVolumeMount()];
+            };
+          }
+          return { raw: v };
+        }),
+      ];
+      spec.extraVolumeMounts = [...(spec.extraVolumeMounts ?? []), getAgentCaVolumeMount()];
 
       for (const key of PROXIED_SECRET_ENV_VARS) {
         delete spec.env[key];
@@ -743,13 +775,37 @@ async function createRepoPodViaStatefulSet(
       homePvcStorageClass,
     });
 
-    // Scale up if needed
-    if (instanceIndex >= sts.replicas) {
-      await manager.scale(stsName, instanceIndex + 1);
+    // Scale up if needed. A StatefulSet made again starts at one replica:
+    // bring it back to cover every row it still has (the highest index held),
+    // or the pods above this one would never return.
+    let replicas = instanceIndex + 1;
+    if (existing) {
+      const held = (await podPool.listPods("repo", repoUrl)).filter(
+        (p) => p.statefulSetName === stsName,
+      );
+      replicas = Math.max(replicas, ...held.map((p) => p.instanceIndex + 1));
+    }
+    if (replicas > sts.replicas) {
+      await manager.scale(stsName, replicas);
     }
 
     // Wait for the pod to be running
-    await manager.waitForPodRunning(podName);
+    // A wait that fails leaves the pod's name on the row (which the catch
+    // below marks `error`): the StatefulSet now asks for this pod as this
+    // create specified it, so it may still start (a quota is raised, an image
+    // pull ends), and the health sweep puts a named row back in service when
+    // its pod runs. A create that failed before this point leaves no name,
+    // and such a row is never put in service.
+    try {
+      await manager.waitForPodRunning(podName);
+    } catch (waitErr) {
+      await db
+        .update(agentPods)
+        .set({ podName, podId: podName })
+        .where(eq(agentPods.id, record.id))
+        .catch((err: unknown) => logger.warn({ err, podName }, "Could not record the pod's name"));
+      throw waitErr;
+    }
 
     // Read pod UID
     const rt = getRuntime();
@@ -762,6 +818,7 @@ async function createRepoPodViaStatefulSet(
     }
 
     const ready = await podPool.markPodReady(record.id, { podName, podId });
+    if (existing && !ready) throw new Error(`Pod record ${record.id} disappeared`);
 
     logger.info(
       {
@@ -778,7 +835,33 @@ async function createRepoPodViaStatefulSet(
     return ready;
   } catch (err) {
     await podPool.markPodError(record.id, err);
+    if (existing) await removeStatefulSetWithoutRows(repoUrl, stsName, record.id);
     throw err;
+  }
+}
+
+/**
+ * The idle cleanup deletes a StatefulSet and then its rows; a recreate that
+ * lands in between would leave a StatefulSet running that no row knows (so
+ * nothing would ever reap it). When the recreated row is gone and no other
+ * row holds the StatefulSet, delete it again, as the cleanup meant: its
+ * volume claims stay, and the next run finds them by name.
+ */
+async function removeStatefulSetWithoutRows(
+  repoUrl: string,
+  stsName: string,
+  podId: string,
+): Promise<void> {
+  try {
+    if (await podPool.getPod(podId)) return;
+    const held = (await podPool.listPods("repo", repoUrl)).some(
+      (p) => p.statefulSetName === stsName,
+    );
+    if (held) return;
+    await getWorkloadManager().deleteStatefulSet(stsName);
+    logger.warn({ repoUrl, stsName }, "Pod record removed during recreate; StatefulSet deleted");
+  } catch (cleanupErr) {
+    logger.warn({ err: cleanupErr, stsName }, "Could not remove a StatefulSet left without rows");
   }
 }
 
@@ -793,6 +876,13 @@ export interface TaskScriptOptions {
    * at the end; the start script has no trap, so it does it up front).
    */
   pruneStaleWorktrees?: boolean;
+  /**
+   * Files (paths relative to the worktree) removed once it is set up, so
+   * that what the run reads back from them afterwards is what its agent
+   * wrote — not a file committed in the repo at that path, nor one a
+   * previous attempt left (a same-pod retry keeps the excluded `.optio/`).
+   */
+  clearFiles?: string[];
 }
 
 /**
@@ -818,57 +908,9 @@ function taskSetupLines(
   // A stored string, not checked everywhere it is set: always quoted.
   const branch = env.OPTIO_REPO_BRANCH ?? "main";
 
-  // Build worktree setup commands based on whether we're resetting or creating fresh
-  const worktreeSetup = opts.resetWorktree
-    ? [
-        `if [ -d "/workspace/tasks/${taskId}" ]; then`,
-        `  echo "[optio] Resetting existing worktree for retry..."`,
-        `  cd /workspace/tasks/${taskId}`,
-        `  git checkout -- . 2>/dev/null || true`,
-        `  git clean -fd 2>/dev/null || true`,
-        `  cd /workspace/repo`,
-        `  echo "[optio] Worktree reset complete"`,
-        `else`,
-        `  echo "[optio] No existing worktree found, creating fresh..."`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  if ! git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)} 2>/dev/null; then`,
-        `    echo "[optio] Cleaning up stale worktree references..."`,
-        `    git worktree remove --force /workspace/tasks/${taskId}-wt 2>/dev/null || true`,
-        `    for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `      git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `    done`,
-        `    git worktree prune`,
-        `    git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `    git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)}`,
-        `  fi`,
-        `fi`,
-      ]
-    : [
-        `git worktree remove --force /workspace/tasks/${taskId} 2>/dev/null || true`,
-        `rm -rf /workspace/tasks/${taskId}`,
-        removeRunHome(taskId),
-        `if [ "\${OPTIO_RESTART_FROM_BRANCH:-}" = "true" ] && git rev-parse --verify origin/optio/task-${taskId} >/dev/null 2>&1; then`,
-        `  echo "[optio] Force-restart: checking out existing PR branch"`,
-        `  for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `    git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `  done`,
-        `  git worktree prune`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} origin/optio/task-${taskId}`,
-        `else`,
-        `  git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `  if ! git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)} 2>/dev/null; then`,
-        `    echo "[optio] Cleaning up stale worktree references..."`,
-        `    git worktree remove --force /workspace/tasks/${taskId}-wt 2>/dev/null || true`,
-        `    for wt_path in $(git worktree list --porcelain | grep -B1 "branch refs/heads/optio/task-${taskId}$" | grep "^worktree " | cut -d" " -f2-); do`,
-        `      git worktree remove --force "$wt_path" 2>/dev/null || true`,
-        `    done`,
-        `    git worktree prune`,
-        `    git branch -D optio/task-${taskId} 2>/dev/null || true`,
-        `    git worktree add /workspace/tasks/${taskId} -b optio/task-${taskId} ${shellQuote(`origin/${branch}`)}`,
-        `  fi`,
-        `fi`,
-      ];
+  const worktreeSetup = taskWorktreeSetupLines(taskId, branch, {
+    resetWorktree: opts.resetWorktree,
+  });
 
   const setup = [
     "set -e",
@@ -926,6 +968,9 @@ function taskSetupLines(
     `flock -u 9`,
     `exec 9>&-`,
     `cd /workspace/tasks/${taskId}`,
+    ...(opts.clearFiles ?? []).map(
+      (file) => `rm -rf -- ${shellQuote(`/workspace/tasks/${taskId}/${file}`)}`,
+    ),
     // Configure git at worktree scope so concurrent tasks don't interfere
     `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
     `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
@@ -977,7 +1022,8 @@ export function buildTaskStartScript(
  * (run-protocol.ts): the worktree and setup, then the agent launched
  * under its supervisor, and the exec returns once it runs. The task holds a slot on the pod from here (given back when the
  * run ends, by whichever instance finishes it) and `lastPodId` says where
- * to attach. `initialStdin` is the run's first stdin (Claude's first
+ * to attach. With `slotReserved` the caller took the slot when it picked the
+ * pod (`reserveSlot`) and keeps it whatever happens here. `initialStdin` is the run's first stdin (Claude's first
  * stream-json message), primed before the agent starts.
  */
 export async function startTaskInRepoPod(
@@ -985,7 +1031,12 @@ export async function startTaskInRepoPod(
   taskId: string,
   agentCommand: string[],
   env: Record<string, string>,
-  opts: { resetWorktree?: boolean; initialStdin: string },
+  opts: {
+    resetWorktree?: boolean;
+    clearFiles?: string[];
+    initialStdin: string;
+    slotReserved?: boolean;
+  },
 ): Promise<RunStartResult> {
   return withSpan(
     "k8s.pod.startRun",
@@ -995,7 +1046,7 @@ export async function startTaskInRepoPod(
       const handle: ContainerHandle = { id: pod.podId ?? pod.podName!, name: pod.podName! };
 
       // Take a slot on the pod; given back if the start fails.
-      await podPool.acquireSlot(pod.id);
+      if (!opts.slotReserved) await podPool.acquireSlot(pod.id);
       try {
         // Mark pod as non-disruptable while tasks are running (Karpenter)
         if (isStatefulSetEnabled() && pod.podName) {
@@ -1012,6 +1063,7 @@ export async function startTaskInRepoPod(
 
         const script = buildTaskStartScript(taskId, env, agentCommand, {
           resetWorktree: opts.resetWorktree,
+          clearFiles: opts.clearFiles,
         });
         return await rt.startRun(handle, {
           runId: taskId,
@@ -1020,7 +1072,7 @@ export async function startTaskInRepoPod(
           initialStdin: opts.initialStdin,
         });
       } catch (err) {
-        await podPool.releaseSlot(pod.id).catch(() => {});
+        if (!opts.slotReserved) await podPool.releaseSlot(pod.id).catch(() => {});
         throw err;
       }
     },
@@ -1049,6 +1101,31 @@ export async function releaseRepoPodTask(podId: string): Promise<void> {
  */
 export async function updateWorktreeState(taskId: string, worktreeState: string): Promise<void> {
   await db.update(tasks).set({ worktreeState, updatedAt: new Date() }).where(eq(tasks.id, taskId));
+}
+
+/**
+ * Marks a task's worktree `removed` only if the task is still as the caller
+ * read it: same task state, same worktree state. False means something moved
+ * it in between (a retry or resume queued it, a run made its worktree active),
+ * and the caller must leave the worktree alone. The worktree sweep claims
+ * before it deletes, so a decision made from a stale row deletes nothing.
+ */
+export async function claimWorktreeRemoval(
+  taskId: string,
+  seen: { state: (typeof tasks.$inferSelect)["state"]; worktreeState: string | null },
+): Promise<boolean> {
+  const claimed = await db
+    .update(tasks)
+    .set({ worktreeState: "removed", updatedAt: new Date() })
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.state, seen.state),
+        sql`${tasks.worktreeState} IS NOT DISTINCT FROM ${seen.worktreeState}`,
+      ),
+    )
+    .returning({ id: tasks.id });
+  return claimed.length > 0;
 }
 
 /**
@@ -1406,17 +1483,41 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
 
 /**
  * Reconcile each repo pod's active count (`agent_pods.active_count`) to match
- * actual running/provisioning tasks.
+ * the tasks and reviews whose agents are using it.
  *
  * The stored counter can drift if the worker process is killed before the finally
  * block decrements it. This function resets each pod's counter to the real count
- * of tasks in running/provisioning state that reference that pod via lastPodId.
+ * of tasks that reference that pod via lastPodId and are running/provisioning
+ * or still have an instance streaming an agent that is active (a PR-state task
+ * can). The lease renews on a timer, so activity is what lets a hung agent's
+ * pod be reaped.
  */
 export async function reconcileActiveTaskCounts(): Promise<number> {
+  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
   const rows = await db
     .select({ podId: tasks.lastPodId, n: sql<number>`count(*)::int` })
     .from(tasks)
-    .where(sql`${tasks.state} IN ('running', 'provisioning') AND ${tasks.lastPodId} IS NOT NULL`)
+    .where(
+      sql`${tasks.lastPodId} IS NOT NULL AND (
+        ${tasks.state} IN ('running', 'provisioning')
+        OR (
+          ${tasks.attachLeaseUntil} > now()
+          AND ${tasks.lastActivityAt} > now() - ${stallThresholdMs} * interval '1 millisecond'
+        )
+      )`,
+    )
     .groupBy(tasks.lastPodId);
-  return podPool.reconcileActiveCounts("repo", new Map(rows.map((r) => [r.podId as string, r.n])));
+  const reviews = await db
+    .select({ podId: prReviewRuns.podId, n: sql<number>`count(*)::int` })
+    .from(prReviewRuns)
+    .where(
+      sql`${prReviewRuns.state} IN ('running', 'provisioning') AND ${prReviewRuns.podId} IS NOT NULL`,
+    )
+    .groupBy(prReviewRuns.podId);
+  const counts = new Map(rows.map((r) => [r.podId as string, r.n]));
+  for (const review of reviews) {
+    const podId = review.podId as string;
+    counts.set(podId, (counts.get(podId) ?? 0) + review.n);
+  }
+  return podPool.reconcileActiveCounts("repo", counts);
 }

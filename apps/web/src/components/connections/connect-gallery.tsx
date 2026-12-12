@@ -72,7 +72,7 @@ const CUSTOM_HTTP = "custom-http";
 const CUSTOM_MCP = "custom-mcp";
 
 /** The tile label of a provider ("GitHub" for the enhanced GitHub provider). */
-export function providerLabel(p: Pick<ConnectionProvider, "slug" | "name">): string {
+function providerLabel(p: Pick<ConnectionProvider, "slug" | "name">): string {
   return p.slug === "github-enhanced" ? "GitHub" : p.name;
 }
 
@@ -169,6 +169,7 @@ export function ConnectGallery({
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetched on opening; `features` only decides where the gallery lands
   }, [open, initialProvider]);
 
   useEffect(() => {
@@ -204,7 +205,8 @@ export function ConnectGallery({
     <div
       className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        // Only the picker closes on a click outside: a half-filled form would be lost.
+        if (e.target === e.currentTarget && step.kind === "pick") onClose();
       }}
       data-testid="connect-gallery"
     >

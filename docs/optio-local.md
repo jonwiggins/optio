@@ -202,7 +202,7 @@ into automation runs. The signed ones are public, verified purely by the provide
 or shared token, workspace-wide (one webhook per GitHub org / GitLab group / Slack app /
 Linear workspace / Jira site / Sentry integration), and each trigger's `config` carries
 the identity it listens for, so several people's automations can share one ingress. The
-self-secret ones (Pylon, Alertmanager / Grafana, Datadog) are per trigger.
+self-secret ones (Pylon, Alertmanager / Grafana, Datadog, Jenkins) are per trigger.
 
 | Source       | Ingress                                                                                                                                                                                                                 | Secret                                                                                          | Trigger `config`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -429,6 +429,11 @@ Webhook/Schedule/Ticket triggers ───────────┘        /ws
   an exited terminal replays it into the xterm at the recorded grid, so a finished session
   reads the way it ran instead of as a text preview; the preview is the fallback for rows
   recorded before snapshots existed.
+- **Subagents**. In a Claude Code or Codex session, expand **Subagents** under the session in the left rail and select a child. Its transcript opens in a resizable right pane beside the parent. The usage row expands to show model calls, uncached input, output, cache reads and writes, and estimated API cost. Unknown prices appear as unavailable. On iOS, open the session menu and choose **Subagents**. On Android, use **Subagents** in a Local session or under the actions menu in a live pod session. Ended sessions retain access to recorded children. Select a child and expand **Usage details** for its token breakdown and estimated cost.
+  - Claude Code emits a task ID and writes `<session-id>/subagents/agent-<id>.jsonl` beside the root transcript. The companion metadata names the task and links it to its spawning tool call. Each billed assistant response can appear on multiple content blocks.
+  - Codex emits collaboration events with the child thread ID. Its separate rollout names the parent thread. Optio checks that relationship, skips copied fork history, and attributes usage to the child's own responses.
+  - The daemon streams numbered child entries and cumulative usage snapshots. The API stores them under the parent terminal with the same session access checks. A finished session can recover its child history while its paired machine is online and still has the files. The collector uses the transcript size limits below, including a maximum of 20,000 entries per child.
+  - Pod runs using an image with `/opt/optio/subagent-observer.mjs` carry these records in their existing run logs. Pod chat and run log retention applies. A remote Codex app-server can keep its rollout on another machine, leaving only the lifecycle events exposed on stdout. Cost is an API-price estimate independent of the parent's usage ledger.
 - **The conversation** (`local_terminal_transcripts`). A screen is not a record of an agent
   session: Claude Code draws a full-screen TUI, so the bytes that survive its exit are one
   redraw of the last screen — the last message, not the exchange. The daemon also distills
@@ -612,7 +617,7 @@ automations, runLocations}}`; 409 while the host is connected
 - `GET|POST /api/local/blueprints/:id/triggers`,
   `PATCH|DELETE /api/local/blueprints/:id/triggers/:triggerId` — trigger CRUD
   (`manual` | `schedule` | `webhook` | `ticket` | `github` | `gitlab` | `slack` | `linear` | `jira` |
-  `pylon` | `pagerduty` | `sentry` | `alertmanager` | `datadog` — the same fourteen every target
+  `pylon` | `pagerduty` | `sentry` | `alertmanager` | `datadog` | `jenkins` — the same fifteen every target
   takes, see docs/tasks.md "Triggers"), rows in `workflow_triggers`
   with `target_type = "local_blueprint"`, served by the shared `services/trigger-service.ts`.
   Generic webhook ingress reuses `POST /api/hooks/:webhookPath`; event ingress is described
@@ -620,7 +625,7 @@ automations, runLocations}}`; 409 while the host is connected
 - `POST /api/webhooks/slack/events`, `POST /api/webhooks/linear`, `POST /api/webhooks/pagerduty`,
   `POST /api/webhooks/gitlab`, `POST /api/webhooks/jira`, `POST /api/webhooks/sentry` —
   signed event ingress (`routes/event-ingress.ts`); GitHub events ride the existing
-  `POST /api/webhooks/github`; Pylon, Alertmanager and Datadog deliveries go to
+  `POST /api/webhooks/github`; Pylon, Alertmanager, Datadog and Jenkins deliveries go to
   `POST /api/hooks/<type>/:triggerId` (`routes/hooks.ts`), checked against that trigger's own secret.
   Events fan out to every matching trigger whatever it targets (`fireEventTriggers` in
   `services/event-trigger-service.ts`) — a Job or scheduled Task in a pod as well as a

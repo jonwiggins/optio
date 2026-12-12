@@ -1,5 +1,7 @@
 package dev.optio.feature.local.transcript
 
+import dev.optio.core.ui.log.LocalTranscriptLog
+
 import dev.optio.core.model.AgentLogEntry
 import dev.optio.core.model.LocalTranscriptEntry
 import dev.optio.core.model.LocalTranscriptKind

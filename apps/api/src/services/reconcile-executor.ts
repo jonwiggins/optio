@@ -254,13 +254,10 @@ async function applyStandaloneTransition(
   // the WS event, the outbound webhook, and stopping a failed local run's
   // terminal. This pass already reconciles the run, so no wake.
   const { transitionWorkflowRunCas } = await import("./workflow-service.js");
-  const row = await transitionWorkflowRunCas(
-    id,
-    snapshot.run.status.state,
-    action.to,
-    fields as Parameters<typeof transitionWorkflowRunCas>[3],
-    { version: snapshot.run.status.updatedAt, wakeReconciler: false },
-  );
+  const row = await transitionWorkflowRunCas(id, snapshot.run.status.state, action.to, fields, {
+    version: snapshot.run.status.updatedAt,
+    wakeReconciler: false,
+  });
   if (!row) return { status: "stale", reason: "cas_failed_standalone_transition" };
 
   await scheduleBackoffReconcile(snapshot.run.ref, fields.reconcileBackoffUntil);
@@ -292,12 +289,7 @@ async function applyPatchStatus(
   }
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
-  const casResult = await casUpdate(
-    "tasks",
-    id,
-    version,
-    action.statusPatch as Record<string, unknown>,
-  );
+  const casResult = await casUpdate("tasks", id, version, action.statusPatch);
   if (casResult === "stale") return { status: "stale", reason: "cas_failed_patch" };
   return { status: "applied", reason: action.reason };
 }
@@ -356,12 +348,7 @@ async function applyRequeueForAgent(
 
   // Optional status patch first, CAS-gated.
   if (action.statusPatch && Object.keys(action.statusPatch).length > 0) {
-    const casResult = await casUpdate(
-      "tasks",
-      id,
-      version,
-      action.statusPatch as Record<string, unknown>,
-    );
+    const casResult = await casUpdate("tasks", id, version, action.statusPatch);
     if (casResult === "stale") return { status: "stale", reason: "cas_failed_requeue_patch" };
   }
 
@@ -416,7 +403,12 @@ async function applyResumeAgent(
   // They take seconds to read: a task that moved on meanwhile (another pass
   // already resumed it) is stale, not resumed twice.
   const facts = await loadResumeFacts(snapshot, action.resumeReason);
-  if (!(await versionStillMatches("tasks", taskId, status.updatedAt))) {
+  // A CI resume records the failure it acts on in that same check, so one
+  // failure is resumed once: the resumed task is back in pr_opened as soon
+  // as its agent starts, the PR still failing until the agent pushes, and a
+  // row that still said "pending" would resume it again on every pass.
+  const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
+  if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
   const { prompt, trigger, jobSuffix, freshSession } = buildResumeContext(action.resumeReason, {
@@ -438,6 +430,14 @@ async function applyResumeAgent(
     }
     await taskService.transitionTask(taskId, TaskState.QUEUED, `auto_resume_${jobSuffix}`);
   } catch (err) {
+    // Nothing was resumed. If the row is still as this pass left it, the
+    // failure goes back to unseen so the next pass acts on it; if a
+    // transition did land (needs_attention), the row keeps saying why.
+    if (consumed) {
+      await versionStillMatches("tasks", taskId, status.updatedAt, {
+        prChecksStatus: status.prChecksStatus,
+      }).catch(() => false);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("Invalid state transition") || msg.includes("StateRace")) {
       return { status: "stale", reason: msg };
@@ -467,6 +467,8 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   const { launchReview } = await import("./review-service.js");
   try {
     await launchReview(taskId);
+    // The checks this pass read go on the row now that it has acted on them.
+    await recordObservedChecks(snapshot);
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -488,6 +490,11 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   if (!parsed) return { status: "skipped", reason: "unparseable_pr_url" };
   const headSha = snapshot.pr?.headSha;
   if (!headSha) return { status: "skipped", reason: "missing_pr_head" };
+  // The checks this pass read go on the row whether or not the merge goes
+  // through: a merge the host refuses, or one still waiting, ends the pass
+  // before the decision's own refresh of the PR fields. (A row that moved on
+  // is not written; the steps below find that out for themselves, as before.)
+  await recordObservedChecks(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
   const platformResult = await getGitPlatformForRepo(spec.repoUrl, {}).catch(() => null);
@@ -804,11 +811,40 @@ async function applyRequeueRun(
 }
 
 /** The run's row is still at the snapshot's version (a CAS that writes nothing). */
+const CI_FAILING = { prChecksStatus: "failing" } as const;
+
+/**
+ * Put the checks status this pass read from the PR on the task row, under
+ * the snapshot's version and without moving it (the pass's later writes
+ * still match). False when the row moved on meanwhile.
+ */
+async function recordObservedChecks(snapshot: WorldSnapshot): Promise<boolean> {
+  const run = snapshot.run;
+  if (run.kind !== "repo" || !snapshot.pr) return true;
+  if (run.status.prChecksStatus === snapshot.pr.checksStatus) return true;
+  return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, {
+    prChecksStatus: snapshot.pr.checksStatus,
+  });
+}
+
+/**
+ * Whether the row is still at `version`, as a write that leaves the version
+ * alone. `checks` (task rows) goes on the row in that same statement.
+ */
 async function versionStillMatches(
   table: "tasks" | "workflow_runs" | "pr_reviews" | "persistent_agents",
   id: string,
   version: Date,
+  checks?: { prChecksStatus: string | null } | null,
 ): Promise<boolean> {
+  if (checks) {
+    const rows = await db
+      .update(tasks)
+      .set({ prChecksStatus: checks.prChecksStatus, updatedAt: sql`${tasks.updatedAt}` })
+      .where(and(eq(tasks.id, id), updatedAtMatches(tasks.updatedAt, version)))
+      .returning({ id: tasks.id });
+    return rows.length > 0;
+  }
   const t =
     table === "tasks"
       ? tasks
@@ -1128,12 +1164,7 @@ async function applyPrReviewPatchStatus(
   }
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
-  const casResult = await casUpdate(
-    "pr_reviews",
-    id,
-    version,
-    action.statusPatch as Record<string, unknown>,
-  );
+  const casResult = await casUpdate("pr_reviews", id, version, action.statusPatch);
   if (casResult === "stale") return { status: "stale", reason: "cas_failed_patch" };
   return { status: "applied", reason: action.reason };
 }
@@ -1180,7 +1211,7 @@ async function applyPersistentAgentTransition(
     toState: action.to,
     trigger: action.trigger,
     timestamp: new Date().toISOString(),
-    errorMessage: (action.statusPatch?.errorMessage as string | null | undefined) ?? undefined,
+    errorMessage: action.statusPatch?.errorMessage ?? undefined,
   });
 
   await scheduleBackoffReconcile(snapshot.run.ref, patch.reconcileBackoffUntil);
@@ -1217,15 +1248,7 @@ async function applyPersistentAgentPatchStatus(
   }
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
-  const casResult = await casUpdate(
-    "persistent_agents",
-    id,
-    version,
-    action.statusPatch as Record<string, unknown>,
-  );
+  const casResult = await casUpdate("persistent_agents", id, version, action.statusPatch);
   if (casResult === "stale") return { status: "stale", reason: "cas_failed_pa_patch" };
   return { status: "applied", reason: action.reason };
 }
-
-// Re-export for convenience.
-export { TaskState, WorkflowRunState };

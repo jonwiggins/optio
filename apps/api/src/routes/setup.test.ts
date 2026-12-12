@@ -109,6 +109,23 @@ describe("GET /api/setup/status", () => {
     expect(res.json().steps.anyAgentKey.done).toBe(false);
   });
 
+  it("is set up with an OpenCode Zen / Go key as the only agent credential", async () => {
+    mockListSecrets.mockResolvedValue([{ name: "OPENCODE_API_KEY" }, { name: "GITHUB_TOKEN" }]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps.opencodeConfigured.done).toBe(true);
+    expect(body.steps.anyAgentKey.done).toBe(true);
+    // The key is OpenCode's alone: no other agent reads it.
+    expect(body.steps.anthropicKey.done).toBe(false);
+    expect(body.steps.openaiKey.done).toBe(false);
+  });
+
   it("stays set up when runtime is unhealthy but keys exist", async () => {
     mockListSecrets.mockResolvedValue([{ name: "ANTHROPIC_API_KEY" }, { name: "GITHUB_TOKEN" }]);
     mockRetrieveSecret.mockRejectedValue(new Error("not found"));
@@ -632,7 +649,7 @@ describe("admin guard on POST setup routes", () => {
   ])("rejects deployment credential fallback for a workspace admin at %s", async (url, payload) => {
     mockIsDeploymentAdmin.mockResolvedValue(false);
     const app = await buildTestApp({ workspaceRole: "admin" });
-    const res = await app.inject({ method: "POST", url: url as string, payload });
+    const res = await app.inject({ method: "POST", url: url, payload });
     expect(res.statusCode).toBe(403);
     expect(mockRetrieveSecret).not.toHaveBeenCalled();
     await app.close();

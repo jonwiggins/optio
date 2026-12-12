@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { randomSlug } from "@/lib/random-slug";
 import {
   BookOpen,
   Bot,
@@ -34,7 +35,7 @@ import {
 import { useFeatures } from "@/hooks/use-features";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { workOrigin } from "@optio/shared";
-import { triggerTypeIcon } from "@/components/brand-icon";
+import { triggerLabel, triggerTypeIcon } from "@/components/brand-icon";
 import {
   featureAllows,
   featureFilter,
@@ -125,10 +126,6 @@ export function automationChoices(features: DeploymentFeatures): {
 function offeredPresets(features: DeploymentFeatures): Preset[] {
   return PRESETS.filter((p) => !p.trigger || featureAllows("triggers", p.trigger.type, features));
 }
-// The event kinds each checklist offers live beside the trigger details;
-// re-exported here for the callers that always found them in this file.
-export { GITHUB_KINDS, LINEAR_KINDS };
-
 const TRIGGER_META: Record<TriggerType, { label: string; icon: any }> = {
   schedule: { label: "Schedule", icon: triggerTypeIcon("schedule") },
   webhook: { label: "Webhook", icon: triggerTypeIcon("webhook") },
@@ -187,6 +184,8 @@ export function triggerSummary(trigger: any): string {
     case "sentry":
     case "alertmanager":
     case "datadog":
+    // Made in the Work form (this form doesn't offer it), listed here.
+    case "jenkins":
       return eventTriggerSummary(trigger.type, c);
     default:
       return "";
@@ -835,7 +834,7 @@ interface MintedSecret {
  * Datadog) secret this once. Keep it out of the list the UI holds on to
  * (reads say `hasSecret`), and hand it back to show once.
  */
-export function withoutSecret(trigger: any): {
+function withoutSecret(trigger: any): {
   trigger: any;
   secret: string | null;
 } {
@@ -873,9 +872,7 @@ function AddTriggerForm({
 
   // schedule / webhook / ticket
   const [cron, setCron] = useState(String(c.cronExpression ?? "0 9 * * 1-5"));
-  const [path, setPath] = useState(
-    String(c.path ?? `local-${Math.random().toString(36).slice(2, 10)}`),
-  );
+  const [path, setPath] = useState(String(c.path ?? `local-${randomSlug()}`));
   const [source, setSource] = useState<(typeof TICKET_SOURCES)[number]>(
     (c.source as any) ?? (featureAllows("ticketSources", "github", features) ? "github" : "gitlab"),
   );
@@ -2207,7 +2204,8 @@ function AutomationEditor({
                 return <Icon className="w-3.5 h-3.5 text-text-muted" />;
               })()}
               <span className="font-mono text-text-muted truncate flex-1">
-                {TRIGGER_META[trigger.type].label}: {triggerSummary(trigger)}
+                {TRIGGER_META[trigger.type as TriggerType]?.label ?? triggerLabel(trigger.type)}:{" "}
+                {triggerSummary(trigger)}
               </span>
               <button
                 type="button"

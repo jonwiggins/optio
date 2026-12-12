@@ -215,7 +215,9 @@ final class SessionChatModel {
     func prepareSend(_ text: String) -> [String: Any]? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return nil }
-        let id = UUID().uuidString
+        // Lowercase: the server stores request ids in a `uuid` column and echoes
+        // them lowercase, so an uppercase id would never meet its own echo.
+        let id = UUID().uuidString.lowercased()
         rows.append(.user(id: id, text: text))
         deliveries[id] = "Sending…"
         sendRevision += 1
@@ -224,14 +226,18 @@ final class SessionChatModel {
         return ["type": "message", "content": text, "requestId": id]
     }
 
-    func send(_ text: String) async {
-        guard let ws, let frame = prepareSend(text) else { return }
+    /// Whether the frame was written to the socket; a failure shows as `error`.
+    @discardableResult
+    func send(_ text: String) async -> Bool {
+        guard let ws, let frame = prepareSend(text) else { return false }
         do {
             try await ws.send(json: frame)
+            return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = error.userMessage
             status = .disconnected
             markUnconfirmed()
+            return false
         }
     }
 
@@ -239,7 +245,7 @@ final class SessionChatModel {
         guard isThinking, !isInterrupting, let ws else { return }
         isInterrupting = true
         do { try await ws.send(SessionChatClientMessage.interrupt) }
-        catch { isInterrupting = false; self.error = error.localizedDescription }
+        catch { isInterrupting = false; self.error = error.userMessage }
     }
 
     func setModel(_ m: String) async {

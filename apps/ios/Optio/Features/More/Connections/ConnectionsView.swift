@@ -22,7 +22,7 @@ final class ConnectionsModel {
             connections = try await c
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
         providers = (try? await p) ?? []
         mcpServers = (try? await m) ?? []

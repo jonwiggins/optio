@@ -808,6 +808,12 @@ data class ContainerSpec(
     val preStop: List<String>? = null,
     /** Kubernetes service account name for the pod (for workload identity). */
     val serviceAccountName: String? = null,
+    /** UID the main container runs as. */
+    val runAsUser: Double? = null,
+    /** Seccomp profile for the main container. */
+    val seccompProfile: String? = null,
+    /** AppArmor profile for the main container. */
+    val appArmorProfile: String? = null,
 ) {
     @Serializable(with = ImagePullPolicy.Companion::class)
     enum class ImagePullPolicy(override val raw: String) : RawEnum {
@@ -1448,6 +1454,7 @@ data class PullRequest(
 data class CICheck(
     val name: String,
     val status: Status,
+    /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
     val conclusion: Conclusion? = null,
 ) {
     @Serializable(with = Status.Companion::class)
@@ -1464,9 +1471,14 @@ data class CICheck(
     @Serializable(with = Conclusion.Companion::class)
     enum class Conclusion(override val raw: String) : RawEnum {
         SUCCESS("success"),
-        FAILURE("failure"),
+        NEUTRAL("neutral"),
         SKIPPED("skipped"),
+        FAILURE("failure"),
         CANCELLED("cancelled"),
+        TIMED_OUT("timed_out"),
+        ACTION_REQUIRED("action_required"),
+        STARTUP_FAILURE("startup_failure"),
+        STALE("stale"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");
 
@@ -2241,8 +2253,55 @@ data class LocalTranscriptEntry(
     val at: String? = null,
 )
 
+/** A native Claude or Codex child, scoped to one Optio session. */
+@Serializable
+data class SessionSubagent(
+    val id: String,
+    val parentId: String? = null,
+    val runtime: Runtime,
+    val name: String,
+    val status: Status,
+    val startedAt: String? = null,
+    val lastActivityAt: String? = null,
+    val entryCount: Double,
+    val toolCalls: Double,
+    val usage: JsonElement? = null,
+) {
+    @Serializable(with = Runtime.Companion::class)
+    enum class Runtime(override val raw: String) : RawEnum {
+        CLAUDE("claude"),
+        CODEX("codex"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Runtime>("dev.optio.core.model.SessionSubagent.Runtime", entries, UNKNOWN)
+    }
+
+    @Serializable(with = Status.Companion::class)
+    enum class Status(override val raw: String) : RawEnum {
+        RUNNING("running"),
+        COMPLETED("completed"),
+        INTERRUPTED("interrupted"),
+        FAILED("failed"),
+        UNKNOWN_VALUE("unknown"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Status>("dev.optio.core.model.SessionSubagent.Status", entries, UNKNOWN)
+    }
+}
+
+/** Summary snapshot plus newly appended history, numbered independently per child. */
+@Serializable
+data class SubagentBatch(
+    val agent: SessionSubagent,
+    val entries: List<LocalTranscriptEntry>,
+)
+
 @Serializable
 data class LocalTerminal(
+    /** In session lists, the number of recorded native child agents. */
+    val subagentCount: Double? = null,
     val id: String,
     val hostId: String,
     /** Null only in auth-disabled dev installs. */
@@ -2386,6 +2445,7 @@ sealed interface LocalDaemonMessage {
         val claudeCredentials: Boolean? = null,
         /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
         val transcriptBackfill: Boolean? = null,
+        val subagentBackfill: Boolean? = null,
         /** The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio). */
         val manageDirs: Boolean? = null,
         /** The daemon runs agents through a model provider (`spec.provider`). */
@@ -2485,6 +2545,12 @@ sealed interface LocalDaemonMessage {
     ) : LocalDaemonMessage
 
     @Serializable
+    data class Subagent(
+        val terminalId: String,
+        val batch: SubagentBatch,
+    ) : LocalDaemonMessage
+
+    @Serializable
     data class Transcript(
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2492,6 +2558,7 @@ sealed interface LocalDaemonMessage {
 
     @Serializable
     data class TranscriptBackfill(
+        val subagent: SubagentBatch? = null,
         val requestId: String,
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2556,6 +2623,7 @@ sealed interface LocalDaemonMessage {
             "preview" -> json.decodeFromJsonElement(Preview.serializer(), element.withoutDiscriminator())
             "links" -> json.decodeFromJsonElement(Links.serializer(), element.withoutDiscriminator())
             "usage" -> json.decodeFromJsonElement(Usage.serializer(), element.withoutDiscriminator())
+            "subagent" -> json.decodeFromJsonElement(Subagent.serializer(), element.withoutDiscriminator())
             "transcript" -> json.decodeFromJsonElement(Transcript.serializer(), element.withoutDiscriminator())
             "transcript-backfill" -> json.decodeFromJsonElement(TranscriptBackfill.serializer(), element.withoutDiscriminator())
             "session" -> json.decodeFromJsonElement(Session.serializer(), element.withoutDiscriminator())
@@ -2582,6 +2650,7 @@ sealed interface LocalDaemonMessage {
             is Preview -> tagged("preview", json.encodeToJsonElement(Preview.serializer(), value))
             is Links -> tagged("links", json.encodeToJsonElement(Links.serializer(), value))
             is Usage -> tagged("usage", json.encodeToJsonElement(Usage.serializer(), value))
+            is Subagent -> tagged("subagent", json.encodeToJsonElement(Subagent.serializer(), value))
             is Transcript -> tagged("transcript", json.encodeToJsonElement(Transcript.serializer(), value))
             is TranscriptBackfill -> tagged("transcript-backfill", json.encodeToJsonElement(TranscriptBackfill.serializer(), value))
             is Session -> tagged("session", json.encodeToJsonElement(Session.serializer(), value))
@@ -2651,6 +2720,7 @@ sealed interface LocalServerMessage {
 
     @Serializable
     data class TranscriptRequest(
+        val subagentsOnly: Boolean? = null,
         val requestId: String,
         val terminalId: String,
         val agent: LocalAgentKind,
@@ -3358,6 +3428,7 @@ enum class PersistentAgentWakeSource(override val raw: String) : RawEnum {
     SENTRY("sentry"),
     ALERTMANAGER("alertmanager"),
     DATADOG("datadog"),
+    JENKINS("jenkins"),
     SYSTEM("system"),
     INITIAL("initial"),
     /** Fallback for raw values this client does not know about yet. */
@@ -4722,6 +4793,7 @@ enum class TriggerType(override val raw: String) : RawEnum {
     SENTRY("sentry"),
     ALERTMANAGER("alertmanager"),
     DATADOG("datadog"),
+    JENKINS("jenkins"),
     /** Fallback for raw values this client does not know about yet. */
     UNKNOWN("__unknown__");
 
@@ -4732,8 +4804,8 @@ enum class TriggerType(override val raw: String) : RawEnum {
  * Triggers fed by a provider's event stream rather than a poll or a generic
  * URL. GitHub, Slack, Linear, Jira, PagerDuty and Sentry sign their
  * deliveries and GitLab sends a shared token, so each has one workspace-wide
- * receiver (`/api/webhooks/<provider>`); Pylon, Alertmanager (Grafana) and
- * Datadog can't sign, so each of their triggers has its own shared secret
+ * receiver (`/api/webhooks/<provider>`); Pylon, Alertmanager (Grafana),
+ * Datadog and Jenkins can't sign, so each of their triggers has its own shared secret
  * and its own URL (`/api/hooks/<provider>/<trigger id>`).
  */
 @Serializable(with = EventTriggerType.Companion::class)
@@ -4748,6 +4820,7 @@ enum class EventTriggerType(override val raw: String) : RawEnum {
     SENTRY("sentry"),
     ALERTMANAGER("alertmanager"),
     DATADOG("datadog"),
+    JENKINS("jenkins"),
     /** Fallback for raw values this client does not know about yet. */
     UNKNOWN("__unknown__");
 
@@ -4766,6 +4839,7 @@ enum class SelfSecretTriggerType(override val raw: String) : RawEnum {
     PYLON("pylon"),
     ALERTMANAGER("alertmanager"),
     DATADOG("datadog"),
+    JENKINS("jenkins"),
     /** Fallback for raw values this client does not know about yet. */
     UNKNOWN("__unknown__");
 
@@ -5581,6 +5655,77 @@ data class DatadogEvent(
     val payload: Map<String, JsonElement>,
 )
 
+/**
+ * Jenkins builds. Jenkins doesn't sign webhooks, so each trigger has its own
+ * URL and shared secret, sent as `X-Optio-Secret` (or `Authorization:
+ * Bearer`, or basic auth). The body is the Notification plugin's JSON
+ * (`{ name, url, build: { number, phase, status, full_url, scm, parameters } }`)
+ * or the flat shape a Jenkinsfile `post` step sends (`{ job, number, result,
+ * url, branch, commit, repo, changeId }`); docs/jenkins.md has the snippet.
+ */
+@Serializable(with = JenkinsEventKind.Companion::class)
+enum class JenkinsEventKind(override val raw: String) : RawEnum {
+    STARTED("started"),
+    SUCCEEDED("succeeded"),
+    FAILED("failed"),
+    UNSTABLE("unstable"),
+    ABORTED("aborted"),
+    NOT_BUILT("not_built"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<JenkinsEventKind>("dev.optio.core.model.JenkinsEventKind", entries, UNKNOWN)
+}
+
+@Serializable
+data class JenkinsTriggerConfig(
+    /** The shared secret the delivery must carry (minted on create, shown once). */
+    val secret: String? = null,
+    /** Which build results fire this trigger (empty / missing = any finished build, not `started`). */
+    val events: List<JenkinsEventKind>? = null,
+    /**
+     * Jobs, by full name (`folder/app/main`) or short name, case-insensitive;
+     * `*` matches any run of characters (`app/&#42;` = every branch of a
+     * multibranch job). Empty = any.
+     */
+    val jobs: List<String>? = null,
+    /** Branches (`main`, `release/&#42;`), without `origin/` or `refs/heads/`; `*` as in `jobs`. Empty = any. */
+    val branches: List<String>? = null,
+)
+
+/** One normalized Jenkins build notification. */
+@Serializable
+data class JenkinsEvent(
+    /** What happened; null for a phase no trigger fires on (queued, or a phase with no result). */
+    val kind: JenkinsEventKind? = null,
+    /**
+     * The job's full name as Jenkins has it (`JOB_NAME`: `folder/app/main`; a
+     * multibranch branch `feature/x` is `folder/app/feature%2Fx`).
+     */
+    val job: String,
+    /** The job's own name (the last segment). */
+    val jobName: String,
+    val number: Double? = null,
+    /** The build's page. */
+    val url: String,
+    /** Raw phase (`STARTED`, `COMPLETED`, `FINALIZED`), when sent. */
+    val phase: String? = null,
+    /** Raw result (`SUCCESS`, `FAILURE`, `UNSTABLE`, `ABORTED`, `NOT_BUILT`), when sent. */
+    val status: String? = null,
+    /** The branch built, without `origin/` or `refs/heads/`. */
+    val branch: String? = null,
+    val commit: String? = null,
+    val repoUrl: String? = null,
+    /** A multibranch pipeline's change request (PR / MR number), when building one. */
+    val changeId: String? = null,
+    val durationMs: Double? = null,
+    val parameters: Map<String, String>,
+    /** The end of the build's log, when the sender included it. */
+    val log: String,
+    /** The whole delivery, for prompts that need a field the summary doesn't carry. */
+    val payload: Map<String, JsonElement>,
+)
+
 // endregion
 
 // region workflow.ts
@@ -5615,6 +5760,7 @@ enum class WorkflowTriggerType(override val raw: String) : RawEnum {
     SENTRY("sentry"),
     ALERTMANAGER("alertmanager"),
     DATADOG("datadog"),
+    JENKINS("jenkins"),
     /** Fallback for raw values this client does not know about yet. */
     UNKNOWN("__unknown__");
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Loader2, MoreHorizontal, Zap } from "lucide-react";
 import { toast } from "sonner";
 import type { ConnectionStatus, WorkEnvironmentEntry } from "@optio/shared";
@@ -31,7 +31,7 @@ export interface ConnectionRowProps {
 }
 
 /** Who may change / delete the row: the rule the Connections page has always used. */
-export function rowPermissions(
+function rowPermissions(
   scope: EntryOwnerScope,
   isAdmin: boolean,
 ): { canChange: boolean; canDelete: boolean } {
@@ -40,22 +40,20 @@ export function rowPermissions(
 }
 
 /** The dot's colour: green when healthy, red when the last test failed, grey otherwise. */
-export function statusDotClass(status: ConnectionStatus | undefined): string {
+function statusDotClass(status: ConnectionStatus | undefined): string {
   if (status === "healthy") return "bg-success";
   if (status === "error") return "bg-error";
   return "bg-border-strong";
 }
 
 /** The `scope` `POST`/`DELETE /api/secrets` take for a catalog secret entry. */
-export function secretApiScope(
-  entry: Pick<WorkEnvironmentEntry, "scope" | "detail" | "ownerUserId">,
-) {
+function secretApiScope(entry: Pick<WorkEnvironmentEntry, "scope" | "detail" | "ownerUserId">) {
   if (entry.scope === "repo" && entry.detail) return entry.detail;
   return entry.ownerUserId ? "user" : "global";
 }
 
 /** `KEY=VALUE` lines ⇄ an env record. */
-export function parseEnvLines(text: string): Record<string, string> {
+function parseEnvLines(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split("\n")) {
     const t = line.trim();
@@ -67,7 +65,7 @@ export function parseEnvLines(text: string): Record<string, string> {
   return out;
 }
 
-export function envToLines(env: Record<string, string> | null | undefined): string {
+function envToLines(env: Record<string, string> | null | undefined): string {
   return Object.entries(env ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join("\n");
@@ -85,6 +83,8 @@ export function ConnectionRow({
   const scope = entryOwnerScope(entry, viewerId);
   const { canChange, canDelete } = rowPermissions(scope, isAdmin);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPlace, setMenuPlace] = useState<CSSProperties>({});
+  const menuTrigger = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -96,6 +96,30 @@ export function ConnectionRow({
   useEffect(() => {
     setStatus({ status: entry.status, message: null });
   }, [entry.status]);
+
+  // Fixed to the viewport, beside the button: list panels clip their overflow.
+  const toggleMenu = () => {
+    if (!menuOpen && menuTrigger.current) {
+      const r = menuTrigger.current.getBoundingClientRect();
+      const right = window.innerWidth - r.right;
+      setMenuPlace(
+        r.bottom + 140 > window.innerHeight
+          ? { position: "fixed", right, bottom: window.innerHeight - r.top + 4 }
+          : { position: "fixed", right, top: r.bottom + 4 },
+      );
+    }
+    setMenuOpen((o) => !o);
+  };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menuOpen]);
 
   const others = scope === "others";
   const dotTitle =
@@ -114,6 +138,10 @@ export function ConnectionRow({
       setStatus({ status: connection.status, message: connection.statusMessage ?? null });
       if (connection.status === "healthy") {
         toast.success(`${entry.name} works`, {
+          description: connection.statusMessage ?? undefined,
+        });
+      } else if (connection.status === "unknown") {
+        toast.info(`${entry.name} can't be tested`, {
           description: connection.statusMessage ?? undefined,
         });
       } else {
@@ -234,11 +262,12 @@ export function ConnectionRow({
           {(canChange || canDelete) && (
             <div className="relative">
               <button
+                ref={menuTrigger}
                 type="button"
                 aria-label={`Actions for ${entry.name}`}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((o) => !o)}
+                onClick={toggleMenu}
                 disabled={busy}
                 className="p-1.5 rounded-md text-text-muted hover:text-text hover:bg-bg-hover disabled:opacity-50"
               >
@@ -254,7 +283,8 @@ export function ConnectionRow({
                   <div
                     role="menu"
                     aria-label={`Actions for ${entry.name}`}
-                    className="absolute right-0 top-full mt-1 z-20 min-w-[9rem] rounded-lg border border-border bg-bg shadow-lg py-1 text-sm"
+                    style={menuPlace}
+                    className="z-20 min-w-[9rem] rounded-lg border border-border bg-bg shadow-lg py-1 text-sm"
                   >
                     {canChange && (
                       <MenuItem onClick={edit}>

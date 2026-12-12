@@ -1,5 +1,7 @@
+import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
+import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
 import { workCredentialProfile } from "../services/pod-isolation.js";
@@ -26,6 +28,7 @@ import {
   PrToolCallTracker,
   shellQuote,
   describeError,
+  stripNul,
 } from "@optio/shared";
 import {
   getAdapter,
@@ -79,7 +82,7 @@ import {
   recordTaskTokens,
 } from "../telemetry/metrics.js";
 import { emitCostReportLog } from "../telemetry/logs.js";
-import { withSpan, injectTraceContextIntoJob } from "../telemetry/spans.js";
+import { injectTraceContextIntoJob } from "../telemetry/spans.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -92,7 +95,7 @@ import {
   buildAgentEnvironment,
   connectionShellEnv,
 } from "../services/agent-environment-service.js";
-import { EXPORT_CODEX_HOME } from "../utils/codex-config.js";
+import { EXPORT_CODEX_API_KEY, EXPORT_CODEX_HOME } from "../utils/codex-config.js";
 import {
   copilotMcpConfigFlag,
   EXPORT_GEMINI_HOME,
@@ -143,8 +146,9 @@ export function startTaskWorker() {
       // This job's hold on the run, from the claim on (run-attachment.ts);
       // the finally lets go of it through `endRunJob`.
       let hold: AttachmentHold | null = null;
-      // The pod slot the run holds once its agent started; given back when
-      // the run ends here. A run this job detached from keeps it for the
+      // The pod slot the run holds from the moment its pod is picked (taken
+      // with the pick, so runs picking at once never share one free slot);
+      // given back when the run ends here. A run this job detached from keeps it for the
       // instance that finishes it.
       let slotHeld = false;
       let ended: RunEnd | null = null;
@@ -254,7 +258,9 @@ export function startTaskWorker() {
               type: "task:pending_reason",
               taskId,
               data: { pendingReason: "waiting_for_off_peak" },
-            });
+            }).catch((err) =>
+              logger.warn({ err, taskId }, "Failed to publish task:pending_reason"),
+            );
             return;
           }
         }
@@ -321,15 +327,11 @@ export function startTaskWorker() {
 
         if (!claimed) {
           const jitter = Math.floor(Math.random() * 5000);
-          await taskQueue.add(
-            "process-task",
-            injectTraceContextIntoJob(job.data as Record<string, unknown>),
-            {
-              jobId: `${taskId}-delayed-${Date.now()}`,
-              priority: currentTask.priority ?? 100,
-              delay: 10000 + jitter,
-            },
-          );
+          await taskQueue.add("process-task", injectTraceContextIntoJob(job.data), {
+            jobId: `${taskId}-delayed-${Date.now()}`,
+            priority: currentTask.priority ?? 100,
+            delay: 10000 + jitter,
+          });
           return;
         }
         log.info("Provisioning");
@@ -578,12 +580,14 @@ export function startTaskWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
-        const resolvedSecrets = await resolveSecretsForTask(
+        const resolvedSecrets = await repoRunSecrets({
+          agentType: task.agentType,
           secretNames,
-          task.repoUrl,
-          taskWorkspaceId,
-          runOwnerUserId,
-        );
+          repoUrl: task.repoUrl,
+          workspaceId: taskWorkspaceId,
+          userId: runOwnerUserId,
+          opencodeBaseUrl: opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
+        });
         if (task.agentType === "pi") {
           const pickedCredential = await resolveCredentialForWork({
             agentType: task.agentType,
@@ -690,7 +694,7 @@ export function startTaskWorker() {
             runOwnerUserId,
           ).catch(() => null);
           if (oauthToken) {
-            allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken as string;
+            allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
             log.info("Injected CLAUDE_CODE_OAUTH_TOKEN from secrets store");
           } else {
             throw new Error(
@@ -729,9 +733,11 @@ export function startTaskWorker() {
             ownerUserId: runOwnerUserId,
             credentialProfile: workCredentialProfile(task),
             isolationPurpose: reviewOverride || task.taskType === "review" ? "review" : "work",
+            reserveSlot: true,
           },
         );
         repoPodId = pod.id;
+        slotHeld = true;
         log.info({ podName: pod.podName, instanceIndex: pod.instanceIndex }, "Repo pod ready");
 
         await taskService.updateTaskContainer(taskId, pod.podName ?? pod.podId ?? pod.id);
@@ -786,6 +792,7 @@ export function startTaskWorker() {
         startAttempted = true;
         const started = await repoPool.startTaskInRepoPod(pod, task.id, agentCommand, allEnv, {
           resetWorktree: shouldResetWorktree,
+          slotReserved: true,
           // Claude runs with `--input-format stream-json`: the first user
           // message arrives over stdin, which the start script primes from
           // this before the agent launches.
@@ -794,7 +801,6 @@ export function startTaskWorker() {
               ? buildInitialClaudeStreamMessage(allEnv.OPTIO_PROMPT ?? "")
               : "",
         });
-        slotHeld = true;
         if (started.output.trim()) {
           log.debug({ setup: started.output.slice(-2000) }, "Run setup output");
         }
@@ -982,7 +988,7 @@ async function rememberRunContext(taskId: string, ctx: TaskRunContext): Promise<
 }
 
 function recallRunContext(task: typeof tasks.$inferSelect): TaskRunContext {
-  const run = ((task.metadata as Record<string, unknown> | null)?.run ?? {}) as {
+  const run = (task.metadata?.run ?? {}) as {
     isReviewTask?: boolean;
     isPlanningRun?: boolean;
     runStartedAt?: string;
@@ -1136,8 +1142,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // this run is always the true total. Postgres does the addition.
   const settled = await settleRun(hold, {
     ...addUsage(workRuns, result),
-    resultSummary: result.summary,
-    ...(result.error !== undefined ? { errorMessage: result.error } : {}),
+    ...runResultColumns(result),
     updatedAt: new Date(),
   });
   if (settled === "taken" || settled === "reset") return endOfLoss(settled);
@@ -1650,6 +1655,7 @@ export function buildAgentCommand(
         // In this mode the -p positional arg is ignored, so we intentionally use
         // the boolean --print flag and deliver the initial prompt to stdin from
         // the task worker (see writeInitialClaudeMessage).
+        observeSubagents("claude"),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
         `  --input-format stream-json \\`,
@@ -1667,6 +1673,8 @@ export function buildAgentCommand(
           : "";
       return [
         `echo "[optio] Running OpenAI Codex${appServerFlag ? " (app-server)" : ""}..."`,
+        observeSubagents("codex"),
+        ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex
         // releases. Codex reads a non-TTY stdin to EOF before its first model
@@ -1750,6 +1758,21 @@ export function buildAgentCommand(
     default:
       return [`echo "Unknown agent type: ${agentType}" && exit 1`];
   }
+}
+
+/**
+ * The result columns a settled run writes: its summary and, when it has one,
+ * its error, NUL-free (Postgres refuses a NUL in a text column; agent output
+ * carries one now and then — see `stripNul`).
+ */
+export function runResultColumns(result: { summary?: string; error?: string }): {
+  resultSummary: string | undefined;
+  errorMessage?: string;
+} {
+  return {
+    resultSummary: result.summary === undefined ? undefined : stripNul(result.summary),
+    ...(result.error !== undefined ? { errorMessage: stripNul(result.error) } : {}),
+  };
 }
 
 /**

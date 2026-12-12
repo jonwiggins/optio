@@ -1780,6 +1780,12 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
     public let preStop: [String]?
     /// Kubernetes service account name for the pod (for workload identity).
     public let serviceAccountName: String?
+    /// UID the main container runs as.
+    public let runAsUser: Double?
+    /// Seccomp profile for the main container.
+    public let seccompProfile: String?
+    /// AppArmor profile for the main container.
+    public let appArmorProfile: String?
 
     private enum CodingKeys: String, CodingKey {
         case image = "image"
@@ -1808,6 +1814,9 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         case terminationGracePeriodSeconds = "terminationGracePeriodSeconds"
         case preStop = "preStop"
         case serviceAccountName = "serviceAccountName"
+        case runAsUser = "runAsUser"
+        case seccompProfile = "seccompProfile"
+        case appArmorProfile = "appArmorProfile"
     }
 
     public init(
@@ -1836,7 +1845,10 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         annotations: [String: String]? = nil,
         terminationGracePeriodSeconds: Double? = nil,
         preStop: [String]? = nil,
-        serviceAccountName: String? = nil
+        serviceAccountName: String? = nil,
+        runAsUser: Double? = nil,
+        seccompProfile: String? = nil,
+        appArmorProfile: String? = nil
     ) {
         self.image = image
         self.command = command
@@ -1864,6 +1876,9 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         self.terminationGracePeriodSeconds = terminationGracePeriodSeconds
         self.preStop = preStop
         self.serviceAccountName = serviceAccountName
+        self.runAsUser = runAsUser
+        self.seccompProfile = seccompProfile
+        self.appArmorProfile = appArmorProfile
     }
 }
 
@@ -3399,13 +3414,18 @@ public struct CICheck: Codable, Hashable, Sendable {
 
     public enum Conclusion: String, Codable, Hashable, Sendable, CaseIterable {
         case success = "success"
-        case failure = "failure"
+        case neutral = "neutral"
         case skipped = "skipped"
+        case failure = "failure"
         case cancelled = "cancelled"
+        case timedOut = "timed_out"
+        case actionRequired = "action_required"
+        case startupFailure = "startup_failure"
+        case stale = "stale"
         /// Fallback for raw values this client does not know about yet.
         case unknown = "__unknown__"
 
-        public static let allCases: [Conclusion] = [.success, .failure, .skipped, .cancelled]
+        public static let allCases: [Conclusion] = [.success, .neutral, .skipped, .failure, .cancelled, .timedOut, .actionRequired, .startupFailure, .stale]
 
         public init(from decoder: any Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
@@ -3415,6 +3435,7 @@ public struct CICheck: Codable, Hashable, Sendable {
 
     public let name: String
     public let status: Status
+    /// GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`.
     public let conclusion: Conclusion?
 
     private enum CodingKeys: String, CodingKey {
@@ -4485,7 +4506,107 @@ public struct LocalTranscriptEntry: Codable, Hashable, Sendable {
     }
 }
 
+/// A native Claude or Codex child, scoped to one Optio session.
+public struct SessionSubagent: Codable, Hashable, Sendable {
+    public enum Runtime: String, Codable, Hashable, Sendable, CaseIterable {
+        case claude = "claude"
+        case codex = "codex"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [Runtime] = [.claude, .codex]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Runtime(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public enum Status: String, Codable, Hashable, Sendable, CaseIterable {
+        case running = "running"
+        case completed = "completed"
+        case interrupted = "interrupted"
+        case failed = "failed"
+        case unknownValue = "unknown"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [Status] = [.running, .completed, .interrupted, .failed, .unknownValue]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Status(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public let id: String
+    public let parentId: String?
+    public let runtime: Runtime
+    public let name: String
+    public let status: Status
+    public let startedAt: String?
+    public let lastActivityAt: String?
+    public let entryCount: Double
+    public let toolCalls: Double
+    public let usage: AnyCodable?
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case parentId = "parentId"
+        case runtime = "runtime"
+        case name = "name"
+        case status = "status"
+        case startedAt = "startedAt"
+        case lastActivityAt = "lastActivityAt"
+        case entryCount = "entryCount"
+        case toolCalls = "toolCalls"
+        case usage = "usage"
+    }
+
+    public init(
+        id: String,
+        parentId: String? = nil,
+        runtime: Runtime,
+        name: String,
+        status: Status,
+        startedAt: String? = nil,
+        lastActivityAt: String? = nil,
+        entryCount: Double,
+        toolCalls: Double,
+        usage: AnyCodable? = nil
+    ) {
+        self.id = id
+        self.parentId = parentId
+        self.runtime = runtime
+        self.name = name
+        self.status = status
+        self.startedAt = startedAt
+        self.lastActivityAt = lastActivityAt
+        self.entryCount = entryCount
+        self.toolCalls = toolCalls
+        self.usage = usage
+    }
+}
+
+/// Summary snapshot plus newly appended history, numbered independently per child.
+public struct SubagentBatch: Codable, Hashable, Sendable {
+    public let agent: SessionSubagent
+    public let entries: [LocalTranscriptEntry]
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case entries = "entries"
+    }
+
+    public init(agent: SessionSubagent, entries: [LocalTranscriptEntry]) {
+        self.agent = agent
+        self.entries = entries
+    }
+}
+
 public struct LocalTerminal: Codable, Hashable, Sendable {
+    /// In session lists, the number of recorded native child agents.
+    public let subagentCount: Double?
     public let id: String
     public let hostId: String
     /// Null only in auth-disabled dev installs.
@@ -4550,6 +4671,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
     public let endedAt: String?
 
     private enum CodingKeys: String, CodingKey {
+        case subagentCount = "subagentCount"
         case id = "id"
         case hostId = "hostId"
         case userId = "userId"
@@ -4592,6 +4714,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
     }
 
     public init(
+        subagentCount: Double? = nil,
         id: String,
         hostId: String,
         userId: String? = nil,
@@ -4632,6 +4755,7 @@ public struct LocalTerminal: Codable, Hashable, Sendable {
         startedAt: String? = nil,
         endedAt: String? = nil
     ) {
+        self.subagentCount = subagentCount
         self.id = id
         self.hostId = hostId
         self.userId = userId
@@ -4809,6 +4933,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     case preview(PreviewPayload)
     case links(LinksPayload)
     case usage(UsagePayload)
+    case subagent(SubagentPayload)
     case transcript(TranscriptPayload)
     case transcriptBackfill(TranscriptBackfillPayload)
     case session(SessionPayload)
@@ -4830,6 +4955,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let claudeCredentials: Bool?
         /// The daemon answers `transcript-request` (reads a finished session's conversation off disk).
         public let transcriptBackfill: Bool?
+        public let subagentBackfill: Bool?
         /// The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio).
         public let manageDirs: Bool?
         /// The daemon runs agents through a model provider (`spec.provider`).
@@ -4850,6 +4976,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case terminals = "terminals"
             case claudeCredentials = "claudeCredentials"
             case transcriptBackfill = "transcriptBackfill"
+            case subagentBackfill = "subagentBackfill"
             case manageDirs = "manageDirs"
             case modelProviders = "modelProviders"
             case awsProfiles = "awsProfiles"
@@ -4864,6 +4991,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             terminals: [LocalDaemonTerminalSync],
             claudeCredentials: Bool? = nil,
             transcriptBackfill: Bool? = nil,
+            subagentBackfill: Bool? = nil,
             manageDirs: Bool? = nil,
             modelProviders: Bool? = nil,
             awsProfiles: [String]? = nil,
@@ -4876,6 +5004,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.terminals = terminals
             self.claudeCredentials = claudeCredentials
             self.transcriptBackfill = transcriptBackfill
+            self.subagentBackfill = subagentBackfill
             self.manageDirs = manageDirs
             self.modelProviders = modelProviders
             self.awsProfiles = awsProfiles
@@ -5110,6 +5239,21 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         }
     }
 
+    public struct SubagentPayload: Codable, Hashable, Sendable {
+        public let terminalId: String
+        public let batch: SubagentBatch
+
+        private enum CodingKeys: String, CodingKey {
+            case terminalId = "terminalId"
+            case batch = "batch"
+        }
+
+        public init(terminalId: String, batch: SubagentBatch) {
+            self.terminalId = terminalId
+            self.batch = batch
+        }
+    }
+
     public struct TranscriptPayload: Codable, Hashable, Sendable {
         public let terminalId: String
         public let entries: [LocalTranscriptEntry]
@@ -5126,6 +5270,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptBackfillPayload: Codable, Hashable, Sendable {
+        public let subagent: SubagentBatch?
         public let requestId: String
         public let terminalId: String
         public let entries: [LocalTranscriptEntry]
@@ -5133,6 +5278,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let error: String?
 
         private enum CodingKeys: String, CodingKey {
+            case subagent = "subagent"
             case requestId = "requestId"
             case terminalId = "terminalId"
             case entries = "entries"
@@ -5141,12 +5287,14 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            subagent: SubagentBatch? = nil,
             requestId: String,
             terminalId: String,
             entries: [LocalTranscriptEntry],
             done: Bool,
             error: String? = nil
         ) {
+            self.subagent = subagent
             self.requestId = requestId
             self.terminalId = terminalId
             self.entries = entries
@@ -5269,6 +5417,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case "preview": self = .preview(try PreviewPayload(from: decoder))
         case "links": self = .links(try LinksPayload(from: decoder))
         case "usage": self = .usage(try UsagePayload(from: decoder))
+        case "subagent": self = .subagent(try SubagentPayload(from: decoder))
         case "transcript": self = .transcript(try TranscriptPayload(from: decoder))
         case "transcript-backfill": self = .transcriptBackfill(try TranscriptBackfillPayload(from: decoder))
         case "session": self = .session(try SessionPayload(from: decoder))
@@ -5335,6 +5484,10 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case .usage(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("usage", forKey: .type)
+            try payload.encode(to: encoder)
+        case .subagent(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("subagent", forKey: .type)
             try payload.encode(to: encoder)
         case .transcript(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -5522,6 +5675,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptRequestPayload: Codable, Hashable, Sendable {
+        public let subagentsOnly: Bool?
         public let requestId: String
         public let terminalId: String
         public let agent: LocalAgentKind
@@ -5530,6 +5684,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         public let prompt: String?
 
         private enum CodingKeys: String, CodingKey {
+            case subagentsOnly = "subagentsOnly"
             case requestId = "requestId"
             case terminalId = "terminalId"
             case agent = "agent"
@@ -5538,12 +5693,14 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            subagentsOnly: Bool? = nil,
             requestId: String,
             terminalId: String,
             agent: LocalAgentKind,
             agentSessionId: String,
             prompt: String? = nil
         ) {
+            self.subagentsOnly = subagentsOnly
             self.requestId = requestId
             self.terminalId = terminalId
             self.agent = agent
@@ -7151,12 +7308,13 @@ public enum PersistentAgentWakeSource: String, Codable, Hashable, Sendable, Case
     case sentry = "sentry"
     case alertmanager = "alertmanager"
     case datadog = "datadog"
+    case jenkins = "jenkins"
     case system = "system"
     case initial = "initial"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [PersistentAgentWakeSource] = [.user, .agent, .webhook, .schedule, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog, .system, .initial]
+    public static let allCases: [PersistentAgentWakeSource] = [.user, .agent, .webhook, .schedule, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog, .jenkins, .system, .initial]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -10106,10 +10264,11 @@ public enum TriggerType: String, Codable, Hashable, Sendable, CaseIterable {
     case sentry = "sentry"
     case alertmanager = "alertmanager"
     case datadog = "datadog"
+    case jenkins = "jenkins"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [TriggerType] = [.manual, .schedule, .webhook, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog]
+    public static let allCases: [TriggerType] = [.manual, .schedule, .webhook, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog, .jenkins]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -10120,8 +10279,8 @@ public enum TriggerType: String, Codable, Hashable, Sendable, CaseIterable {
 /// Triggers fed by a provider's event stream rather than a poll or a generic
 /// URL. GitHub, Slack, Linear, Jira, PagerDuty and Sentry sign their
 /// deliveries and GitLab sends a shared token, so each has one workspace-wide
-/// receiver (`/api/webhooks/<provider>`); Pylon, Alertmanager (Grafana) and
-/// Datadog can't sign, so each of their triggers has its own shared secret
+/// receiver (`/api/webhooks/<provider>`); Pylon, Alertmanager (Grafana),
+/// Datadog and Jenkins can't sign, so each of their triggers has its own shared secret
 /// and its own URL (`/api/hooks/<provider>/<trigger id>`).
 public enum EventTriggerType: String, Codable, Hashable, Sendable, CaseIterable {
     case github = "github"
@@ -10134,10 +10293,11 @@ public enum EventTriggerType: String, Codable, Hashable, Sendable, CaseIterable 
     case sentry = "sentry"
     case alertmanager = "alertmanager"
     case datadog = "datadog"
+    case jenkins = "jenkins"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [EventTriggerType] = [.github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog]
+    public static let allCases: [EventTriggerType] = [.github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog, .jenkins]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -10154,10 +10314,11 @@ public enum SelfSecretTriggerType: String, Codable, Hashable, Sendable, CaseIter
     case pylon = "pylon"
     case alertmanager = "alertmanager"
     case datadog = "datadog"
+    case jenkins = "jenkins"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [SelfSecretTriggerType] = [.pylon, .alertmanager, .datadog]
+    public static let allCases: [SelfSecretTriggerType] = [.pylon, .alertmanager, .datadog, .jenkins]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -11873,6 +12034,144 @@ public struct DatadogEvent: Codable, Hashable, Sendable {
     }
 }
 
+/// Jenkins builds. Jenkins doesn't sign webhooks, so each trigger has its own
+/// URL and shared secret, sent as `X-Optio-Secret` (or `Authorization:
+/// Bearer`, or basic auth). The body is the Notification plugin's JSON
+/// (`{ name, url, build: { number, phase, status, full_url, scm, parameters } }`)
+/// or the flat shape a Jenkinsfile `post` step sends (`{ job, number, result,
+/// url, branch, commit, repo, changeId }`); docs/jenkins.md has the snippet.
+public enum JenkinsEventKind: String, Codable, Hashable, Sendable, CaseIterable {
+    case started = "started"
+    case succeeded = "succeeded"
+    case failed = "failed"
+    case unstable = "unstable"
+    case aborted = "aborted"
+    case notBuilt = "not_built"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [JenkinsEventKind] = [.started, .succeeded, .failed, .unstable, .aborted, .notBuilt]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = JenkinsEventKind(rawValue: raw) ?? .unknown
+    }
+}
+
+public struct JenkinsTriggerConfig: Codable, Hashable, Sendable {
+    /// The shared secret the delivery must carry (minted on create, shown once).
+    public let secret: String?
+    /// Which build results fire this trigger (empty / missing = any finished build, not `started`).
+    public let events: [JenkinsEventKind]?
+    /// Jobs, by full name (`folder/app/main`) or short name, case-insensitive;
+    /// `*` matches any run of characters (`app/*` = every branch of a
+    /// multibranch job). Empty = any.
+    public let jobs: [String]?
+    /// Branches (`main`, `release/*`), without `origin/` or `refs/heads/`; `*` as in `jobs`. Empty = any.
+    public let branches: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case secret = "secret"
+        case events = "events"
+        case jobs = "jobs"
+        case branches = "branches"
+    }
+
+    public init(
+        secret: String? = nil,
+        events: [JenkinsEventKind]? = nil,
+        jobs: [String]? = nil,
+        branches: [String]? = nil
+    ) {
+        self.secret = secret
+        self.events = events
+        self.jobs = jobs
+        self.branches = branches
+    }
+}
+
+/// One normalized Jenkins build notification.
+public struct JenkinsEvent: Codable, Hashable, Sendable {
+    /// What happened; null for a phase no trigger fires on (queued, or a phase with no result).
+    public let kind: JenkinsEventKind?
+    /// The job's full name as Jenkins has it (`JOB_NAME`: `folder/app/main`; a
+    /// multibranch branch `feature/x` is `folder/app/feature%2Fx`).
+    public let job: String
+    /// The job's own name (the last segment).
+    public let jobName: String
+    public let number: Double?
+    /// The build's page.
+    public let url: String
+    /// Raw phase (`STARTED`, `COMPLETED`, `FINALIZED`), when sent.
+    public let phase: String?
+    /// Raw result (`SUCCESS`, `FAILURE`, `UNSTABLE`, `ABORTED`, `NOT_BUILT`), when sent.
+    public let status: String?
+    /// The branch built, without `origin/` or `refs/heads/`.
+    public let branch: String?
+    public let commit: String?
+    public let repoUrl: String?
+    /// A multibranch pipeline's change request (PR / MR number), when building one.
+    public let changeId: String?
+    public let durationMs: Double?
+    public let parameters: [String: String]
+    /// The end of the build's log, when the sender included it.
+    public let log: String
+    /// The whole delivery, for prompts that need a field the summary doesn't carry.
+    public let payload: [String: AnyCodable]
+
+    private enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case job = "job"
+        case jobName = "jobName"
+        case number = "number"
+        case url = "url"
+        case phase = "phase"
+        case status = "status"
+        case branch = "branch"
+        case commit = "commit"
+        case repoUrl = "repoUrl"
+        case changeId = "changeId"
+        case durationMs = "durationMs"
+        case parameters = "parameters"
+        case log = "log"
+        case payload = "payload"
+    }
+
+    public init(
+        kind: JenkinsEventKind? = nil,
+        job: String,
+        jobName: String,
+        number: Double? = nil,
+        url: String,
+        phase: String? = nil,
+        status: String? = nil,
+        branch: String? = nil,
+        commit: String? = nil,
+        repoUrl: String? = nil,
+        changeId: String? = nil,
+        durationMs: Double? = nil,
+        parameters: [String: String],
+        log: String,
+        payload: [String: AnyCodable]
+    ) {
+        self.kind = kind
+        self.job = job
+        self.jobName = jobName
+        self.number = number
+        self.url = url
+        self.phase = phase
+        self.status = status
+        self.branch = branch
+        self.commit = commit
+        self.repoUrl = repoUrl
+        self.changeId = changeId
+        self.durationMs = durationMs
+        self.parameters = parameters
+        self.log = log
+        self.payload = payload
+    }
+}
+
 // MARK: - workflow.ts
 
 public enum WorkflowRunState: String, Codable, Hashable, Sendable, CaseIterable {
@@ -11908,10 +12207,11 @@ public enum WorkflowTriggerType: String, Codable, Hashable, Sendable, CaseIterab
     case sentry = "sentry"
     case alertmanager = "alertmanager"
     case datadog = "datadog"
+    case jenkins = "jenkins"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [WorkflowTriggerType] = [.manual, .schedule, .webhook, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog]
+    public static let allCases: [WorkflowTriggerType] = [.manual, .schedule, .webhook, .ticket, .github, .gitlab, .slack, .linear, .jira, .pylon, .pagerduty, .sentry, .alertmanager, .datadog, .jenkins]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)

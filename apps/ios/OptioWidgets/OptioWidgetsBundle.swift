@@ -20,6 +20,7 @@ struct OptioWidgetsBundle: WidgetBundle {
     var body: some Widget {
         WorkWidget()
         RunWidget()
+        UsageWidget()
         WatchLiveActivity()
         NeedsYouControl()
         NewWorkControl()
@@ -31,6 +32,7 @@ struct LegacyOptioWidgetsBundle: WidgetBundle {
     var body: some Widget {
         WorkWidget()
         RunWidget()
+        UsageWidget()
         LegacyWatchLiveActivity()
     }
 }

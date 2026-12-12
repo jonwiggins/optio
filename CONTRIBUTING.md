@@ -6,7 +6,7 @@ Thanks for your interest in contributing! This guide will help you get started.
 
 ### Prerequisites
 
-- **Node.js 26.12.1** (`.node-version`; pnpm is pinned in `package.json`)
+- **Node.js 26.13.1** (`.node-version`; pnpm is pinned in `package.json`)
 - **pnpm 10+** (`npm install -g pnpm`)
 - **Docker Desktop** with Kubernetes enabled
 
@@ -39,7 +39,11 @@ docker save optio-agent:latest | docker exec -i desktop-control-plane ctr -n k8s
 ```
 apps/api/     Fastify API server + BullMQ workers
 apps/web/     Next.js web UI
-packages/     Shared libraries (types, runtime, adapters, providers)
+apps/cli/     The optio CLI and the Optio Local daemon
+apps/site/    The docs and marketing site (optio.host)
+apps/ios/     Native SwiftUI app
+apps/android/ Native Kotlin + Jetpack Compose app
+packages/     Shared libraries (types, runtime, adapters, providers, MCP bridge)
 helm/         Production Helm charts
 images/       Agent container Dockerfiles
 ```
@@ -92,7 +96,7 @@ chore: maintenance
 
 1. Fork the repo and create a feature branch
 2. Make your changes with tests
-3. Ensure `pnpm turbo typecheck` and `pnpm turbo test` pass (`pnpm check:push` runs the full pre-push gate)
+3. Ensure `pnpm turbo typecheck` and `pnpm turbo test` pass (`pnpm check:push` runs the pre-push gate: the fast checks the change reaches, with the integration, API e2e and browser suites left to PR CI; `pnpm check:push --heavy` runs those too)
 4. Submit a PR using the template
 5. Wait for CI to pass and a maintainer review
 

@@ -29,6 +29,7 @@ import type {
   VerifyAgentCredentialResult,
   CreateModelProviderInput,
   LocalTranscriptEntry,
+  SessionSubagent,
   ModelProvider,
   PickableSecret,
   RemoteWorkspaceProviderId,
@@ -46,11 +47,21 @@ import type {
 } from "@optio/shared";
 import type { ConfigApplyResult, ConfigStatus, ExportedManifest } from "@optio/shared";
 import type { PrAgentAction, PrInboxResponse } from "@optio/shared";
+import { signInPath } from "./sign-in-path";
 
 /** Read the current workspace ID from localStorage (set by workspace switcher). */
 function getWorkspaceId(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("optio_workspace_id");
+}
+
+/** The API's refusal of an `x-workspace-id` the user is not a member of (plugins/auth.ts). */
+const STALE_WORKSPACE_ERROR = "Forbidden: not a member of requested workspace";
+
+function forgetStaleWorkspace(wsId: string): void {
+  if (typeof window === "undefined" || localStorage.getItem("optio_workspace_id") !== wsId) return;
+  localStorage.removeItem("optio_workspace_id");
+  window.location.reload();
 }
 
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
@@ -68,6 +79,12 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
+    // The stored workspace is one this user is no longer in (removed, or the
+    // browser was last used by someone else): every call would be refused.
+    // Forget it and start over in the server's workspace for this user.
+    if (res.status === 403 && wsId && body.error === STALE_WORKSPACE_ERROR) {
+      forgetStaleWorkspace(wsId);
+    }
     throw Object.assign(new Error(body.error ?? `API error: ${res.status}`), {
       status: res.status,
       details: body.details as string | undefined,
@@ -121,10 +138,31 @@ export interface SignInProviderView {
 }
 
 /** An on / off deployment behaviour (Settings → Access). */
-export interface DeploymentSwitch {
+interface DeploymentSwitch {
   value: boolean;
   source: "app" | "environment";
   environment: boolean;
+}
+
+/** A whole-number deployment limit (Settings → Access); null: no limit. */
+export interface DeploymentLimit {
+  value: number | null;
+  source: "app" | "environment";
+  environment: number | null;
+  min: number;
+  max: number;
+}
+
+/** A person's sessions and API keys, as a deployment admin sees them (never a token). */
+export interface AccountCredentials {
+  user: { id: string; email: string; displayName: string; provider: string; lastLoginAt: string };
+  sessions: Array<{
+    id: string;
+    createdAt: string;
+    lastSeenAt: string | null;
+    expiresAt: string;
+  }>;
+  apiKeys: ApiKeySummary[];
 }
 
 export interface DeploymentSettings {
@@ -136,6 +174,10 @@ export interface DeploymentSettings {
   };
   /** The getting-started checklist and Help → Using Optio (off by default). */
   onboarding?: DeploymentSwitch;
+  /** Session and CLI key lifetimes (docs/sign-in.md); absent on older servers. */
+  sessionMaxHours?: DeploymentLimit;
+  sessionIdleMinutes?: DeploymentLimit;
+  cliKeyMaxDays?: DeploymentLimit;
   canEdit: boolean;
   mayCreateWorkspace: boolean;
 }
@@ -168,6 +210,8 @@ export interface SignInConfig {
   /** Signed in, no deployment admin exists: the setup token can claim the role. */
   canClaim: boolean;
   publicUrl: string | null;
+  /** The deployment requires TLS for LDAP (`OPTIO_LDAP_REQUIRE_TLS`): ldaps:// or STARTTLS. */
+  ldapRequireTls?: boolean;
   providers: SignInProviderView[];
   deploymentAdmins?: DeploymentAdmin[];
 }
@@ -190,11 +234,33 @@ export const api = {
     workspaceCreation?: "admins" | "everyone" | null;
     remoteWorkspaces?: boolean | null;
     onboarding?: boolean | null;
+    sessionMaxHours?: number | null;
+    sessionIdleMinutes?: number | null;
+    cliKeyMaxDays?: number | null;
   }) =>
     request<DeploymentSettings>("/api/deployment-settings", {
       method: "PUT",
       body: JSON.stringify(data),
     }),
+  // A person's sessions and API keys (deployment admins)
+  findUserCredentials: (email: string) =>
+    request<{ accounts: AccountCredentials[] }>(
+      `/api/admin/user-credentials?email=${encodeURIComponent(email)}`,
+    ),
+  revokeUserSession: (userId: string, sessionId: string) =>
+    request<{ ok: boolean }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" },
+    ),
+  revokeAllUserSessions: (userId: string) =>
+    request<{ revoked: number }>(`/api/admin/users/${encodeURIComponent(userId)}/sessions`, {
+      method: "DELETE",
+    }),
+  revokeUserApiKey: (userId: string, keyId: string) =>
+    request<{ ok: boolean }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { method: "DELETE" },
+    ),
 
   // Tasks
   listTasks: (params?: { state?: string; limit?: number; offset?: number }) => {
@@ -459,10 +525,22 @@ export const api = {
 
   listTicketProviders: () => request<{ providers: any[] }>("/api/tickets/providers"),
 
-  createTicketProvider: (data: { source: string; config: Record<string, unknown> }) =>
+  /** `workspaceId`: the workspace the provider belongs to (default the one the request is made in). */
+  createTicketProvider: (data: {
+    source: string;
+    config: Record<string, unknown>;
+    workspaceId?: string;
+  }) =>
     request<{ provider: any }>("/api/tickets/providers", {
       method: "POST",
       body: JSON.stringify(data),
+    }),
+
+  /** Move a provider to another workspace (deployment admins). */
+  moveTicketProvider: (id: string, workspaceId: string) =>
+    request<{ provider: any }>(`/api/tickets/providers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ workspaceId }),
     }),
 
   deleteTicketProvider: (id: string) =>
@@ -525,10 +603,13 @@ export const api = {
     }>(`/api/repos/github/accessible${query ? `?${query}` : ""}`);
   },
 
-  browseRepos: (params: { q?: string; platform?: "github" | "gitlab" | "codecommit" } = {}) => {
+  browseRepos: (
+    params: { q?: string; platform?: "github" | "gitlab" | "codecommit"; host?: string } = {},
+  ) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set("q", params.q);
     if (params.platform) qs.set("platform", params.platform);
+    if (params.host) qs.set("host", params.host);
     const query = qs.toString();
     return request<{
       repos: Array<{
@@ -542,6 +623,8 @@ export const api = {
       }>;
       platform: "github" | "gitlab" | "codecommit";
       host: string | null;
+      /** Every host of the platform that can be listed, the default first. */
+      hosts?: string[];
       error?: string;
     }>(`/api/repos/browse${query ? `?${query}` : ""}`);
   },
@@ -593,6 +676,8 @@ export const api = {
       current: string;
       latest: string | null;
       updateAvailable: boolean;
+      /** False when the deployment turned the update check and in-app update off. */
+      updateCheck?: boolean;
     }>("/api/cluster/version"),
 
   triggerClusterUpdate: (targetVersion: string) =>
@@ -1073,7 +1158,7 @@ export const api = {
     }),
 
   ldapLogin: (data: { username: string; password: string }) =>
-    request<{ code: string }>("/api/auth/ldap/login", {
+    request<{ code: string }>(signInPath("ldap"), {
       method: "POST",
       body: JSON.stringify(data),
     }),
@@ -1189,7 +1274,13 @@ export const api = {
       authDisabled: boolean;
     }>("/api/auth/me"),
 
-  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  logout: async () => {
+    const res = await request<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+    // The stored workspace is this user's: the next person to sign in on this
+    // browser starts in their own, not in the last user's.
+    localStorage.removeItem("optio_workspace_id");
+    return res;
+  },
 
   // Users
   lookupUserByEmail: (email: string) =>
@@ -1273,6 +1364,8 @@ export const api = {
         slug: string;
         role: string;
       }>;
+      /** The workspace this request was served in (absent from older APIs). */
+      currentWorkspaceId?: string | null;
     }>("/api/workspaces"),
 
   getWorkspace: (id: string) =>
@@ -2214,6 +2307,8 @@ export const api = {
       cached: boolean;
       refreshedAt: number | null;
       error?: string;
+      /** The probe's own error (can name the gateway): deployment admins only. */
+      errorDetail?: string;
       /** Where a machine-reported list came from ("Codex on MacBook-Pro"). */
       liveFrom?: string;
       catalog: unknown;
@@ -2327,6 +2422,17 @@ export const api = {
   },
 
   getLocalTerminal: (id: string) => request<{ terminal: any }>(`/api/local/terminals/${id}`),
+
+  getPodSubagents: (id: string) =>
+    request<{ agents: SessionSubagent[] }>(`/api/sessions/${id}/subagents`),
+  getLocalSubagents: (id: string) =>
+    request<{ agents: SessionSubagent[]; backfilling: boolean }>(
+      `/api/local/terminals/${id}/subagents`,
+    ),
+  getLocalSubagentHistory: (id: string, agentId: string, after: number) =>
+    request<{ entries: LocalTranscriptEntry[] }>(
+      `/api/local/terminals/${id}/subagents/${encodeURIComponent(agentId)}?after=${after}&limit=250`,
+    ),
 
   /** The session's conversation (prompts, replies, tool calls); `after` = only entries past that seq. */
   getLocalTerminalTranscript: (id: string, params?: { after?: number; limit?: number }) => {

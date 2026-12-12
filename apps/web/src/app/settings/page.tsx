@@ -3,7 +3,7 @@
 import { useOptioChatStore } from "@/hooks/use-optio-chat";
 import { AgentChoice } from "@/components/agent-choice";
 
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useMemo, type ReactNode } from "react";
 import { SettingsLayout } from "@/components/settings/settings-layout";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { api, type VisibleSecret } from "@/lib/api-client";
@@ -35,10 +35,21 @@ import {
 } from "@optio/shared";
 import { NotificationPreferences } from "@/components/notifications/notification-preferences";
 import { ApiKeysManager } from "@/components/settings/api-keys-manager";
+import { CredentialLifetimeSettings } from "@/components/settings/credential-lifetime-settings";
 import { RemoteWorkspaceConnections } from "@/components/settings/remote-workspace-connections";
 import { ModelProvidersManager } from "@/components/settings/model-providers-manager";
 import { useFeatures } from "@/hooks/use-features";
 import { ticketSourceOptions } from "@/components/settings/ticket-sources";
+import {
+  JIRA_AUTH_OPTIONS,
+  JIRA_FLAVOR_OPTIONS,
+  jiraAuthType,
+  jiraFields,
+  jiraFlavor,
+  jiraProviderConfig,
+  jiraProviderSummary,
+  missingJiraFields,
+} from "@/components/settings/jira-provider-form";
 import { WorkspaceCreationSettings } from "@/components/settings/workspace-creation-settings";
 import { RunRetentionSettings } from "@/components/settings/run-retention-settings";
 import { OnboardingSettings } from "@/components/settings/onboarding-settings";
@@ -73,6 +84,8 @@ import {
   Tag,
   TemplateVars,
 } from "@/components/settings/settings-ui";
+import { useInstalledSkills } from "@/hooks/use-installed-skills";
+import { SkillSyncError } from "@/components/settings/skill-sync-error";
 import { inputClass } from "@/components/ui/input";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -348,11 +361,13 @@ function ListRow({
   tags,
   detail,
   actions,
+  children,
 }: {
   title: ReactNode;
   tags?: ReactNode;
   detail?: ReactNode;
   actions: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <li className="flex items-center gap-3 px-3 py-2.5">
@@ -362,6 +377,7 @@ function ListRow({
           {tags}
         </div>
         {detail && <p className="text-xs text-text-muted mt-0.5 truncate">{detail}</p>}
+        {children}
       </div>
       <div className="flex items-center gap-1 shrink-0">{actions}</div>
     </li>
@@ -1035,8 +1051,7 @@ function GlobalSkills() {
 
 function MarketplaceSkills() {
   const { userId, isAdmin, loaded } = useCurrentUser();
-  const [skills, setSkills] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { skills, setSkills, loading, refresh } = useInstalledSkills();
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
@@ -1044,18 +1059,6 @@ function MarketplaceSkills() {
   const [subpath, setSubpath] = useState("");
   const [agentTypes, setAgentTypes] = useState<string[]>(["claude-code"]);
   const [scope, setScope] = useState<PickedScope>("organization");
-
-  const refresh = () => {
-    api
-      .listInstalledSkills()
-      .then((res) => setSkills(res.skills))
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    refresh();
-    setLoading(false);
-  }, []);
 
   const resetForm = () => {
     setShowAdd(false);
@@ -1144,11 +1147,7 @@ function MarketplaceSkills() {
                       <Tag>{skill.agentTypes.join(", ")}</Tag>
                     )}
                     {!skill.enabled && <Tag tone="warning">disabled</Tag>}
-                    {skill.lastSyncError && (
-                      <Tag tone="error" title={skill.lastSyncError}>
-                        sync failed
-                      </Tag>
-                    )}
+                    {skill.lastSyncError && <Tag tone="error">sync failed</Tag>}
                   </>
                 }
                 detail={
@@ -1168,9 +1167,11 @@ function MarketplaceSkills() {
                             try {
                               await api.syncInstalledSkill(skill.id);
                               toast.success("Sync queued");
-                              setTimeout(refresh, 1500);
-                            } catch {
-                              toast.error("Sync failed to queue");
+                              void refresh();
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error ? err.message : "Sync failed to queue",
+                              );
                             }
                           }}
                           className={BTN_ROW}
@@ -1213,7 +1214,9 @@ function MarketplaceSkills() {
                     )}
                   </>
                 }
-              />
+              >
+                <SkillSyncError error={skill.lastSyncError} />
+              </ListRow>
             );
           }}
         />
@@ -1302,7 +1305,7 @@ function MarketplaceSkills() {
                   setSkills((prev) => [...prev, res.skill]);
                   resetForm();
                   toast.success("Skill installed; syncing in background");
-                  setTimeout(refresh, 2500);
+                  void refresh();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : "Could not install skill");
                 }
@@ -1423,7 +1426,7 @@ function OptioAgentSettings() {
       <AgentChoice
         aria-label="Assistant harness"
         runtime={runtime}
-        runtimes={["claude-code", "codex", "copilot", "gemini", "opencode", "cursor"].map(
+        runtimes={["claude-code", "codex", "copilot", "gemini", "opencode", "cursor", "pi"].map(
           (value) => ({ value }),
         )}
         agentOptions={{
@@ -1772,7 +1775,7 @@ const TICKET_SOURCES = [
 
 function TicketIntegration() {
   const { features } = useFeatures();
-  const offeredSources = ticketSourceOptions(TICKET_SOURCES, features);
+  const offeredSources = useMemo(() => ticketSourceOptions(TICKET_SOURCES, features), [features]);
   const [syncing, setSyncing] = useState(false);
   const [providers, setProviders] = useState<any[] | null>(null);
   // Ticket providers are the deployment's: listing them takes a deployment admin.
@@ -1783,9 +1786,25 @@ function TicketIntegration() {
     if (!offeredSources.some((source) => source.value === newProviderSource)) {
       setNewProviderSource(offeredSources[0]?.value ?? "");
     }
-  }, [features, newProviderSource]);
+  }, [offeredSources, newProviderSource]);
   const [providerConfig, setProviderConfig] = useState<Record<string, string>>({});
   const [savingProvider, setSavingProvider] = useState(false);
+  // A provider belongs to one workspace: its tickets become work there only.
+  // The admin picks among their own workspaces, starting from the one open.
+  const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }>>([]);
+  const [currentWorkspaceId, setCurrentWorkspaceId] = useState<string | null>(null);
+  const [newProviderWorkspace, setNewProviderWorkspace] = useState<string | null>(null);
+  const providerWorkspaceId = newProviderWorkspace ?? currentWorkspaceId;
+
+  useEffect(() => {
+    api
+      .listWorkspaces()
+      .then((res) => {
+        setWorkspaces(res.workspaces);
+        setCurrentWorkspaceId(res.currentWorkspaceId ?? null);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     api
@@ -1812,14 +1831,29 @@ function TicketIntegration() {
   };
 
   const handleAddProvider = async () => {
+    if (newProviderSource === "jira") {
+      const missing = missingJiraFields(providerConfig);
+      if (missing.length > 0) {
+        toast.error(`Fill in ${missing.join(", ")}`);
+        return;
+      }
+    }
     setSavingProvider(true);
     try {
-      const config: Record<string, unknown> = { ...providerConfig, label: "optio" };
-      await api.createTicketProvider({ source: newProviderSource, config });
+      const config: Record<string, unknown> =
+        newProviderSource === "jira"
+          ? jiraProviderConfig(providerConfig)
+          : { ...providerConfig, label: "optio" };
+      await api.createTicketProvider({
+        source: newProviderSource,
+        config,
+        ...(providerWorkspaceId ? { workspaceId: providerWorkspaceId } : {}),
+      });
       const res = await api.listTicketProviders();
       setProviders(res.providers);
       setShowAddProvider(false);
       setProviderConfig({});
+      setNewProviderWorkspace(null);
       setNewProviderSource("github");
       toast.success("Ticket provider added");
     } catch (err) {
@@ -1842,6 +1876,22 @@ function TicketIntegration() {
     }
   };
 
+  const handleMoveProvider = async (id: string, workspaceId: string) => {
+    const name = workspaces.find((w) => w.id === workspaceId)?.name ?? "that workspace";
+    if (!confirm(`Give this ticket provider to ${name}? Its tickets will become work there only.`))
+      return;
+    try {
+      await api.moveTicketProvider(id, workspaceId);
+      const res = await api.listTicketProviders();
+      setProviders(res.providers);
+      toast.success(`Provider moved to ${name}`);
+    } catch (err) {
+      toast.error("Failed to move provider", {
+        description: err instanceof Error ? err.message : "Unknown error",
+      });
+    }
+  };
+
   const handleReEnableProvider = async (id: string) => {
     try {
       await api.reEnableTicketProvider(id);
@@ -1855,17 +1905,16 @@ function TicketIntegration() {
     }
   };
 
-  const providerFields: Record<string, { key: string; label: string; type?: string }[]> = {
+  const providerFields: Record<
+    string,
+    { key: string; label: string; type?: string; placeholder?: string }[]
+  > = {
     github: [
       { key: "owner", label: "Owner" },
       { key: "repo", label: "Repository" },
     ],
-    jira: [
-      { key: "baseUrl", label: "Jira URL (e.g. https://company.atlassian.net)" },
-      { key: "email", label: "Email" },
-      { key: "apiToken", label: "API Token", type: "password" },
-      { key: "projectKey", label: "Project Key (optional)" },
-    ],
+    // Follows the flavor (Cloud / Data Center) and sign-in picked above the fields.
+    jira: jiraFields(providerConfig),
     linear: [
       { key: "apiKey", label: "API Key", type: "password" },
       { key: "teamId", label: "Team ID" },
@@ -1897,7 +1946,7 @@ function TicketIntegration() {
     return (
       <SectionCard label={label} hint={hint} bodyClassName="p-4">
         <p className="text-xs text-text-muted">
-          Ticket providers are the deployment's own; a deployment admin adds and manages them.
+          A deployment admin adds ticket providers and chooses the workspace each belongs to.
         </p>
       </SectionCard>
     );
@@ -1961,6 +2010,7 @@ function TicketIntegration() {
                         <span className="text-sm font-medium capitalize">{p.source}</span>
                         {!p.enabled && <Tag tone="error">Disabled</Tag>}
                         {p.hasAuthFailure && p.enabled && <Tag tone="error">Token invalid</Tag>}
+                        {p.needsWorkspace && <Tag tone="error">Needs a workspace</Tag>}
                       </div>
                       <p className="text-xs text-text-muted truncate">
                         {p.source === "github" &&
@@ -1973,11 +2023,44 @@ function TicketIntegration() {
                         {p.source === "gitlab" &&
                           (p.config?.projectPath || p.config?.groupPath) &&
                           `${p.config.host ?? "gitlab.com"}/${p.config.projectPath ?? p.config.groupPath}`}
-                        {p.source === "jira" && p.config?.baseUrl && `${p.config.baseUrl}`}
+                        {p.source === "jira" && jiraProviderSummary(p.config)}
+                      </p>
+                      <p className="text-xs text-text-muted truncate">
+                        {p.workspaceId
+                          ? `Workspace: ${p.workspaceName ?? "unknown"}`
+                          : p.routing === "deployment"
+                            ? p.needsWorkspace
+                              ? "No workspace yet: each ticket follows whichever workspace registered its repo"
+                              : "No workspace: each ticket follows its repo"
+                            : "Its workspace was deleted: not syncing until it is given one"}
                       </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {/* Sign-in off: one tenant, and the provider follows its repos. */}
+                    {workspaces.length > 0 &&
+                      !(p.routing === "deployment" && !p.needsWorkspace) && (
+                        <select
+                          aria-label={`Workspace of the ${p.source} provider`}
+                          title="The workspace this provider's tickets become work in"
+                          value={
+                            workspaces.some((w) => w.id === p.workspaceId) ? p.workspaceId : ""
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) void handleMoveProvider(p.id, e.target.value);
+                          }}
+                          className={inputClass({ size: "sm", className: "w-auto" })}
+                        >
+                          {!workspaces.some((w) => w.id === p.workspaceId) && (
+                            <option value="">{p.workspaceName ?? "Choose a workspace"}</option>
+                          )}
+                          {workspaces.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     {(p.hasAuthFailure || !p.enabled) && (
                       <button
                         onClick={() => handleReEnableProvider(p.id)}
@@ -2049,11 +2132,54 @@ function TicketIntegration() {
               }))}
             />
           </Field>
+          {workspaces.length > 1 && (
+            <Field
+              label="Workspace"
+              help="Its tickets become tasks, and fire ticket triggers, in this workspace only."
+            >
+              <select
+                aria-label="Workspace"
+                value={providerWorkspaceId ?? ""}
+                onChange={(e) => setNewProviderWorkspace(e.target.value)}
+                className={inputClass({ className: "w-auto" })}
+              >
+                {workspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {newProviderSource === "jira" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Jira type">
+                <Segmented
+                  value={jiraFlavor(providerConfig)}
+                  onChange={(v) => setProviderConfig((prev) => ({ ...prev, flavor: v }))}
+                  aria-label="Jira type"
+                  options={JIRA_FLAVOR_OPTIONS}
+                />
+              </Field>
+              {jiraFlavor(providerConfig) === "data-center" && (
+                <Field label="Sign in with">
+                  <Segmented
+                    value={jiraAuthType(providerConfig)}
+                    onChange={(v) => setProviderConfig((prev) => ({ ...prev, authType: v }))}
+                    aria-label="Sign in with"
+                    options={JIRA_AUTH_OPTIONS}
+                  />
+                </Field>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {providerFields[newProviderSource]?.map((field) => (
               <Field key={field.key} label={field.label}>
                 <input
                   type={field.type || "text"}
+                  aria-label={field.label}
+                  placeholder={field.placeholder}
                   value={providerConfig[field.key] || ""}
                   onChange={(e) =>
                     setProviderConfig((prev) => ({ ...prev, [field.key]: e.target.value }))
@@ -2279,6 +2405,7 @@ export default function SettingsPage() {
               <>
                 <AuthenticationSettings />
                 <ApiKeysManager />
+                <CredentialLifetimeSettings />
                 <GitHubTokenManager />
                 <ModelProvidersManager />
               </>

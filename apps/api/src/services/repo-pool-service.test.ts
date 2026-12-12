@@ -51,6 +51,8 @@ vi.mock("../db/schema.js", () => ({
     state: "state",
     worktreeState: "worktreeState",
     lastPodId: "lastPodId",
+    attachLeaseUntil: "attachLeaseUntil",
+    lastActivityAt: "lastActivityAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -58,6 +60,10 @@ vi.mock("../db/schema.js", () => ({
     repoUrl: "repoUrl",
     state: "state",
     podId: "podId",
+  },
+  prReviewRuns: {
+    podId: "reviewPodId",
+    state: "reviewState",
   },
   workspaces: {
     id: "id",
@@ -522,6 +528,7 @@ describe("listRepoPods", () => {
 describe("reconcileActiveTaskCounts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    (db as any).groupBy.mockResolvedValue([]);
   });
 
   it("returns 0 when no pods exist", async () => {
@@ -545,22 +552,48 @@ describe("reconcileActiveTaskCounts", () => {
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith("repo", new Map([["pod-1", 1]]));
   });
 
-  it("counts only running/provisioning tasks that record a pod, grouped by pod", async () => {
+  it("keeps review-only pods busy and adds reviews to a task's count", async () => {
+    (db as any).groupBy.mockResolvedValueOnce([{ podId: "task-pod", n: 1 }]);
+    (db as any).groupBy.mockResolvedValueOnce([
+      { podId: "task-pod", n: 1 },
+      { podId: "review-pod", n: 2 },
+    ]);
+
+    await reconcileActiveTaskCounts();
+
+    expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
+      "repo",
+      new Map([
+        ["task-pod", 2],
+        ["review-pod", 2],
+      ]),
+    );
+  });
+
+  it("counts running/provisioning or attached and active tasks that record a pod, grouped by pod", async () => {
     (db as any).groupBy.mockResolvedValueOnce([
       { podId: "pod-1", n: 2 },
       { podId: "pod-2", n: 1 },
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    const result = await reconcileActiveTaskCounts();
+    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
+    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
     expect(result).toBe(0);
 
     const filter = vi
       .mocked(sql)
       .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
     expect(filter).toBeDefined();
-    expect(filter!.slice(1)).toEqual(["state", "lastPodId"]); // tasks.state, tasks.lastPodId
+    expect(filter!.slice(1)).toEqual([
+      "lastPodId",
+      "state",
+      "attachLeaseUntil",
+      "lastActivityAt",
+      120_000,
+    ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
+    expect(filter![0].join("?")).toContain("> now()");
     expect((db as any).groupBy).toHaveBeenCalledWith("lastPodId");
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
       "repo",
@@ -695,13 +728,64 @@ describe("getOrCreateRepoPod — DinD admission check", () => {
     expect(pod.state).toBe("ready");
     expect(mockRuntimeCreate).toHaveBeenCalled();
 
-    // Verify the ContainerSpec passed to create uses SYS_CHROOT, not SYS_ADMIN
+    // A workspace admin's opt-in alone gives the base DinD pod: SYS_CHROOT
+    // in a user namespace, never the privileged spec (OPTIO_DIND_PRIVILEGED).
     const spec = mockRuntimeCreate.mock.calls[0][0];
     expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
     expect(spec.capabilities).not.toContain("SYS_ADMIN");
     expect(spec.capabilities).not.toContain("NET_ADMIN");
     expect(spec.hostUsers).toBe(false);
+    expect(spec.runAsUser).toBeUndefined();
+    expect(spec.seccompProfile).toBeUndefined();
+    expect(spec.appArmorProfile).toBeUndefined();
     expect(spec.tmpfsMounts).toEqual([{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }]);
+  });
+
+  it("gives the privileged DinD spec only when the deployment allows it", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.capabilities).toEqual(
+        expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+      );
+      expect(spec.hostUsers).toBe(false);
+      expect(spec.runAsUser).toBe(0);
+      expect(spec.seccompProfile).toBe("Unconfined");
+      expect(spec.appArmorProfile).toBe("Unconfined");
+      expect(spec.tmpfsMounts).toEqual(
+        expect.arrayContaining([
+          { mountPath: "/var/lib/docker", sizeLimit: "10Gi" },
+          { mountPath: "/var/run" },
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
+  });
+
+  it("still refuses DinD with the deployment gate on but the workspace opt-in off", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: false }] });
+
+      await expect(
+        getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+          dockerInDocker: true,
+          workspaceId: "ws-1",
+        }),
+      ).rejects.toThrow("workspace admin opt-in");
+      expect(mockRuntimeCreate).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("does not add DinD capabilities when dockerInDocker is false", async () => {
@@ -1190,13 +1274,33 @@ describe("startTaskInRepoPod", () => {
 
   it("gives the slot back when the start fails", async () => {
     mockRuntimeStartRun.mockRejectedValueOnce(new Error("start script failed"));
-    vi.mocked(podPool.releaseSlot).mockResolvedValueOnce(null as never);
+    vi.mocked(podPool.releaseSlot).mockResolvedValueOnce(null);
     const pod = repoPod({ id: "pod-2", podName: "optio-repo-org-repo-0", state: "ready" });
     await expect(
       startTaskInRepoPod(pod, "task-2", ["agent"], {}, { initialStdin: "" }),
     ).rejects.toThrow("start script failed");
     expect(podPool.acquireSlot).toHaveBeenCalledWith("pod-2");
     expect(podPool.releaseSlot).toHaveBeenCalledWith("pod-2");
+  });
+
+  it("leaves a slot its caller reserved with the pick alone, on a failed start too (#809)", async () => {
+    vi.mocked(podPool.acquireSlot).mockClear();
+    vi.mocked(podPool.releaseSlot).mockClear();
+    const pod = repoPod({ id: "pod-3", podName: "optio-repo-org-repo-0", state: "ready" });
+    mockRuntimeStartRun.mockResolvedValueOnce({ pid: 42, output: "" });
+    await startTaskInRepoPod(
+      pod,
+      "task-3",
+      ["agent"],
+      {},
+      { initialStdin: "", slotReserved: true },
+    );
+    mockRuntimeStartRun.mockRejectedValueOnce(new Error("start script failed"));
+    await expect(
+      startTaskInRepoPod(pod, "task-4", ["agent"], {}, { initialStdin: "", slotReserved: true }),
+    ).rejects.toThrow("start script failed");
+    expect(podPool.acquireSlot).not.toHaveBeenCalled();
+    expect(podPool.releaseSlot).not.toHaveBeenCalled();
   });
 });
 
@@ -1259,6 +1363,23 @@ describe("the task start script (the run protocol)", () => {
     const script = buildTaskStartScript(taskId, env, agent, { resetWorktree: true });
     expect(script).toContain("[optio] Resetting existing worktree for retry...");
     expect(script).not.toContain(`rm -rf /workspace/tasks/${taskId}`);
+  });
+
+  it("removes the files a run reads back once the worktree is set up, on a retry too", () => {
+    for (const resetWorktree of [false, true]) {
+      const script = buildTaskStartScript(taskId, env, agent, {
+        resetWorktree,
+        clearFiles: [".optio/review-draft.json"],
+      });
+      const removal = `rm -rf -- '/workspace/tasks/${taskId}/.optio/review-draft.json'`;
+      expect(script).toContain(removal);
+      // After the worktree exists and the script is in it, before the agent.
+      expect(script.indexOf(removal)).toBeGreaterThan(
+        script.lastIndexOf(`cd /workspace/tasks/${taskId}`),
+      );
+      expect(script.indexOf(removal)).toBeLessThan(script.indexOf(agent[1]));
+    }
+    expect(buildTaskStartScript(taskId, env, agent)).not.toContain("review-draft.json");
   });
 });
 

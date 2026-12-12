@@ -307,7 +307,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
         operationId: "createWorkTrigger",
         summary: "Attach a trigger",
         description:
-          "A `pylon` / `alertmanager` / `datadog` trigger's shared secret (minted here when none is given) and a `webhook` trigger's, " +
+          "A `pylon` / `alertmanager` / `datadog` / `jenkins` trigger's shared secret (minted here when none is given) and a `webhook` trigger's, " +
           "when set, are returned in full in this response only; every later read says `hasSecret: true` instead.",
         tags: ["Work"],
         params: IdParamsSchema,
@@ -368,7 +368,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
           req.params.triggerId,
         ));
       if (!existing) return reply.status(404).send({ error: "Trigger not found" });
-      const forbidden = await target!.changeError();
+      const forbidden = await target.changeError();
       if (forbidden) return reply.status(403).send({ error: forbidden });
       if (req.body.config) {
         const problem = triggerService.validateTriggerConfig(existing.type, req.body.config);
@@ -407,7 +407,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
           req.params.triggerId,
         ));
       if (!existing) return reply.status(404).send({ error: "Trigger not found" });
-      const forbidden = await target!.changeError();
+      const forbidden = await target.changeError();
       if (forbidden) return reply.status(403).send({ error: forbidden });
       await triggerService.deleteTrigger(existing.id);
       reply.status(204).send(null);

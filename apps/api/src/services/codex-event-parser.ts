@@ -1,9 +1,16 @@
+import { subagentLog } from "./subagent-log.js";
 import type { AgentLogEntry } from "@optio/shared";
 
 /**
  * Parse a single NDJSON line from the Codex CLI's --json output.
  *
- * Codex outputs events as one JSON object per line:
+ * Current Codex outputs one JSON object per line:
+ * - { type: "thread.started", thread_id: "..." }
+ * - { type: "item.completed", item: { id, type: "agent_message"|"reasoning"|"command_execution"|"mcp_tool_call"|"file_change"|"web_search"|"error", ... } }
+ * - { type: "turn.completed", usage: { input_tokens, cached_input_tokens, output_tokens } }
+ * - { type: "turn.failed", error: { message: "..." } }
+ *
+ * Older Codex versions output:
  * - { type: "message", role: "assistant"|"system", content: "..." }
  * - { type: "function_call", name: "shell"|"...", call_id: "...", arguments: "..." }
  * - { type: "function_call_output", call_id: "...", output: "..." }
@@ -29,11 +36,29 @@ export function parseCodexEvent(
     };
   }
 
+  if (event?.type === "optio.subagent") return { entries: subagentLog(event.batch, taskId) };
   const timestamp = new Date().toISOString();
   const entries: AgentLogEntry[] = [];
 
   // Extract session/conversation ID if present
-  const sessionId = (event.id ?? event.session_id ?? event.conversation_id) as string | undefined;
+  const sessionId = (event.thread_id ?? event.id ?? event.session_id ?? event.conversation_id) as
+    string | undefined;
+
+  // `item.started` / `item.updated` repeat an item while it runs; only the completed one is logged.
+  if (event.type === "item.completed" && event.item) {
+    return { entries: parseCodexItem(event.item, taskId, timestamp, sessionId), sessionId };
+  }
+
+  if (event.type === "turn.failed") {
+    entries.push({
+      taskId,
+      timestamp,
+      sessionId,
+      type: "error",
+      content: event.error?.message ?? JSON.stringify(event),
+    });
+    return { entries, sessionId };
+  }
 
   // System message or init
   if (event.type === "message" && event.role === "system") {
@@ -126,7 +151,7 @@ export function parseCodexEvent(
   // Function call output (tool result)
   if (event.type === "function_call_output") {
     const output = typeof event.output === "string" ? event.output : JSON.stringify(event.output);
-    const trimmed = output.length > 300 ? output.slice(0, 300) + "…" : output;
+    const trimmed = clipResult(output);
     if (trimmed.trim()) {
       entries.push({
         taskId,
@@ -196,6 +221,76 @@ export function parseCodexEvent(
 
   // Unknown JSON event — skip
   return { entries: [], sessionId };
+}
+
+/** The entries one completed thread item (`item.completed`) contributes. */
+function parseCodexItem(
+  item: any,
+  taskId: string,
+  timestamp: string,
+  sessionId: string | undefined,
+): AgentLogEntry[] {
+  const base = { taskId, timestamp, sessionId };
+  const toolUse = (toolName: string, toolInput: Record<string, unknown> | undefined) => ({
+    ...base,
+    type: "tool_use" as const,
+    content: formatCodexToolUse(toolName, toolInput),
+    metadata: { toolName, toolInput, toolUseId: item.id },
+  });
+  const toolResult = (output: string, exitCode?: number): AgentLogEntry[] =>
+    output.trim()
+      ? [
+          {
+            ...base,
+            type: "tool_result",
+            content: clipResult(output),
+            metadata: { toolUseId: item.id, exitCode },
+          },
+        ]
+      : [];
+
+  switch (item.type) {
+    case "agent_message":
+      return item.text?.trim() ? [{ ...base, type: "text", content: item.text }] : [];
+    case "reasoning":
+      return item.text?.trim() ? [{ ...base, type: "thinking", content: item.text }] : [];
+    case "command_execution":
+      return [
+        toolUse("shell", { command: item.command }),
+        ...toolResult(String(item.aggregated_output ?? ""), item.exit_code ?? undefined),
+      ];
+    case "mcp_tool_call": {
+      const output = item.error
+        ? String(item.error.message ?? "")
+        : Array.isArray(item.result?.content)
+          ? item.result.content.map((c: any) => c?.text ?? "").join("")
+          : item.result != null
+            ? JSON.stringify(item.result)
+            : "";
+      return [
+        toolUse(`${item.server ?? "mcp"}__${item.tool ?? ""}`, parseArgs(item.arguments)),
+        ...toolResult(output),
+      ];
+    }
+    case "file_change": {
+      const paths = (Array.isArray(item.changes) ? item.changes : [])
+        .map((c: any) => c?.path)
+        .filter(Boolean)
+        .join(", ");
+      return [toolUse("edit_file", { path: paths })];
+    }
+    case "web_search":
+      return [toolUse("search", { query: item.query })];
+    // Non-fatal notices ("Falling back from WebSockets…"); fatal ones arrive as `turn.failed`.
+    case "error":
+      return item.message ? [{ ...base, type: "system", content: item.message }] : [];
+    default:
+      return [];
+  }
+}
+
+function clipResult(output: string): string {
+  return output.length > 300 ? output.slice(0, 300) + "…" : output;
 }
 
 /** Parse function call arguments (may be a JSON string or object) */

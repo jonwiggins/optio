@@ -45,12 +45,12 @@ export default function WorkflowsPage() {
               ["Repository", "Required (Git repo)", "Not required"],
               ["Output", "Pull request", "Logs + side effects"],
               ["Prompt", "Static or template override", "Template with {{params}}"],
-              ["Triggers", "Manual, schedule, webhook, ticket", "Manual, schedule, webhook"],
+              ["Triggers", "Any trigger type", "Any trigger type"],
               ["Review loop", "CI + code review + auto-resume", "Retry on failure"],
               [
                 "State machine",
-                "12 states (pending to merged)",
-                "3 states (queued, running, completed/failed)",
+                "10 states (pending to completed, via pr_opened)",
+                "queued, running, completed / failed",
               ],
             ].map(([aspect, tasks, workflows]) => (
               <tr key={aspect}>
@@ -65,8 +65,8 @@ export default function WorkflowsPage() {
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Creating a Standalone Task</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Navigate to <strong className="text-text-heading">Tasks &rarr; New Task</strong> in the
-        dashboard. A standalone task definition includes:
+        Navigate to <strong className="text-text-heading">Work &rarr; New work</strong> in the
+        dashboard and leave the repository out. A standalone task definition includes:
       </p>
       <ul className="mt-3 list-disc pl-5 space-y-2 text-[14px] text-text-muted">
         <li>
@@ -75,7 +75,8 @@ export default function WorkflowsPage() {
         </li>
         <li>
           <strong className="text-text-heading">Agent runtime</strong> — choose from Claude Code,
-          OpenAI Codex, GitHub Copilot, Google Gemini, OpenCode, or Cursor
+          OpenAI Codex, GitHub Copilot, Google Gemini, Cursor, Pi, OpenCode, or OpenClaw — or a
+          Terminal that runs a shell command and exits
         </li>
         <li>
           <strong className="text-text-heading">Prompt template</strong> — the agent prompt, with{" "}
@@ -86,7 +87,7 @@ export default function WorkflowsPage() {
         </li>
         <li>
           <strong className="text-text-heading">Parameter schema</strong> — optional JSON Schema
-          that validates inputs before each run
+          describing the run&apos;s params, shown on the Job&apos;s page
         </li>
         <li>
           <strong className="text-text-heading">Environment</strong> — Docker image, setup commands,
@@ -99,9 +100,8 @@ export default function WorkflowsPage() {
       </ul>
 
       <div className="mt-4">
-        <CodeBlock title="API: Create a standalone task">{`POST /api/tasks
+        <CodeBlock title="API: Create a standalone task">{`POST /api/jobs
 {
-  "type": "standalone",
   "name": "Weekly Security Report",
   "description": "Scans dependencies and generates a vulnerability summary",
   "agentRuntime": "claude-code",
@@ -136,17 +136,18 @@ Group by category and highlight any recurring issues.
 Output as markdown.`}</CodeBlock>
       </div>
       <p className="mt-3 text-text-muted leading-relaxed">
-        If a{" "}
+        A{" "}
         <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
           paramsSchema
         </code>{" "}
-        is defined, Optio validates the parameters against it before starting the run.
+        documents the params a run expects; Optio stores and shows it but does not enforce it.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Triggers</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        Each standalone task can have up to three triggers — one of each type. Triggers determine
-        how and when a standalone task run starts.
+        A standalone task can have any number of triggers, of any type: manual, schedule, webhook,
+        ticket, and events from GitHub, GitLab, Slack, Linear, Jira, Sentry, PagerDuty and others.
+        Triggers determine how and when a standalone task run starts; the common ones are below.
       </p>
 
       <h3 className="mt-6 text-lg font-semibold text-text-heading">Manual</h3>
@@ -173,17 +174,14 @@ Output as markdown.`}</CodeBlock>
         <CodeBlock title="API: Create a schedule trigger">{`POST /api/tasks/:id/triggers
 {
   "type": "schedule",
-  "config": {
-    "cronExpression": "0 9 * * 1",
-    "paramMapping": {
-      "REPO_NAME": "optio"
-    }
-  }
+  "config": { "cronExpression": "0 9 * * 1" },
+  "paramMapping": { "REPO_NAME": "optio" }
 }`}</CodeBlock>
       </div>
       <p className="mt-3 text-text-muted leading-relaxed">
-        The dashboard includes presets for common schedules: every hour, daily at midnight, weekdays
-        at 9 AM, and weekly on Monday.
+        For a schedule, <code>paramMapping</code> holds the fixed params each run gets. The
+        dashboard includes presets for common schedules: every hour, every 6 hours, daily at 09:00
+        UTC, weekdays at 09:00 UTC, and Mondays at 09:00 UTC.
       </p>
 
       <h3 className="mt-6 text-lg font-semibold text-text-heading">Webhook</h3>
@@ -195,13 +193,8 @@ Output as markdown.`}</CodeBlock>
         <CodeBlock title="API: Create a webhook trigger">{`POST /api/tasks/:id/triggers
 {
   "type": "webhook",
-  "config": {
-    "path": "security-scan",
-    "secret": "whsec_...",
-    "paramMapping": {
-      "REPO_NAME": "$.repository.name"
-    }
-  }
+  "config": { "path": "security-scan", "secret": "whsec_..." },
+  "paramMapping": { "REPO_NAME": "$.repository.name" }
 }`}</CodeBlock>
       </div>
       <p className="mt-3 text-text-muted leading-relaxed">
@@ -273,7 +266,7 @@ Output as markdown.`}</CodeBlock>
         cancel running ones from the dashboard.
       </p>
       <div className="mt-4">
-        <CodeBlock title="API: List runs for a workflow">{`GET /api/tasks/:id/runs`}</CodeBlock>
+        <CodeBlock title="API: List runs for a standalone task">{`GET /api/tasks/:id/runs`}</CodeBlock>
       </div>
       <div className="mt-3">
         <CodeBlock title="API: Get run details and logs">{`GET /api/workflow-runs/:runId
@@ -285,8 +278,8 @@ GET /api/workflow-runs/:runId/logs`}</CodeBlock>
         <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
           warmPoolSize
         </code>{" "}
-        to pre-provision pods for frequently-triggered workflows. This eliminates cold-start latency
-        at the cost of keeping idle pods running.
+        to pre-provision pods for frequently-triggered standalone tasks. This eliminates cold-start
+        latency at the cost of keeping idle pods running.
       </Callout>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Next Steps</h2>
@@ -305,7 +298,7 @@ GET /api/workflow-runs/:runId/logs`}</CodeBlock>
           {
             title: "API Reference",
             href: "/docs/api-reference",
-            description: "Full workflow and run API endpoints",
+            description: "Full task, job and run API endpoints",
           },
           {
             title: "Deployment",

@@ -20,7 +20,7 @@ import {
   Pencil,
   ScrollText,
   Search,
-  Sparkles,
+  GitFork,
   SlidersHorizontal,
   Terminal,
   Undo2,
@@ -28,6 +28,7 @@ import {
   Wrench,
   MessagesSquare,
 } from "lucide-react";
+import { AgentIcon } from "@/components/brand-icon";
 import { cn } from "@/lib/utils";
 import { LogMarkdown } from "@/components/log-markdown";
 import { CHAT_WIDTH_PX, DEFAULT_CHAT_FONT_SIZE, useChatDisplayStore } from "./chat-display-store";
@@ -43,8 +44,8 @@ const TOOL_ICONS: Record<string, typeof Wrench> = {
   Glob: Search,
   WebFetch: Globe,
   WebSearch: Globe,
-  Agent: Sparkles,
-  Task: Sparkles,
+  Agent: GitFork,
+  Task: GitFork,
   // Codex (codex-transcript.ts names its calls these)
   Shell: Terminal,
   exec: Terminal,
@@ -215,11 +216,13 @@ function formatTime(at: string | null): string {
 export function TranscriptView({
   entries,
   live,
+  runtime,
   className,
   compact = false,
 }: {
   entries: LocalTranscriptEntry[];
   live: boolean;
+  runtime: string | null | undefined;
   className?: string;
   compact?: boolean;
 }) {
@@ -242,6 +245,7 @@ export function TranscriptView({
 
   // Expanded steps and display preferences change the column's height too.
   // Follow those changes only while the reader is already at the end.
+  const hasEntries = entries.length > 0;
   useEffect(() => {
     const el = scrollRef.current;
     const column = columnRef.current;
@@ -253,7 +257,7 @@ export function TranscriptView({
     resize.observe(column);
     resize.observe(el);
     return () => resize.disconnect();
-  }, [entries.length > 0]);
+  }, [hasEntries]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -374,7 +378,7 @@ export function TranscriptView({
                 working={live && block === blocks[blocks.length - 1]}
               />
             ) : (
-              <TranscriptItemRow key={itemSeq(block.item)} item={block.item} />
+              <TranscriptItemRow key={itemSeq(block.item)} item={block.item} runtime={runtime} />
             ),
           )}
           {live && !compact && (
@@ -410,7 +414,15 @@ function itemSeq(item: TranscriptItem): number {
   return item.kind === "tool" ? item.use.seq : item.entry.seq;
 }
 
-function TranscriptItemRow({ item }: { item: TranscriptItem }) {
+function TranscriptItemRow({
+  item,
+  runtime,
+  nested = false,
+}: {
+  item: TranscriptItem;
+  runtime?: string | null;
+  nested?: boolean;
+}) {
   if (item.kind === "tool") return <ToolCallRow use={item.use} result={item.result} />;
   const entry = item.entry;
   if (entry.kind === "thinking") return <ThinkingRow entry={entry} />;
@@ -419,7 +431,7 @@ function TranscriptItemRow({ item }: { item: TranscriptItem }) {
     return entry.source === "prompt" ? <PromptRow entry={entry} /> : <UserRow entry={entry} />;
   }
   if (entry.kind === "tool_result") return <ToolCallRow use={null} result={entry} />;
-  return <AssistantRow entry={entry} />;
+  return <AssistantRow entry={entry} runtime={runtime} nested={nested} />;
 }
 
 /**
@@ -467,9 +479,9 @@ function StepsRow({
         )}
       </button>
       {open && (
-        <div className="mt-3 -ml-10 flex flex-col gap-3">
+        <div className="mt-3 flex flex-col gap-3 [&>[data-role=tool]]:ml-0 [&>[data-role=thinking]]:pl-0">
           {items.map((item) => (
-            <TranscriptItemRow key={itemSeq(item)} item={item} />
+            <TranscriptItemRow key={itemSeq(item)} item={item} nested />
           ))}
         </div>
       )}
@@ -578,12 +590,25 @@ const SystemRow = memo(function SystemRow({ entry }: { entry: LocalTranscriptEnt
   );
 });
 
-const AssistantRow = memo(function AssistantRow({ entry }: { entry: LocalTranscriptEntry }) {
+const AssistantRow = memo(function AssistantRow({
+  entry,
+  runtime,
+  nested,
+}: {
+  entry: LocalTranscriptEntry;
+  runtime?: string | null;
+  nested: boolean;
+}) {
   return (
     <div className="flex gap-3" data-role="assistant">
-      <span className="mt-1 shrink-0 w-7 h-7 rounded-lg border border-border/70 bg-bg-card text-primary flex items-center justify-center">
-        <Sparkles className="w-3.5 h-3.5" />
-      </span>
+      {!nested && (
+        <span
+          aria-hidden="true"
+          className="mt-1 shrink-0 w-7 h-7 rounded-lg border border-border/70 bg-bg-card flex items-center justify-center"
+        >
+          <AgentIcon runtime={runtime} colored className="size-4" />
+        </span>
+      )}
       <div className="min-w-0 flex-1 py-1">
         <div className="mb-2 flex items-center gap-2 text-[0.85em]">
           <span className="font-medium text-text-heading">Agent</span>

@@ -15,7 +15,7 @@ final class ReposListModel {
             repos = try await api.listRepos()
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }
@@ -51,7 +51,7 @@ struct ReposListView: View {
         .toolbar {
             if context.isAdmin {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showNew = true } label: { Image(systemName: "plus") }
+                    Button { showNew = true } label: { Label("Add repo", systemImage: "plus") }
                 }
             }
         }

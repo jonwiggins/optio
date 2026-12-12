@@ -56,6 +56,9 @@ store for S3; pvc for a volume). */}}
           name: {{ printf "%s-config" $root.Release.Name }}
           key: DATABASE_URL
           {{- end }}
+    {{- with include "optio.pgPasswordEnv" $root }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- end }}
     {{- if .s3 }}
     - name: OPTIO_BACKUP_S3_ENDPOINT
@@ -108,7 +111,14 @@ store for S3; pvc for a volume). */}}
 {{- $s3 := $b.s3 | default dict }}
 {{- $pvc := $b.pvc | default dict }}
 {{- $img := $b.image | default dict }}
-{{- $pgImage := printf "%s:%s" ($img.repository | default .Values.postgresql.image.repository) (toString ($img.tag | default .Values.postgresql.image.tag)) }}
+{{- /* pg_dump must be the server's major version: the bundled PostgreSQL's own image (an external database keeps postgresql.image). */}}
+{{- $pgDefault := .Values.postgresql.image | default dict }}
+{{- $pgKey := "postgresql.image" }}
+{{- if and .Values.postgresql.enabled (eq (include "optio.postgresMajor" .) "18") }}
+{{- $pgDefault = .Values.postgresql.image18 | default dict }}
+{{- $pgKey = "postgresql.image18" }}
+{{- end }}
+{{- $pgImage := include "optio.postgresImage" (list (dict "repository" ($img.repository | default $pgDefault.repository) "tag" ($img.tag | default $pgDefault.tag)) $pgKey) }}
 {{- $s3Img := $s3.image | default dict }}
 {{- $s3Image := printf "%s:%s" ($s3Img.repository | default "alpine/k8s") (toString ($s3Img.tag | default "1.34.12")) }}
 {{- $claim := $pvc.existingClaim | default $name }}
@@ -268,7 +278,7 @@ spec:
             {{- if $builtinTls }}
             - name: pg-ca
               secret:
-                secretName: {{ .Release.Name }}-postgres-tls
+                secretName: {{ include "optio.postgresTlsSecret" . | quote }}
                 items:
                   - key: ca.crt
                     path: pg-ca.crt

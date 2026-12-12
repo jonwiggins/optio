@@ -12,17 +12,16 @@ RUN apt-get update && apt-get install -y \
     docker.io \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js package managers (pnpm and yarn are provided by Corepack in the base image)
-RUN curl -fsSL https://bun.sh/install | bash \
-    && mv /root/.bun/bin/bun /usr/local/bin/ \
-    && rm -rf /root/.bun
+# Node.js package managers (pnpm and yarn are provided by Corepack in the base image).
+# bun: the latest release, its signed checksums checked (images/tools/bun.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/bun.sh
 
-# Python tools
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh \
-    && mv /root/.local/bin/uv /usr/local/bin/ \
-    && mv /root/.local/bin/uvx /usr/local/bin/ \
-    && rm -rf /root/.local \
-    && pip3 install --break-system-packages poetry
+# Python tools, as in images/python.Dockerfile.
+# uv, pinned with its checksums (images/tools/uv.sh), and poetry.
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/uv.sh \
+    && pip3 install --no-cache-dir --break-system-packages poetry
 
 # Go
 ENV GOVERSION=1.27.3
@@ -42,6 +41,8 @@ ENV GOPATH="/home/agent/go"
 
 USER agent
 
-# Rust
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# Rust, as in images/rust.Dockerfile.
+# rustup-init pinned with its checksums, then the stable toolchain (images/tools/rustup.sh).
+RUN --mount=type=bind,source=images/tools,target=/tmp/optio-tools \
+    sh /tmp/optio-tools/rustup.sh
 ENV PATH="/home/agent/.cargo/bin:${PATH}"

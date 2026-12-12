@@ -2,13 +2,15 @@ import SwiftUI
 
 // MARK: - Limits panel (dashboard/limits-panel.tsx)
 
-/// "How far along am I?" for every agent subscription Optio can see. Claude is
-/// live from the account; Codex is the last snapshot the daemon read from its
-/// session log (it only moves when Codex runs). Renders nothing with no providers.
+/// "How far along am I?" for every agent subscription Optio can see, in one
+/// card: a line per window (`5h ▮▮▮▮▯▯▯▯ 42%  2h 10m`), grouped under each
+/// provider's mark. Claude is live from the account; Codex is the last snapshot
+/// the daemon read from its session log (it only moves when Codex runs).
+/// Renders nothing with no providers.
 struct LimitsPanelView: View {
     @Environment(UsageStore.self) private var store
     @Environment(AppRouter.self) private var router
-    /// Tick so "updated 12s ago" stays honest while on screen.
+    /// Tick so "updated 12s ago" and the reset clocks stay honest while on screen.
     @State private var now = Date.now
 
     var body: some View {
@@ -16,12 +18,13 @@ struct LimitsPanelView: View {
         if !providers.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 header
-                ForEach(providers) { provider in
+                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                    if index > 0 { Divider() }
                     ProviderLimitsView(provider: provider, now: now) { router.open(.machines) }
                 }
             }
             .cardSurface()
-            .opacity(store.refreshing ? 0.5 : 1)
+            .opacity(store.refreshing ? 0.6 : 1)
             .animation(.snappy, value: store.refreshing)
             .task {
                 while !Task.isCancelled {
@@ -33,8 +36,7 @@ struct LimitsPanelView: View {
     }
 
     private var header: some View {
-        HStack(spacing: Spacing.s) {
-            Image(systemName: "gauge.with.dots.needle.33percent").font(.caption).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
             Text("Usage limits").font(.sectionHeader).foregroundStyle(.primary)
             status
             Spacer(minLength: Spacing.s)
@@ -44,18 +46,20 @@ struct LimitsPanelView: View {
 
     @ViewBuilder private var status: some View {
         if let error = store.refreshError {
-            Text(error).font(.caption2).foregroundStyle(Tone.danger.textStyle).lineLimit(1)
+            Text(error).font(.caption2).foregroundStyle(Tone.danger.textStyle).lineLimit(3)
         } else if store.refreshing {
-            Text("checking with Anthropic…").font(.caption2).foregroundStyle(.tertiary)
+            Text("checking…").font(.caption2).foregroundStyle(.tertiary)
         } else if let at = store.refreshedAt {
-            Label(now.timeIntervalSince(at) < 10 ? "updated just now" : "updated \(at.relativeDescription)", systemImage: "checkmark")
-                .font(.caption2).foregroundStyle(Tone.success.textStyle).lineLimit(1)
+            Text(now.timeIntervalSince(at) < 10 ? "updated just now" : "updated \(at.relativeDescription)")
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// The header's refresh: re-reads Claude from Anthropic (bypassing the server
-/// cache) and refetches hosts so a fresh Codex snapshot shows up.
+/// Re-reads Claude from Anthropic (bypassing the server cache) and refetches
+/// hosts so a fresh Codex snapshot shows up. A round icon button; it spins while
+/// the read is out.
 struct UsageRefreshButton: View {
     @Environment(UsageStore.self) private var store
     @State private var paced = false
@@ -67,18 +71,17 @@ struct UsageRefreshButton: View {
                 if !ok { paced = true }
             }
         } label: {
-            HStack(spacing: 4) {
+            Group {
                 if store.refreshing {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Image(systemName: "arrow.clockwise").font(.caption2.weight(.semibold))
+                    Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold))
                 }
-                Text(store.refreshing ? "refreshing" : "refresh").font(.caption2)
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, 4)
-            .background(.fill.tertiary, in: Capsule())
+            .frame(width: 28, height: 28)
+            .background(.fill.tertiary, in: Circle())
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(store.refreshing)
@@ -91,34 +94,49 @@ struct UsageRefreshButton: View {
     }
 }
 
-/// One provider's block: name, plan, source / as-of, then its windows side by side.
+/// One provider: its mark, name and plan, where the numbers come from, then a
+/// line per window with the labels, bars, percents and reset clocks in columns.
 private struct ProviderLimitsView: View {
     let provider: ProviderLimits
     let now: Date
     var onOpenLocal: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            HStack(spacing: 6) {
-                Text(provider.name).font(.footnote.weight(.semibold))
+            HStack(alignment: .center, spacing: Spacing.s) {
+                GlyphView(glyph: .agent(provider.key == .claude ? "claude-code" : "codex"), size: 16)
+                    .foregroundStyle(AppTheme.secondaryText)
+                Text(provider.name).font(.subheadline.weight(.semibold))
                 if let plan = provider.planType {
-                    Text(plan.uppercased()).font(.caption2).foregroundStyle(.tertiary).tracking(0.5)
+                    Text(plan.uppercased())
+                        .font(.caption2.weight(.semibold)).tracking(0.5)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(.fill.tertiary, in: Capsule())
+                        .fixedSize()
                 }
                 Spacer(minLength: Spacing.s)
-                Text(provider.observedAt.map { "as of \($0.relativeDescription)" } ?? provider.source)
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                Text(provider.observedAt.map { "as of \($0.relativeDescription)" } ?? "live")
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            // Two meters per row on a phone; a third (7d <Model>) wraps under them.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: Spacing.l, alignment: .top)], alignment: .leading, spacing: Spacing.s) {
-                ForEach(provider.windows) { w in
-                    LimitMeter(label: w.label, window: w.window, now: now)
+            if typeSize.isAccessibilitySize {
+                ForEach(provider.windows) { w in LimitMeter(label: w.label, window: w.window, now: now) }
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: Spacing.m, verticalSpacing: Spacing.s) {
+                    ForEach(provider.windows) { w in
+                        LimitLine(label: w.label, window: w.window, now: now)
+                    }
                 }
             }
             if provider.observedAt != nil {
                 Button(action: onOpenLocal) {
-                    (Text("\(provider.source) — updates when Codex runs; ") + Text("daemon must be online").underline())
+                    (Text("Read from Codex on your machine; updates when it runs. ") + Text("Machines").underline())
                         .font(.caption2).foregroundStyle(.tertiary)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.plain)
             }
@@ -126,7 +144,76 @@ private struct ProviderLimitsView: View {
     }
 }
 
-/// Label + percent over a thin bar, "resets in …" under it.
+/// One window as a grid row: `5h  ▮▮▮▮▯▯▯▯  42%  2h 10m`. The label, percent and
+/// clock are whole; the bar takes what is left.
+private struct LimitLine: View {
+    let label: String
+    let window: LimitWindow
+    var now: Date = .now
+
+    private var pct: Int { UsageLimits.percent(window.usedPercent) }
+    private var severity: UsageSeverity { UsageSeverity(percent: pct) }
+
+    var body: some View {
+        GridRow(alignment: .center) {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            LimitBar(percent: pct)
+            Text("\(pct)%")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(severity.isElevated ? severity.tone.textStyle : AnyShapeStyle(.primary))
+                .contentTransition(.numericText())
+                .fixedSize()
+                .gridColumnAlignment(.trailing)
+            Group {
+                if let reset = UsageLimits.resetsIn(window.resetsAt, now: now) {
+                    Label(reset, systemImage: "arrow.counterclockwise")
+                        .labelStyle(ResetLabelStyle())
+                } else {
+                    Text(" ")
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .fixedSize()
+            .gridColumnAlignment(.trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label) window \(pct) percent used\(UsageLimits.resetsIn(window.resetsAt, now: now).map { ", resets in \($0)" } ?? "")")
+    }
+}
+
+private struct ResetLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 2) {
+            configuration.icon.font(.system(size: 8, weight: .semibold))
+            configuration.title
+        }
+    }
+}
+
+/// A thin bar, coloured by how close the window is to its cap.
+struct LimitBar: View {
+    let percent: Int
+
+    var body: some View {
+        Capsule().fill(.fill.secondary)
+            .overlay(alignment: .leading) {
+                GeometryReader { geo in
+                    Capsule().fill(UsageSeverity(percent: percent).tone.color)
+                        .frame(width: max(percent > 0 ? 4 : 0, geo.size.width * CGFloat(percent) / 100))
+                }
+            }
+            .frame(height: 6)
+            .frame(minWidth: 48, maxWidth: .infinity)
+            .animation(.snappy, value: percent)
+    }
+}
+
+/// Label and percent over the bar, the reset under it: one window at the
+/// accessibility text sizes, where the grid's columns don't fit.
 struct LimitMeter: View {
     let label: String
     let window: LimitWindow
@@ -145,22 +232,10 @@ struct LimitMeter: View {
                     .foregroundStyle(UsageSeverity(percent: pct).isElevated ? tone.textStyle : AnyShapeStyle(.primary))
                     .contentTransition(.numericText())
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.fill.secondary)
-                    Capsule().fill(tone.color).frame(width: geo.size.width * CGFloat(pct) / 100)
-                }
+            LimitBar(percent: pct)
+            if let reset = UsageLimits.resetsIn(window.resetsAt, now: now) {
+                Text("resets in \(reset)").font(.caption2).foregroundStyle(.tertiary)
             }
-            .frame(height: 5)
-            .animation(.snappy, value: pct)
-            HStack(spacing: 3) {
-                if let reset = UsageLimits.resetsIn(window.resetsAt, now: now) {
-                    Image(systemName: "clock").font(.system(size: 9))
-                    Text("resets in \(reset)").font(.caption2)
-                }
-            }
-            .foregroundStyle(.tertiary)
-            .frame(height: 12)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)

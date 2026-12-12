@@ -71,14 +71,8 @@ extension View {
 }
 
 extension Error {
-    /// Human-readable text; a 403 gets a friendlier hint.
-    var moreDescription: String {
-        if let api = self as? APIError {
-            if api.status == 403 { return "You don't have permission to do that. \(api.message)" }
-            return api.message
-        }
-        return localizedDescription
-    }
+    /// Text for a toast; nil when the request was only cancelled.
+    var moreDescription: String? { userMessage }
 }
 
 // MARK: - Small shared UI

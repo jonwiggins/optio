@@ -44,21 +44,100 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "OPENAI_API_KEY",
   "GEMINI_API_KEY",
   "CURSOR_API_KEY",
+  // OpenCode's own sign-in (Zen / Go): given to OpenCode runs by name, per
+  // run, and to none at all with a custom base URL (opencodeRunSecrets).
+  "OPENCODE_API_KEY",
 ]);
 
-function getEncryptionKey(): Buffer {
-  const key = process.env.OPTIO_ENCRYPTION_KEY;
-  if (!key) throw new Error("OPTIO_ENCRYPTION_KEY is not set");
+/**
+ * A key as OPTIO_ENCRYPTION_KEY is read: 64 hex characters are the 32 bytes
+ * themselves; anything else is hashed to 32 bytes. Known-weak values are
+ * refused. `name` is the variable the value came from, for the error.
+ */
+export function parseEncryptionKey(key: string, name = "OPTIO_ENCRYPTION_KEY"): Buffer {
   if (WEAK_KEY_VALUES.has(key.toLowerCase())) {
     throw new Error(
-      `OPTIO_ENCRYPTION_KEY is set to a known-weak value ("${key}"). ` +
+      `${name} is set to a known-weak value ("${key}"). ` +
         "Generate a strong key with: openssl rand -hex 32",
     );
   }
   if (key.length === 64 && /^[0-9a-f]+$/i.test(key)) {
     return Buffer.from(key, "hex");
   }
+  if (name === "OPTIO_ENCRYPTION_KEY") warnKeyNotFullStrength(key);
   return createHash("sha256").update(key).digest();
+}
+
+let _warnedKeyNotFullStrength = false;
+/**
+ * Say, once per process, that the key in use is not the documented form
+ * (`openssl rand -hex 32`): such a value is hashed, so it works and nothing
+ * looks wrong, while a passphrase gives the AES-256 key only the strength of
+ * the passphrase. Only a warning, and how the key is read does not change:
+ * the install's stored values are sealed under it. Never the value, a part of
+ * it, its length or a hash of it. Not for OPTIO_ENCRYPTION_KEY_PREVIOUS,
+ * which seals nothing and is on its way out.
+ */
+function warnKeyNotFullStrength(key: string): void {
+  if (_warnedKeyNotFullStrength) return;
+  _warnedKeyNotFullStrength = true;
+  const hex = /^[0-9a-f]+$/i;
+  const trimmed = key.trim();
+  let form: "padded-hex" | "hex-too-long" | "hex-wrong-length" | "passphrase";
+  let what: string;
+  // Whether a full-strength key is the reason to change it, or only the documented form.
+  let weak = true;
+  if (trimmed.length === 64 && hex.test(trimmed)) {
+    form = "padded-hex";
+    weak = false;
+    what =
+      "is a 64-character hex key with whitespace around it (often a trailing newline), so it " +
+      "is hashed with SHA-256 instead of being used as the key's 32 bytes. It is as strong as " +
+      "intended, but removing the whitespace would change the key and make stored secrets " +
+      "unreadable.";
+  } else if (hex.test(key) && key.length > 64) {
+    form = "hex-too-long";
+    weak = false;
+    what =
+      "is hexadecimal and longer than 64 characters (as `openssl rand -hex 64` makes), so it " +
+      "is not used as key bytes: it is hashed with SHA-256 to make the AES-256 key. That is " +
+      "not weak (a random value this long carries at least 256 bits), but it is not the " +
+      "documented form, and shortening it to 64 characters would change the key and make " +
+      "stored secrets unreadable.";
+  } else if (hex.test(key)) {
+    form = "hex-wrong-length";
+    what =
+      "is hexadecimal but shorter than 64 characters, so it is not used as key bytes: it is " +
+      "hashed with SHA-256 to make the AES-256 key, which is then no stronger than the value " +
+      "given (a truncated key, or one made with fewer than 32 random bytes).";
+  } else {
+    form = "passphrase";
+    what =
+      "is not a 64-character hex key, so it is used as a passphrase: hashed once with " +
+      "SHA-256 to make the AES-256 key that seals every stored secret. That key is only as " +
+      "hard to guess as the passphrase, far short of 256 bits for anything a person chose.";
+  }
+  try {
+    logger.warn(
+      { form },
+      `OPTIO_ENCRYPTION_KEY ${what} Nothing has changed: stored secrets keep opening with ` +
+        "this value. " +
+        (weak
+          ? "To move to a full-strength key, generate one with `openssl rand -hex 32` "
+          : "There is no need to change it; to move to the documented form anyway, generate a " +
+            "key with `openssl rand -hex 32` ") +
+        'and follow "Rotating the encryption key" in docs/cryptography.md; replacing the ' +
+        "value without that rotation makes every stored secret unreadable.",
+    );
+  } catch {
+    // A warning must never stop the process from starting.
+  }
+}
+
+function getEncryptionKey(): Buffer {
+  const key = process.env.OPTIO_ENCRYPTION_KEY;
+  if (!key) throw new Error("OPTIO_ENCRYPTION_KEY is not set");
+  return parseEncryptionKey(key);
 }
 
 let _encryptionKey: Buffer | null = null;
@@ -69,12 +148,34 @@ function encryptionKey(): Buffer {
   return _encryptionKey;
 }
 
+let _previousKey: Buffer | null | undefined;
+/**
+ * OPTIO_ENCRYPTION_KEY_PREVIOUS, while a key rotation is under way
+ * (docs/cryptography.md): values still sealed under the old key keep opening
+ * until scripts/rotate-encryption-key.ts has re-sealed them. Nothing is ever
+ * sealed with it. Null when unset, or when it is the current key.
+ */
+export function previousEncryptionKey(): Buffer | null {
+  if (_previousKey === undefined) {
+    const value = process.env.OPTIO_ENCRYPTION_KEY_PREVIOUS;
+    const parsed = value ? parseEncryptionKey(value, "OPTIO_ENCRYPTION_KEY_PREVIOUS") : null;
+    _previousKey = parsed && !parsed.equals(encryptionKey()) ? parsed : null;
+  }
+  return _previousKey;
+}
+
+/** The key values are sealed with now (OPTIO_ENCRYPTION_KEY). */
+export function currentEncryptionKey(): Buffer {
+  return encryptionKey();
+}
+
 /**
  * Eagerly validate the encryption key on startup.
  * Call this during server boot to fail fast rather than on first secret access.
  */
 export function validateEncryptionKey(): void {
   encryptionKey();
+  previousEncryptionKey();
 }
 
 /**
@@ -86,7 +187,11 @@ export function buildSecretAAD(name: string, scope: string, workspaceId?: string
 }
 
 export function encrypt(plaintext: string, aad?: Buffer): EncryptedBlob {
-  const key = encryptionKey();
+  return encryptWithKey(encryptionKey(), plaintext, aad);
+}
+
+/** Seal with a given key: key rotation re-seals under the new key with this. */
+export function encryptWithKey(key: Buffer, plaintext: string, aad?: Buffer): EncryptedBlob {
   const iv = randomBytes(12); // NIST SP 800-38D recommended 12-byte IV
   const cipher = createCipheriv(ALGORITHM, key, iv);
   if (aad) {
@@ -112,8 +217,17 @@ export function decrypt(blob: EncryptedBlob, aad?: Buffer, secretName?: string):
   switch (blob.alg) {
     case ALG_AES_256_GCM_V1:
       try {
-        return decryptAesGcmV1(blob, aad);
+        return decryptAesGcmV1(encryptionKey(), blob, aad);
       } catch (err) {
+        // During a key rotation, a value not yet re-sealed opens with the old key.
+        const previous = previousEncryptionKey();
+        if (previous) {
+          try {
+            return decryptAesGcmV1(previous, blob, aad);
+          } catch {
+            // neither key: report the current key's failure
+          }
+        }
         const label = secretName ? ` "${secretName}"` : "";
         throw new Error(
           `Failed to decrypt stored secret${label} — the encryption key (OPTIO_ENCRYPTION_KEY) ` +
@@ -126,8 +240,18 @@ export function decrypt(blob: EncryptedBlob, aad?: Buffer, secretName?: string):
   }
 }
 
-function decryptAesGcmV1(blob: EncryptedBlob, aad?: Buffer): string {
-  const key = encryptionKey();
+/**
+ * Open with one given key only, no fallback: key rotation tells the values
+ * already under the new key from the ones still under the old one with this.
+ */
+export function decryptWithKey(key: Buffer, blob: EncryptedBlob, aad?: Buffer): string {
+  if (blob.alg !== ALG_AES_256_GCM_V1) {
+    throw new Error(`Unsupported encryption algorithm: 0x${Number(blob.alg).toString(16)}`);
+  }
+  return decryptAesGcmV1(key, blob, aad);
+}
+
+function decryptAesGcmV1(key: Buffer, blob: EncryptedBlob, aad?: Buffer): string {
   // Every tag Optio writes is GCM's full 16 bytes. Node would otherwise
   // accept a truncated tag (down to 4 bytes), which makes a forged
   // ciphertext written to the database far cheaper to brute-force.
@@ -782,6 +906,7 @@ export const DEPLOYMENT_SECRET_NAMES = new Set([
   "COPILOT_GITHUB_TOKEN",
   "OPENCLAW_API_KEY",
   "GROQ_API_KEY",
+  "OPENCODE_API_KEY",
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
   "AWS_SESSION_TOKEN",

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   ALERTMANAGER_EVENT_KINDS,
   DATADOG_EVENT_KINDS,
+  JENKINS_EVENT_KINDS,
   GITHUB_ACTOR_EVENT_KINDS,
   GITHUB_ALERT_EVENT_KINDS,
   GITHUB_COMMENT_EVENT_KINDS,
@@ -51,7 +52,7 @@ const kinds = (
     ...(groups[value] ? { group: groups[value] } : {}),
   }));
 
-export const GITHUB_KIND_LABELS: Record<string, string> = {
+const GITHUB_KIND_LABELS: Record<string, string> = {
   review_requested: "Review requested from me",
   mentioned: "I'm @-mentioned",
   assigned: "Assigned to me",
@@ -86,7 +87,7 @@ export const GITHUB_KIND_LABELS: Record<string, string> = {
 };
 
 /** The heading each GitHub kind sits under in the form's checklist. */
-export const GITHUB_KIND_GROUPS: Record<string, string> = {
+const GITHUB_KIND_GROUPS: Record<string, string> = {
   review_requested: "About me",
   mentioned: "About me",
   assigned: "About me",
@@ -127,7 +128,7 @@ export const GITHUB_COMMENT_KINDS: readonly string[] = GITHUB_COMMENT_EVENT_KIND
 /** The GitHub security alerts: `severities` applies. */
 export const GITHUB_ALERT_KINDS: readonly string[] = GITHUB_ALERT_EVENT_KINDS;
 
-export const GITLAB_KIND_LABELS: Record<string, string> = {
+const GITLAB_KIND_LABELS: Record<string, string> = {
   review_requested: "Review requested from me",
   mentioned: "I'm @-mentioned",
   assigned: "Assigned to me",
@@ -141,14 +142,14 @@ export const GITLAB_KIND_LABELS: Record<string, string> = {
   pipeline_failed: "A pipeline fails",
 };
 
-export const LINEAR_KIND_LABELS: Record<string, string> = {
+const LINEAR_KIND_LABELS: Record<string, string> = {
   assigned: "Assigned to me",
   mentioned: "I'm @-mentioned",
   created: "Any issue created",
   labeled: "A label is added",
 };
 
-export const JIRA_KIND_LABELS: Record<string, string> = {
+const JIRA_KIND_LABELS: Record<string, string> = {
   assigned: "Assigned to me",
   mentioned: "I'm mentioned",
   created: "Any issue created",
@@ -158,7 +159,7 @@ export const JIRA_KIND_LABELS: Record<string, string> = {
 };
 
 /** PagerDuty's `incident.*` kinds, as people read them. */
-export const PAGERDUTY_KIND_LABELS: Record<string, string> = {
+const PAGERDUTY_KIND_LABELS: Record<string, string> = {
   "incident.triggered": "Triggered",
   "incident.acknowledged": "Acknowledged",
   "incident.unacknowledged": "Unacknowledged",
@@ -174,7 +175,7 @@ export const PAGERDUTY_KIND_LABELS: Record<string, string> = {
   "incident.annotated": "Annotated",
 };
 
-export const SENTRY_KIND_LABELS: Record<string, string> = {
+const SENTRY_KIND_LABELS: Record<string, string> = {
   issue_created: "New issue",
   issue_unresolved: "Issue regressed",
   issue_resolved: "Issue resolved",
@@ -186,16 +187,25 @@ export const SENTRY_KIND_LABELS: Record<string, string> = {
   metric_alert_resolved: "Metric alert resolved",
 };
 
-export const ALERTMANAGER_KIND_LABELS: Record<string, string> = {
+const ALERTMANAGER_KIND_LABELS: Record<string, string> = {
   firing: "Alerts firing",
   resolved: "Alerts resolved",
 };
 
-export const DATADOG_KIND_LABELS: Record<string, string> = {
+const DATADOG_KIND_LABELS: Record<string, string> = {
   triggered: "Monitor triggered",
   warning: "Monitor warning",
   no_data: "No data",
   recovered: "Monitor recovered",
+};
+
+const JENKINS_KIND_LABELS: Record<string, string> = {
+  started: "Build started",
+  succeeded: "Build succeeded",
+  failed: "Build failed",
+  unstable: "Build unstable",
+  aborted: "Build aborted",
+  not_built: "Not built",
 };
 
 const PERSONAL = ["review_requested", "mentioned", "assigned"] as const;
@@ -222,6 +232,7 @@ export const ALERTMANAGER_KINDS: EventKind[] = kinds(
   ALERTMANAGER_KIND_LABELS,
 );
 export const DATADOG_KINDS: EventKind[] = kinds(DATADOG_EVENT_KINDS, DATADOG_KIND_LABELS);
+const JENKINS_KINDS: EventKind[] = kinds(JENKINS_EVENT_KINDS, JENKINS_KIND_LABELS);
 
 /**
  * The kinds each event trigger offers as a checklist. Slack listens to
@@ -238,6 +249,7 @@ export const EVENT_KINDS: Record<string, EventKind[]> = {
   sentry: SENTRY_KINDS,
   alertmanager: ALERTMANAGER_KINDS,
   datadog: DATADOG_KINDS,
+  jenkins: JENKINS_KINDS,
 };
 
 /** The config key naming whom personal kinds are about, per type; null when none is. */
@@ -252,6 +264,7 @@ export const IDENTITY_KEY: Record<string, string | null> = {
   sentry: null,
   alertmanager: null,
   datadog: null,
+  jenkins: null,
 };
 
 /** A kind as people read it, falling back to its value with the punctuation spaced. */
@@ -357,6 +370,8 @@ export function eventTriggerSummary(type: string, config: Record<string, unknown
         "monitors",
         "on",
       )}`;
+    case "jenkins":
+      return `${named("any finished build")}${where("jobs", "of")}${where("branches", "on")}`;
     default:
       return "";
   }
@@ -364,7 +379,7 @@ export function eventTriggerSummary(type: string, config: Record<string, unknown
 
 /**
  * An event trigger on a work's page: its summary line, and for a self-secret
- * trigger (Pylon, Alertmanager, Datadog) the URL it listens on, the header
+ * trigger (Pylon, Alertmanager, Datadog, Jenkins) the URL it listens on, the header
  * name, whether a secret is set, and a Regenerate button that mints a new
  * secret client-side, PATCHes it, and shows it once. Test ids are
  * `<type>-trigger-details` and `<type>-secret-state`.

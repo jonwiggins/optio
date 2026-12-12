@@ -120,7 +120,7 @@ struct ServerRow: View {
                 ServerDot(color: server.color, size: 12)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.body).foregroundStyle(.primary)
-                    Text(server.host).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(server.host).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     HStack(spacing: 4) {
                         if let probe {
                             Text(probe.label).foregroundStyle(probe.tone.textStyle)
@@ -130,7 +130,7 @@ struct ServerRow: View {
                         }
                     }
                     .font(.caption)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 }
                 Spacer()
                 if isActive {

@@ -189,6 +189,117 @@ describe("parseCodexEvent", () => {
     expect(result.entries[0].content).toContain("$0.0500");
   });
 
+  describe("current codex exec --json (item events)", () => {
+    const parse = (event: object) => parseCodexEvent(JSON.stringify(event), TASK_ID);
+
+    it("takes the session id from thread.started", () => {
+      const result = parse({ type: "thread.started", thread_id: "thread-123" });
+      expect(result.entries).toHaveLength(0);
+      expect(result.sessionId).toBe("thread-123");
+    });
+
+    it("parses an agent message as text", () => {
+      const result = parse({
+        type: "item.completed",
+        item: { id: "item_1", type: "agent_message", text: "Hi! How can I help?" },
+      });
+      expect(result.entries).toHaveLength(1);
+      expect(result.entries[0].type).toBe("text");
+      expect(result.entries[0].content).toBe("Hi! How can I help?");
+    });
+
+    it("parses reasoning as thinking", () => {
+      const result = parse({
+        type: "item.completed",
+        item: { id: "item_0", type: "reasoning", text: "**Greeting the user**" },
+      });
+      expect(result.entries[0].type).toBe("thinking");
+      expect(result.entries[0].content).toBe("**Greeting the user**");
+    });
+
+    it("parses a command execution as a tool call and its result", () => {
+      const result = parse({
+        type: "item.completed",
+        item: {
+          id: "item_2",
+          type: "command_execution",
+          command: "bash -lc 'git status'",
+          aggregated_output: "On branch main\n",
+          exit_code: 0,
+          status: "completed",
+        },
+      });
+      expect(result.entries.map((e) => e.type)).toEqual(["tool_use", "tool_result"]);
+      expect(result.entries[0].content).toBe("$ bash -lc 'git status'");
+      expect(result.entries[0].metadata?.toolUseId).toBe("item_2");
+      expect(result.entries[1].content).toContain("On branch main");
+      expect(result.entries[1].metadata?.toolUseId).toBe("item_2");
+    });
+
+    it("parses an MCP tool call and its result", () => {
+      const result = parse({
+        type: "item.completed",
+        item: {
+          id: "item_3",
+          type: "mcp_tool_call",
+          server: "posthog",
+          tool: "projects-get",
+          arguments: { limit: 1 },
+          result: { content: [{ type: "text", text: '[{"id":1}]' }] },
+          status: "completed",
+        },
+      });
+      expect(result.entries.map((e) => e.type)).toEqual(["tool_use", "tool_result"]);
+      expect(result.entries[0].metadata?.toolName).toBe("posthog__projects-get");
+      expect(result.entries[1].content).toBe('[{"id":1}]');
+    });
+
+    it("parses a file change as an edit", () => {
+      const result = parse({
+        type: "item.completed",
+        item: {
+          id: "item_4",
+          type: "file_change",
+          changes: [{ path: "src/a.ts", kind: "update" }],
+          status: "completed",
+        },
+      });
+      expect(result.entries[0].type).toBe("tool_use");
+      expect(result.entries[0].content).toBe("Edit src/a.ts");
+    });
+
+    it("skips started and updated items so nothing shows twice", () => {
+      const item = { id: "item_1", type: "agent_message", text: "partial" };
+      expect(parse({ type: "item.started", item }).entries).toHaveLength(0);
+      expect(parse({ type: "item.updated", item }).entries).toHaveLength(0);
+    });
+
+    it("parses an error item as a system notice, since it does not end the turn", () => {
+      const result = parse({
+        type: "item.completed",
+        item: { id: "item_0", type: "error", message: "Model metadata for `x` not found." },
+      });
+      expect(result.entries[0].type).toBe("system");
+      expect(result.entries[0].content).toBe("Model metadata for `x` not found.");
+    });
+
+    it("parses turn.failed as an error", () => {
+      const result = parse({ type: "turn.failed", error: { message: "401 Unauthorized" } });
+      expect(result.entries[0].type).toBe("error");
+      expect(result.entries[0].content).toBe("401 Unauthorized");
+    });
+
+    it("parses turn.completed usage", () => {
+      const result = parse({
+        type: "turn.completed",
+        usage: { input_tokens: 1200, cached_input_tokens: 800, output_tokens: 40 },
+      });
+      expect(result.entries[0].type).toBe("info");
+      expect(result.entries[0].metadata?.inputTokens).toBe(1200);
+      expect(result.entries[0].metadata?.outputTokens).toBe(40);
+    });
+  });
+
   it("skips unknown JSON events", () => {
     const line = JSON.stringify({ type: "stream_delta", data: "partial" });
     const result = parseCodexEvent(line, TASK_ID);
