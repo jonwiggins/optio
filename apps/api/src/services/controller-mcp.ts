@@ -71,7 +71,10 @@ export function createControllerMcp(
     description: string,
     shape: S,
     write: boolean,
-    call: (input: z.output<z.ZodObject<S>>) => Promise<unknown>,
+    call: (
+      input: z.output<z.ZodObject<S>>,
+      recordOwner: (ownerId: string | null) => void,
+    ) => Promise<unknown>,
     destructive = false,
   ) {
     if (write && principal.access !== "manage") return;
@@ -94,6 +97,9 @@ export function createControllerMcp(
       async (args) => {
         let success = false;
         let approvalId: string | undefined;
+        // A successful edit or deletion can remove the evidence of who
+        // owned the work. Keep the pre-change owner out of the tool result.
+        let priorOwnerId: string | null | undefined;
         try {
           if (write) controller.requireManage(principal);
           const parsed = z.object(shape).parse(args);
@@ -110,7 +116,9 @@ export function createControllerMcp(
               403,
               "Session authorization expired before execution",
             );
-          const result = await call(parsed);
+          const result = await call(parsed, (id) => {
+            priorOwnerId = id;
+          });
           if (write && principal.run?.sessionId) {
             const href = (result as { href?: string })?.href;
             await sessionFrame(principal.run.sessionId, {
@@ -165,6 +173,7 @@ export function createControllerMcp(
               workspaceId: principal.actor.workspaceId,
               userId: principal.actor.userId ?? undefined,
               action: `mcp.${name}`,
+              priorOwnerId: success ? priorOwnerId : undefined,
               success,
               params: {
                 ...(typeof args.id === "string" ? { id: args.id } : {}),
@@ -273,7 +282,8 @@ export function createControllerMcp(
     "Replace a recurring definition's five attributes. Supply the complete desired spec; its kind stays fixed. Use set_schedule for a focused schedule change.",
     { id, spec: WorkSpecSchema },
     true,
-    (input) => controller.updateControllerWork(principal, input.id, input.spec),
+    (input, recordOwner) =>
+      controller.updateControllerWork(principal, input.id, input.spec, recordOwner),
     true,
   );
   tool(
@@ -540,8 +550,12 @@ export function createControllerMcp(
     "Delete a recurring definition and its triggers. A Job's run history is also deleted; tasks and terminals spawned by other definitions remain. Cancel runs or archive agents with their control tools instead.",
     { id },
     true,
-    async (input) =>
-      (await import("./controller-controls.js")).deleteControllerWork(principal, input.id),
+    async (input, recordOwner) =>
+      (await import("./controller-controls.js")).deleteControllerWork(
+        principal,
+        input.id,
+        recordOwner,
+      ),
     true,
   );
   tool(

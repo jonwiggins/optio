@@ -345,7 +345,12 @@ function checkSpec(p: ControllerPrincipal, spec: WorkSpec) {
 export async function createControllerWork(p: ControllerPrincipal, spec: WorkSpec) {
   return workWrite.createWork(checkSpec(p, spec), p.actor);
 }
-export async function updateControllerWork(p: ControllerPrincipal, id: string, spec: WorkSpec) {
+export async function updateControllerWork(
+  p: ControllerPrincipal,
+  id: string,
+  spec: WorkSpec,
+  recordOwner?: (ownerId: string | null) => void,
+) {
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   if (work.kind !== "definition")
@@ -360,6 +365,7 @@ export async function updateControllerWork(p: ControllerPrincipal, id: string, s
       ...checked.settings,
       controllerAccess: work.data.settings?.controllerAccess ?? "off",
     };
+  if (work.data.ownerUserId) recordOwner?.(work.data.ownerUserId);
   return workWrite.updateWork(id, checked, p.actor);
 }
 

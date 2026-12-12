@@ -1,7 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
+  optioActions,
   localHosts,
   persistentAgents,
   prReviews,
@@ -9,6 +10,7 @@ import {
   workDefinitions,
   workflowRuns,
 } from "../db/schema.js";
+import { visibleAction } from "./optio-action-service.js";
 import { canSee, type Actor } from "./ownership.js";
 
 const TASK_EVENTS = new Set([
@@ -111,6 +113,27 @@ export async function globalEventFor(
       (ownerUserId !== null && typeof ownerUserId !== "string")
     )
       return null;
+    if (
+      !actor.userId ||
+      !actor.workspaceId ||
+      workspaceId !== actor.workspaceId ||
+      !("actionId" in audience) ||
+      typeof audience.actionId !== "string"
+    )
+      return null;
+    // The owner at publication may differ from the owner at delivery.
+    // Apply the same check as both HTTP lists, including for admins.
+    const [action] = await db
+      .select({ id: optioActions.id })
+      .from(optioActions)
+      .where(
+        and(
+          eq(optioActions.id, audience.actionId),
+          eq(optioActions.workspaceId, actor.workspaceId),
+          visibleAction(actor.userId),
+        ),
+      );
+    if (!action) return null;
     resource = { workspaceId, ownerUserId };
   } else if (["auth:failed", "auth:status_changed"].includes(event.type)) {
     // These are deployment-wide status nudges about the global agent credential.
