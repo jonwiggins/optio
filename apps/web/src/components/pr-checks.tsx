@@ -136,7 +136,12 @@ function CheckList({
       </span>
       {(!data || !rows?.length) && (
         <span role="status" className="block px-3 py-3">
-          {error ?? (loading ? "Loading checks…" : "No checks reported for this commit.")}
+          {error ??
+            (loading
+              ? "Loading checks…"
+              : data?.partial
+                ? "No visible checks for this commit."
+                : "No checks reported for this commit.")}
         </span>
       )}
       {data?.partial && (

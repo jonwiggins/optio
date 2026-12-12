@@ -11,6 +11,24 @@ vi.mock("../services/git-token-service.js", async (orig) => ({
 }));
 
 describe("GET /api/pull-requests/checks", () => {
+  it("does not borrow credentials from another workspace with sign-in disabled", async () => {
+    const workspace = await insertWorkspace();
+    const repo = await insertRepo({ workspaceId: workspace.id });
+    const app = await buildRouteTestApp(prReviewRoutes, { user: null });
+    platformFor.mockClear();
+    try {
+      const result = await app.inject({
+        method: "GET",
+        url: "/api/pull-requests/checks",
+        query: { prUrl: `${repo.repoUrl}/pull/1` },
+      });
+      expect(result.statusCode).toBe(404);
+      expect(platformFor).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("uses a registered repo and the provider's current head, even for a viewer", async () => {
     const workspace = await insertWorkspace();
     const other = await insertWorkspace();
@@ -35,7 +53,8 @@ describe("GET /api/pull-requests/checks", () => {
       const ri = parseRepoUrl(repo.repoUrl);
       const getPullRequest = vi.fn().mockResolvedValue({ headSha: "abcdef" });
       const getCheckDetails = vi.fn().mockResolvedValue({
-        partial: false,
+        partial: true,
+        workflowsOnly: false,
         checks: [
           {
             name: "Build",
@@ -58,7 +77,8 @@ describe("GET /api/pull-requests/checks", () => {
       expect(res.headers["cache-control"]).toContain("no-store");
       expect(res.json()).toEqual({
         headSha: "abcdef",
-        partial: false,
+        partial: true,
+        workflowsOnly: false,
         checks: [
           { name: "Build", status: "failure", url: job },
           { name: "External", status: "success" },

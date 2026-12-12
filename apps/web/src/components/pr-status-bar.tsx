@@ -28,7 +28,10 @@ export function PrStatusBar({
   prState?: PrState;
   actions?: ReactNode;
 }) {
-  const hasChecks = prUrl || (checksStatus && checksStatus !== "none");
+  // The watcher may have no native check runs even when commit statuses exist.
+  const known =
+    checksStatus === "passing" || checksStatus === "failing" || checksStatus === "pending";
+  const hasChecks = prUrl || known;
   const hasReview = reviewStatus && reviewStatus !== "none";
   const hasPrState = prState && prState !== "open";
   if (!hasChecks && !hasReview && !hasPrState && !actions) return null;
@@ -37,12 +40,8 @@ export function PrStatusBar({
     <div className="flex items-center gap-4 text-xs flex-wrap">
       {hasChecks && (
         <PrChecks prUrl={prUrl} headSha={headSha}>
-          {!checksStatus || checksStatus === "none" ? (
-            checksStatus ? (
-              "No CI"
-            ) : (
-              "CI checks"
-            )
+          {!known ? (
+            "CI checks"
           ) : (
             <span
               className={cn(
@@ -61,9 +60,7 @@ export function PrStatusBar({
                     ? "bg-success"
                     : checksStatus === "failing"
                       ? "bg-error"
-                      : checksStatus === "pending"
-                        ? "bg-warning animate-pulse"
-                        : "bg-warning",
+                      : "bg-warning animate-pulse",
                 )}
               />
               CI: {checksStatus}

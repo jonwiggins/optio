@@ -15,6 +15,18 @@ import type {
   RepoContent,
 } from "@optio/shared";
 
+interface ActionRun {
+  id: number;
+  name?: string;
+  status: string;
+  conclusion?: string | null;
+  html_url?: string;
+}
+
+function runStatus(run: ActionRun): string {
+  return run.status === "completed" ? (run.conclusion ?? "unknown") : run.status;
+}
+
 const PAT_FORBIDDEN = /resource not accessible by personal access token/i;
 
 /**
@@ -270,13 +282,58 @@ export class GitHubPlatform implements GitPlatform {
     return out;
   }
 
+  /**
+   * GitHub can grant Actions read access without Checks. Bound the fan-out
+   * to one page of workflows and one job page for each of the first five.
+   * Keep a labelled summary for any run whose jobs we cannot fully expand.
+   */
+  private async actionCheckDetails(ri: RepoIdentifier, sha: string): Promise<PrCheckDetails> {
+    const init = {
+      headers: this.headers(),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    } as const;
+    const { workflow_runs: runs } = await this.fetchJson<{ workflow_runs: ActionRun[] }>(
+      this.url(ri, `/actions/runs?head_sha=${sha}&per_page=100`),
+      init,
+    );
+    const pages = await Promise.all(
+      runs.slice(0, 5).map(async (run) => {
+        // Always build a URL on the registered repo rather than following jobs_url.
+        if (!Number.isSafeInteger(run.id) || run.id <= 0) return null;
+        return this.fetchJson<{ jobs: ActionRun[]; total_count: number }>(
+          this.url(ri, `/actions/runs/${run.id}/jobs?filter=latest&per_page=100`),
+          init,
+        ).catch(() => null);
+      }),
+    );
+
+    const checks: PrCheckDetails["checks"] = [];
+    let jobsShown = 0;
+    for (const [i, run] of runs.entries()) {
+      const page = pages[i];
+      const name = run.name || `Run #${run.id}`;
+      const jobs = page?.jobs ?? [];
+      for (const job of jobs) {
+        checks.push({
+          name: `${name} / ${job.name || "Job"}`,
+          status: runStatus(job),
+          url: job.html_url,
+        });
+        jobsShown++;
+      }
+      if (!jobs.length || !page || jobs.length < page.total_count) {
+        checks.push({ name: `Workflow · ${name}`, status: runStatus(run), url: run.html_url });
+      }
+    }
+    // Even a complete Actions response can omit third-party check runs.
+    return { checks, partial: true, workflowsOnly: runs.length > 0 && jobsShown === 0 };
+  }
+
   /** Include commit status contexts (external CI) alongside native check runs. */
   async getCheckDetails(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails> {
     const sha = encodeURIComponent(commitSha);
-    const read = async (
-      path: string,
-      key: "check_runs" | "workflow_runs" | "statuses",
-    ): Promise<PrCheckDetails> => {
+    const read = async (path: string, key: "check_runs" | "statuses"): Promise<PrCheckDetails> => {
       const checks: PrCheckDetails["checks"] = [];
       for (let page = 1; page <= 5; page++) {
         const url = this.url(
@@ -299,7 +356,7 @@ export class GitHubPlatform implements GitPlatform {
                 }
               : {
                   name: r.name ?? "Check",
-                  status: r.status === "completed" ? (r.conclusion ?? "unknown") : r.status,
+                  status: runStatus(r),
                   url: r.html_url,
                 },
           );
@@ -313,9 +370,15 @@ export class GitHubPlatform implements GitPlatform {
 
     const [runs, statuses] = await Promise.allSettled([
       read(`/commits/${sha}/check-runs?filter=latest`, "check_runs").catch(async (err) => {
-        if (!(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body))) throw err;
-        const workflows = await read(`/actions/runs?head_sha=${sha}`, "workflow_runs");
-        return { ...workflows, workflowsOnly: true };
+        if (
+          !(err instanceof GitHubApiError) ||
+          err.status !== 403 ||
+          err.isPrimaryRateLimit ||
+          err.isSecondaryRateLimit ||
+          err.retryAfterMs !== null
+        )
+          throw err;
+        return this.actionCheckDetails(ri, sha);
       }),
       read(`/commits/${sha}/status`, "statuses"),
     ]);

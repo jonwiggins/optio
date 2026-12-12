@@ -8,6 +8,13 @@ import {
 } from "./parse-repo-url.js";
 
 describe("parseRepoUrl", () => {
+  it("retains the parser's .git suffix rules and handles long runs of internal slashes", () => {
+    expect(parseRepoUrl("https://github.com/o/r.git/")?.repo).toBe("r");
+    expect(parseRepoUrl("https://github.com/o/r.git//")?.repo).toBe("r.git");
+    const slashes = "/".repeat(30_000);
+    expect(parsePrUrl(`https://github.com/o/r/pull/42${slashes}files///`)?.prNumber).toBe(42);
+  });
+
   it("parses GitHub HTTPS URL", () => {
     const result = parseRepoUrl("https://github.com/owner/repo");
     expect(result).toEqual({
@@ -392,6 +399,8 @@ describe("prCheckLink", () => {
     const repo = parsePrUrl("https://github.com/Owner/App/pull/4")!;
     const job = "https://github.com/owner/app/actions/runs/3/job/4";
     expect(prCheckLink(repo, job + "?token=sensitive#details")).toBe(job);
+    const actionsJob = "https://github.com/owner/app/runs/3/jobs/4";
+    expect(prCheckLink(repo, actionsJob)).toBe(actionsJob);
     for (const target of [
       null,
       "javascript:alert(1)",

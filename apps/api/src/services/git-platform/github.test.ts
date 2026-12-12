@@ -82,13 +82,96 @@ describe("GitHubPlatform", () => {
     it("flags workflow-only access and unavailable status contexts", async () => {
       mockJsonResponse({ message: "Resource not accessible by personal access token" }, false, 403);
       mockJsonResponse({}, false, 403);
-      mockJsonResponse({ total_count: 1, workflow_runs: [{ name: "CI", status: "in_progress" }] });
+      mockJsonResponse({
+        total_count: 1,
+        workflow_runs: [{ id: 17, name: "CI", status: "in_progress" }],
+      });
+      mockJsonResponse({}, false, 403);
       await expect(platform.getCheckDetails(ri, "abc")).resolves.toEqual({
         partial: true,
         workflowsOnly: true,
-        checks: [{ name: "CI", status: "in_progress" }],
+        checks: [{ name: "Workflow · CI", status: "in_progress" }],
       });
       expect(mockFetch.mock.calls[2][0]).toContain("/actions/runs?head_sha=abc");
+    });
+
+    it("shows individual Actions jobs when Checks is forbidden, preserving external statuses", async () => {
+      const link = "https://github.com/acme/widgets/actions/runs/33/job/8";
+      mockJsonResponse({ message: "Resource not accessible by integration" }, false, 403);
+      mockJsonResponse({ total_count: 1, statuses: [{ context: "Preview", state: "pending" }] });
+      mockJsonResponse({
+        workflow_runs: [
+          { id: 33, name: "CI", status: "in_progress", jobs_url: "https://external.example/jobs" },
+        ],
+      });
+      mockJsonResponse({
+        total_count: 2,
+        jobs: [
+          { name: "Build", status: "completed", conclusion: "success", html_url: link },
+          { name: "Test", status: "queued" },
+        ],
+      });
+      expect(await platform.getCheckDetails(ri, "abc")).toEqual({
+        partial: true,
+        workflowsOnly: false,
+        checks: [
+          { name: "CI / Build", status: "success", url: link },
+          { name: "CI / Test", status: "queued" },
+          { name: "Preview", status: "pending" },
+        ],
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+      expect(mockFetch.mock.calls[3][0]).toBe(
+        "https://api.github.com/repos/acme/widgets/actions/runs/33/jobs?filter=latest&per_page=100",
+      );
+    });
+
+    it("bounds Actions reads and keeps summaries for incomplete, empty, failed and unexpanded job lists", async () => {
+      mockJsonResponse({}, false, 403);
+      mockJsonResponse({ total_count: 0, statuses: [] });
+      mockJsonResponse({
+        workflow_runs: Array.from({ length: 6 }, (_, i) => ({
+          id: i + 1,
+          name: `Run ${i + 1}`,
+          status: "completed",
+          conclusion: "failure",
+        })),
+      });
+      mockJsonResponse({ total_count: 2, jobs: [{ name: "Visible", status: "in_progress" }] });
+      mockJsonResponse({ total_count: 0, jobs: [] });
+      mockJsonResponse({}, false, 403);
+      mockJsonResponse({}, false, 500);
+      mockJsonResponse({
+        total_count: 1,
+        jobs: [{ name: "Lint", status: "completed", conclusion: "failure" }],
+      });
+      const result = await platform.getCheckDetails(ri, "abc");
+      expect(result.partial).toBe(true);
+      expect(result.workflowsOnly).toBe(false);
+      expect(result.checks.map((c) => c.name)).toEqual([
+        "Run 1 / Visible",
+        "Workflow · Run 1",
+        "Workflow · Run 2",
+        "Workflow · Run 3",
+        "Workflow · Run 4",
+        "Run 5 / Lint",
+        "Workflow · Run 6",
+      ]);
+      expect(mockFetch).toHaveBeenCalledTimes(8);
+    });
+
+    it("does not fan out on rate-limit responses or construct job paths from invalid run ids", async () => {
+      mockJsonResponse({ message: "secondary rate limit" }, false, 403);
+      mockJsonResponse({ total_count: 1, statuses: [{ context: "lint", state: "success" }] });
+      const result = await platform.getCheckDetails(ri, "abc");
+      expect(result.partial).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      mockJsonResponse({}, false, 403);
+      mockJsonResponse({ total_count: 0, statuses: [] });
+      mockJsonResponse({ workflow_runs: [{ id: "invalid", name: "CI", status: "queued" }] });
+      const fallback = await platform.getCheckDetails(ri, "abc");
+      expect(fallback.workflowsOnly).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(5);
     });
 
     it("flags a capped page and never reports an unreadable list as empty", async () => {
@@ -104,6 +187,7 @@ describe("GitHubPlatform", () => {
       expect(details.checks).toHaveLength(500);
       mockJsonResponse({}, false, 403);
       mockJsonResponse({ total_count: 0, statuses: [] });
+      mockJsonResponse({}, false, 403);
       await expect(platform.getCheckDetails(ri, "abc")).rejects.toThrow("Could not read");
     });
   });
