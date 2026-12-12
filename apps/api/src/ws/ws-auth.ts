@@ -3,7 +3,7 @@ import { validateSession, validateWsToken, type SessionUser } from "../services/
 import { validateApiKey } from "../services/api-key-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import { browserOriginAllowed } from "../utils/browser-origin.js";
-import { getUserRole } from "../services/workspace-service.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
 
 /** Minimal WebSocket interface for auth — avoids depending on @types/ws. */
 interface WsSocket {
@@ -101,7 +101,11 @@ export async function authenticateWsWithCredentials(
   }
 
   async function authorize(user: SessionUser, token?: string) {
-    const role = user.workspaceId ? await getUserRole(user.workspaceId, user.id) : null;
+    // `/ws/` sits outside the auth plugin: a deployment admin acting through
+    // the grant is noted in the workspace's activity log here.
+    const role = user.workspaceId
+      ? (await accessNotingDeploymentAdmin(user.workspaceId, user.id))?.role
+      : null;
     if (!role) {
       socket.close(4403, "Workspace membership required");
       return null;
