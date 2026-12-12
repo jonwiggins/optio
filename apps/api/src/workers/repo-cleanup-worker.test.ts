@@ -781,6 +781,53 @@ describe("repo-cleanup-worker", () => {
       expect(mockUpdateWorktree).toHaveBeenCalledWith("task-1", "removed");
     });
 
+    it("lists worktrees with whether their run's supervisor is alive", async () => {
+      mockListRepoPods.mockResolvedValue([makePod({ state: "ready" })]);
+      selectResults = [[], []];
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockRtExec.mockResolvedValueOnce(makeExecSession(""));
+
+      await processorFn();
+
+      const script = mockRtExec.mock.calls[0][1][2] as string;
+      expect(script).toContain("optio_run_pid() {");
+      expect(script).toContain(
+        `if optio_run_pid '/home/agent/optio/runs'/"$id" >/dev/null; then echo "$id live"; else echo "$id"; fi`,
+      );
+    });
+
+    it("keeps a terminal task's worktree while its run's supervisor is alive", async () => {
+      mockListRepoPods.mockResolvedValue([makePod({ state: "ready" })]);
+      selectResults = [
+        [], // soft stall detection: running tasks
+        [], // stale tasks
+      ];
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockRtExec.mockResolvedValueOnce(makeExecSession("task-1 live\n"));
+
+      await processorFn();
+
+      // The listing only: no task lookup, no claim, no removal
+      expect(mockRtExec).toHaveBeenCalledTimes(1);
+      expect(mockClaimRemoval).not.toHaveBeenCalled();
+      expect(mockUpdateWorktree).not.toHaveBeenCalled();
+    });
+
+    it("keeps an orphan worktree while its run's supervisor is alive", async () => {
+      mockListRepoPods.mockResolvedValue([makePod({ state: "ready" })]);
+      selectResults = [
+        [], // soft stall detection: running tasks
+        [], // stale tasks
+      ];
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockRtExec.mockResolvedValueOnce(makeExecSession("orphan-task-id live\n"));
+
+      await processorFn();
+
+      expect(mockRtExec).toHaveBeenCalledTimes(1);
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
+
     it("skips worktrees within grace period", async () => {
       const pod = makePod({ state: "ready" });
       // updatedAt 30 seconds ago — within the 2min grace period

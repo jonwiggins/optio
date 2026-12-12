@@ -235,8 +235,9 @@ export class FakeContainerRuntime implements ContainerRuntime {
       }
       // Utility shell execs. Scripts that kill agent processes (orphan
       // cleanup, stall recovery) must terminate live agent sessions so
-      // hanging runs are actually reapable, mirroring the real pod.
-      if (/\bpkill\b|\bkill\b/.test(script)) {
+      // hanging runs are actually reapable, mirroring the real pod. A
+      // `kill -0` only asks whether a pid is alive (RUN_ALIVE_HELPER).
+      if (/\bpkill\b|\bkill\b(?!\s+-0\b)/.test(script)) {
         for (const closeSession of this.sessionClosers.get(handle.id) ?? []) closeSession();
         this.killRunsOf(handle.id, "TERM");
       }
