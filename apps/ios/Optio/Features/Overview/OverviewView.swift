@@ -18,9 +18,11 @@ struct OverviewView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if model.loading, model.taskStats == nil {
+                // Nothing loaded yet: say why, or show that it is loading. (Not
+                // "Welcome": a server that can't be reached is not an empty one.)
+                if model.taskStats == nil, model.loading || model.error != nil {
                     if let error = model.error {
-                        List { ErrorRow(error: error, what: "the overview") { Task { await model.refresh(api: api) } } }.listStyle(.plain)
+                        ErrorPage(error: error, what: "the overview") { Task { await model.refresh(api: api) } }
                     } else {
                         List {
                             Section { SkeletonStrip(labels: ["Need you", "Running", "Waiting", "Recurring", "Agents"]) }
@@ -47,12 +49,10 @@ struct OverviewView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     AskOptioButton()
-                    Button { Task { await refreshAll() } } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("Refresh")
+                    Button { Task { await refreshAll() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     // Viewers are read-only: no "+" (Android hides it too).
                     if session.canCreateWork {
-                        Button { showNew = true } label: { Image(systemName: "plus") }
-                            .accessibilityLabel("New work")
+                        Button { showNew = true } label: { Label("New work", systemImage: "plus") }
                     }
                 }
             }
@@ -207,7 +207,7 @@ struct OverviewView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                 if session.canCreateWork {
-                    Button("New work") { showNew = true }.buttonStyle(.borderedProminent).tint(.primary)
+                    Button("New work") { showNew = true }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(AppTheme.accent)
                 }
                 UsageTokenBanners()
             }
@@ -253,7 +253,7 @@ struct ClusterSummaryCard: View {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 HStack(alignment: .firstTextBaseline) {
                     if let node {
-                        Text(node.name).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(node.name).font(.monoFootnote).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     }
                     Spacer()
                     if totalCost > 0 {

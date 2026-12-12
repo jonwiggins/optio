@@ -25,7 +25,7 @@ final class AnalyticsModel {
             performance = p; agents = a; failures = f; prs = r
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

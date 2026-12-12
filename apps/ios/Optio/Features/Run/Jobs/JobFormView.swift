@@ -204,7 +204,7 @@ struct JobFormView: View {
                 .textInputAutocapitalization(.never)
                 if !t.wrappedValue.path.isEmpty, let base = api.baseURL {
                     Text("\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/hooks/\(t.wrappedValue.path)")
-                        .font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
                 }
                 TextField("HMAC secret (optional)", text: t.secret)
                     .autocorrectionDisabled()
@@ -300,7 +300,7 @@ struct JobFormView: View {
             onSaved(saved)
             dismiss()
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
         }
     }
 }

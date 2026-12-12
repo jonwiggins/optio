@@ -1,3 +1,4 @@
+import { SubagentTracker, subagentFrames } from "./subagent-tracker.js";
 import { listAwsProfiles } from "./aws-profiles.js";
 import { dirname, join } from "node:path";
 import WebSocket from "ws";
@@ -199,9 +200,19 @@ export async function runDaemon(opts: {
   };
 
   /** Re-read a terminal's transcript (when known) and ship what's new. */
+  const subagents = new Map<string, { path: string; tracker: SubagentTracker }>();
   const flushTranscript = (terminalId: string): void => {
     const known = transcript.paths().find(([id]) => id === terminalId);
     if (!known) return;
+    if (ws?.readyState === WebSocket.OPEN) {
+      let reader = subagents.get(terminalId);
+      if (!reader || reader.path !== known[1]) {
+        reader = { path: known[1], tracker: new SubagentTracker(known[1], known[2]) };
+        subagents.set(terminalId, reader);
+      }
+      for (const batch of subagentFrames(reader.tracker.poll()))
+        sendRaw({ type: "subagent", terminalId, batch });
+    }
     const next = usage.update(terminalId, known[1], known[2]);
     if (next) send({ type: "usage", terminalId, usage: next });
     sendTranscript(terminalId, transcript.update(terminalId, known[1], known[2]));
@@ -222,6 +233,7 @@ export async function runDaemon(opts: {
       // process exits; read them once more so the stored conversation is
       // complete, ahead of the `exit` on the same socket.
       flushTranscript(msg.terminalId);
+      subagents.delete(msg.terminalId);
       usage.remove(msg.terminalId);
       transcript.remove(msg.terminalId);
     }
@@ -315,6 +327,7 @@ export async function runDaemon(opts: {
     void followCodex().finally(() => {
       for (const [terminalId] of transcript.paths()) {
         if (!manager.has(terminalId)) {
+          subagents.delete(terminalId);
           transcript.remove(terminalId);
           continue;
         }
@@ -441,14 +454,25 @@ export async function runDaemon(opts: {
     const {
       entries,
       error,
+      subagents: children,
       usage: recordedUsage,
     } = readSessionTranscript({
       agent: msg.agent,
       sessionId: msg.agentSessionId,
+      subagentsOnly: msg.subagentsOnly,
       allowedDirs: allowedDirs().map((d) => d.path),
       launchPrompt: msg.prompt,
     });
     if (recordedUsage) send({ type: "usage", terminalId: msg.terminalId, usage: recordedUsage });
+    for (const subagent of subagentFrames(children ?? []))
+      sendRaw({
+        type: "transcript-backfill",
+        requestId: msg.requestId,
+        terminalId: msg.terminalId,
+        subagent,
+        entries: [],
+        done: false,
+      });
     const batches: LocalTranscriptEntry[][] = [];
     for (let i = 0; i < entries.length; i += TRANSCRIPT_BATCH) {
       batches.push(entries.slice(i, i + TRANSCRIPT_BATCH));
@@ -574,6 +598,7 @@ export async function runDaemon(opts: {
           terminals: manager.terminalsSync(),
           claudeCredentials,
           transcriptBackfill: true,
+          subagentBackfill: true,
           manageDirs: remoteDirs,
           modelProviders: true,
           refreshLimits: true,
@@ -583,6 +608,7 @@ export async function runDaemon(opts: {
         socket.send(JSON.stringify(hello));
         // Usage snapshots replace totals on the server, so resending is safe.
         for (const msg of pendingUsage.values()) send(msg);
+        subagents.clear(); // Replay child rows after reconnect; their per-agent seqs are stable.
         for (const [terminalId] of transcript.paths()) {
           const current = usage.current(terminalId);
           if (current) send({ type: "usage", terminalId, usage: current });

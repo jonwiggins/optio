@@ -28,6 +28,10 @@ pi() { :; }
 node() { printf 'node %s\\n' "$*"; }
 codex() { printf '%s\\n' --dangerously-bypass-approvals-and-sandbox; }
 readlink() { printf '/tmp/optio/cursor-agent\\n'; }
+dpkg() { printf 'amd64\\n'; }
+sha256sum() { cat >/dev/null; }
+tar() { :; }
+chmod() { :; }
 mv() { :; }; rm() { :; }; mkdir() { :; }; cp() { :; }; ln() { :; }
 `;
   const r = spawnSync("sh", ["-ec", stub + commands.join("\n")], {
@@ -49,7 +53,7 @@ describe("selfhost images", () => {
       "@google/gemini-cli",
       "openclaw",
       "https://cursor.com/install",
-      "https://opencode.ai/install",
+      "https://github.com/anomalyco/opencode/releases/download/v1.14.20/opencode-linux-x64.tar.gz",
     ])
       assert.ok(out.includes(pkg), pkg);
     assert.ok(!out.includes("@modelcontextprotocol/"));
@@ -57,7 +61,13 @@ describe("selfhost images", () => {
     assert.equal(pi.dependencies["@earendil-works/pi-coding-agent"], "1.4.0");
     assert.equal(pi.overrides.undici, "8.12.3");
     assert.match(read("images/base.Dockerfile"), /git curl wget jq unzip tmux tini/);
-    assert.match(read("images/base.Dockerfile"), /awscli.amazonaws.com/);
+    assert.match(read("images/base.Dockerfile"), /sh \/tmp\/optio-tools\/aws-cli\.sh/);
+    assert.ok(
+      read("images/tools/aws-cli.sh")
+        .split("\n")
+        .map((line) => line.trim())
+        .includes('url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}-${version}.zip"'),
+    );
   });
   it("selects only requested runtimes, preserves an alternate Claude pin and npm OpenCode", () => {
     const out = installs("images/base.Dockerfile", {
@@ -73,7 +83,7 @@ describe("selfhost images", () => {
       "@github/copilot",
       "@google/gemini-cli",
       "https://cursor.com",
-      "https://opencode.ai",
+      "anomalyco/opencode",
     ])
       assert.ok(!out.includes(absent), absent);
   });

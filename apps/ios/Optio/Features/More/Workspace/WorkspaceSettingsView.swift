@@ -29,7 +29,7 @@ final class WorkspaceSettingsModel {
             role = detail.role
             error = nil
         } catch {
-            self.error = error
+            if !ErrorText.isCancellation(error) { self.error = error }
             return
         }
         members = (try? await api.listWorkspaceMembers(wsId)) ?? []
@@ -166,8 +166,8 @@ struct WorkspaceSettingsView: View {
         HStack(spacing: 10) {
             Image(systemName: roleIcon(m.role)).foregroundStyle(m.role == "admin" ? AppTheme.accent : .secondary).frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(m.displayName ?? m.email ?? m.userId).font(.subheadline).lineLimit(1)
-                if let e = m.email { Text(e).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(m.displayName ?? m.email ?? m.userId).font(.subheadline).lineLimit(2)
+                if let e = m.email { Text(e).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             }
             Spacer()
             if model.isAdmin {

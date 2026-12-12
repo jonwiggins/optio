@@ -36,7 +36,7 @@ export const CONTROLLER_TOOL_CATEGORIES = [
     name: "Agents",
     tools: [
       { name: "control_agent", description: "Pause, resume and archive agents" },
-      { name: "control_session", description: "Interrupt and end sessions" },
+      { name: "control_session", description: "Resume, interrupt and end sessions" },
       { name: "list_agents", description: "Find agents" },
       { name: "read_inbox", description: "Read agent messages" },
       { name: "send_message", description: "Message an agent" },

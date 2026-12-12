@@ -47,9 +47,11 @@ struct LegacyWatchLiveActivity: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     WatchExpandedLeading(state: state)
+                        .dynamicIsland(verticalPlacement: .belowIfTooWide)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     WatchExpandedTrailing(state: state)
+                        .dynamicIsland(verticalPlacement: .belowIfTooWide)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     WatchExpandedBottom(state: state)
@@ -345,8 +347,37 @@ struct WatchListRow: View {
     let item: WatchItem
     var large = false
     var showsLater = true
+    var narrow = false
 
     var body: some View {
+        if narrow { stacked } else { wide }
+    }
+
+    /// The name over its status and clock, for an island too narrow for one line.
+    private var stacked: some View {
+        Link(destination: URL(string: item.link) ?? DeepLink.needsYou.url) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    WhoGlyph(item: item, size: 12, colored: true).accessibilityHidden(true)
+                    Text(item.rowName)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    WatchRowStatus(item: item, font: .caption2.weight(.semibold))
+                    Spacer(minLength: 2)
+                    FitTimer(since: item.since, font: .caption2, style: AnyShapeStyle(Color.secondary))
+                }
+                .padding(.leading, 17)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var wide: some View {
         HStack(spacing: 8) {
             Link(destination: URL(string: item.link) ?? DeepLink.needsYou.url) {
                 HStack(spacing: 6) {
@@ -411,8 +442,27 @@ struct WatchDetailRow: View {
     let state: WatchState
     let item: WatchItem
     var large = false
+    var narrow = false
 
     var body: some View {
+        if narrow {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    WhoGlyph(item: item, size: 14, colored: true).accessibilityHidden(true)
+                    Text(item.kind == .task ? item.title : item.rowName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                WatchSinceTimer(state: state, font: .footnote)
+                WatchStatusLine(item: item, preview: state.phase == .waiting, font: .caption)
+            }
+        } else {
+            wide
+        }
+    }
+
+    private var wide: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 WhoGlyph(item: item, size: large ? 22 : 18, colored: true).accessibilityHidden(true)
@@ -435,6 +485,8 @@ struct WatchSessions: View {
     /// StandBy: larger type, no buttons.
     var large = false
     var buttons = true
+    /// An upright island (iPhone Duo): rows stack their name over their status.
+    var narrow = false
 
     var body: some View {
         switch state.phase {
@@ -442,7 +494,7 @@ struct WatchSessions: View {
             if state.listsRows {
                 VStack(alignment: .leading, spacing: large ? 8 : 4) {
                     ForEach(state.listed) { item in
-                        WatchListRow(item: item, large: large, showsLater: buttons && state.phase == .waiting)
+                        WatchListRow(item: item, large: large, showsLater: buttons && state.phase == .waiting && !narrow, narrow: narrow)
                     }
                     if let more = WatchCopy.moreLine(state) {
                         Link(destination: state.phase == .waiting ? DeepLink.needsYou.url : DeepLink.work(view: "active").url) {
@@ -451,13 +503,13 @@ struct WatchSessions: View {
                                 .foregroundStyle(Color.secondary)
                                 .fixedSize()
                         }
-                        .padding(.leading, large ? 15 : 13)
+                        .padding(.leading, narrow ? 0 : large ? 15 : 13)
                     }
                 }
             } else if let head = state.head {
                 VStack(alignment: .leading, spacing: large ? 10 : 7) {
-                    WatchDetailRow(state: state, item: head, large: large)
-                    if buttons { WatchButtons(state: state) }
+                    WatchDetailRow(state: state, item: head, large: large, narrow: narrow)
+                    if buttons { WatchButtons(state: state, narrow: narrow) }
                 }
             } else {
                 Text("No sessions running").font(large ? .title3 : .subheadline).foregroundStyle(.secondary)
@@ -484,11 +536,14 @@ struct WatchSessions: View {
 /// an open PR, else nothing.
 struct WatchButtons: View {
     let state: WatchState
+    /// An upright island: the buttons stack, each the island's width.
+    var narrow = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if let head = state.head, state.phase == .waiting || (state.phase == .working && WatchCopy.prURL(head) != nil) {
-            HStack(spacing: 8) {
+            let layout = narrow ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 if state.phase == .waiting {
                     let acts = WatchCopy.isAttentionTask(head) || WatchCopy.isFailedTask(head)
                     if WatchCopy.isAttentionTask(head) {
@@ -528,34 +583,84 @@ struct WatchButtons: View {
 
 // MARK: - Dynamic Island regions
 
+/// Whether the island is narrow: on an iPhone Duo it stands on its end beside the
+/// camera, so a region has room for a number or a symbol, not a word and a number
+/// side by side. Each region keeps its whole value there by dropping the
+/// decoration around it (icons, nouns, the clock) rather than shrinking into an
+/// ellipsis.
+struct IslandFit<Content: View>: View {
+    let content: (_ narrow: Bool) -> Content
+
+    init(@ViewBuilder content: @escaping (_ narrow: Bool) -> Content) {
+        self.content = content
+    }
+
+    @Environment(\.islandNarrowOverride) private var override
+
+    var body: some View {
+        if let override {
+            content(override)
+        } else if #available(iOS 27.0, *) {
+            IslandFitReader(content: content)
+        } else {
+            content(false)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct IslandFitReader<Content: View>: View {
+    let content: (Bool) -> Content
+    @Environment(\.isDynamicIslandLimitedInWidth) private var limited
+
+    var body: some View { content(limited) }
+}
+
+extension EnvironmentValues {
+    /// Draws the island regions as if it were (or weren't) upright, for the
+    /// snapshot renders and previews; nil follows the system.
+    @Entry var islandNarrowOverride: Bool? = nil
+}
+
+extension WatchCopy {
+    /// A count as the island prints it: past 99 it is "99+", so three digits never
+    /// push a narrow region past its edge.
+    static func islandCount(_ n: Int) -> String { n > 99 ? "99+" : "\(n)" }
+}
+
 /// Needs you: the yellow dot and count. Nothing waiting: the bot, purple while sessions
 /// run, grey otherwise.
 struct WatchCompactLeading: View {
     let state: WatchState
 
     var body: some View {
-        Group {
-            if state.phase == .waiting {
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.bubble.fill").font(.caption2).foregroundStyle(StatusColor.green)
-                    Text("\(state.needsYouCount)")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(StatusColor.green)
-                        .contentTransition(.numericText())
-                        .widgetAccentable()
-                        .fixedSize()
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(state.needsYouCount) need you")
-            } else {
-                if state.phase == .working, let head = state.head {
-                    WhoGlyph(item: head, size: 15, colored: true)
+        IslandFit { narrow in
+            Group {
+                if state.phase == .waiting {
+                    HStack(spacing: 4) {
+                        if !narrow {
+                            Image(systemName: "exclamationmark.bubble.fill").font(.caption2).foregroundStyle(StatusColor.green)
+                        }
+                        Text(WatchCopy.islandCount(state.needsYouCount))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(StatusColor.green)
+                            .contentTransition(.numericText())
+                            .widgetAccentable()
+                            .lineLimit(1)
+                            .minimumScaleFactor(narrow ? 0.6 : 1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(state.needsYouCount) need you")
                 } else {
-                    WatchGlyph(phase: state.phase == .working && state.runningCount == 0 ? .done : state.phase, size: 14)
+                    if state.phase == .working, let head = state.head {
+                        WhoGlyph(item: head, size: narrow ? 12 : 15, colored: true)
+                    } else {
+                        WatchGlyph(phase: state.phase == .working && state.runningCount == 0 ? .done : state.phase, size: narrow ? 11 : 14)
+                    }
                 }
             }
+            .padding(.leading, narrow ? 0 : 2)
         }
-        .padding(.leading, 2)
         .glanceTypeClamp()
     }
 }
@@ -566,34 +671,57 @@ struct WatchCompactTrailing: View {
     let state: WatchState
 
     var body: some View {
-        Group {
-            switch state.phase {
-            case .waiting, .working:
-                if state.runningCount > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "play.fill").font(.system(size: 8)).foregroundStyle(StatusColor.purple)
-                        Text("\(state.runningCount)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(StatusColor.purple)
-                            .contentTransition(.numericText())
-                            .fixedSize()
+        IslandFit { narrow in
+            Group {
+                switch state.phase {
+                case .waiting, .working:
+                    if state.runningCount > 0 {
+                        HStack(spacing: 4) {
+                            if !narrow {
+                                Image(systemName: "play.fill").font(.system(size: 8)).foregroundStyle(StatusColor.purple)
+                            }
+                            Text(WatchCopy.islandCount(state.runningCount))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(StatusColor.purple)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
+                                .minimumScaleFactor(narrow ? 0.6 : 1)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(state.runningCount) running")
+                    } else if state.phase == .waiting, let head = state.head {
+                        // A clock is five characters: an upright island has room for the dot.
+                        if narrow {
+                            WatchPhaseDot(phase: .waiting, size: 8)
+                        } else {
+                            FitTimer(since: head.since, font: .caption.weight(.semibold), style: AnyShapeStyle(StatusColor.green))
+                                .widgetAccentable()
+                        }
+                    } else if narrow {
+                        symbol("moon.zzz", label: "quiet")
+                    } else {
+                        Text("quiet").font(.caption).foregroundStyle(.secondary).fixedSize()
                     }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(state.runningCount) running")
-                } else if state.phase == .waiting, let head = state.head {
-                    FitTimer(since: head.since, font: .caption.weight(.semibold), style: AnyShapeStyle(StatusColor.green))
-                        .widgetAccentable()
-                } else {
-                    Text("quiet").font(.caption).foregroundStyle(.secondary).fixedSize()
+                case .offline:
+                    if narrow { symbol("wifi.slash", label: "offline") } else {
+                        Text("offline").font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
+                case .done:
+                    if narrow { symbol("checkmark", label: "ended") } else {
+                        Text("ended").font(.caption).foregroundStyle(.tertiary).fixedSize()
+                    }
                 }
-            case .offline:
-                Text("offline").font(.caption).foregroundStyle(.secondary).fixedSize()
-            case .done:
-                Text("ended").font(.caption).foregroundStyle(.tertiary).fixedSize()
             }
+            .padding(.trailing, narrow ? 0 : 2)
         }
-        .padding(.trailing, 2)
         .glanceTypeClamp()
+    }
+
+    private func symbol(_ name: String, label: String) -> some View {
+        Image(systemName: name)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel(label)
     }
 }
 
@@ -607,10 +735,12 @@ struct WatchMinimal: View {
             case .waiting:
                 ZStack {
                     Circle().fill(StatusColor.green)
-                    Text("\(state.needsYouCount)")
+                    Text(WatchCopy.islandCount(state.needsYouCount))
                         .font(.system(size: 11, weight: .bold).monospacedDigit())
                         .foregroundStyle(.black)
-                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, 2)
                         .contentTransition(.numericText())
                 }
                 .frame(width: 20, height: 20)
@@ -618,10 +748,12 @@ struct WatchMinimal: View {
             case .working where state.runningCount > 0:
                 ZStack {
                     Circle().fill(StatusColor.purple)
-                    Text("\(state.runningCount)")
+                    Text(WatchCopy.islandCount(state.runningCount))
                         .font(.system(size: 11, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
-                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, 2)
                         .contentTransition(.numericText())
                 }
                 .frame(width: 20, height: 20)
@@ -637,29 +769,45 @@ struct WatchExpandedLeading: View {
     let state: WatchState
 
     var body: some View {
-        Group {
-            switch state.phase {
-            case .working:
-                word(state.runningCount > 0 ? "In progress" : "All clear", systemImage: state.runningCount > 0 ? "circle.dotted" : "checkmark.circle")
-            case .waiting:
-                WatchCount(count: state.needsYouCount, noun: state.needsYouCount == 1 ? "needs you" : "need you", color: StatusColor.green)
-                    .widgetAccentable(state.needsYouCount > 0)
-            case .offline:
-                word("Offline", systemImage: "wifi.slash")
-            case .done:
-                word("Ended", systemImage: "checkmark")
+        IslandFit { narrow in
+            Group {
+                switch state.phase {
+                case .working:
+                    word(state.runningCount > 0 ? "In progress" : "All clear", systemImage: state.runningCount > 0 ? "circle.dotted" : "checkmark.circle", narrow: narrow)
+                case .waiting:
+                    if narrow {
+                        WatchIslandNumber(count: state.needsYouCount, systemImage: "exclamationmark.bubble.fill", color: StatusColor.green,
+                                          label: state.needsYouCount == 1 ? "needs you" : "need you")
+                            .widgetAccentable(state.needsYouCount > 0)
+                    } else {
+                        WatchCount(count: state.needsYouCount, noun: state.needsYouCount == 1 ? "needs you" : "need you", color: StatusColor.green)
+                            .widgetAccentable(state.needsYouCount > 0)
+                    }
+                case .offline:
+                    word("Offline", systemImage: "wifi.slash", narrow: narrow)
+                case .done:
+                    word("Ended", systemImage: "checkmark", narrow: narrow)
+                }
             }
+            .padding(.leading, narrow ? 0 : 4)
         }
-        .padding(.leading, 4)
         .glanceTypeClamp()
     }
 
-    private func word(_ text: String, systemImage: String) -> some View {
-        Label(text, systemImage: systemImage)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize()
+    @ViewBuilder
+    private func word(_ text: String, systemImage: String, narrow: Bool) -> some View {
+        if narrow {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(text)
+        } else {
+            Label(text, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 }
 
@@ -668,15 +816,21 @@ struct WatchExpandedTrailing: View {
     let state: WatchState
 
     var body: some View {
-        Group {
-            switch state.phase {
-            case .waiting, .working:
-                WatchCount(count: state.runningCount, noun: "running", color: StatusColor.purple, alignment: .trailing)
-            case .offline, .done:
-                EmptyView()
+        IslandFit { narrow in
+            Group {
+                switch state.phase {
+                case .waiting, .working:
+                    if narrow {
+                        WatchIslandNumber(count: state.runningCount, systemImage: "play.fill", color: StatusColor.purple, label: "running")
+                    } else {
+                        WatchCount(count: state.runningCount, noun: "running", color: StatusColor.purple, alignment: .trailing)
+                    }
+                case .offline, .done:
+                    EmptyView()
+                }
             }
+            .padding(.trailing, narrow ? 0 : 4)
         }
-        .padding(.trailing, 4)
         .glanceTypeClamp()
     }
 }
@@ -686,10 +840,35 @@ struct WatchExpandedBottom: View {
     let state: WatchState
 
     var body: some View {
-        WatchSessions(state: state)
-            .padding(.horizontal, 4)
-            .padding(.top, 6)
-            .glanceTypeClamp()
+        IslandFit { narrow in
+            WatchSessions(state: state, narrow: narrow)
+                .padding(.horizontal, narrow ? 0 : 4)
+                .padding(.top, narrow ? 2 : 6)
+        }
+        .glanceTypeClamp()
+    }
+}
+
+/// A count in an upright island: the symbol says what it counts, the number under
+/// it, centred, never shortened.
+struct WatchIslandNumber: View {
+    let count: Int
+    let systemImage: String
+    let color: Color
+    let label: String
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Image(systemName: systemImage).font(.caption2.weight(.semibold))
+            Text(WatchCopy.islandCount(count))
+                .font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .contentTransition(.numericText())
+        }
+        .foregroundStyle(count > 0 ? color : Color.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(count) \(label)")
     }
 }
 

@@ -8,7 +8,7 @@ import Foundation
 ///   optio://needs-you               (the Work list, Active view — needs-you rows rank first)
 ///   optio://section/work?view=active|recurring|agents|history|all   (`.work(view:)`; legacy section/sessions)
 ///   optio://section/<name>          (work|reviews|inbox|prompts|repos|machines|connections|analytics|costs|
-///                                    activity|cluster|more; legacy sessions|tasks|jobs|scheduled|agents|local|issues map onto those)
+///                                    activity|cluster|overview|more; legacy sessions|tasks|jobs|scheduled|agents|local|issues map onto those)
 ///   optio://settings                (the app's settings; the server's test push links here)
 public enum DeepLink: Hashable, Sendable {
     case task(String), local(String, compose: Bool), agent(String, compose: Bool), session(String)

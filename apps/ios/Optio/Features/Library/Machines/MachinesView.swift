@@ -151,7 +151,7 @@ struct MachinesView: View {
                     Text(group.label)
                         .font(group.kind == .repo ? .footnote.monospaced().weight(.semibold) : .footnote.weight(.semibold))
                         .foregroundStyle(Color(.secondaryLabel))
-                        .lineLimit(1).truncationMode(.head)
+                        .lineLimit(2).truncationMode(.head)
                     Spacer(minLength: Spacing.s)
                     if let summary = group.work.nowSummary {
                         Text(summary).font(.footnote).foregroundStyle(Color(.tertiaryLabel))
@@ -193,7 +193,7 @@ struct MachinesView: View {
             hosts = try await api.listLocalHosts()
             error = nil
         } catch {
-            if !loaded { self.error = error }
+            if !loaded { if !ErrorText.isCancellation(error) { self.error = error } }
         }
         loaded = true
     }
@@ -203,7 +203,7 @@ struct MachinesView: View {
             try await api.deleteLocalHost(host.id)
             hosts.removeAll { $0.id == host.id }
         } catch {
-            actionError = error.localizedDescription
+            actionError = error.userMessage
         }
     }
 }
@@ -252,11 +252,11 @@ private struct MachineHeader: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.s) {
                 StateDot(tone: online ? .success : .idle)
-                Text(host.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                Text(host.name).font(.headline).foregroundStyle(.primary).lineLimit(2)
                 Text(seen)
                     .font(.footnote)
                     .foregroundStyle(online ? Tone.success.textStyle : AnyShapeStyle(Color(.tertiaryLabel)))
-                    .lineLimit(1)
+                    .fixedSize()
                 Spacer(minLength: Spacing.s)
                 Menu {
                     Button(role: .destructive, action: onForget) { Label("Forget machine", systemImage: "trash") }
@@ -266,10 +266,10 @@ private struct MachineHeader: View {
                 .accessibilityLabel("\(host.name) options")
             }
             HStack(spacing: Spacing.s) {
-                Text(facts).lineLimit(1).truncationMode(.middle)
+                Text(facts).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 if let summary {
                     Spacer(minLength: Spacing.s)
-                    Text(summary).foregroundStyle(Color(.secondaryLabel)).lineLimit(1)
+                    Text(summary).foregroundStyle(Color(.secondaryLabel)).fixedSize()
                 }
             }
             .font(.footnote)
@@ -335,7 +335,7 @@ struct MachineAgentLimit: View {
                 error = nil
                 onChanged(updated)
             } catch {
-                self.error = error.localizedDescription
+                self.error = error.userMessage
             }
             saveTask = nil
         }
@@ -361,11 +361,11 @@ private struct MachineDirectories: View {
                             .frame(width: 14)
                         Text(WorkFeed.shortDir(dir.path) ?? dir.path)
                             .font(.caption.monospaced())
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .truncationMode(.head)
                         if let repo = WorkFeed.shortRepo(dir.repoUrl) {
                             Spacer(minLength: Spacing.s)
-                            Text(repo).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                            Text(repo).font(.caption2).foregroundStyle(.secondary).lineLimit(2).truncationMode(.head).multilineTextAlignment(.trailing)
                         }
                     }
                 }

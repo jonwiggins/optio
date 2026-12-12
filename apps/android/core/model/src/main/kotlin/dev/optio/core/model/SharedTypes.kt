@@ -808,6 +808,12 @@ data class ContainerSpec(
     val preStop: List<String>? = null,
     /** Kubernetes service account name for the pod (for workload identity). */
     val serviceAccountName: String? = null,
+    /** UID the main container runs as. */
+    val runAsUser: Double? = null,
+    /** Seccomp profile for the main container. */
+    val seccompProfile: String? = null,
+    /** AppArmor profile for the main container. */
+    val appArmorProfile: String? = null,
 ) {
     @Serializable(with = ImagePullPolicy.Companion::class)
     enum class ImagePullPolicy(override val raw: String) : RawEnum {
@@ -1448,6 +1454,7 @@ data class PullRequest(
 data class CICheck(
     val name: String,
     val status: Status,
+    /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
     val conclusion: Conclusion? = null,
 ) {
     @Serializable(with = Status.Companion::class)
@@ -1464,9 +1471,14 @@ data class CICheck(
     @Serializable(with = Conclusion.Companion::class)
     enum class Conclusion(override val raw: String) : RawEnum {
         SUCCESS("success"),
-        FAILURE("failure"),
+        NEUTRAL("neutral"),
         SKIPPED("skipped"),
+        FAILURE("failure"),
         CANCELLED("cancelled"),
+        TIMED_OUT("timed_out"),
+        ACTION_REQUIRED("action_required"),
+        STARTUP_FAILURE("startup_failure"),
+        STALE("stale"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");
 
@@ -2241,8 +2253,55 @@ data class LocalTranscriptEntry(
     val at: String? = null,
 )
 
+/** A native Claude or Codex child, scoped to one Optio session. */
+@Serializable
+data class SessionSubagent(
+    val id: String,
+    val parentId: String? = null,
+    val runtime: Runtime,
+    val name: String,
+    val status: Status,
+    val startedAt: String? = null,
+    val lastActivityAt: String? = null,
+    val entryCount: Double,
+    val toolCalls: Double,
+    val usage: JsonElement? = null,
+) {
+    @Serializable(with = Runtime.Companion::class)
+    enum class Runtime(override val raw: String) : RawEnum {
+        CLAUDE("claude"),
+        CODEX("codex"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Runtime>("dev.optio.core.model.SessionSubagent.Runtime", entries, UNKNOWN)
+    }
+
+    @Serializable(with = Status.Companion::class)
+    enum class Status(override val raw: String) : RawEnum {
+        RUNNING("running"),
+        COMPLETED("completed"),
+        INTERRUPTED("interrupted"),
+        FAILED("failed"),
+        UNKNOWN_VALUE("unknown"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Status>("dev.optio.core.model.SessionSubagent.Status", entries, UNKNOWN)
+    }
+}
+
+/** Summary snapshot plus newly appended history, numbered independently per child. */
+@Serializable
+data class SubagentBatch(
+    val agent: SessionSubagent,
+    val entries: List<LocalTranscriptEntry>,
+)
+
 @Serializable
 data class LocalTerminal(
+    /** In session lists, the number of recorded native child agents. */
+    val subagentCount: Double? = null,
     val id: String,
     val hostId: String,
     /** Null only in auth-disabled dev installs. */
@@ -2386,6 +2445,7 @@ sealed interface LocalDaemonMessage {
         val claudeCredentials: Boolean? = null,
         /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
         val transcriptBackfill: Boolean? = null,
+        val subagentBackfill: Boolean? = null,
         /** The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio). */
         val manageDirs: Boolean? = null,
         /** The daemon runs agents through a model provider (`spec.provider`). */
@@ -2485,6 +2545,12 @@ sealed interface LocalDaemonMessage {
     ) : LocalDaemonMessage
 
     @Serializable
+    data class Subagent(
+        val terminalId: String,
+        val batch: SubagentBatch,
+    ) : LocalDaemonMessage
+
+    @Serializable
     data class Transcript(
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2492,6 +2558,7 @@ sealed interface LocalDaemonMessage {
 
     @Serializable
     data class TranscriptBackfill(
+        val subagent: SubagentBatch? = null,
         val requestId: String,
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2556,6 +2623,7 @@ sealed interface LocalDaemonMessage {
             "preview" -> json.decodeFromJsonElement(Preview.serializer(), element.withoutDiscriminator())
             "links" -> json.decodeFromJsonElement(Links.serializer(), element.withoutDiscriminator())
             "usage" -> json.decodeFromJsonElement(Usage.serializer(), element.withoutDiscriminator())
+            "subagent" -> json.decodeFromJsonElement(Subagent.serializer(), element.withoutDiscriminator())
             "transcript" -> json.decodeFromJsonElement(Transcript.serializer(), element.withoutDiscriminator())
             "transcript-backfill" -> json.decodeFromJsonElement(TranscriptBackfill.serializer(), element.withoutDiscriminator())
             "session" -> json.decodeFromJsonElement(Session.serializer(), element.withoutDiscriminator())
@@ -2582,6 +2650,7 @@ sealed interface LocalDaemonMessage {
             is Preview -> tagged("preview", json.encodeToJsonElement(Preview.serializer(), value))
             is Links -> tagged("links", json.encodeToJsonElement(Links.serializer(), value))
             is Usage -> tagged("usage", json.encodeToJsonElement(Usage.serializer(), value))
+            is Subagent -> tagged("subagent", json.encodeToJsonElement(Subagent.serializer(), value))
             is Transcript -> tagged("transcript", json.encodeToJsonElement(Transcript.serializer(), value))
             is TranscriptBackfill -> tagged("transcript-backfill", json.encodeToJsonElement(TranscriptBackfill.serializer(), value))
             is Session -> tagged("session", json.encodeToJsonElement(Session.serializer(), value))
@@ -2651,6 +2720,7 @@ sealed interface LocalServerMessage {
 
     @Serializable
     data class TranscriptRequest(
+        val subagentsOnly: Boolean? = null,
         val requestId: String,
         val terminalId: String,
         val agent: LocalAgentKind,

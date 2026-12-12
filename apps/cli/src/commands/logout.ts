@@ -7,9 +7,10 @@ import { friendlyError } from "../utils/errors.js";
 export const logoutCommand = new Command("logout")
   .description("Log out from an Optio server")
   .option("--server <url>", "Server URL to log out from")
-  .action(async (opts) => {
+  .action(async (_opts, cmd: Command) => {
     try {
-      const result = await performLogout(opts.server);
+      // The root program takes --server wherever it is written (see login).
+      const result = await performLogout(cmd.optsWithGlobals().server);
       if (isJsonMode()) {
         outputJson({ ok: true, host: result.host });
       } else {

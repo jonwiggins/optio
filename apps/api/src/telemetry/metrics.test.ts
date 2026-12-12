@@ -27,6 +27,7 @@ import {
   recordWorkerJobDuration,
   recordPodHealthEvent,
   recordWebhookDelivery,
+  recordTlsHandshake,
 } from "./metrics.js";
 
 describe("metrics", () => {
@@ -116,6 +117,15 @@ describe("metrics", () => {
       expect(mockCounterAdd).toHaveBeenCalledWith(1, {
         event: "task.completed",
         success: "true",
+      });
+    });
+
+    it("recordTlsHandshake calls counter.add with leg, protocol and group", () => {
+      recordTlsHandshake("redis", "TLSv1.3", "X25519MLKEM768");
+      expect(mockCounterAdd).toHaveBeenCalledWith(1, {
+        leg: "redis",
+        protocol: "TLSv1.3",
+        group: "X25519MLKEM768",
       });
     });
 

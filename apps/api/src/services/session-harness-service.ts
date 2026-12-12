@@ -291,8 +291,16 @@ export async function runHarnessSession(
     const usage = getAdapter(runtime).createResultParser();
     let buffer = "";
     const line = async (value: string) => {
-      usage.push(value);
+      if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
       for (const entry of parse(value, sessionId).entries) {
+        if (entry.metadata?.subagent) {
+          await sessionFrame(sessionId, {
+            type: "subagent",
+            content: entry.content,
+            batch: entry.metadata.subagent,
+          });
+          continue;
+        }
         if (entry.type === "text" && entry.content && !entry.content.startsWith("[optio]"))
           await sessionFrame(sessionId, { type: "text", content: entry.content + "\n" });
         if (entry.type === "error")

@@ -305,6 +305,20 @@ dump_to() {
 }
 
 # ── S3 (the AWS CLI) ───────────────────────────────────────────────────────
+# s3_endpoint_is_aws <url>: its host is one of AWS's (under amazonaws.com or
+# amazonaws.com.cn). Only the host counts: not a path, a port, or a name that
+# merely starts with or contains one of those.
+s3_endpoint_is_aws() {
+  host="${1#*://}"
+  host="${host%%[/?#]*}"
+  host="${host##*@}"
+  host="${host%%:*}"
+  host="${host%.}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$host" in *.amazonaws.com | *.amazonaws.com.cn) return 0 ;; esac
+  return 1
+}
+
 s3_setup() {
   [ -n "${OPTIO_BACKUP_S3_BUCKET:-}" ] || die "backup.s3.bucket is not set"
   command -v aws >/dev/null 2>&1 || die "no aws command in this image (backup.s3.image needs the AWS CLI)"
@@ -312,6 +326,16 @@ s3_setup() {
   style=path
   case "${OPTIO_BACKUP_S3_PATH_STYLE:-true}" in false | False | FALSE | 0) style=virtual ;; esac
   printf '[default]\nregion = %s\ns3 =\n    addressing_style = %s\n' "${OPTIO_BACKUP_S3_REGION:-us-east-1}" "$style" >"$AWS_CONFIG_FILE"
+  # A store that is not AWS: checksums only where the API requires one. The
+  # AWS CLI adds one to every upload by default, and some S3-compatible stores
+  # (Google Cloud Storage's XML API) refuse those requests with
+  # SignatureDoesNotMatch. A dump's integrity is its .sha256, checked on fetch.
+  # An endpoint of AWS's own (a VPC endpoint, FIPS, GovCloud, China) keeps the
+  # defaults: a bucket with Object Lock refuses an upload that has neither a
+  # checksum nor a Content-MD5.
+  if [ -n "${OPTIO_BACKUP_S3_ENDPOINT:-}" ] && ! s3_endpoint_is_aws "$OPTIO_BACKUP_S3_ENDPOINT"; then
+    printf 'request_checksum_calculation = when_required\nresponse_checksum_validation = when_required\n' >>"$AWS_CONFIG_FILE"
+  fi
   export AWS_CONFIG_FILE
   BUCKET="$OPTIO_BACKUP_S3_BUCKET"
   PREFIX="${OPTIO_BACKUP_S3_PREFIX:-}"
@@ -413,7 +437,14 @@ fetch_s3() { # restore / drill: the dump from the bucket into the scratch volume
   mkdir -p "$DIR"
   log "downloading $name from $S3_BASE"
   awscli s3 cp --only-show-errors "$S3_BASE$name" "$DIR/$name"
-  if awscli s3 cp --only-show-errors "$S3_BASE$name.sha256" "$DIR/$name.sha256" 2>/dev/null; then :; else rm -f "$DIR/$name.sha256"; fi
+  # Its .sha256: a dump without one is restored "not compared", but only when
+  # the store says the object isn't there (404). Any other failure to read it
+  # (access, network, a server error) stops here rather than skip the check.
+  if ! awscli s3 cp --only-show-errors "$S3_BASE$name.sha256" "$DIR/$name.sha256" 2>"$TMP/optio-s3-sum.err"; then
+    rm -f "$DIR/$name.sha256"
+    grep -qE '\(404\)|NoSuchKey' "$TMP/optio-s3-sum.err" ||
+      die "couldn't read $name.sha256 from $S3_BASE: $(head -c 300 "$TMP/optio-s3-sum.err" | tr '\n' ' ')"
+  fi
   check_sum "$DIR" "$name"
   echo "$name" >"$DIR/.optio-fetched"
 }

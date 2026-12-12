@@ -605,12 +605,15 @@ html.light .recharts-custom-tooltip {
 }
 
 /* ──────────────────────────────────────
-   Optio Local terminal
+   Terminals (Optio Local sessions, pod sessions)
    ────────────────────────────────────── */
 
-/* xterm reserves a visible scrollbar even on a fresh or full-screen terminal.
-   Show it only when there is scrollback, inside the terminal's own viewport. */
-.local-xterm .xterm .xterm-viewport {
+/* xterm.js 6 draws its own scrollbar over the terminal's right edge, only
+   while there is history to scroll. The viewport element it still creates
+   (xterm.css gives it `overflow-y: scroll`) sits unused behind the terminal:
+   keep it from reserving a native scrollbar there. */
+.local-xterm .xterm .xterm-viewport,
+.session-xterm .xterm .xterm-viewport {
   overflow-y: auto;
 }
 
@@ -674,5 +677,34 @@ html.light .recharts-custom-tooltip {
 @media (max-width: 639px) {
   .page-column {
     padding-inline: 1rem;
+  }
+}
+
+/* Sibling of the main work surface so a terminal receives its real split width. */
+.subagent-detail {
+  width: clamp(20rem, 35vw, 42rem);
+  animation: subagent-enter 160ms ease-out;
+}
+@keyframes subagent-enter {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .subagent-detail {
+    animation: none;
+  }
+}
+@media (max-width: 767px) {
+  #subagent-pane-slot:not(:empty) {
+    position: fixed;
+    z-index: 19;
+    inset: 0;
+  }
+  .subagent-detail {
+    width: 100% !important;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }

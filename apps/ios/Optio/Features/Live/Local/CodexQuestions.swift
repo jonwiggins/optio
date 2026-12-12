@@ -139,7 +139,7 @@ private struct CodexQuestionCard: View {
             do {
                 try await api.sendLocalTerminalInput(terminalId, data: CodexQuestions.replyText(question, answer: value) + "\r")
                 sent = value
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = error.userMessage }
         }
     }
 }

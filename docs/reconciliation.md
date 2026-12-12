@@ -68,6 +68,8 @@ The repo decision function evaluates capacity, dependency state, pod health, PR 
 | `deferWithBackoff` | A required read failed; defer and retry with exponential backoff   |
 | `noop`             | The world matches the desired state                                |
 
+A run in `pr_opened` can still have its agent working (a run moves there as soon as its PR url is known). While the run is attached and its last activity is within the stall threshold, the decision is `noop` (`agent_still_running`): review, auto-merge, auto-resume and the `needs_attention` flag wait. A merged or closed PR is settled without waiting.
+
 ### Standalone runs (`workflow_runs` table)
 
 States: `queued`, `running`, `completed`, `failed`. Simpler — the decision function reads pod state and decides whether to enqueue the agent, transition, or back off.
@@ -116,6 +118,7 @@ The reconciler decides from `snapshot.execution` (the row's attachment; the open
 | `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`         |
 | `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                |
 | `running`                                    | attached                                          | Stall detection as before — **only while attached**; an unattached run is re-attached first                                                                                                         |
+| `pr_opened`                                  | attached, active within the stall threshold       | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent stops holding either                |
 | any active state, pod `error` / `terminated` | any                                               | The existing pod-death transition                                                                                                                                                                   |
 
 The executor applies `reattach` under the version CAS without writing anything (`updated_at = updated_at`), so a worker finishing the run at the same moment never loses its own CAS. The attach job's id dedupes every pass that saw the same expiry; jobs are removed when done, so the next expiry gets a new one.

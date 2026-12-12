@@ -3,8 +3,8 @@ import { Queue, Worker } from "bullmq";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { tasks, sessionPrs, interactiveSessions, prReviews } from "../db/schema.js";
-import type { GitPlatform, RepoIdentifier } from "@optio/shared";
-import { parsePrUrl, parseIntEnv } from "@optio/shared";
+import type { ChecksSummary, GitPlatform, RepoIdentifier } from "@optio/shared";
+import { parsePrUrl, parseIntEnv, summarizeCheckOutcomes } from "@optio/shared";
 import { getGitPlatformForRepo } from "../services/git-token-service.js";
 import type { GitTokenContext } from "../services/git-token-service.js";
 import { updateSessionPr } from "../services/interactive-session-service.js";
@@ -20,18 +20,18 @@ import { underPollerLease } from "../services/poller-lease.js";
 
 const bullmqOpts = getBullMQOptions();
 
-/** Determine overall CI check status from GitHub check runs. */
+/**
+ * Determine overall CI check status from a PR's check runs, read with the
+ * shared `classifyCheckConclusion` (`success`, `neutral` and `skipped` pass;
+ * every other conclusion fails). Pending until every check has completed, so
+ * a resume acts on the whole run's result. `neutral` passing matters here: a
+ * scanner's "findings, not blocking" must not end a run in
+ * ci_failing_needs_attention.
+ */
 export function determineCheckStatus(
   checkRuns: { status: string; conclusion: string | null }[],
-): "none" | "pending" | "passing" | "failing" {
-  if (checkRuns.length === 0) return "none";
-  const allComplete = checkRuns.every((r) => r.status === "completed");
-  const allSuccess = checkRuns.every(
-    (r) => r.conclusion === "success" || r.conclusion === "skipped",
-  );
-  if (!allComplete) return "pending";
-  if (allSuccess) return "passing";
-  return "failing";
+): ChecksSummary {
+  return summarizeCheckOutcomes(checkRuns);
 }
 
 /** Determine a PR's review status from its reviews (GitHub, or GitLab's as getReviews reads them). */

@@ -117,7 +117,7 @@ struct SessionWhere: Hashable, Sendable {
 }
 
 /// Where a row leads: the existing per-kind detail screen (the web's `href`).
-enum WorkDestination: Hashable, Sendable {
+enum WorkDestination: Hashable, Sendable, Codable {
     case task(String)
     case blueprint(String)
     case job(String)

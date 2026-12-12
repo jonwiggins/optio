@@ -34,6 +34,34 @@ Helm: `externalRedis.url`, `externalRedis.mode`, `externalRedis.queuePrefix`
 (`helm/optio/values.yaml`). The chart refuses `mode: cluster` with the
 built-in Redis and a cluster prefix without a hash tag.
 
+### Built-in Redis image and TLS key exchange
+
+The chart runs `redis:7.4.12-alpine3.22`, pinned by digest (`redis.image.tag`).
+The base matters: Redis has no setting for TLS key-exchange groups, so the
+OpenSSL in the image decides, and Alpine 3.22's OpenSSL 3.5 is the first that
+accepts the hybrid post-quantum group the API offers (`X25519MLKEM768`). The
+same Redis on Alpine 3.21 (OpenSSL 3.3) settles on X25519. A client whose TLS
+library has no ML-KEM still connects, on a classical group.
+
+`helm upgrade` to a chart with a new image restarts Redis once (the Deployment
+is `Recreate`; the API's clients reconnect on their own). With persistence on,
+it starts on the same append-only file: 7.4.12 on either base, and 7.4.11,
+read and write the same format, in both directions. `helm upgrade
+--reuse-values` keeps the previous release's image; add
+`--set-string redis.image.tag=<the tag in values.yaml>` or use
+`--reset-then-reuse-values`. A mirrored image (`redis.image.repository` /
+`tag` of your own) stays what you set: mirror the new tag. To check the leg:
+
+```bash
+kubectl exec -n optio deploy/optio-api -- tsx scripts/pq-smoke.ts --require-hybrid
+#   ✓ redis  optio-redis:6379  TLSv1.3  X25519MLKEM768  hybrid
+```
+
+The offline kit (`scripts/offline/make-kit.sh`), the Zarf package and the
+test containers (`scripts/test-infra.sh`) carry the same build;
+`scripts/deployment-packaging.test.mjs` fails when one of them differs. A
+managed or external Redis (`externalRedis.url`) is not touched by any of this.
+
 ### Built-in Redis persistence
 
 The chart's built-in Redis keeps its data in memory only by default, so
@@ -203,12 +231,12 @@ failed enqueues. Keep it from filling:
 
 ## Testing
 
-| Tier         | What                                                                                                                                                                                                                       | Command                                                                          |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Unit         | `redis-config.test.ts`: URL / mode / prefix / TLS / NAT parsing, cluster vs standalone client construction, the cross-slot helpers                                                                                         | `pnpm --filter @optio/api test`                                                  |
-| Integration  | `redis-cluster.int.test.ts` against a real three-master cluster: one slot per queue, enqueue → execute → complete, retries, delayed, schedulers, cancellation, maintenance, pub/sub, reconnects, scan / delete             | `pnpm --filter @optio/api test:integration`                                      |
-| Pipeline e2e | `redis-cluster.e2e.test.ts`: the real API server in cluster mode — Job runs, reconciler retries, a schedule trigger, cancel, log streaming over pub/sub, and `CLIENT KILL` of every connection mid-run                     | `pnpm --filter @optio/api test:e2e`                                              |
-| Smoke        | `scripts/redis-smoke.ts` against the Redis you are about to deploy on: topology, eviction report, a throwaway queue through every BullMQ feature Optio uses, pub/sub, scan / delete, and probes of the restricted commands | `REDIS_MODE=cluster REDIS_URL=rediss://... pnpm --filter @optio/api redis:smoke` |
+| Tier         | What                                                                                                                                                                                                                                | Command                                                                          |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Unit         | `redis-config.test.ts`: URL / mode / prefix / TLS / NAT parsing, cluster vs standalone client construction, the cross-slot helpers                                                                                                  | `pnpm --filter @optio/api test`                                                  |
+| Integration  | `redis-cluster.int.test.ts` against a real three-master cluster: one slot per queue, enqueue → execute → complete, retries, delayed, schedulers, cancellation, maintenance, pub/sub, reconnects, scan / delete                      | `pnpm --filter @optio/api test:integration`                                      |
+| Pipeline e2e | `redis-cluster.e2e.test.ts`: the real API server in cluster mode — Job runs, reconciler retries, a schedule trigger, cancel, log streaming over pub/sub, and `CLIENT KILL` of every connection mid-run                              | `pnpm --filter @optio/api test:e2e`                                              |
+| Smoke        | `apps/api/scripts/redis-smoke.ts` against the Redis you are about to deploy on: topology, eviction report, a throwaway queue through every BullMQ feature Optio uses, pub/sub, scan / delete, and probes of the restricted commands | `REDIS_MODE=cluster REDIS_URL=rediss://... pnpm --filter @optio/api redis:smoke` |
 
 `scripts/test-infra.sh start` runs the test cluster as one container
 (`optio-test-redis-cluster`, three masters announcing `127.0.0.1` on ports
@@ -238,5 +266,10 @@ machine inside the cache's VPC (or over an SSH tunnel with
   `rediss://`.
 - **`MOVED`** errors in the log — a standalone client (`REDIS_MODE` unset)
   talking to a cluster. Set `REDIS_MODE=cluster`.
+- **`REDIS_URL entry N of M is not a URL …`** — that entry (counted from 1
+  in the comma-separated list) can't be read. Errors and logs name an entry
+  only by its position, never by its text. Usually its password holds a
+  character that must be percent-encoded in a URL (`/ ? # @ ,` and the like),
+  or put the password in `REDIS_PASSWORD` instead.
 - **`NOAUTH` / `WRONGPASS`** — the user needs both a name and a password on
   ElastiCache RBAC (`REDIS_USERNAME` + `REDIS_PASSWORD`, or both in the URL).

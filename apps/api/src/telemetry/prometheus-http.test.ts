@@ -1,12 +1,15 @@
 import net from "node:net";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
+import tls from "node:tls";
 import { afterEach, expect, it, vi } from "vitest";
 import { context, logs, metrics, propagation, trace } from "@opentelemetry/api";
 import { startOtlpCollector } from "../test-utils/otlp-collector.js";
 import { initTelemetry, registerMetricCallbacks, shutdownTelemetry } from "../telemetry.js";
 import { recordTaskComplete } from "./metrics.js";
 import { prometheusReader } from "./prometheus.js";
+import { initTlsObservability, stopTlsObservability } from "../services/tls-observability.js";
+import { startLoopbackTls, trustLoopbackTls } from "../test-utils/loopback-tls.js";
 
 afterEach(async () => {
   await shutdownTelemetry();
@@ -117,4 +120,35 @@ it("serves existing counters and live callbacks without an OTLP collector", asyn
     expect(text).toMatch(/optio_active_tasks 2/);
     expect(text).toMatch(/optio_tasks_total\{state="completed"\} 1/);
   });
+});
+
+it("serves the TLS key-exchange group of the API's own connections, by leg", async () => {
+  const port = await freePort();
+  vi.stubEnv("OPTIO_OTEL_ENABLED", "false");
+  vi.stubEnv("OPTIO_METRICS_PORT", String(port));
+  await initTelemetry();
+  const classical = await startLoopbackTls({ ecdhCurve: "prime256v1" });
+  initTlsObservability({ kubernetes: null, redisPorts: [classical.port] });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const socket = tls.connect(
+        { host: "127.0.0.1", port: classical.port, ...trustLoopbackTls() },
+        () => {
+          socket.end();
+          resolve();
+        },
+      );
+      socket.on("error", reject);
+    });
+    await vi.waitFor(async () => {
+      const text = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+      expect(text).toMatch(
+        /optio_tls_handshakes_total\{leg="redis",protocol="TLSv1\.3",group="prime256v1"\} 1/,
+      );
+      expect(text).not.toContain("127.0.0.1");
+    });
+  } finally {
+    stopTlsObservability();
+    await classical.close();
+  }
 });

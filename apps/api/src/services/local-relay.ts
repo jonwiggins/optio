@@ -81,6 +81,7 @@ export interface HostCapabilities {
   claudeCredentials: boolean;
   /** It answers `transcript-request`. */
   transcriptBackfill: boolean;
+  subagentBackfill: boolean;
   /** It adds / removes allowlisted dirs on request (`dirs`). */
   manageDirs: boolean;
   /** It runs agents through a model provider (`spec.provider`). */
@@ -94,6 +95,7 @@ export interface HostCapabilities {
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "claudeCredentials",
   "transcriptBackfill",
+  "subagentBackfill",
   "manageDirs",
   "modelProviders",
   "refreshLimits",
@@ -498,6 +500,7 @@ const can = (cap: keyof HostCapabilities) => async (hostId: string) =>
   (await hostCapabilities(hostId))?.[cap] === true;
 
 /** Whether the host's connected daemon can read a finished session's transcript off disk (false when offline). */
+export const hostCanBackfillSubagents = can("subagentBackfill");
 export const hostCanBackfillTranscripts = can("transcriptBackfill");
 /** Whether the host's connected daemon runs agents through a model provider (false when offline). */
 export const hostCanUseModelProviders = can("modelProviders");

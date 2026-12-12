@@ -10,7 +10,7 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "exports": {
     ".": "./src/index.ts"
@@ -23,10 +23,10 @@
   },
   "dependencies": {
     "@optio/shared": "workspace:*",
-    "@xterm/addon-serialize": "^0.13.0",
-    "@xterm/addon-unicode11": "^0.8.0",
-    "@xterm/headless": "^5.5.0",
-    "commander": "^14.0.3",
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/headless": "^6.0.0",
+    "commander": "^15.1.0",
     "node-pty": "^1.1.0",
     "open": "^10.2.0",
     "ws": "8.23.0",

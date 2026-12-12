@@ -131,8 +131,6 @@ export default function ApiReferencePage() {
             path: "/api/tasks/:id",
             description: "Get any task by id; response includes a type discriminator",
           },
-          { method: "PATCH", path: "/api/tasks/:id", description: "Update a task" },
-          { method: "DELETE", path: "/api/tasks/:id", description: "Delete a task" },
           {
             method: "GET",
             path: "/api/tasks/:id/runs",
@@ -507,24 +505,6 @@ export default function ApiReferencePage() {
         ]}
       />
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">Task Templates</h2>
-      <RouteTable
-        routes={[
-          { method: "GET", path: "/api/task-templates", description: "List task templates" },
-          { method: "POST", path: "/api/task-templates", description: "Create a task template" },
-          {
-            method: "PATCH",
-            path: "/api/task-templates/:id",
-            description: "Update a task template",
-          },
-          {
-            method: "DELETE",
-            path: "/api/task-templates/:id",
-            description: "Delete a task template",
-          },
-        ]}
-      />
-
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Analytics</h2>
       <RouteTable
         routes={[
@@ -621,11 +601,16 @@ export default function ApiReferencePage() {
         routes={[
           {
             method: "GET",
-            path: "/api/cluster/nodes",
-            description: "List cluster nodes with resource usage",
+            path: "/api/cluster/overview",
+            description: "Cluster nodes, resource usage and pod summary",
           },
           { method: "GET", path: "/api/cluster/pods", description: "List Optio-managed pods" },
-          { method: "GET", path: "/api/cluster/pods/:name/logs", description: "Get pod logs" },
+          { method: "GET", path: "/api/cluster/pods/:id", description: "Get one pod" },
+          {
+            method: "GET",
+            path: "/api/cluster/health-events",
+            description: "Recent pod health events",
+          },
         ]}
       />
 
@@ -682,8 +667,9 @@ export default function ApiReferencePage() {
           },
           {
             method: "POST",
-            path: "/api/setup/complete",
-            description: "Complete the initial setup wizard",
+            path: "/api/setup/validate/github-token",
+            description:
+              "Validate a credential during setup (also anthropic-key, openai-key, gemini-key, …)",
           },
         ]}
       />

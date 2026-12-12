@@ -116,7 +116,7 @@ final class UsageStore {
             if let status = try? await api.dashAuthStatus(), status.subscription?.expired == true {
                 usage = ClaudeUsageData(available: false, error: "OAuth token has expired")
             }
-            if fresh { refreshError = ErrorText.humanize(error, what: "usage") }
+            if fresh { refreshError = ErrorText.message(error, what: "usage") }
         }
         if let h = await hostsResult { hosts = h }
         lastFetched = .now

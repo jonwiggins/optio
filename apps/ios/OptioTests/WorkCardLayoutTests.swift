@@ -22,9 +22,8 @@ final class WorkCardLayoutTests: XCTestCase {
         let links = (1...32).map { WorkLink(url: "https://github.com/acme/app/pull/\($0)", kind: .pr, provider: .github, label: "#\($0)") }
         let content = SessionIdentityHeader(title: "Improve the session cards", runtime: "codex", status: "Waiting for you", tone: .accent,
                                             location: "/Users/jon/repos/optio", links: links) {
-            SessionViewToggle(view: .transcript) { _ in }
+            EmptyView()
         }.frame(width: 390).environment(\.colorScheme, .light)
-        // UIKit-backed segmented controls need a hosting view, not ImageRenderer.
         let host = UIHostingController(rootView: content)
         host.safeAreaRegions = []
         let size = host.sizeThatFits(in: CGSize(width: 390, height: 1000))
@@ -42,7 +41,7 @@ final class WorkCardLayoutTests: XCTestCase {
         let image = UIGraphicsImageRenderer(size: size).image { _ in
             host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
         }
-        XCTAssertLessThan(image.size.height, 340, "Leave room for the conversation with many linked PRs")
+        XCTAssertLessThan(image.size.height, 340, "The details sheet's header stays compact with many linked PRs")
         let attachment = XCTAttachment(image: image)
         attachment.name = "session-header"
         attachment.lifetime = .keepAlways

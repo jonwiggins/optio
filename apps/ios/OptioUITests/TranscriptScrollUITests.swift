@@ -18,13 +18,13 @@ final class TranscriptScrollUITests: XCTestCase {
         app.launchEnvironment["OPTIO_DEV_OPEN_URL"] = "optio://local/\(terminal)"
         app.launch()
         sleep(8)
-        let toggle = app.segmentedControls.firstMatch
-        if !toggle.waitForExistence(timeout: 4) {
+        let log = app.scrollViews["agent-transcript"]
+        if !log.waitForExistence(timeout: 4) {
             app.terminate()
             app.launch()
             sleep(8)
         }
-        XCTAssertTrue(toggle.waitForExistence(timeout: 4), "view toggle not found")
+        XCTAssertTrue(log.waitForExistence(timeout: 4), "the conversation did not open")
         sleep(2)
         save(app.screenshot(), "1-opened")
 
@@ -32,10 +32,9 @@ final class TranscriptScrollUITests: XCTestCase {
         XCTAssertFalse(jump.exists, "opened at the end: no jump button yet")
 
         // The fixture's folded transcript fits on one screen. Expand the work
-        // steps so the jump also exercises a long, lazily measured transcript.
+        // steps so the jump also exercises a long transcript.
         let steps = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "tool calls")).firstMatch
         if steps.exists { steps.tap() }
-        let log = app.scrollViews["agent-transcript"]
         log.swipeDown()
         log.swipeDown()
         sleep(1)

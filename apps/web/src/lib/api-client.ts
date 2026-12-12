@@ -29,6 +29,7 @@ import type {
   VerifyAgentCredentialResult,
   CreateModelProviderInput,
   LocalTranscriptEntry,
+  SessionSubagent,
   ModelProvider,
   PickableSecret,
   RemoteWorkspaceProviderId,
@@ -2317,6 +2318,8 @@ export const api = {
       cached: boolean;
       refreshedAt: number | null;
       error?: string;
+      /** The probe's own error (can name the gateway): deployment admins only. */
+      errorDetail?: string;
       /** Where a machine-reported list came from ("Codex on MacBook-Pro"). */
       liveFrom?: string;
       catalog: unknown;
@@ -2430,6 +2433,17 @@ export const api = {
   },
 
   getLocalTerminal: (id: string) => request<{ terminal: any }>(`/api/local/terminals/${id}`),
+
+  getPodSubagents: (id: string) =>
+    request<{ agents: SessionSubagent[] }>(`/api/sessions/${id}/subagents`),
+  getLocalSubagents: (id: string) =>
+    request<{ agents: SessionSubagent[]; backfilling: boolean }>(
+      `/api/local/terminals/${id}/subagents`,
+    ),
+  getLocalSubagentHistory: (id: string, agentId: string, after: number) =>
+    request<{ entries: LocalTranscriptEntry[] }>(
+      `/api/local/terminals/${id}/subagents/${encodeURIComponent(agentId)}?after=${after}&limit=250`,
+    ),
 
   /** The session's conversation (prompts, replies, tool calls); `after` = only entries past that seq. */
   getLocalTerminalTranscript: (id: string, params?: { after?: number; limit?: number }) => {

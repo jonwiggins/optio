@@ -153,7 +153,7 @@ if [ -n "$USERNAME" ]; then
 fi
 CRANE_ARGS=()
 if [ "$INSECURE" = 1 ]; then CRANE_ARGS+=(--insecure); fi
-crane() { "$CRANE" "$@" "${CRANE_ARGS[@]}"; }
+crane() { "$CRANE" "$@" ${CRANE_ARGS[@]+"${CRANE_ARGS[@]}"}; } # empty under set -u: bash < 4.4
 exists() { # <ref>
   if [ "$TOOL" = crane ]; then crane digest "$1" >/dev/null 2>&1
   elif [ "$INSECURE" = 1 ]; then docker manifest inspect --insecure "$1" >/dev/null 2>&1
