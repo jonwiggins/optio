@@ -41,6 +41,7 @@ import {
   pruneRunData,
   resetRetentionRest,
 } from "./run-retention.js";
+import { adoptTaskPrs, type ConfirmedPr } from "./task-pr-service.js";
 import { setDeploymentSetting } from "./deployment-settings.js";
 import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 
@@ -716,6 +717,73 @@ describe("run retention", () => {
         .from(prReviewChatMessages)
         .where(eq(prReviewChatMessages.prReviewId, open.review.id)),
     ).toHaveLength(1);
+  });
+
+  function adopted(url: string, state: ConfirmedPr["state"]): ConfirmedPr {
+    return {
+      url,
+      state,
+      number: Number(url.split("/").at(-1)),
+      source: "tool_call",
+      headBranch: "feature",
+      headRepo: "o/r",
+      baseBranch: "main",
+    };
+  }
+
+  it("keeps an open secondary PR's task, logs, terminal and chat until every PR closes", async () => {
+    const { review } = await reviewRun(60, "completed");
+    const primary = "https://github.com/o/r/pull/11";
+    const task = await insertTask({
+      runTarget: "local",
+      repoUrl: "https://github.com/o/r",
+      state: "failed",
+      completedAt: ago(60),
+      prUrl: primary,
+      prState: "closed",
+      prompt: "local plan",
+    });
+    await addLogs({ taskId: task.id });
+    const t = await terminal(60, { taskId: task.id });
+    // The watcher only updates tasks.pr_state. The primary link stays stale.
+    await adoptTaskPrs(task.id, [adopted(primary, "open"), adopted(review.prUrl, "open")]);
+    await pruneRunData(NOW, RETAIN);
+    expect((await run(task.id)).prompt).toBe("local plan");
+    expect(await logsOf(task.id)).toHaveLength(2);
+    expect((await subagentsOf(t.id)).agents).toHaveLength(1);
+    expect(await db.select().from(prReviewChatMessages)).toHaveLength(1);
+
+    await adoptTaskPrs(task.id, [adopted(review.prUrl, "merged")]);
+    resetRetentionRest();
+    await pruneRunData(NOW, RETAIN);
+    expect(isPromptPruned(await run(task.id))).toBe(true);
+    expect(await logsOf(task.id)).toHaveLength(0);
+    expect((await subagentsOf(t.id)).agents).toHaveLength(0);
+    expect(await db.select().from(prReviewChatMessages)).toHaveLength(0);
+  });
+
+  it.each(["open", null])(
+    "keeps review chat when a closed PR also has state %s",
+    async (prState) => {
+      const { review } = await reviewRun(60, "completed");
+      await insertTask({ prUrl: review.prUrl, prState });
+      await pruneRunData(NOW, RETAIN);
+      expect(await db.select().from(prReviewChatMessages)).toHaveLength(1);
+    },
+  );
+
+  it("only takes PR closure from the review's own workspace and ignores stale primary links", async () => {
+    const { review } = await reviewRun(60, "completed");
+    const workspaceId = crypto.randomUUID();
+    await db.update(prReviews).set({ workspaceId }).where(eq(prReviews.id, review.id));
+    await pruneRunData(NOW, RETAIN);
+    expect(await db.select().from(prReviewChatMessages)).toHaveLength(1);
+
+    const task = await insertTask({ workspaceId, prUrl: review.prUrl, prState: "merged" });
+    await adoptTaskPrs(task.id, [adopted(review.prUrl, "open")]);
+    resetRetentionRest();
+    await pruneRunData(NOW, RETAIN);
+    expect(await db.select().from(prReviewChatMessages)).toHaveLength(0);
   });
 
   it("leaves a run alone that a retry re-queues while the sweep waits for its row", async () => {

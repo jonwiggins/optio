@@ -1,8 +1,9 @@
+import { writeTerminalContent } from "./local-terminal-content.js";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { subagentBatchSchema } from "../schemas/subagent.js";
 import { sanitizeJson } from "@optio/shared";
 import { db } from "../db/client.js";
-import { localSubagents, localSubagentEntries, localTerminals } from "../db/schema.js";
+import { localSubagents, localSubagentEntries } from "../db/schema.js";
 
 export async function storeSubagent(
   hostId: string,
@@ -13,13 +14,7 @@ export async function storeSubagent(
   const result = subagentBatchSchema.safeParse(raw);
   if (!result.success) return;
   const { agent, entries } = sanitizeJson(result.data);
-  await db.transaction(async (tx) => {
-    const [owner] = await tx
-      .select({ state: localTerminals.state })
-      .from(localTerminals)
-      .where(and(eq(localTerminals.id, terminalId), eq(localTerminals.hostId, hostId)))
-      .for("key share");
-    if (!owner || (!backfill && owner.state !== "running" && owner.state !== "launching")) return;
+  await writeTerminalContent(hostId, terminalId, backfill, async (tx) => {
     await tx
       .insert(localSubagents)
       .values({ terminalId, agentId: agent.id, summary: agent })

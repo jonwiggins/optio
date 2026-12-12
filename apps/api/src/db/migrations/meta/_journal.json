@@ -1009,6 +1009,13 @@
       "when": 1797036139000,
       "tag": "1797036139_activity_workspace_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797039044000,
+      "tag": "1797039044_local_terminal_retention",
+      "breakpoints": true
     }
   ]
 }

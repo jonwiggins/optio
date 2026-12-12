@@ -46,13 +46,13 @@ pass.
 
 For work that **finished** more than N days ago:
 
-| Kind of work            | Deleted rows                                                                     | Cleared text (the row stays)                               |
-| ----------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Repo tasks and Job runs | log lines, messages sent to the task                                             | prompt, result summary, error, review comments, Job output |
-| PR review runs          | log lines; the review's chat once the review settled and its PR closed           | prompt, result summary, error                              |
-| Persistent agent turns  | log lines; inbox messages the turn processed                                     | prompt, wake payload, summary, error                       |
-| Interactive sessions    | chat events                                                                      | first prompt, each turn's prompt                           |
-| Optio Local terminals   | transcript, subagent transcripts and summaries (`local_subagent*`), final screen | output preview                                             |
+| Kind of work            | Deleted rows                                                                     | Cleared text (the row stays)                                  |
+| ----------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Repo tasks and Job runs | log lines, messages sent to the task                                             | prompt, result summary, error, review comments, Job output    |
+| PR review runs          | log lines; the review's chat once the review settled and its PR closed           | prompt, result summary, error                                 |
+| Persistent agent turns  | log lines; inbox messages the turn processed                                     | prompt, wake payload, summary, error                          |
+| Interactive sessions    | chat events                                                                      | first prompt, each turn's prompt                              |
+| Optio Local terminals   | transcript, subagent transcripts and summaries (`local_subagent*`), final screen | output preview, launch prompt, command and its display copies |
 
 "Finished" means a terminal state (completed, failed or cancelled; an ended
 session; an exited terminal; a settled review) with its end time older than
@@ -60,8 +60,9 @@ the cutoff, and no agent still recorded as running. These are never touched,
 however old:
 
 - queued, running and waiting work, active sessions and open reviews;
-- a run whose pull request is still open (it is still watched and may be
-  resumed);
+- a run with any open pull request, including a secondary PR it adopted.
+  The watcher updates the primary PR on the task. For other PRs the sweep
+  checks the links in `task_prs`;
 - a run whose outcome is unknown (`recovery_required`: the instance running it
   went away mid-run). It is kept whole for someone to inspect before deciding
   what to do with it;
@@ -71,15 +72,21 @@ however old:
   preview however long ago the terminal exited. The same protection applies
   to every chat resumed from that terminal, including later resumes of those
   chats. The terminal data goes once its run qualifies or is deleted;
-- a PR review's chat while its pull request is open. Reviews don't record
-  their PR's state, so Optio reads it from its own tasks on that PR; the chat
-  of a review whose PR Optio never saw merged or closed is kept.
+- a PR review's chat unless the review's own workspace saw the PR close or
+  merge. Optio keeps the chat if any task or secondary PR link there still
+  shows the PR as open or its state as unknown.
+
+Optio marks a Local terminal as pruned before deleting its transcript. Reading
+the session again won't request the conversation or its subagents from the
+machine. Replies already in flight cannot restore the deleted data. The policy
+affects Optio's database only. The agent CLI's files on the machine are unchanged.
 
 ## What stays
 
 - The run rows themselves (title, state, times, the PR it opened), their cost
   and token counts, and the usage numbers. They say what ran and what it cost,
-  not what it read or printed.
+  not what it read or printed. A Local terminal title generated from a command
+  becomes `Command`. Custom titles stay.
 - The state history (`task_events`). Its `message` column can hold the first
   200 characters of a chat message, a resume prompt or an error that moved the
   task; those stay with the history.

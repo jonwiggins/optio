@@ -18,7 +18,8 @@
  * - the text of its prompts and results, on rows that stay: a run's prompt,
  *   result summary, error, review comments and Job output; a review run's
  *   prompt, result and error; a turn's prompt, wake payload, summary and
- *   error; a session's first prompt and turn prompts; a terminal's preview.
+ *   error; a session's first prompt and turn prompts; a terminal's preview,
+ *   launch prompt, rendered command and display copy.
  *
  * The run rows themselves (title, state, times, cost and tokens), the state
  * history, the usage numbers and the audit trail stay: they say what ran and
@@ -95,7 +96,12 @@ const finishedRun = (cutoff: Date, alias = "t") => {
   AND COALESCE(${t}.completed_at, ${t}.updated_at) < ${cutoff.toISOString()}::timestamptz
   AND ${t}.exec_state IS DISTINCT FROM 'started'
   AND ${t}.recovery_required IS NOT TRUE
-  AND (${t}.pr_url IS NULL OR ${t}.pr_state IN ('merged', 'closed'))`;
+  AND (${t}.pr_url IS NULL OR ${t}.pr_state IN ('merged', 'closed'))
+  AND NOT EXISTS (
+    SELECT 1 FROM task_prs tp
+    WHERE tp.task_id = ${t}.id AND tp.url IS DISTINCT FROM ${t}.pr_url
+      AND tp.state NOT IN ('merged', 'closed')
+  )`;
 };
 
 /** A run (alias `t`) the "run prompts" step already cleared and marked. */
@@ -147,7 +153,9 @@ const endedTerminal = (cutoff: Date) => sql`
  * A PR review, alias `pr`, with no run of it still going, whose PR is known
  * to be merged or closed. Reviews don't record their PR's state, so it is
  * read from Optio's tasks on the same PR (their `pr_state` and `task_prs`);
- * a review of a PR Optio never saw closed keeps its chat.
+ * the primary's state lives on tasks, not its stale task_prs duplicate.
+ * All observations within this workspace must agree it was closed. No
+ * evidence (bool_and returns NULL), unknown or reopened means keep it.
  */
 const settledReview = (cutoff: Date) => sql`
   pr.state IN ('submitted', 'cancelled', 'failed')
@@ -157,8 +165,15 @@ const settledReview = (cutoff: Date) => sql`
     WHERE r2.pr_review_id = pr.id AND r2.state IN ('queued', 'provisioning', 'running')
   )
   AND (
-    EXISTS (SELECT 1 FROM tasks pt WHERE pt.pr_url = pr.pr_url AND pt.pr_state IN ('merged', 'closed'))
-    OR EXISTS (SELECT 1 FROM task_prs tp WHERE tp.url = pr.pr_url AND tp.state IN ('merged', 'closed'))
+    SELECT bool_and(COALESCE(observation.state IN ('merged', 'closed'), false))
+    FROM (
+      SELECT pt.pr_state AS state FROM tasks pt
+      WHERE pt.workspace_id IS NOT DISTINCT FROM pr.workspace_id AND pt.pr_url = pr.pr_url
+      UNION ALL
+      SELECT tp.state FROM task_prs tp JOIN tasks pt ON pt.id = tp.task_id
+      WHERE pt.workspace_id IS NOT DISTINCT FROM pr.workspace_id AND tp.url = pr.pr_url
+        AND tp.url IS DISTINCT FROM pt.pr_url
+    ) observation
   )`;
 
 type Step = (cutoff: Date, now: Date) => SQL;
@@ -243,28 +258,49 @@ const STEPS: Array<[string, Step]> = [
       LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
+    // Mark first, including terminals with no preview or transcript yet. Writers
+    // hold FOR SHARE on the terminal until their content commits: an earlier
+    // write is removed below and a later write sees the mark and stops.
+    // createTerminal may have used the command itself as a default title.
+    "terminal content",
+    (c, now) => sql`UPDATE local_terminals lt SET
+        content_pruned_at = ${now.toISOString()}::timestamptz,
+        preview = NULL, command = NULL,
+        title = CASE WHEN lt.spec->>'kind' = 'command'
+          AND lt.title = left(lt.spec->>'command', 40) || ' · ' ||
+            COALESCE(NULLIF(regexp_replace(rtrim(lt.dir, '/'), '^.*/', ''), ''), lt.dir)
+          THEN 'Command' ELSE lt.title END,
+        spec = lt.spec - 'prompt' - 'command'
+      WHERE lt.id IN (
+        SELECT lt.id FROM local_terminals lt
+        WHERE lt.content_pruned_at IS NULL AND ${endedTerminal(c)}
+        LIMIT ${RETENTION_BATCH})
+        AND lt.content_pruned_at IS NULL AND ${endedTerminal(c)}
+      RETURNING 1`,
+  ],
+  [
     "terminal transcripts",
-    (c) => sql`DELETE FROM local_terminal_transcripts WHERE (terminal_id, seq) IN (
+    () => sql`DELETE FROM local_terminal_transcripts WHERE (terminal_id, seq) IN (
       SELECT x.terminal_id, x.seq FROM local_terminal_transcripts x
       JOIN local_terminals lt ON lt.id = x.terminal_id
-      WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+      WHERE lt.content_pruned_at IS NOT NULL LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
     // A Local terminal's subagents (Claude Code's Task tool): their
     // transcripts first, in batches, then the summaries left with none (a
     // summary's delete cascades to its entries, which must not be unbounded).
     "terminal subagent transcripts",
-    (c) => sql`DELETE FROM local_subagent_entries WHERE (terminal_id, agent_id, seq) IN (
+    () => sql`DELETE FROM local_subagent_entries WHERE (terminal_id, agent_id, seq) IN (
       SELECT x.terminal_id, x.agent_id, x.seq FROM local_subagent_entries x
       JOIN local_terminals lt ON lt.id = x.terminal_id
-      WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+      WHERE lt.content_pruned_at IS NOT NULL LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
     "terminal subagents",
-    (c) => sql`DELETE FROM local_subagents WHERE (terminal_id, agent_id) IN (
+    () => sql`DELETE FROM local_subagents WHERE (terminal_id, agent_id) IN (
       SELECT x.terminal_id, x.agent_id FROM local_subagents x
       JOIN local_terminals lt ON lt.id = x.terminal_id
-      WHERE ${endedTerminal(c)}
+      WHERE lt.content_pruned_at IS NOT NULL
         AND NOT EXISTS (
           SELECT 1 FROM local_subagent_entries e
           WHERE e.terminal_id = x.terminal_id AND e.agent_id = x.agent_id)
@@ -272,10 +308,10 @@ const STEPS: Array<[string, Step]> = [
   ],
   [
     "terminal screens",
-    (c) => sql`DELETE FROM local_terminal_snapshots WHERE terminal_id IN (
+    () => sql`DELETE FROM local_terminal_snapshots WHERE terminal_id IN (
       SELECT x.terminal_id FROM local_terminal_snapshots x
       JOIN local_terminals lt ON lt.id = x.terminal_id
-      WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+      WHERE lt.content_pruned_at IS NOT NULL LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
     "review run prompts",
@@ -318,15 +354,6 @@ const STEPS: Array<[string, Step]> = [
         SELECT s.id FROM interactive_sessions s WHERE ${endedSession(c)} AND s.initial_prompt <> ''
         LIMIT ${RETENTION_BATCH})
         AND ${endedSession(c)}
-      RETURNING 1`,
-  ],
-  [
-    "terminal previews",
-    (c) => sql`UPDATE local_terminals lt SET preview = NULL
-      WHERE lt.id IN (
-        SELECT lt.id FROM local_terminals lt WHERE ${endedTerminal(c)} AND lt.preview IS NOT NULL
-        LIMIT ${RETENTION_BATCH})
-        AND ${endedTerminal(c)}
       RETURNING 1`,
   ],
 ];
