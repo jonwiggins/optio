@@ -1142,7 +1142,7 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
     });
     expect((await missing).status).toBe(404);
 
-    // Still open in another terminal: refused, then claimed with force. The
+    // Still open in another terminal: refused even with a legacy override. The
     // pasted command names the agent, so only Claude Code's sessions are searched.
     const session = {
       agent: "claude-code",
@@ -1164,7 +1164,16 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
     const forced = claim(hostId, { key: SESSION, force: true });
     const ask3 = await daemon.next((m) => m.type === "session-lookup");
     daemon.send({ type: "session-lookup-result", requestId: ask3.requestId, session });
-    const claimed = await forced;
+    expect((await forced).status).toBe(409);
+
+    const closed = claim(hostId, { key: SESSION });
+    const ask4 = await daemon.next((m) => m.type === "session-lookup");
+    daemon.send({
+      type: "session-lookup-result",
+      requestId: ask4.requestId,
+      session: { ...session, live: undefined },
+    });
+    const claimed = await closed;
     expect(claimed.status).toBe(201);
     expect(claimed.body.terminal).toMatchObject({
       dir: "/tmp/e2e-repo/web",

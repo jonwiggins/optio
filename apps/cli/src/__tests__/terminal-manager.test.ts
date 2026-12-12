@@ -84,7 +84,7 @@ function setup(extra: Partial<TerminalManagerOptions> = {}) {
 }
 
 function spawnTerminal(manager: TerminalManager, terminalId: string) {
-  manager.spawn({
+  void manager.spawn({
     type: "spawn",
     terminalId,
     dir: os.tmpdir(),
@@ -105,6 +105,54 @@ const exitSent = (sent: LocalDaemonMessage[]) =>
 
 beforeEach(() => {
   h.spawned.length = 0;
+});
+
+describe("session claim checks at spawn", () => {
+  const sessionId = "019b0000-1111-7222-8333-444444444444";
+  const msg = {
+    type: "spawn",
+    terminalId: "claim",
+    dir: os.tmpdir(),
+    cols: 80,
+    rows: 24,
+    spec: { kind: "agent", agent: "codex", resumeSessionId: sessionId, claimSession: true },
+  } as const;
+  const session = { sessionId, cwd: msg.dir, dir: msg.dir, agent: msg.spec.agent };
+  const path = `/sessions/2025/01/01/rollout-old-${sessionId}.jsonl`;
+
+  it("does not start a claim after the conversation has reopened", async () => {
+    const { manager, sent } = setup({
+      lookupClaim: async () => ({ session: { ...session, live: "open" }, path }),
+    });
+    await manager.spawn(msg);
+    expect(h.spawned).toHaveLength(0);
+    expect(sent[0]).toMatchObject({ type: "spawn-error", terminalId: "claim" });
+  });
+  it("rechecks shared roots before spawning and respects cancellation during lookup", async () => {
+    let dirs = [os.tmpdir()];
+    const { manager } = setup({
+      getAllowedDirs: () => dirs,
+      lookupClaim: async () => {
+        dirs = [];
+        return { session, path };
+      },
+    });
+    await manager.spawn(msg);
+    expect(h.spawned).toHaveLength(0);
+    const cancelled = setup({ lookupClaim: async () => ({ session, path }) });
+    const pending = cancelled.manager.spawn(msg);
+    cancelled.manager.kill(msg.terminalId);
+    await pending;
+    expect(h.spawned).toHaveLength(0);
+  });
+  it("pins the validated path to the resumed Codex process and spawns once", async () => {
+    const { manager } = setup({ lookupClaim: async () => ({ session, path }) });
+    await Promise.all([manager.spawn(msg), manager.spawn({ ...msg, terminalId: "double" })]);
+    expect(h.spawned).toHaveLength(1);
+    expect(h.spawned[0].spawnArgs.join(" ")).toContain(sessionId);
+    expect(manager.livePids()[0].codexRollout).toBe(path);
+    manager.killAll();
+  });
 });
 
 describe("output subscription", () => {

@@ -92,19 +92,16 @@ describe("ClaimSessionDialog", () => {
     expect(claim).toHaveProperty("disabled", true);
   });
 
-  it("offers to claim anyway when the session is open in another terminal", async () => {
-    api.claimLocalSession
-      .mockRejectedValueOnce(
-        refusal(409, "session_live", "That session still looks open on laptop: pid 42"),
-      )
-      .mockResolvedValueOnce({ terminal: { id: "t2" }, reused: false });
+  it("offers no override when the session is open in another terminal", async () => {
+    api.claimLocalSession.mockRejectedValueOnce(
+      refusal(409, "session_live", "That session still looks open on laptop: pid 42"),
+    );
     const { field } = mount();
     fireEvent.change(field, { target: { value: SESSION } });
     fireEvent.click(screen.getByRole("button", { name: /^Claim$/ }));
     await screen.findByText(/still looks open/);
-    fireEvent.click(screen.getByRole("button", { name: /Claim anyway/ }));
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t2"));
-    expect(api.claimLocalSession).toHaveBeenLastCalledWith("h1", { key: SESSION, force: true });
+    expect(screen.queryByRole("button", { name: /Claim anyway/ })).toBeNull();
+    expect(api.claimLocalSession).toHaveBeenCalledTimes(1);
   });
 
   it("adds the directory the session ran in, then claims", async () => {

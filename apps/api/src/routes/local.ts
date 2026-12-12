@@ -529,11 +529,11 @@ export async function localRoutes(rawApp: FastifyInstance) {
           "Local agent terminal: `claude --resume <id>` or `codex resume <id>`, in the " +
           "directory the session ran in. `key` is the session id, or text holding it (the " +
           "resume command, the transcript's path). The machine's daemon finds the session in " +
-          "the agent's own transcripts; nothing is uploaded. 404 `not_found` when the machine " +
+          "the agent's own transcripts. Optio streams the history after launch. 404 `not_found` when the machine " +
           "has no such session; 400 `outside_allowlist` / `dir_missing` when it ran in a " +
           "directory the machine doesn't share with Optio or that is gone (`session.cwd` says " +
-          "which); 409 `session_live` when it still looks open in another terminal (send " +
-          "`force` to claim it anyway), `offline` / `unsupported` when the machine can't be " +
+          "which); 409 `session_live` when it still looks open in another terminal, " +
+          "`offline` / `unsupported` when the machine can't be " +
           "asked. A session already open in Optio there is returned with 200 and `reused`.",
         tags: ["Local"],
         params: z.object({ id: z.string().uuid() }),
@@ -550,10 +550,6 @@ export async function localRoutes(rawApp: FastifyInstance) {
             .enum(["claude-code", "codex"])
             .optional()
             .describe("Look only for this agent's session; otherwise read from `key` or found"),
-          force: z
-            .boolean()
-            .optional()
-            .describe("Claim it even though it looks open in another terminal"),
           title: z.string().trim().max(200).optional(),
           permissionMode: z
             .enum(["auto", "bypassPermissions", "default"])
@@ -595,7 +591,6 @@ export async function localRoutes(rawApp: FastifyInstance) {
           workspaceId: req.user?.workspaceId ?? null,
           sessionId: parsed.sessionId,
           agent,
-          force: req.body.force,
           title: req.body.title,
           permissionMode: req.body.permissionMode,
         });

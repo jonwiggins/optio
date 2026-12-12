@@ -202,6 +202,8 @@ export type LocalTerminalSpec =
        * supports a headless resume (Claude Code: `claude -p --resume`).
        */
       resumeSessionId?: string;
+      /** Server-issued claim. The daemon validates the transcript and liveness again at spawn. */
+      claimSession?: boolean;
       /** Model override passed to the agent CLI (`--model` / `-m`), when set. */
       model?: string;
       /**
@@ -668,6 +670,8 @@ export type LocalServerMessage =
    */
   | {
       type: "transcript-request";
+      /** Recheck a claimed history before any later backfill. */
+      claimSession?: boolean;
       subagentsOnly?: boolean;
       requestId: string;
       terminalId: string;

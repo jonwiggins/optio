@@ -15,6 +15,8 @@ import {
   handleExit,
   handleSession,
   handleStarted,
+  resumeTerminal,
+  handleSpawnError,
 } from "./local-terminal-service.js";
 import { ClaimError, claimSession, deliverSessionLookupResult } from "./local-claim-service.js";
 
@@ -103,10 +105,13 @@ describe("claimSession", () => {
       dir: `${DIR}/web`,
       title: "Fix the flaky login test",
       spawnedBy: "manual",
-      agentSessionId: SESSION,
+      agentSessionId: null,
       state: "launching",
     });
+    await handleStarted(host.id, terminal.id);
+    expect((await getTerminal(terminal.id))?.agentSessionId).toBe(SESSION);
     expect(terminal.spec).toEqual({
+      claimSession: true,
       kind: "agent",
       agent: "claude-code",
       resumeSessionId: SESSION,
@@ -137,11 +142,53 @@ describe("claimSession", () => {
   it("returns the open terminal for a session Optio already has, asking nobody", async () => {
     const host = await makeHost(found());
     const first = await claim(host);
-    const again = await claim(host, { force: true });
+    const again = await claim(host);
     expect(again.reused).toBe(true);
     expect(again.terminal.id).toBe(first.terminal.id);
     expect(host.daemon.of("session-lookup")).toHaveLength(1);
     expect(host.daemon.of("spawn")).toHaveLength(1);
+  });
+
+  it("reserves one terminal across simultaneous claims and reclaims", async () => {
+    const host = await makeHost(found());
+    const attempts = await Promise.all(Array.from({ length: 12 }, () => claim(host)));
+    expect(new Set(attempts.map((a) => a.terminal.id)).size).toBe(1);
+    expect(attempts.filter((a) => !a.reused)).toHaveLength(1);
+    expect(host.daemon.of("spawn")).toHaveLength(1);
+    const first = attempts[0].terminal;
+    await handleStarted(host.id, first.id);
+    await handleExit(host.id, first.id, 0);
+    const done = (await getTerminal(first.id))!;
+    const next = await Promise.all([
+      claim(host),
+      resumeTerminal(done),
+      claim(host),
+      resumeTerminal(done),
+    ]);
+    expect(new Set(next.map((a) => a.terminal.id)).size).toBe(1);
+    expect(next.filter((a) => !a.reused)).toHaveLength(1);
+    expect(host.daemon.of("spawn")).toHaveLength(2);
+  });
+
+  it("does not enable backfill for a claim refused by the daemon at spawn", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host);
+    await handleSpawnError(host.id, terminal.id, "session live");
+    expect(await getTerminal(terminal.id)).toMatchObject({ state: "error", agentSessionId: null });
+  });
+
+  it("honors explicit permission checks for a reclaim", async () => {
+    const host = await makeHost(found());
+    const first = await claim(host, { permissionMode: "bypassPermissions" });
+    await handleStarted(host.id, first.terminal.id);
+    expect((await refusal(claim(host, { permissionMode: "default" }))).status).toBe(409);
+    await handleExit(host.id, first.terminal.id, 0);
+    const { terminal } = await claim(host, { permissionMode: "default", title: "New name" });
+    expect(terminal).toMatchObject({ title: "New name", resumedFromTerminalId: first.terminal.id });
+    expect(host.daemon.of("spawn")[1].spec).toMatchObject({
+      permissionMode: "default",
+      claimSession: true,
+    });
   });
 
   it("resumes from the Optio terminal that ran the session before", async () => {
@@ -178,6 +225,7 @@ describe("claimSession", () => {
     expect(err.status).toBe(400);
     expect(err.details).toBe("outside_allowlist");
     expect(err.session?.cwd).toBe("/home/dev/secret");
+    expect(err.session?.title).toBeUndefined();
   });
 
   it("checks the dir against its own copy of the allowlist too", async () => {
@@ -185,18 +233,19 @@ describe("claimSession", () => {
     const host = await makeHost(found({ dir: "/etc", cwd: "/etc" }));
     const err = await refusal(claim(host));
     expect(err.details).toBe("outside_allowlist");
+    expect(err.session?.title).toBeUndefined();
     expect(host.daemon.of("spawn")).toHaveLength(0);
   });
 
-  it("asks before claiming a session still open elsewhere, and claims it when forced", async () => {
+  it("refuses a session still open elsewhere, even with an override", async () => {
     const host = await makeHost(found({ live: "Claude Code (pid 42) has this session open" }));
     const err = await refusal(claim(host));
     expect(err.status).toBe(409);
     expect(err.details).toBe("session_live");
     expect(err.message).toMatch(/pid 42/);
     expect(host.daemon.of("spawn")).toHaveLength(0);
-    const { terminal } = await claim(host, { force: true });
-    expect(terminal.spec).toMatchObject({ resumeSessionId: SESSION });
+    expect((await refusal(claim(host, { force: true }))).details).toBe("session_live");
+    expect(host.daemon.of("spawn")).toHaveLength(0);
   });
 
   it("refuses a malformed id before asking the machine", async () => {

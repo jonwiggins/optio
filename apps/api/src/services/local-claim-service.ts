@@ -11,12 +11,11 @@
  * the agent, the directory and a title, and the resumed CLI reads its own
  * files as it always does. The directory must be one the machine shares
  * with Optio (its allowlist), checked by the daemon and again here and at
- * spawn. A session that still looks open in another terminal is refused
- * unless the caller says to go ahead (`force`): two agents writing one
- * transcript would tangle the conversation.
+ * spawn. A session that still looks open in another terminal is refused.
  *
  * See docs/optio-local.md, "Claim a session started outside Optio".
  */
+import { randomUUID } from "node:crypto";
 import {
   CLAIM_SESSION_ID_RE,
   type LocalAgentPermissionMode,
@@ -35,7 +34,6 @@ import * as relay from "./local-relay.js";
 import {
   createTerminal,
   getTerminal,
-  handleSession,
   resumeTerminal,
   type LocalTerminalRow,
 } from "./local-terminal-service.js";
@@ -82,8 +80,6 @@ export interface ClaimInput {
   sessionId: string;
   /** Look only for this agent's session (from the pasted command, or picked). */
   agent?: LocalClaimAgent;
-  /** Claim it even though it looks open in another terminal. */
-  force?: boolean;
   title?: string;
   permissionMode?: LocalAgentPermissionMode;
   model?: string;
@@ -127,10 +123,33 @@ async function findSession(
       code === "not_found" ? `${message} (${host.name})` : message,
       code === "not_found" ? 404 : 400,
       code,
-      result.session,
+      result.session && locationOnly(result.session),
     );
   }
+  if (result.session.sessionId !== sessionId || (agent && agent !== result.session.agent)) {
+    throw new ClaimError("The machine returned a different session", 404, "not_found");
+  }
   return result.session;
+}
+
+function locationOnly({ sessionId, agent, cwd }: LocalClaimableSession) {
+  return { sessionId, agent, cwd };
+}
+
+function checkReuse(row: LocalTerminalRow, input: ClaimInput) {
+  const spec = row.spec as { permissionMode?: LocalAgentPermissionMode; agent?: string };
+  if (
+    (input.permissionMode &&
+      input.permissionMode !== (spec.permissionMode ?? "bypassPermissions")) ||
+    (input.agent && input.agent !== spec.agent)
+  ) {
+    throw new ClaimError(
+      "This session is already open with different settings. Close it first.",
+      409,
+      "session_live",
+    );
+  }
+  return row;
 }
 
 /**
@@ -150,35 +169,42 @@ export async function claimSession(
   const known = await knownTerminals(host.id, sessionId);
   // Already open in Optio (or waiting for its machine): that is the claim.
   const open = known.find((t) => ["pending", "launching", "running"].includes(t.state));
-  if (open) return { terminal: (await getTerminal(open.id)) ?? open, reused: true };
+  if (open) return { terminal: checkReuse(open, input), reused: true };
   const session = await findSession(host, sessionId, input.agent);
-  // The agent the machine found may be one this deployment turned off.
-  const unavailable = runtimeRefusal(session.agent);
-  if (unavailable) throw new ClaimError(unavailable, 400, "unsupported", session);
-  if (session.live && !input.force) {
-    throw new ClaimError(
-      `That session still looks open on ${host.name}: ${session.live}. Close it there first, or claim it anyway.`,
-      409,
-      "session_live",
-      session,
-    );
-  }
   const dir = session.dir;
   if (!dir || !isDirAllowed(host, dir)) {
     throw new ClaimError(
       `The session ran in ${session.cwd}, which this machine doesn't share with Optio`,
       400,
       "outside_allowlist",
-      session,
+      locationOnly(session),
+    );
+  }
+
+  // The agent the machine found may be one this deployment turned off.
+  const unavailable = runtimeRefusal(session.agent);
+  if (unavailable) throw new ClaimError(unavailable, 400, "unsupported", locationOnly(session));
+  if (session.live) {
+    throw new ClaimError(
+      `That session still looks open on ${host.name}: ${session.live}. Close it there first, then try again.`,
+      409,
+      "session_live",
+      locationOnly(session),
     );
   }
 
   // Optio ran this session before (and it has ended): pick it up from there.
-  const previous = known.find((t) => t.agentSessionId === sessionId && t.dir === dir);
+  const previous = known.find(
+    (t) =>
+      t.agentSessionId?.toLowerCase() === sessionId &&
+      t.dir === dir &&
+      (t.spec as { agent?: string }).agent === session.agent,
+  );
   if (previous) {
     const latest = (await getTerminal(previous.id)) ?? previous;
     if (!latest.resumedByTerminalId) {
-      const { terminal, reused } = await resumeTerminal(latest);
+      const { terminal, reused } = await resumeTerminal(latest, input);
+      if (reused) checkReuse(terminal, input);
       logger.info(
         { hostId: host.id, terminalId: terminal.id, agent: session.agent },
         "local: claimed a session Optio ran before",
@@ -187,7 +213,9 @@ export async function claimSession(
     }
   }
 
+  const id = randomUUID();
   const terminal = await createTerminal({
+    id,
     host,
     userId: input.userId,
     workspaceId: input.workspaceId,
@@ -196,6 +224,7 @@ export async function claimSession(
       kind: "agent",
       agent: session.agent,
       resumeSessionId: sessionId,
+      claimSession: true,
       ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
@@ -205,14 +234,12 @@ export async function claimSession(
     // quiet on exit like any session they opened.
     spawnedBy: "manual",
   });
-  // The session's id is known up front: it is what makes the terminal
-  // resumable, and a second claim of it finds this one.
-  await handleSession(host.id, terminal.id, sessionId);
+  if (terminal.id !== id) return { terminal: checkReuse(terminal, input), reused: true };
   logger.info(
     { hostId: host.id, terminalId: terminal.id, agent: session.agent },
     "local: claimed a session started outside Optio",
   );
-  return { terminal: (await getTerminal(terminal.id)) ?? terminal, reused: false, session };
+  return { terminal, reused: false, session };
 }
 
 /** Terminals on the host that ran or resume this session, newest first. */
@@ -224,8 +251,8 @@ async function knownTerminals(hostId: string, sessionId: string): Promise<LocalT
       and(
         eq(localTerminals.hostId, hostId),
         or(
-          eq(localTerminals.agentSessionId, sessionId),
-          sql`${localTerminals.spec}->>'resumeSessionId' = ${sessionId}`,
+          sql`lower(${localTerminals.agentSessionId}) = ${sessionId}`,
+          sql`lower(${localTerminals.spec}->>'resumeSessionId') = ${sessionId}`,
         ),
       ),
     )

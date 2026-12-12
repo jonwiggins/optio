@@ -2443,7 +2443,6 @@ export const api = {
     body: {
       key: string;
       agent?: "claude-code" | "codex";
-      force?: boolean;
       title?: string;
       permissionMode?: "auto" | "bypassPermissions" | "default";
     },

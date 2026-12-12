@@ -2,6 +2,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -177,6 +178,65 @@ describe("lookupSession", () => {
     expect(result.code).toBe("outside_allowlist");
     expect(result.session?.cwd).toBe(m.outside);
     expect(result.session?.dir).toBeUndefined();
+    expect(result.session?.title).toBeUndefined();
+    expect(result.session?.lastActivityAt).toBeUndefined();
+  });
+
+  it("validates every directory in history before sharing any title and uses the latest one", async () => {
+    const m = machine();
+    writeClaude(m.claudeDir, m.repo, [
+      claudeTurn(m.repo, "hello"),
+      claudeTurn(m.outside, "private"),
+    ]);
+    const opts = { ...quiet, sessionId: CLAUDE_ID, allowedDirs: [m.repo], claudeDir: m.claudeDir };
+    const denied = await lookupSession(opts);
+    expect(denied.code).toBe("outside_allowlist");
+    expect(denied.session?.title).toBeUndefined();
+    expect((await lookupSession({ ...opts, allowedDirs: [m.repo, m.outside] })).session?.dir).toBe(
+      m.outside,
+    );
+
+    const path = writeCodex(m.codexHome, m.repo, [
+      { type: "turn_context", payload: { cwd: m.outside } },
+    ]);
+    const codex = { ...opts, sessionId: CODEX_ID, codexHome: m.codexHome };
+    expect((await lookupSession(codex)).code).toBe("outside_allowlist");
+    writeFileSync(path, readFileSync(path, "utf8").replace(CODEX_ID, CLAUDE_ID));
+    expect((await lookupSession(codex)).code).toBe("not_found");
+    writeClaude(m.claudeDir, m.repo, [
+      { ...claudeTurn(m.repo, "wrong session"), sessionId: CODEX_ID },
+    ]);
+    expect((await lookupSession(opts)).code).toBe("not_found");
+  });
+
+  it("ignores the claiming CLI's own pasted command and fails closed on process errors", async () => {
+    const m = machine();
+    writeClaude(m.claudeDir, m.repo, [claudeTurn(m.repo, "hello")]);
+    const opts = { ...quiet, sessionId: CLAUDE_ID, allowedDirs: [m.repo], claudeDir: m.claudeDir };
+    const claim = await lookupSession({
+      ...opts,
+      listProcesses: async () => [
+        { pid: 23, args: `/bin/node /bin/optio local claim claude --resume ${CLAUDE_ID}` },
+      ],
+    });
+    expect(claim.session?.live).toBeUndefined();
+    const failed = async () => {
+      throw new Error("timed out");
+    };
+    expect((await lookupSession({ ...opts, listProcesses: failed })).session?.live).toMatch(
+      /could not verify/,
+    );
+    writeCodex(m.codexHome, m.repo);
+    expect(
+      (
+        await lookupSession({
+          ...opts,
+          sessionId: CODEX_ID,
+          codexHome: m.codexHome,
+          openersOf: failed,
+        })
+      ).session?.live,
+    ).toMatch(/could not verify/);
   });
 
   it("says dir_missing when the directory it ran in is gone", async () => {
@@ -245,7 +305,7 @@ describe("lookupSession", () => {
       expect(result.session?.live).toBe("Claude Code (pid 8) is running this session");
     });
 
-    it("is live when a Codex TUI holds the rollout, but not for the app server", async () => {
+    it("refuses an open rollout including an idle client behind an app server", async () => {
       const m = machine();
       writeCodex(m.codexHome, m.repo);
       const opts = {
@@ -259,7 +319,7 @@ describe("lookupSession", () => {
         ...opts,
         openersOf: async () => [{ pid: 9, args: "/x/bin/codex app-server --listen unix://" }],
       });
-      expect(appServer.session?.live).toBeUndefined();
+      expect(appServer.session?.live).toMatch(/pid 9/);
       const tui = await lookupSession({
         ...opts,
         openersOf: async () => [{ pid: 10, args: "codex --yolo" }],

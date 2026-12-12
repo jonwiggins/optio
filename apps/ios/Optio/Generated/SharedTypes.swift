@@ -4232,6 +4232,8 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
         /// hooks) instead of starting a fresh one. Interactive unless the agent
         /// supports a headless resume (Claude Code: `claude -p --resume`).
         public let resumeSessionId: String?
+        /// Server-issued claim. The daemon validates the transcript and liveness again at spawn.
+        public let claimSession: Bool?
         /// Model override passed to the agent CLI (`--model` / `-m`), when set.
         public let model: String?
         /// Reasoning effort passed to the agent CLI, when set: Claude Code
@@ -4253,6 +4255,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             case prompt = "prompt"
             case mode = "mode"
             case resumeSessionId = "resumeSessionId"
+            case claimSession = "claimSession"
             case model = "model"
             case effort = "effort"
             case permissionMode = "permissionMode"
@@ -4265,6 +4268,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             prompt: String? = nil,
             mode: LocalAgentSessionMode? = nil,
             resumeSessionId: String? = nil,
+            claimSession: Bool? = nil,
             model: String? = nil,
             effort: String? = nil,
             permissionMode: LocalAgentPermissionMode? = nil,
@@ -4275,6 +4279,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             self.prompt = prompt
             self.mode = mode
             self.resumeSessionId = resumeSessionId
+            self.claimSession = claimSession
             self.model = model
             self.effort = effort
             self.permissionMode = permissionMode
@@ -5721,6 +5726,8 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptRequestPayload: Codable, Hashable, Sendable {
+        /// Recheck a claimed history before any later backfill.
+        public let claimSession: Bool?
         public let subagentsOnly: Bool?
         public let requestId: String
         public let terminalId: String
@@ -5730,6 +5737,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         public let prompt: String?
 
         private enum CodingKeys: String, CodingKey {
+            case claimSession = "claimSession"
             case subagentsOnly = "subagentsOnly"
             case requestId = "requestId"
             case terminalId = "terminalId"
@@ -5739,6 +5747,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            claimSession: Bool? = nil,
             subagentsOnly: Bool? = nil,
             requestId: String,
             terminalId: String,
@@ -5746,6 +5755,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
             agentSessionId: String,
             prompt: String? = nil
         ) {
+            self.claimSession = claimSession
             self.subagentsOnly = subagentsOnly
             self.requestId = requestId
             self.terminalId = terminalId

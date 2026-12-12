@@ -111,34 +111,34 @@ How it works (`POST /api/local/hosts/:id/claim`, `services/local-claim-service.t
    ids are unique) and Codex's `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`
    (Codex thread ids are UUIDv7, so the day folder is tried first). A transcript that is
    not a plain file owned by the daemon's user (a planted symlink) is ignored; a Codex
-   subagent's thread is refused (claim the session that started it). The answer is the
-   agent, the recorded `cwd`, a title (Claude Code's `/rename` name, else its AI title, else
-   the first prompt) and whether the session still looks open elsewhere. Nothing of the
-   conversation leaves the machine for this.
-3. The `cwd` must be inside one of the machine's allowlisted dirs (resolved through
-   symlinks, spelled as the allowlist spells it), and the server checks the dir against
-   its own copy of the allowlist again, and the daemon once more at spawn. Otherwise 400
-   `outside_allowlist` with `session.cwd`, which the web dialog offers to add to the
-   machine (when its daemon manages dirs) and then claims; a `cwd` that is gone is 400
-   `dir_missing`. No such session is 404 `not_found`.
-4. A session that still looks open in another terminal is refused with 409
-   `session_live`: two agents appending to one transcript would tangle the conversation.
-   The daemon checks, best first: Claude Code's registry of running processes
-   (`<config dir>/sessions/<pid>.json` names each live `claude`'s session), a process whose
-   command line names the id (`claude --resume <id>`), a Codex process holding the rollout
-   open (Codex 0.160+ runs a machine-wide app server that holds every loaded rollout, which
-   says nothing and is not counted), and a transcript written in the last minute. `force`
-   ("Claim anyway", `--force`) goes ahead.
-5. A session Optio already has open on that machine is returned (200, `reused`) without
-   asking the machine; one an exited Optio terminal ran in the same dir is resumed from that
-   terminal (as **Resume chat** would, keeping its place in the lists). Otherwise a new
-   terminal (`spawnedBy: "manual"`: it always starts, past the machine's agent limit, and
-   goes quiet on exit) with `spec.resumeSessionId` and `agentSessionId` set up front.
+   subagent's thread is refused. The daemon verifies transcript identity and checks
+   every recorded working directory. It uses the latest working directory and only
+   reads a title for an allowed, inactive conversation. That title may be the first
+   80 characters of a prompt. Optio streams the conversation after the agent starts.
+3. Each working directory must resolve inside a shared folder. The API checks the
+   launch directory against its own allowlist. A missing directory returns 400
+   `dir_missing`. An unshared one returns 400 `outside_allowlist` with `session.cwd`,
+   so the person can choose to share it before trying again. Missing, malformed or
+   mismatched transcripts return 404 `not_found`.
+4. Close the original session and wait at least a minute after its last write.
+   The daemon checks Claude's process registry, agent command lines, Codex file
+   holders (including the shared app server), and recent transcript writes.
+   A busy session or failed process check returns 409 `session_live`. There is
+   no override. If Codex keeps the rollout open after the client exits, wait
+   for it to release the file. The daemon needs `ps` and, for Codex, `lsof`.
+   It checks again immediately before starting the agent, including after waits
+   for capacity or reconnection. A later refusal appears as a terminal error.
+5. Claim and Resume share a database lock while reserving a session on a machine.
+   A matching open terminal is reused (200). An exited session keeps its place in
+   Work when reclaimed in the same folder. An explicit permission mode wins on a new
+   launch. An incompatible open terminal must be closed first. A new terminal uses
+   `spec.resumeSessionId`, and Optio records `agentSessionId` when the daemon reports
+   success. Codex tracking follows the exact validated rollout, even for old threads.
 
 The id reaches the agent CLI only as one shell-quoted argv element (`buildAgentCommand`);
-the API and the daemon both accept nothing but a UUID. The resumed agent runs with the
-machine's permission default (checks skipped, as for every agent Optio starts) unless the
-claim passes `permissionMode`.
+the API and daemon accept only a UUID. A first claim uses Optio Local's default
+permission mode (checks skipped) unless the caller supplies `permissionMode`.
+A reclaim defaults to the earlier terminal's mode.
 
 What the CLIs need, as found with Claude Code 2.1.341 and Codex 0.177: both find a session
 by id from any directory and append to the same transcript (no fork). Claude Code works in
@@ -675,7 +675,7 @@ automations, runLocations}}`; 409 while the host is connected
   own session (`agentSessionId`) → 201 `{terminal, reused: false}`, or 200
   `{terminal, reused: true}` with a resume of that session that hasn't ended; 409 when the
   session never reported an id
-- `POST /api/local/hosts/:id/claim` — `{key, agent?, force?, title?, permissionMode?}`:
+- `POST /api/local/hosts/:id/claim` — `{key, agent?, title?, permissionMode?}`:
   claim a Claude Code or Codex session started outside Optio (see "Claim a session started
   outside Optio") → 201 `{terminal, reused: false, session}`, 200 `{terminal, reused: true}`
   when Optio has it open already; errors carry `details` (`invalid_id`, `not_found`,
@@ -1089,7 +1089,7 @@ before.
 - `optio local add <dir>` / `optio local remove <dir>` / `optio local dirs`
 - `optio local status` — host + terminal summary.
 - `optio local claim <id>` — claim a Claude Code or Codex session started outside Optio on
-  this machine (`--host`, `--agent`, `--title`, `--force`); prints the session's URL.
+  this machine (`--host`, `--agent`, `--title`); prints the session's URL.
 - Dir list and the host id each server gave this machine persist in
   `~/.config/optio/local.json` (`$XDG_CONFIG_HOME/optio/local.json`); git remote
   auto-detected per dir. The host id is the machine's identity: don't copy this file to

@@ -1,10 +1,9 @@
 import { Command, Option } from "commander";
 import { parseSessionKey, type LocalTerminal } from "@optio/shared";
 import { buildClient } from "../../api/client.js";
-import { ApiError } from "../../api/errors.js";
 import { getHostIdForServer, loadLocalConfig } from "../../config/local-store.js";
 import { hostIdentity } from "../../local/host-identity.js";
-import { dim, green, red, yellow } from "../../output/colors.js";
+import { dim, green, red } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
 import { friendlyError } from "../../utils/errors.js";
 
@@ -31,7 +30,6 @@ export const localClaimCommand = new Command("claim")
     ]),
   )
   .option("--title <title>", "Name the session in Optio")
-  .option("--force", "Claim it even though it looks open in another terminal")
   .action(async (key: string, opts, cmd) => {
     try {
       const globals = cmd.optsWithGlobals();
@@ -51,28 +49,14 @@ export const localClaimCommand = new Command("claim")
         );
         process.exit(1);
       }
-      let result: { terminal: LocalTerminal; reused: boolean };
-      try {
-        result = await client.post(`/api/local/hosts/${hostId}/claim`, {
+      const { terminal, reused } = await client.post<{ terminal: LocalTerminal; reused: boolean }>(
+        `/api/local/hosts/${hostId}/claim`,
+        {
           key,
           ...(opts.agent ? { agent: opts.agent } : {}),
           ...(opts.title ? { title: opts.title } : {}),
-          ...(opts.force ? { force: true } : {}),
-        });
-      } catch (err) {
-        if (
-          err instanceof ApiError &&
-          err.body.details === "session_live" &&
-          !isJsonMode() &&
-          typeof err.body.error === "string"
-        ) {
-          process.stderr.write(red(`Error: ${err.body.error}`) + "\n");
-          process.stderr.write(yellow("Tip: pass --force to claim it anyway.") + "\n");
-          process.exit(1);
-        }
-        throw err;
-      }
-      const { terminal, reused } = result;
+        },
+      );
       const url = `${client.serverUrl.replace(/\/+$/, "")}/work/${terminal.id}`;
       if (isJsonMode()) {
         outputJson({ terminal, reused, url });

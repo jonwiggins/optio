@@ -346,7 +346,7 @@ export async function runDaemon(opts: {
           msg.terminalId,
           msg.spec.kind === "agent" ? msg.spec.prompt : undefined,
         );
-        manager.spawn(msg);
+        void manager.spawn(msg);
         return;
       case "input":
         manager.input(msg.terminalId, msg.dataB64);
@@ -367,7 +367,7 @@ export async function runDaemon(opts: {
         void answerCredentials(msg.requestId);
         return;
       case "transcript-request":
-        answerTranscriptRequest(msg);
+        void answerTranscriptRequest(msg);
         return;
       case "dirs":
         void answerDirsRequest(msg);
@@ -397,7 +397,14 @@ export async function runDaemon(opts: {
         agent: msg.agent,
         allowedDirs: allowedDirs().map((d) => d.path),
       });
-      sendRaw({ type: "session-lookup-result", requestId: msg.requestId, ...result });
+      // The local transcript path is only for the daemon's tracker.
+      sendRaw({
+        type: "session-lookup-result",
+        requestId: msg.requestId,
+        session: result.session,
+        error: result.error,
+        code: result.code,
+      });
       status(
         result.error !== undefined
           ? dim(`session ${msg.sessionId.slice(0, 8)} can't be claimed: ${result.error}`)
@@ -482,9 +489,37 @@ export async function runDaemon(opts: {
    * was never streamed): read it off disk and send it in batches, the last
    * one marked `done` — with the reason when there is nothing to send.
    */
-  function answerTranscriptRequest(
+  async function answerTranscriptRequest(
     msg: Extract<LocalServerMessage, { type: "transcript-request" }>,
-  ): void {
+  ): Promise<void> {
+    if (msg.claimSession) {
+      // An external CLI may have continued this conversation elsewhere
+      // after our PTY exited. Do not import that history automatically.
+      const dirs = allowedDirs().map((d) => d.path);
+      const verified =
+        (msg.agent === "claude-code" || msg.agent === "codex") &&
+        (await lookupSession({
+          agent: msg.agent,
+          sessionId: msg.agentSessionId,
+          allowedDirs: dirs,
+        }).catch(() => null));
+      if (
+        !verified ||
+        verified.error !== undefined ||
+        verified.session.live ||
+        JSON.stringify(dirs) !== JSON.stringify(allowedDirs().map((d) => d.path))
+      ) {
+        sendRaw({
+          type: "transcript-backfill",
+          requestId: msg.requestId,
+          terminalId: msg.terminalId,
+          entries: [],
+          done: true,
+          error: "Could not verify claimed session history",
+        });
+        return;
+      }
+    }
     const {
       entries,
       error,

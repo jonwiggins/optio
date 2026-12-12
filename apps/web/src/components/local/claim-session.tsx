@@ -39,7 +39,6 @@ export function describeSessionKey(key: string): string | null {
 /** A refusal the person can act on from the dialog. */
 type Problem =
   | { kind: "message"; text: string }
-  | { kind: "live"; text: string }
   | { kind: "outside"; text: string; cwd: string; canAdd: boolean };
 
 /**
@@ -82,14 +81,13 @@ export function ClaimSessionDialog({
   const hint = describeSessionKey(key);
   const parsed = parseSessionKey(key);
 
-  async function claim(opts: { force?: boolean } = {}) {
+  async function claim() {
     if (!host || !parsed) return;
     setBusy(true);
     setProblem(null);
     try {
       const { terminal, reused } = await api.claimLocalSession(host.id, {
         key,
-        ...(opts.force ? { force: true } : {}),
       });
       toast.success(reused ? "That session is already in Optio" : "Session claimed");
       onClose();
@@ -97,8 +95,7 @@ export function ClaimSessionDialog({
     } catch (err: any) {
       const text = err instanceof Error ? err.message : String(err);
       const session = err?.body?.session;
-      if (err?.details === "session_live") setProblem({ kind: "live", text });
-      else if (err?.details === "outside_allowlist" && session?.cwd)
+      if (err?.details === "outside_allowlist" && session?.cwd)
         setProblem({ kind: "outside", text, cwd: session.cwd, canAdd: !!host.manageDirs });
       else setProblem({ kind: "message", text });
     } finally {
@@ -205,11 +202,6 @@ export function ClaimSessionDialog({
             className="rounded-lg border border-error/20 bg-error/5 px-3 py-2 text-sm text-error space-y-2"
           >
             <p>{problem.text}</p>
-            {problem.kind === "live" && (
-              <Button size="sm" variant="danger" onClick={() => claim({ force: true })}>
-                Claim anyway
-              </Button>
-            )}
             {problem.kind === "outside" && problem.canAdd && (
               <Button size="sm" variant="secondary" onClick={() => addDirAndClaim(problem.cwd)}>
                 <FolderPlus />

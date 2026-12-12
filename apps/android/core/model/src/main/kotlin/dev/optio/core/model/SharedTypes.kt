@@ -2082,6 +2082,8 @@ sealed interface LocalTerminalSpec {
          * supports a headless resume (Claude Code: `claude -p --resume`).
          */
         val resumeSessionId: String? = null,
+        /** Server-issued claim. The daemon validates the transcript and liveness again at spawn. */
+        val claimSession: Boolean? = null,
         /** Model override passed to the agent CLI (`--model` / `-m`), when set. */
         val model: String? = null,
         /**
@@ -2739,6 +2741,8 @@ sealed interface LocalServerMessage {
 
     @Serializable
     data class TranscriptRequest(
+        /** Recheck a claimed history before any later backfill. */
+        val claimSession: Boolean? = null,
         val subagentsOnly: Boolean? = null,
         val requestId: String,
         val terminalId: String,

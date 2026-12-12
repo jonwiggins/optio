@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import {
   closeSync,
+  createReadStream,
   lstatSync,
   openSync,
   readSync,
@@ -8,16 +9,16 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import {
   CLAIM_SESSION_ID_RE,
   type LocalClaimAgent,
   type LocalClaimableSession,
   type LocalSessionLookupError,
 } from "@optio/shared";
-import { codexHomeDir, codexRolloutCwd, findCodexRollout } from "./codex-sessions.js";
+import { codexHomeDir, findCodexRollout } from "./codex-sessions.js";
 import { codexSessionMeta, entriesFromCodexLine } from "./codex-transcript.js";
-import { claudeConfigDir, findClaudeTranscript, transcriptCwd } from "./transcript-backfill.js";
+import { claudeConfigDir, findClaudeTranscript } from "./transcript-backfill.js";
 import { entriesFromLine } from "./transcript-tracker.js";
 
 /**
@@ -65,12 +66,12 @@ export interface LookupOptions {
   openersOf?: (path: string) => Promise<ProcessInfo[]>;
   /** Whether `pid` is alive. Injected by tests. */
   isAlive?: (pid: number) => boolean;
-  /** This daemon's pid and its ancestors' are never "another terminal". */
+  /** This daemon itself is never another terminal. */
   selfPid?: number;
 }
 
 export type LookupResult =
-  | { session: LocalClaimableSession; error?: undefined; code?: undefined }
+  | { session: LocalClaimableSession; path: string; error?: undefined; code?: undefined }
   | {
       session?: LocalClaimableSession;
       error: string;
@@ -111,53 +112,122 @@ export async function lookupSession(opts: LookupOptions): Promise<LookupResult> 
     };
   }
   const { agent, path } = found;
-  if (agent === "codex") {
-    const meta = codexSessionMeta(firstLineOf(path) ?? "");
-    // A subagent's thread is part of another conversation: claim that one.
-    if (meta?.subagent) {
+  const stat = lstatSync(path);
+  const history = await sessionHistory(agent, path, sessionId);
+  if ("error" in history) return { code: "not_found", error: history.error };
+  const { cwd, directories } = history;
+  let dir: string | null = null;
+  for (const recorded of directories) {
+    // Only the location needed to resolve the refusal may leave the daemon.
+    const location = { agent, sessionId, cwd: recorded };
+    let resolved: string;
+    try {
+      resolved = realpathSync(recorded);
+    } catch {
       return {
-        error: "That is a Codex subagent's thread — claim the session that started it",
-        code: "not_found",
+        session: location,
+        error: `The session ran in ${recorded}, which no longer exists on this machine`,
+        code: "dir_missing",
       };
     }
+    const allowed = allowlistedSpelling(resolved, opts.allowedDirs);
+    if (!allowed) {
+      return {
+        session: location,
+        error: `The session ran in ${recorded}, which this machine doesn't share with Optio`,
+        code: "outside_allowlist",
+      };
+    }
+    if (recorded === cwd) dir = allowed;
   }
-  const cwd = agent === "codex" ? codexRolloutCwd(path) : transcriptCwd(path);
-  if (!cwd || !cwd.startsWith("/")) {
-    return { error: "The session's transcript names no working directory", code: "not_found" };
-  }
-  const stat = lstatSync(path);
+  if (!dir) return { code: "not_found", error: "No working directory in this session" };
   const session: LocalClaimableSession = {
     agent,
     sessionId,
     cwd,
+    dir,
     lastActivityAt: stat.mtime.toISOString(),
   };
-  const title = sessionTitle(agent, path);
-  if (title) session.title = title;
+  const live = await liveReason(agent, sessionId, path, stat.mtimeMs, opts).catch(
+    () => "could not verify that this session has closed",
+  );
+  const after = lstatSync(path);
+  if (
+    stat.dev !== after.dev ||
+    stat.ino !== after.ino ||
+    stat.ctimeMs !== after.ctimeMs ||
+    stat.size !== after.size
+  ) {
+    session.live = "the transcript changed during lookup";
+  } else if (live) {
+    session.live = live;
+  } else {
+    const title = sessionTitle(agent, path);
+    if (title) session.title = title;
+  }
+  return { session, path };
+}
 
-  let resolved: string;
+// A CLI may resume in a different directory. Check the whole history before
+// sharing a title or streaming any turns. Read in chunks, bounding each line
+// so a malformed file can't consume the daemon's memory.
+async function sessionHistory(
+  agent: LocalClaimAgent,
+  path: string,
+  sessionId: string,
+): Promise<{ cwd: string; directories: Set<string> } | { error: string }> {
+  const invalid = { error: "Could not verify the session's identity and working directory" };
+  const directories = new Set<string>();
+  let cwd = "";
+  let identified = false;
+  const scan = (line: string) => {
+    if (!line.trim()) return;
+    const data = JSON.parse(line);
+    let dir: unknown;
+    if (agent === "codex") {
+      if (!identified || data.type === "session_meta") {
+        const meta = codexSessionMeta(line);
+        if (!meta || meta.id.toLowerCase() !== sessionId || !meta.cwd) return invalid;
+        if (meta.subagent)
+          return { error: "That is a Codex subagent's thread — claim the session that started it" };
+        identified = true;
+        dir = meta.cwd;
+      } else if (data.type === "turn_context") {
+        dir = data.payload?.cwd;
+      }
+    } else {
+      if (data.sessionId !== undefined) {
+        if (typeof data.sessionId !== "string" || data.sessionId.toLowerCase() !== sessionId)
+          return invalid;
+        identified = true;
+      }
+      dir = data.cwd;
+    }
+    if (dir !== undefined) {
+      if (typeof dir !== "string" || !dir.startsWith("/")) return invalid;
+      directories.add(dir);
+      cwd = dir;
+    }
+    return undefined;
+  };
   try {
-    resolved = realpathSync(cwd);
+    const input = createReadStream(path, { encoding: "utf8", flags: "r" });
+    let carry = "";
+    for await (const chunk of input) {
+      const lines = (carry + chunk).split("\n");
+      carry = lines.pop()!;
+      if (carry.length > 16 * 1024 * 1024) return invalid;
+      for (const line of lines) {
+        const error = scan(line);
+        if (error) return error;
+      }
+    }
+    const error = scan(carry);
+    if (error) return error;
   } catch {
-    return {
-      session,
-      error: `The session ran in ${cwd}, which no longer exists on this machine`,
-      code: "dir_missing",
-    };
+    return invalid;
   }
-  const dir = allowlistedSpelling(resolved, opts.allowedDirs);
-  if (!dir) {
-    return {
-      session,
-      error: `The session ran in ${cwd}, which this machine doesn't share with Optio — add it (or a folder above it) to the machine's directories`,
-      code: "outside_allowlist",
-    };
-  }
-  session.dir = dir;
-
-  const live = await liveReason(agent, sessionId, path, stat.mtimeMs, opts);
-  if (live) session.live = live;
-  return { session };
+  return identified && cwd ? { cwd, directories } : invalid;
 }
 
 const AGENT_NAME: Record<LocalClaimAgent, string> = {
@@ -202,14 +272,6 @@ export function allowlistedSpelling(resolved: string, allowedDirs: string[]): st
     }
   }
   return null;
-}
-
-/** The first line of a file (bounded), or null. */
-function firstLineOf(path: string): string | null {
-  const head = readHead(path, 4 * 1024 * 1024);
-  if (head === null) return null;
-  const nl = head.indexOf("\n");
-  return nl === -1 ? head : head.slice(0, nl);
 }
 
 function readHead(path: string, max: number): string | null {
@@ -292,16 +354,14 @@ function clipTitle(text: string): string {
 
 /**
  * Why the session looks open in another terminal right now, or null.
- * Claiming it then would put two agents on one transcript, so the server
- * asks the person first. Best effort, in order of certainty:
+ * A failed process check also blocks the claim. Signals include:
  *
  * - Claude Code registers every running `claude` in
  *   `<config dir>/sessions/<pid>.json` with the session it is in.
  * - A process whose command line names the session (`claude --resume <id>`,
  *   `codex resume <id>`).
- * - A Codex process holding the rollout open (Codex before 0.160; since then
- *   a machine-wide app server holds every loaded rollout, which says
- *   nothing, so it is not counted).
+ * - A Codex process holding the rollout open. A shared app-server may
+ *   represent an idle client, so treat that as busy too.
  * - The transcript was written in the last minute.
  */
 async function liveReason(
@@ -317,18 +377,18 @@ async function liveReason(
     const pid = registeredClaudePid(sessionId, opts.claudeDir ?? claudeConfigDir(), alive);
     if (pid !== null && pid !== self) return `Claude Code (pid ${pid}) has this session open`;
   }
-  const processes = await (opts.listProcesses ?? listProcesses)().catch(() => []);
+  const processes = await (opts.listProcesses ?? listProcesses)();
   const named = processes.find(
     (p) => p.pid !== self && p.args.toLowerCase().includes(sessionId) && isAgentCommand(p.args),
   );
   if (named) return `${commandName(named.args)} (pid ${named.pid}) is running this session`;
   if (agent === "codex") {
-    const openers = await (opts.openersOf ?? openersOf)(path).catch(() => []);
-    const holder = openers.find((p) => p.pid !== self && !/\bapp-server\b/.test(p.args));
+    const openers = await (opts.openersOf ?? openersOf)(path);
+    const holder = openers.find((p) => p.pid !== self);
     if (holder) return `Codex (pid ${holder.pid}) has this session open`;
   }
   const age = (opts.now ?? Date.now()) - mtimeMs;
-  if (age >= 0 && age < RECENT_WRITE_MS) {
+  if (age < RECENT_WRITE_MS) {
     return `its transcript was written ${Math.max(1, Math.round(age / 1000))}s ago`;
   }
   return null;
@@ -344,8 +404,9 @@ export function registeredClaudePid(
   let names: string[];
   try {
     names = readdirSync(dir);
-  } catch {
-    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
   }
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
@@ -356,15 +417,18 @@ export function registeredClaudePid(
       };
       const pid = typeof d.pid === "number" ? d.pid : Number(name.slice(0, -5));
       if (String(d.sessionId).toLowerCase() === sessionId && alive(pid)) return pid;
-    } catch {
-      // half-written or foreign: skip
+    } catch (err) {
+      if (alive(Number(name.slice(0, -5)))) throw err;
     }
   }
   return null;
 }
 
 function isAgentCommand(args: string): boolean {
-  return /(^|[\s/])(claude|codex)[^\s/]*(\s|$)/i.test(args);
+  const [bin, script] = args.trim().split(/\s+/, 2);
+  // A pasted command is an argument of optio itself, never its executable.
+  const entry = /^(node|bun)$/i.test(basename(bin)) ? script : bin;
+  return !!entry && /^(claude|codex)(?:[.-].*)?$/i.test(basename(entry));
 }
 
 function commandName(args: string): string {
@@ -387,9 +451,10 @@ function run(file: string, args: string[]): Promise<string> {
       file,
       args,
       { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout) => {
-        // lsof exits 1 when nothing has the file open.
-        if (err && !stdout) reject(err);
+      (err, stdout, stderr) => {
+        // Only a clean lsof "no matches" exit is absence. Never trust partial
+        // output after a timeout or a buffer overflow.
+        if (err && !(file === "lsof" && err.code === 1 && !stdout && !stderr)) reject(err);
         else resolve(stdout);
       },
     );
@@ -397,22 +462,20 @@ function run(file: string, args: string[]): Promise<string> {
 }
 
 async function listProcesses(): Promise<ProcessInfo[]> {
-  const out = await run("ps", ["-axo", "pid=,args="]);
+  const out = await run("ps", ["-axww", "-o", "pid=,args="]);
   const rows: ProcessInfo[] = [];
   for (const line of out.split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (m) rows.push({ pid: Number(m[1]), args: m[2] });
   }
+  if (!rows.length) throw new Error("No process table");
   return rows;
 }
 
 async function openersOf(path: string): Promise<ProcessInfo[]> {
   const out = await run("lsof", ["-t", "--", path]);
-  const pids = out
-    .split("\n")
-    .map((l) => Number(l.trim()))
-    .filter((n) => Number.isInteger(n) && n > 0);
-  if (pids.length === 0) return [];
-  const all = await listProcesses();
-  return all.filter((p) => pids.includes(p.pid));
+  if (!out.trim()) return [];
+  const pids = out.trim().split("\n").map(Number);
+  if (!pids.every((n) => Number.isInteger(n) && n > 0)) throw new Error("Unexpected lsof response");
+  return pids.map((pid) => ({ pid, args: "codex" }));
 }
