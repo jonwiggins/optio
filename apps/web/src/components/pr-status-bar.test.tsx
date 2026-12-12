@@ -23,6 +23,23 @@ describe("PrStatusBar", () => {
     expect(screen.getByRole("button", { name: `CI: ${status}` })).toBeTruthy();
   });
 
+  it("keeps the neutral control on GitLab and omits it for CodeCommit", () => {
+    const { rerender } = render(
+      <PrStatusBar prUrl="https://gitlab.com/acme/web/-/merge_requests/7" checksStatus="none" />,
+    );
+    expect(screen.getByRole("button", { name: "CI checks" })).toBeTruthy();
+    rerender(
+      <PrStatusBar
+        prUrl="https://us-east-1.console.aws.amazon.com/codesuite/codecommit/repositories/web/pull-requests/7"
+        checksStatus="none"
+        reviewStatus="approved"
+      />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("CI checks")).toBeNull();
+    expect(screen.getByText("Review: approved")).toBeTruthy();
+  });
+
   it("shows no check control without a PR", () => {
     render(<PrStatusBar checksStatus="none" />);
     expect(screen.queryByRole("button")).toBeNull();
