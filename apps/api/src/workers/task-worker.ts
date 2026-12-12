@@ -4,7 +4,7 @@ import { piCommand } from "../utils/pi-command.js";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
-import { workCredentialProfile } from "../services/pod-isolation.js";
+import { workCredentialProfile, podRunId } from "../services/pod-isolation.js";
 import {
   credentialRuntime,
   resolveCredentialForWork,
@@ -750,6 +750,8 @@ export function startTaskWorker() {
             credentialProfile: workCredentialProfile(task),
             isolationPurpose: reviewOverride || task.taskType === "review" ? "review" : "work",
             reserveSlot: true,
+            // Pod scope `run`: this task's own pod, kept across its retries and resumes.
+            runId: podRunId(repoConfig?.podScope, taskId),
           },
         );
         repoPodId = pod.id;
