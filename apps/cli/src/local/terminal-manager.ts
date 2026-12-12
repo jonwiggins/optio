@@ -1,4 +1,5 @@
 import { spawn as ptySpawn, type IPty } from "node-pty";
+import { randomBytes } from "node:crypto";
 import { chmodSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -48,6 +49,7 @@ const MAX_DIMENSION = 1000;
 type SpawnMessage = Extract<LocalServerMessage, { type: "spawn" }>;
 
 interface ManagedTerminal {
+  hookToken: string;
   terminalId: string;
   pty: IPty;
   /** The working dir it was spawned in. */
@@ -103,6 +105,11 @@ export class TerminalManager {
   /** Known: running, or exited with its final frames not yet sent. */
   has(terminalId: string): boolean {
     return this.terminals.has(terminalId);
+  }
+
+  /** Only available until the final frames (including a late Stop hook) are sent. */
+  hookTokenFor(terminalId: string): string | undefined {
+    return this.terminals.get(terminalId)?.hookToken;
   }
 
   /** Known and its process still running. */
@@ -184,6 +191,7 @@ export class TerminalManager {
           env.ZDOTDIR = this.opts.zdotDir;
         }
       }
+      const hookToken = randomBytes(32).toString("hex");
       const pty = ptySpawn(shell, args, {
         name: "xterm-256color",
         cols: clampDimension(msg.cols, LOCAL_DEFAULT_COLS),
@@ -192,12 +200,14 @@ export class TerminalManager {
         env: {
           ...env,
           ...TERMINAL_ENV,
+          OPTIO_LOCAL_HOOK_TOKEN: hookToken,
           OPTIO_LOCAL_TERMINAL_ID: msg.terminalId,
           OPTIO_LOCAL_DAEMON_PORT: String(this.opts.getHookServerPort()),
         },
       });
 
       const term: ManagedTerminal = {
+        hookToken,
         terminalId: msg.terminalId,
         pty,
         dir,

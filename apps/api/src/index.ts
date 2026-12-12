@@ -182,6 +182,9 @@ async function main() {
   logger.info({ applied }, "Database migrations applied");
   logger.info({ instanceId: INSTANCE_ID }, "API instance");
 
+  const { sealPlaintextTriggerKeys } = await import("./services/trigger-signing-keys.js");
+  await sealPlaintextTriggerKeys();
+
   // Heal contradictory (scope='global', workspace_id IS NOT NULL) secret rows
   // left over from issue #509. Idempotent — a no-op once the data is clean.
   const { healContradictoryGlobalSecrets, healWorkspaceBoundUserSecrets } =

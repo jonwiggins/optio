@@ -8,7 +8,7 @@
  * (`trigger-dispatch.ts`).
  */
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte, sql } from "drizzle-orm";
 import {
   ALERTMANAGER_EVENT_KINDS,
   DATADOG_EVENT_KINDS,
@@ -38,7 +38,9 @@ import {
   type TriggerType,
 } from "@optio/shared";
 import { db } from "../db/client.js";
-import { workflowTriggers } from "../db/schema.js";
+import { triggerSigningKeys, workflowTriggers } from "../db/schema.js";
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
+import { openTriggerSigningKey, storeTriggerSigningKey } from "./trigger-signing-keys.js";
 import { computeNextFire } from "../utils/cron.js";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { ticketSourceRefusal, triggerRefusal } from "./feature-guard.js";
@@ -247,7 +249,7 @@ export function validateTriggerConfig(
     });
     if (problem) return problem;
   }
-  if (isSelfSecretTriggerType(type) && config?.secret !== undefined) {
+  if (SECRET_BEARING_TYPES.has(type) && config?.secret !== undefined) {
     if (typeof config.secret !== "string") return `${type}.secret must be a string`;
   }
   if (type === "slack") {
@@ -328,9 +330,9 @@ export function validateTriggerConfig(
 export function publicTrigger<T extends { type: string; config: unknown }>(row: T): T {
   if (!SECRET_BEARING_TYPES.has(row.type)) return row;
   const config = (row.config ?? {}) as Record<string, unknown>;
-  if (!nonEmpty(config.secret)) return row;
+  if (!Object.hasOwn(config, "secret")) return row;
   const { secret: _secret, ...rest } = config;
-  return { ...row, config: { ...rest, hasSecret: true } };
+  return { ...row, config: config.secret ? { ...rest, hasSecret: true } : rest };
 }
 
 /** `publicTrigger` over a list. */
@@ -372,10 +374,26 @@ export async function getTriggerFor(
   return row && row.targetType === targetType && row.targetId === targetId ? row : null;
 }
 
-/** An enabled webhook trigger by its `config.path`, whatever it targets. */
-export async function getWebhookTriggerByPath(path: string): Promise<TriggerRow | null> {
-  const rows = await db.select().from(workflowTriggers).where(eq(workflowTriggers.type, "webhook"));
-  return rows.find((t) => t.config?.path === path) ?? null;
+/** Read one trigger and its signing key together. Keep plaintext out of
+ * the trigger passed on to delivery and dispatch. */
+export async function getWebhookTriggerByPath(
+  path: string,
+): Promise<{ trigger: TriggerRow; signingKey: string | null } | null> {
+  const [match] = await db
+    .select({ trigger: workflowTriggers, key: triggerSigningKeys })
+    .from(workflowTriggers)
+    .leftJoin(triggerSigningKeys, eq(triggerSigningKeys.triggerId, workflowTriggers.id))
+    .where(
+      and(eq(workflowTriggers.type, "webhook"), sql`${workflowTriggers.config}->>'path' = ${path}`),
+    )
+    .limit(1);
+  if (!match) return null;
+  const { trigger, key } = match;
+  if (!key) {
+    if (trigger.config?.secret) throw new Error("Missing trigger signing key");
+    return { trigger, signingKey: null };
+  }
+  return { trigger, signingKey: openTriggerSigningKey(trigger.id, key) };
 }
 
 async function assertWebhookPathFree(path: string, exceptId?: string, tx: Db = db): Promise<void> {
@@ -402,16 +420,20 @@ export interface CreateTriggerInput {
 export async function createTrigger(input: CreateTriggerInput, tx: Db = db): Promise<TriggerRow> {
   const allowed = TRIGGER_TYPES_FOR_TARGET[input.targetType] as readonly string[];
   if (!allowed.includes(input.type)) throw new Error("unsupported_type");
+  const signingKey = input.type === "webhook" ? nonEmpty(input.config?.secret) : null;
+  if (signingKey && tx === db) return db.transaction((t) => createTrigger(input, t));
   const config = { ...(input.config ?? {}) };
+  if (signingKey) config.secret = { sealed: true };
   if (input.type === "webhook" && typeof config.path === "string") {
     await assertWebhookPathFree(config.path, undefined, tx);
   }
   // Pylon, Alertmanager, Datadog and Jenkins can't sign their deliveries, so every
   // such trigger has a secret: the caller's, or one minted here (returned
   // once by the create route).
-  if (isSelfSecretTriggerType(input.type) && !nonEmpty(config.secret)) {
-    config.secret = generateTriggerSecret();
-  }
+  const token = isSelfSecretTriggerType(input.type)
+    ? (nonEmpty(config.secret) ?? generateTriggerSecret())
+    : null;
+  if (token) config.secret = triggerSecretDigest(token);
   // `hasSecret` is a read-side marker, never stored.
   delete config.hasSecret;
   const enabled = input.enabled ?? true;
@@ -433,7 +455,10 @@ export async function createTrigger(input: CreateTriggerInput, tx: Db = db): Pro
       nextFireAt,
     })
     .returning();
-  return row;
+  if (signingKey) await storeTriggerSigningKey(tx, row.id, signingKey);
+  // Only the create response carries the usable secret.
+  const secret = token ?? signingKey;
+  return secret ? { ...row, config: { ...config, secret } } : row;
 }
 
 export interface UpdateTriggerInput {
@@ -454,7 +479,13 @@ export async function updateTrigger(
   input: UpdateTriggerInput,
   tx: Db = db,
 ): Promise<TriggerRow | null> {
-  const [existing] = await tx.select().from(workflowTriggers).where(eq(workflowTriggers.id, id));
+  // Lock through the config write so an edit cannot undo a concurrent rotation.
+  if (tx === db) return db.transaction((t) => updateTrigger(id, input, t));
+  const [existing] = await tx
+    .select()
+    .from(workflowTriggers)
+    .where(eq(workflowTriggers.id, id))
+    .for("update");
   if (!existing) return null;
   if (existing.type === "webhook" && input.config && typeof input.config.path === "string") {
     await assertWebhookPathFree(input.config.path, id, tx);
@@ -464,10 +495,17 @@ export async function updateTrigger(
     const config = input.config ? { ...input.config } : {};
     delete config.hasSecret;
     if (SECRET_BEARING_TYPES.has(existing.type)) {
-      const stored = nonEmpty(existing.config?.secret);
-      if (!nonEmpty(config.secret)) {
+      const replacement = nonEmpty(config.secret);
+      if (replacement) {
+        if (existing.type === "webhook") {
+          await storeTriggerSigningKey(tx, id, replacement);
+          config.secret = { sealed: true };
+        } else {
+          config.secret = triggerSecretDigest(replacement);
+        }
+      } else {
         delete config.secret;
-        if (stored) config.secret = stored;
+        if (existing.config?.secret) config.secret = existing.config.secret;
       }
     }
     updates.config = config;

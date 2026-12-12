@@ -13,6 +13,8 @@ import {
   verifyPagerDutySignature,
   verifySentrySignature,
   verifySharedSecret,
+  triggerSecretDigest,
+  verifyTriggerSecret,
 } from "./webhook-signature.js";
 
 const SECRET = "pd-signing-secret";
@@ -45,6 +47,18 @@ describe("verifyPagerDutySignature", () => {
     expect(verifyPagerDutySignature(Buffer.from(raw.toString() + " "), `v1=${good}`, SECRET)).toBe(
       false,
     );
+  });
+});
+
+describe("verifyTriggerSecret", () => {
+  it("accepts only the original token and fails closed on an invalid verifier", () => {
+    const stored = triggerSecretDigest(SECRET);
+    expect(verifyTriggerSecret(SECRET, stored)).toBe(true);
+    expect(verifyTriggerSecret(stored.sha256, stored)).toBe(false);
+    expect(verifyTriggerSecret(undefined, stored)).toBe(false);
+    for (const bad of [null, SECRET, {}, { sha256: 1 }, { sha256: "x".repeat(64) }]) {
+      expect(verifyTriggerSecret(SECRET, bad)).toBe(false);
+    }
   });
 });
 
@@ -113,6 +127,9 @@ describe("hmacHex / safeEqualHex", () => {
     expect(safeEqualHex(a, a)).toBe(true);
     expect(safeEqualHex(a, a.slice(1))).toBe(false);
     expect(safeEqualHex("", "")).toBe(false);
+    expect(safeEqualHex("abc", "abc")).toBe(false);
+    expect(safeEqualHex("abxx", "abyy")).toBe(false);
+    expect(safeEqualHex(a, a.toUpperCase())).toBe(true);
   });
 });
 

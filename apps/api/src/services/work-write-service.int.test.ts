@@ -8,6 +8,9 @@ import { randomBytes } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { WorkSpec } from "@optio/shared";
+import { getWebhookTriggerByPath, updateTrigger, deleteTrigger } from "./trigger-service.js";
+import { sealPlaintextTriggerKeys } from "./trigger-signing-keys.js";
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { db } from "../db/client.js";
 import {
   persistentAgents,
@@ -15,6 +18,7 @@ import {
   users,
   workDefinitions,
   workflowRuns,
+  triggerSigningKeys,
   workflowTriggers,
 } from "../db/schema.js";
 import { insertRepo, insertWorkspace } from "../test-utils/integration/fixtures.js";
@@ -458,9 +462,36 @@ describe("settings", () => {
       .set({ config: { path, secret: "s3cret" } })
       .where(eq(workflowTriggers.id, trigger.id));
 
+    await Promise.all([sealPlaintextTriggerKeys(), sealPlaintextTriggerKeys()]);
     await updateWork(id, { ...base, what: { prompt: "do it better" } }, actor);
     const [saved] = await triggersOf(id);
-    expect(saved.config).toEqual({ path, secret: "s3cret" });
+    expect(saved.config).toEqual({ path, secret: { sealed: true } });
+    expect((await getWebhookTriggerByPath(path))?.signingKey).toBe("s3cret");
+
+    await updateTrigger(trigger.id, { config: { path, secret: "rotated" } });
+    expect((await getWebhookTriggerByPath(path))?.signingKey).toBe("rotated");
+    await deleteTrigger(trigger.id);
+    expect(
+      await db
+        .select()
+        .from(triggerSigningKeys)
+        .where(eq(triggerSigningKeys.triggerId, trigger.id)),
+    ).toEqual([]);
+  });
+
+  it("never falls back to unsigned delivery when a signing key is missing", async () => {
+    const ws = await insertWorkspace();
+    const actor = { workspaceId: ws.id, userId: null, isAdmin: false };
+    const path = `hook-${uniq()}`;
+    const { id } = await createWork(
+      spec({ when: { type: "webhook", config: { path, secret: "my-key" } } }),
+      actor,
+    );
+    const [trigger] = await triggersOf(id);
+    expect(trigger.config).toEqual({ path, secret: { sealed: true } });
+    expect((await getWebhookTriggerByPath(path))?.signingKey).toBe("my-key");
+    await db.delete(triggerSigningKeys).where(eq(triggerSigningKeys.triggerId, trigger.id));
+    await expect(getWebhookTriggerByPath(path)).rejects.toThrow(/Missing trigger signing key/);
   });
 
   it("mints a Pylon trigger's secret, returns it once, and keeps it when the work is re-saved", async () => {
@@ -472,7 +503,10 @@ describe("settings", () => {
     expect(created.trigger?.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const [trigger] = await triggersOf(created.id);
     expect(trigger.id).toBe(created.trigger!.id);
-    expect(trigger.config).toEqual({ events: ["issue.created"], secret: created.trigger!.secret });
+    expect(trigger.config).toEqual({
+      events: ["issue.created"],
+      secret: triggerSecretDigest(created.trigger!.secret!),
+    });
 
     // The form saves what it read: the redacted config (`hasSecret`, no secret).
     const edited = await updateWork(
@@ -487,7 +521,10 @@ describe("settings", () => {
     expect(edited.trigger).toBeUndefined();
     const [saved] = await triggersOf(created.id);
     expect(saved.id).toBe(trigger.id);
-    expect(saved.config).toEqual({ events: ["issue.updated"], secret: created.trigger!.secret });
+    expect(saved.config).toEqual({
+      events: ["issue.updated"],
+      secret: triggerSecretDigest(created.trigger!.secret!),
+    });
 
     // Moving the When to Pylon from something else mints a fresh secret, returned once.
     const other = await createWork(
@@ -502,7 +539,7 @@ describe("settings", () => {
     expect(moved.trigger?.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const [movedTrigger] = await triggersOf(other.id);
     expect(movedTrigger.type).toBe("pylon");
-    expect(movedTrigger.config).toEqual({ secret: moved.trigger!.secret });
+    expect(movedTrigger.config).toEqual({ secret: triggerSecretDigest(moved.trigger!.secret!) });
   });
 });
 
