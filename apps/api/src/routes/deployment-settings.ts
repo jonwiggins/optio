@@ -264,7 +264,8 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
       for (const [key, value] of changes) {
         await setDeploymentSetting(key, value, req.user?.id ?? null);
         logAction({
-          workspaceId: req.user?.workspaceId ?? null,
+          // The deployment's, not the admin's current workspace's: deployment admins only.
+          workspaceId: null,
           userId: req.user?.id,
           action: "deployment_settings.update",
           params: { name: key },

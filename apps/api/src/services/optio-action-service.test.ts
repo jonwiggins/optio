@@ -18,6 +18,7 @@ vi.mock("../db/client.js", () => ({
 vi.mock("../db/schema.js", () => ({
   optioActions: {
     id: "id",
+    workspaceId: "workspace_id",
     userId: "user_id",
     action: "action",
     params: "params",
@@ -180,7 +181,10 @@ describe("listActions", () => {
       return { from: mockFrom2 };
     });
 
-    const result = await listActions({ limit: 10, offset: 0 });
+    const result = await listActions(
+      { workspaceId: "ws-1", includeDeployment: false },
+      { limit: 10, offset: 0 },
+    );
 
     expect(result.actions).toHaveLength(1);
     expect(result.total).toBe(1);
@@ -226,7 +230,7 @@ describe("listActions", () => {
       return { from: mockFrom2 };
     });
 
-    const result = await listActions();
+    const result = await listActions("unscoped");
 
     expect(result.actions[0].user).toBeUndefined();
   });

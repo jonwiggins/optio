@@ -1,10 +1,10 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { TaskState } from "@optio/shared";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { prReviewRuns, prReviews, taskEvents } from "../db/schema.js";
-import { insertTask } from "../test-utils/integration/fixtures.js";
+import { podHealthEvents, prReviewRuns, prReviews, taskEvents } from "../db/schema.js";
+import { insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { getTask, transitionTask } from "../services/task-service.js";
 
 // Exercise the sweep's real Postgres queries and task transitions, without
@@ -138,6 +138,31 @@ describe("worktree sweep and PR review runs", () => {
     fakePods.worktreeIds.length = 0;
     fakePods.execScripts.length = 0;
     fakePods.beforeClaim = null;
+  });
+
+  // The activity feed shows a pod event to its pod's workspace only.
+  it("records a pod health event in the pod's workspace", async () => {
+    const ws = await insertWorkspace();
+    const podId = randomUUID();
+    fakePods.repoPods.push({
+      id: podId,
+      pool: "repo",
+      poolKey: "https://github.com/it-org/ws-pod",
+      workspaceId: ws.id,
+      podName: "optio-repo-ws-0",
+      podId: "optio-repo-ws-0",
+      state: "ready",
+      managedBy: "bare-pod",
+    });
+    fakePods.worktreeIds.push(randomUUID());
+
+    await sweepPods();
+
+    const events = await db
+      .select()
+      .from(podHealthEvents)
+      .where(eq(podHealthEvents.repoPodId, podId));
+    expect(events.map((e) => [e.eventType, e.workspaceId])).toEqual([["orphan_cleaned", ws.id]]);
   });
 
   // Regression: a PR review run's worktree is keyed by the run id, which has
