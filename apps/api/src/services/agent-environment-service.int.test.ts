@@ -122,6 +122,23 @@ describe("buildAgentEnvironment", () => {
     expect(Object.keys(mcpOf(jobEnv)).sort()).toEqual(["docs", "files"]);
   });
 
+  it("isolates Codex skills by run even without MCP servers or a repo", async () => {
+    const ws = await insertWorkspace();
+    const skill = await createSkill({ name: "deploy", prompt: "Ship it" }, ws.id);
+    const base = { agentType: "codex", repoUrl: null, workspaceId: ws.id, ownerUserId: null };
+    const env = await build({ ...base, runId: "skill-only" });
+    expect(env.OPTIO_CODEX_HOME).toBe("/home/agent/optio/runs/skill-only/codex");
+    expect(filesOf(env).map((f) => f.path)).toContain(
+      "/opt/optio/runs/skill-only/codex/skills/deploy/SKILL.md",
+    );
+    const off = await build({
+      ...base,
+      runId: "other",
+      settings: { skills: { remove: [skill.id] } },
+    });
+    expect(filesOf(off)).toEqual([]);
+  });
+
   it("gives a Codex run the same servers as TOML in a CODEX_HOME under the run's home", async () => {
     const w = await world();
     const runId = "4d1b6c0e-6a2a-4b7e-9a7c-1f2e3d4c5b6a";
@@ -144,6 +161,22 @@ describe("buildAgentEnvironment", () => {
     for (const name of ["db", "docs", "files"])
       expect(toml!.content).toContain(`[mcp_servers.${name}]`);
     expect(toml!.content).toContain("/data");
+    // Codex reads skills from CODEX_HOME/skills. A single-file command
+    // skill becomes a skill directory with the frontmatter Codex requires.
+    expect(skillPaths(env)).toEqual([]);
+    const release = files.find(
+      (f) => f.path === `/opt/optio/runs/${runId}/codex/skills/release/SKILL.md`,
+    );
+    expect(release?.content).toBe(
+      [
+        "---",
+        'name: "release"',
+        'description: "The release skill"',
+        "---",
+        "",
+        "How we release",
+      ].join("\n"),
+    );
 
     // Without a run id, a random home.
     const anon = await build({

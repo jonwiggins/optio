@@ -1,4 +1,5 @@
 import { eq, and, or, isNull } from "drizzle-orm";
+import { isMap, parseDocument } from "yaml";
 import { db } from "../db/client.js";
 import { customSkills } from "../db/schema.js";
 import { usableBy, visibleOwner, type Actor } from "./ownership.js";
@@ -163,6 +164,7 @@ function skillMatchesAgent(skill: CustomSkillConfig, agentType?: string | null):
  *  - "skill-dir"  → `.claude/skills/<name>/SKILL.md` containing the prompt,
  *                   plus any `files` entries resolved under that directory.
  *
+ * Codex has one layout for both, under the run's CODEX_HOME/skills.
  * Extra-file paths are sanitized: leading slashes are stripped and `..`
  * segments are rejected so a malformed entry can't escape the skill dir. A
  * skill whose name isn't one path segment (`../../x`) is left out: its files
@@ -170,16 +172,21 @@ function skillMatchesAgent(skill: CustomSkillConfig, agentType?: string | null):
  */
 export function buildSkillSetupFiles(
   skills: CustomSkillConfig[],
+  codexSkillsDir?: string,
 ): Array<{ path: string; content: string }> {
   const out: Array<{ path: string; content: string }> = [];
   for (const skill of skills) {
     if (!isSafeSkillName(skill.name)) continue;
-    if (skill.layout === "skill-dir") {
-      const baseDir = `.claude/skills/${skill.name}`;
-      out.push({ path: `${baseDir}/SKILL.md`, content: skill.prompt });
+    if (skill.layout === "skill-dir" || codexSkillsDir) {
+      const baseDir = `${codexSkillsDir ?? ".claude/skills"}/${skill.name}`;
+      out.push({
+        path: `${baseDir}/SKILL.md`,
+        content: codexSkillsDir ? codexSkillPrompt(skill) : skill.prompt,
+      });
+      if (skill.layout !== "skill-dir") continue;
       for (const f of skill.files ?? []) {
         const sanitized = sanitizeRelativePath(f.relativePath);
-        if (!sanitized) continue;
+        if (!sanitized || (codexSkillsDir && sanitized === "SKILL.md")) continue;
         out.push({ path: `${baseDir}/${sanitized}`, content: f.content });
       }
     } else {
@@ -187,6 +194,22 @@ export function buildSkillSetupFiles(
     }
   }
   return out;
+}
+
+/** Codex requires name and description. Match the name shown in Environment. */
+function codexSkillPrompt({ name, description, prompt }: CustomSkillConfig): string {
+  const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(prompt);
+  const fallback = description?.trim() || `The ${name} skill`;
+  if (header) {
+    const doc = parseDocument(header[1], { logLevel: "silent" });
+    if (!doc.errors.length && isMap(doc.contents)) {
+      doc.set("name", name);
+      const summary = doc.get("description");
+      if (typeof summary !== "string" || !summary.trim()) doc.set("description", fallback);
+      return `---\n${doc.toString()}---\n${prompt.slice(header[0].length)}`;
+    }
+  }
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(fallback)}\n---\n\n${prompt}`;
 }
 
 function sanitizeRelativePath(input: string): string | null {

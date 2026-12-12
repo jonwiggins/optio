@@ -311,7 +311,10 @@ export async function connectionShellEnv(
  * `.claude/skills/connection-<slug>/SKILL.md` with the frontmatter Claude
  * Code reads (name, description).
  */
-function connectionNoteFile(conn: ResolvedConnection): SetupFile | null {
+function connectionNoteFile(
+  conn: ResolvedConnection,
+  skillsDir = ".claude/skills",
+): SetupFile | null {
   const note = conn.note?.trim();
   if (!note) return null;
   const slug = connectionSlug(conn.connectionName);
@@ -327,7 +330,7 @@ function connectionNoteFile(conn: ResolvedConnection): SetupFile | null {
     note,
     "",
   ].join("\n");
-  return { path: `.claude/skills/connection-${slug}/SKILL.md`, content };
+  return { path: `${skillsDir}/connection-${slug}/SKILL.md`, content };
 }
 
 /**
@@ -355,6 +358,9 @@ export async function buildAgentEnvironment(
       : [[], [], [], []];
 
   const setupFiles: SetupFile[] = [...extraFiles];
+  const home = runHome(input.runId);
+  // Codex discovers skills in its own home, even for a Job without a checkout.
+  const codexSkills = agentType === "codex" ? `${home.setupDir}/codex/skills` : undefined;
   const env: Record<string, string> = {};
   const install: string[] = [];
 
@@ -376,7 +382,7 @@ export async function buildAgentEnvironment(
       mcp[conn.connectionName] = server;
       if (installCommand) install.push(installCommand);
     }
-    const note = connectionNoteFile(conn);
+    const note = connectionNoteFile(conn, codexSkills);
     if (note) setupFiles.push(note);
   }
   const access = input.settings?.controllerAccess;
@@ -415,22 +421,25 @@ export async function buildAgentEnvironment(
       content: JSON.stringify({ mcpServers: mcp }, null, 2),
       ...(sensitive ? { sensitive: true } : {}),
     });
-    if (agentType) Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, input.runId));
+    if (agentType) Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, home));
     log.info(
       { servers: servers.length, connections: connections.length },
       "Injecting MCP servers and connections",
     );
+  } else if (codexSkills && (skills.length || connections.some((c) => c.note?.trim()))) {
+    // A skill-only run needs CODEX_HOME just as one with MCP servers does.
+    Object.assign(env, harnessMcpFiles("codex", {}, setupFiles, home));
   } else if (writesOpencodeRunConfig(agentType)) {
     // OpenCode's own config carries its headless permissions, servers
     // or not (opencode-run-setup.ts).
-    Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, input.runId));
+    Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, home));
   }
   // And its headless rules, in pods no adapter pre-seeded (opencode-run-setup.ts).
   withOpencodeRules(agentType, setupFiles);
   if (install.length > 0) env.OPTIO_MCP_INSTALL_COMMANDS = install.join(" && ");
 
   if (skills.length > 0) {
-    setupFiles.push(...buildSkillSetupFiles(skills));
+    setupFiles.push(...buildSkillSetupFiles(skills, codexSkills));
     log.info({ count: skills.length, agentType }, "Injecting custom skills");
   }
   if (installed.length > 0) {
@@ -460,7 +469,7 @@ export async function buildAgentEnvironment(
   }
 
   if (agentType === "pi") {
-    if (!env.OPTIO_PI_HOME) Object.assign(env, harnessMcpFiles("pi", {}, setupFiles, input.runId));
+    if (!env.OPTIO_PI_HOME) Object.assign(env, harnessMcpFiles("pi", {}, setupFiles, home));
     const piSetupDir = setupFiles
       .find((f) => f.path.endsWith("/pi/mcp.json"))!
       .path.slice(0, -"mcp.json".length);
@@ -493,7 +502,7 @@ function harnessMcpFiles(
   agentType: string,
   mcp: Record<string, McpEntry>,
   setupFiles: SetupFile[],
-  runId: string | null | undefined,
+  home: ReturnType<typeof runHome>,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   const sensitive = carriesEnv(mcp);
@@ -502,7 +511,6 @@ function harnessMcpFiles(
     content,
     ...(sensitive ? { sensitive: true } : {}),
   });
-  const home = runHome(runId);
   switch (agentType) {
     case "codex": {
       // Codex also writes its sessions into CODEX_HOME: always the run's own.

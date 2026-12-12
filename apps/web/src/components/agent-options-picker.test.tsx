@@ -168,6 +168,29 @@ describe("AgentOptionsPicker on a machine", () => {
     expect(within(model).queryAllByRole("group")).toHaveLength(0);
   });
 
+  it("shows Persistent for Astra and clears it on a switch to Sol", async () => {
+    getAgentProviderOptions.mockResolvedValue({
+      catalog: OPENAI_CATALOG,
+      source: "baseline",
+      cached: false,
+      refreshedAt: 1,
+    });
+    const onChange = vi.fn();
+    render(
+      <AgentOptionsPicker
+        provider="openai"
+        values={{ copilotModel: "gpt-6.3-astra", copilotEffort: "persistent" }}
+        onChange={onChange}
+      />,
+    );
+    expect(await screen.findByRole("option", { name: "Persistent" })).toHaveValue("persistent");
+    expect(screen.getByText(/Persistent mode can spend hours/)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Model" }), {
+      target: { value: "gpt-6.2-sol" },
+    });
+    expect(onChange).toHaveBeenCalledWith({ copilotModel: "gpt-6.2-sol", copilotEffort: "" });
+  });
+
   it("narrows the reasoning effort to the picked model's own", async () => {
     getAgentProviderOptions.mockResolvedValue({
       catalog: codexCatalog,

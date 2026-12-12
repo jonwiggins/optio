@@ -329,7 +329,10 @@ export function AgentOptionsPicker({
                   ? `Default (${choices.find((c) => c.value === modelDefault)?.label ?? modelDefault})`
                   : "Default"
                 : null;
-            const help = choices.find((c) => c.value === val)?.description ?? field.helpText;
+            const help =
+              provider === "openai" && field.modelEfforts && val === "persistent"
+                ? "Persistent mode can spend hours on a single request and use more tokens. The run's time limit still applies."
+                : (choices.find((c) => c.value === val)?.description ?? field.helpText);
             return (
               <div key={field.key}>
                 <label
