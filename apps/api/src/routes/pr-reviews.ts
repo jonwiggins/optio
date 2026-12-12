@@ -500,6 +500,50 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
   );
 
   app.get(
+    "/api/pull-requests/checks",
+    {
+      config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+      schema: {
+        operationId: "getPullRequestChecks",
+        summary: "List individual CI checks for the current PR head",
+        tags: ["Reviews & PRs"],
+        querystring: z.object({ prUrl: z.string().max(2048).url() }),
+        response: {
+          200: z.object({
+            headSha: z.string(),
+            partial: z.boolean(),
+            workflowsOnly: z.boolean().optional(),
+            checks: z.array(
+              z.object({
+                name: z.string(),
+                status: z.string(),
+                optional: z.boolean().optional(),
+                url: z.string().optional(),
+              }),
+            ),
+          }),
+          404: ErrorResponseSchema,
+          502: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      try {
+        const result =
+          req.user && !req.user.workspaceId
+            ? null
+            : await prReviewService.getPrChecks(req.query.prUrl, req.user?.workspaceId ?? null);
+        if (!result) return reply.status(404).send({ error: "PR unavailable in this workspace" });
+        return reply.send(result);
+      } catch {
+        // Provider errors can include response bodies and credential-bearing URLs.
+        return reply.status(502).send({ error: "Could not read checks from the git provider" });
+      }
+    },
+  );
+
+  app.get(
     "/api/pull-requests/status",
     {
       schema: {
