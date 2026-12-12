@@ -571,6 +571,8 @@ export const agentPods = pgTable(
 
 export const podHealthEvents = pgTable("pod_health_events", {
   id: uuid("id").primaryKey().defaultRandom(),
+  /** The pod's workspace when the event was recorded; null = deployment admins only. */
+  workspaceId: uuid("workspace_id"),
   repoPodId: uuid("repo_pod_id").notNull(),
   repoUrl: text("repo_url").notNull(),
   eventType: text("event_type").notNull(), // "crashed" | "oom_killed" | "restarted" | "healthy" | "orphan_cleaned"

@@ -562,6 +562,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
       await deletePod(id);
 
       await db.insert(podHealthEvents).values({
+        workspaceId: pod.workspaceId ?? null,
         repoPodId: id,
         repoUrl: pod.repoUrl,
         eventType: "restarted",
