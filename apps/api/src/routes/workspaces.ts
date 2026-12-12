@@ -303,10 +303,13 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
 
-      const role = await roleIn(id, req.user.id);
-      if (role !== "admin") return reply.status(403).send({ error: "Admin role required" });
+      const access = await accessNotingDeploymentAdmin(id, req.user.id);
+      if (access?.role !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
-      await workspaceService.deleteWorkspace(id);
+      await workspaceService.deleteWorkspace(
+        id,
+        access.viaDeploymentAdmin ? req.user.id : undefined,
+      );
       reply.status(204).send(null);
     },
   );

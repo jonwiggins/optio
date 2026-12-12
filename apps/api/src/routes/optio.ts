@@ -377,6 +377,7 @@ export async function optioRoutes(rawApp: FastifyInstance) {
         const scope: optioActionService.ActionScope = req.user
           ? {
               workspaceId: req.user.workspaceId ?? null,
+              viewerId: req.user.id,
               includeDeployment: await callerIsDeploymentAdmin(req),
             }
           : "unscoped";

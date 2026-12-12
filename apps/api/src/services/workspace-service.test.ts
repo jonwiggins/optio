@@ -21,6 +21,7 @@ vi.mock("./work-definition-service.js", () => ({
 vi.mock("../db/schema.js", () => ({
   workspaces: {
     id: "workspaces.id",
+    name: "workspaces.name",
     slug: "workspaces.slug",
   },
   workspaceMembers: {
@@ -218,8 +219,11 @@ describe("workspace-service", () => {
       const order: string[] = [];
       const tx = {
         delete: vi.fn().mockReturnValue({
-          where: vi.fn().mockImplementation(async () => {
-            order.push("workspace");
+          where: vi.fn().mockReturnValue({
+            returning: vi.fn().mockImplementation(async () => {
+              order.push("workspace");
+              return [{ id: "ws-1", name: "Test" }];
+            }),
           }),
         }),
       };

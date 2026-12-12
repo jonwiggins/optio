@@ -510,6 +510,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
+          priorOwnerId: existing.ownerUserId ?? undefined,
           action:
             input.enabled !== undefined
               ? input.enabled
@@ -559,6 +560,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "workflow.clone",
+        priorOwnerId: source.ownerUserId ?? undefined,
         params: { sourceWorkflowId: id },
         result: { id: cloned.id },
         success: true,
@@ -598,6 +600,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "workflow.delete",
+        priorOwnerId: existing.ownerUserId,
         params: { workflowId: id },
         result: { id },
         success: true,
