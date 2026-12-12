@@ -1,0 +1,132 @@
+/**
+ * The Optio action log against real Postgres: one table for the whole
+ * deployment, read through `GET /api/optio/actions` and the `action` source of
+ * `GET /api/activity`. A caller reads their current workspace's entries; the
+ * deployment's own entries (no workspace: usage exports, restores, key
+ * rotations) take a deployment admin; another workspace's never show.
+ */
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { db } from "../db/client.js";
+import { optioActions, users } from "../db/schema.js";
+import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
+import { insertWorkspace } from "../test-utils/integration/fixtures.js";
+import { activityRoutes } from "./activity.js";
+import { optioRoutes } from "./optio.js";
+
+async function person(displayName: string, deploymentAdmin = false) {
+  const [u] = await db
+    .insert(users)
+    .values({
+      provider: "github",
+      externalId: randomUUID(),
+      email: `${randomUUID()}@test.invalid`,
+      displayName,
+      deploymentAdmin,
+    })
+    .returning();
+  return u;
+}
+
+type Role = "admin" | "member" | "viewer";
+
+describe("Optio action log scope (integration)", () => {
+  let wsA: string;
+  let wsB: string;
+  let member: Awaited<ReturnType<typeof person>>;
+  let coworker: Awaited<ReturnType<typeof person>>;
+  let deploymentAdmin: Awaited<ReturnType<typeof person>>;
+
+  beforeAll(async () => {
+    delete process.env.OPTIO_AUTH_DISABLED;
+    wsA = (await insertWorkspace({ name: "Team A" })).id;
+    wsB = (await insertWorkspace({ name: "Team B" })).id;
+    member = await person("Ana");
+    coworker = await person("Ben");
+    deploymentAdmin = await person("Dee", true);
+    await db.insert(optioActions).values([
+      { workspaceId: wsA, userId: member.id, action: "task.retry", success: true },
+      { workspaceId: wsA, userId: coworker.id, action: "repo.update", success: true },
+      { workspaceId: wsB, userId: coworker.id, action: "secret.create", success: true },
+      {
+        workspaceId: null,
+        userId: deploymentAdmin.id,
+        action: "usage.export",
+        params: { kind: "workspace" },
+        result: { workspaceId: wsB, count: 3 },
+        success: true,
+      },
+    ]);
+  });
+
+  afterEach(() => {
+    delete process.env.OPTIO_AUTH_DISABLED;
+  });
+
+  async function listed(user: { id: string; workspaceId: string; role: Role } | null) {
+    const app = await buildRouteTestApp(optioRoutes, {
+      user: user && { id: user.id, workspaceId: user.workspaceId, workspaceRole: user.role },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/optio/actions?limit=500" });
+    await app.close();
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json<{ actions: { action: string }[]; total: number }>();
+    return { names: body.actions.map((a) => a.action).sort(), total: body.total };
+  }
+
+  async function feed(user: { id: string; workspaceId: string; role: Role }) {
+    const app = await buildRouteTestApp(activityRoutes, {
+      user: { id: user.id, workspaceId: user.workspaceId, workspaceRole: user.role },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/activity?type=action&limit=200" });
+    await app.close();
+    expect(res.statusCode, res.body).toBe(200);
+    return res
+      .json<{ items: { action: string }[] }>()
+      .items.map((i) => i.action)
+      .sort();
+  }
+
+  it("shows a member only their workspace's entries", async () => {
+    // In-workspace entries are shared (a coworker's included), as before.
+    expect(await listed({ id: member.id, workspaceId: wsA, role: "member" })).toEqual({
+      names: ["repo.update", "task.retry"],
+      total: 2,
+    });
+    expect(await listed({ id: coworker.id, workspaceId: wsB, role: "member" })).toEqual({
+      names: ["secret.create"],
+      total: 1,
+    });
+  });
+
+  it("keeps the deployment's entries from a workspace admin", async () => {
+    // Anyone can create a workspace and be its admin.
+    expect(await listed({ id: member.id, workspaceId: wsB, role: "admin" })).toEqual({
+      names: ["secret.create"],
+      total: 1,
+    });
+    expect(await feed({ id: member.id, workspaceId: wsB, role: "admin" })).toEqual([
+      "secret.create",
+    ]);
+  });
+
+  it("adds the deployment's entries for a deployment admin, never another workspace's", async () => {
+    expect(await listed({ id: deploymentAdmin.id, workspaceId: wsA, role: "member" })).toEqual({
+      names: ["repo.update", "task.retry", "usage.export"],
+      total: 3,
+    });
+    expect(await feed({ id: deploymentAdmin.id, workspaceId: wsA, role: "member" })).toEqual([
+      "repo.update",
+      "task.retry",
+      "usage.export",
+    ]);
+  });
+
+  it("lets the operator read everything with auth disabled (local dev)", async () => {
+    process.env.OPTIO_AUTH_DISABLED = "true";
+    expect(await listed(null)).toEqual({
+      names: ["repo.update", "secret.create", "task.retry", "usage.export"],
+      total: 4,
+    });
+  });
+});

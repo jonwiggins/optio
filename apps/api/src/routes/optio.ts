@@ -6,7 +6,8 @@ import { z } from "zod";
 import { db } from "../db/client.js";
 import * as optioActionService from "../services/optio-action-service.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
-import { requireRole } from "../plugins/auth.js";
+import { callerIsDeploymentAdmin, requireRole } from "../plugins/auth.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import { pgIso } from "../utils/pg-timestamp.js";
 
 import { optioSessionRoutes } from "./optio-sessions.js";
@@ -337,18 +338,33 @@ export async function optioRoutes(rawApp: FastifyInstance) {
         description:
           "Return the audit log of assistant actions, with filters on " +
           "user, action type, success, and timestamp range. Used by the " +
-          "Optio settings UI to surface what the assistant has done.",
+          "Optio settings UI to surface what the assistant has done. " +
+          "Scoped to the caller's current workspace; the deployment's own " +
+          "entries (no workspace) are shown only to deployment admins.",
         tags: ["Setup & Settings"],
         querystring: listActionsQuerySchema,
         response: {
           200: OptioActionsResponseSchema,
+          401: ErrorResponseSchema,
           500: ErrorResponseSchema,
         },
       },
     },
     async (req, reply) => {
+      // The log is deployment-wide: read only the caller's workspace, plus the
+      // deployment's own entries for a deployment admin. With auth disabled
+      // there is no person (local dev) and the operator reads everything.
+      if (!req.user && !isAuthDisabled()) {
+        return reply.status(401).send({ error: "Authentication required" });
+      }
       try {
-        const { actions, total } = await optioActionService.listActions(req.query);
+        const scope: optioActionService.ActionScope = req.user
+          ? {
+              workspaceId: req.user.workspaceId ?? null,
+              includeDeployment: await callerIsDeploymentAdmin(req),
+            }
+          : "unscoped";
+        const { actions, total } = await optioActionService.listActions(scope, req.query);
         return reply.send({ actions, total });
       } catch (err) {
         app.log.error(err, "Failed to fetch optio actions");

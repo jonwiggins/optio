@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { requireRole } from "../plugins/auth.js";
+import { callerIsDeploymentAdmin, requireRole } from "../plugins/auth.js";
 import { ACTION_PARAM_ALLOWLIST } from "../services/optio-action-service.js";
 
 /** Keep only allowlisted, non-secret keys from an action's stored params. */
@@ -91,8 +91,9 @@ export async function activityRoutes(rawApp: FastifyInstance) {
           "Merges user actions, task state transitions, auth events, and " +
           "infrastructure events into a single chronologically sorted feed. " +
           "Scoped to the caller's workspace. Auth/infrastructure events (which " +
-          "have no tenant column) and legacy null-workspace actions are only " +
-          "shown to admins. Supports filtering by type, user, and resource type.",
+          "have no tenant column) are only shown to admins; the deployment's " +
+          "own actions (no workspace) only to deployment admins. Supports " +
+          "filtering by type, user, and resource type.",
         tags: ["System"],
         querystring: activityQuerySchema,
         response: {
@@ -113,7 +114,7 @@ export async function activityRoutes(rawApp: FastifyInstance) {
       const isAdmin = isOperator || req.user?.workspaceRole === "admin";
 
       // Restrict a tenant-scoped source (`col`) to the caller's workspace.
-      // Admins additionally see legacy/operator rows with a null workspace;
+      // Admins additionally see legacy rows with a null workspace;
       // members see strictly their own workspace. Operators (auth disabled)
       // get no filter at all.
       const scopeTo = (col: SQL): SQL | null => {
@@ -128,8 +129,17 @@ export async function activityRoutes(rawApp: FastifyInstance) {
 
         if (typeFilters.includes("action")) {
           const conds: SQL[] = [sql`oa.created_at >= ${since}`];
-          const wsCond = scopeTo(sql`oa.workspace_id`);
-          if (wsCond) conds.push(wsCond);
+          // Actions with no workspace are the deployment's own (usage
+          // exports, restores, key rotations, sign-in changes), not a legacy
+          // tenant's: anyone can create a workspace and be its admin, so they
+          // take a deployment admin.
+          if (!isOperator) {
+            conds.push(
+              (await callerIsDeploymentAdmin(req))
+                ? sql`(oa.workspace_id = ${wsId} OR oa.workspace_id IS NULL)`
+                : sql`oa.workspace_id = ${wsId}`,
+            );
+          }
           if (userId) conds.push(sql`oa.user_id = ${userId}`);
           if (resourceType) conds.push(sql`split_part(oa.action, '.', 1) = ${resourceType}`);
           parts.push(sql`
