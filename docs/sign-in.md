@@ -81,6 +81,11 @@ and one they belong to with a lower role. Either place can turn it on:
   shows the value greyed out with "Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES
   in the deployment config". Unset (or empty), the app's value applies.
 
+  A value saved in the app before the config pinned the switch is kept, not
+  cleared: when the config stops setting the variable, that saved value
+  applies again, without any notice. Check Settings → Access after removing
+  the variable (or turn the switch off there first).
+
 It is a role, not a membership: nothing is written to the workspace, and it
 lasts only while both hold — the person is a deployment admin and the switch
 is on. Taking someone out of the group, or turning the switch off, ends their
@@ -102,7 +107,9 @@ The workspace sees who can act in it:
   members list shows every deployment admin's email** to the people in it.
 - **Activity log.** The first request each day that a deployment admin makes
   in a workspace through the grant (no membership, or a lower role) — from the
-  web, the CLI, a token, the controller MCP (`/api/mcp`) or a WebSocket —
+  web, the CLI, a token, the controller MCP (`/api/mcp`) or a WebSocket, and
+  in a workspace that `/api/workspaces/:id/*` names (renaming it, managing its
+  members, switching to it) while another one is active —
   writes `workspace.deployment_admin_access` to that workspace's activity
   (`accessNotingDeploymentAdmin` in `services/deployment-admin-audit.ts`,
   which every place resolving a caller's role for a request goes through; one

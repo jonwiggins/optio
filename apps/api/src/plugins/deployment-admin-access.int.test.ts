@@ -10,15 +10,14 @@
  * secrets stay out of other workspaces' admins' reach (membership, not the
  * grant, decides who is *in* a workspace).
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { optioActions, users } from "../db/schema.js";
+import { apiKeys, optioActions, users } from "../db/schema.js";
 import authPlugin from "./auth.js";
-import { createApiKey } from "../services/api-key-service.js";
 import * as workspaceService from "../services/workspace-service.js";
 import { retrieveSecret, storeSecret } from "../services/secret-service.js";
 import { canMessageTask } from "../services/task-message-service.js";
@@ -109,7 +108,23 @@ async function person(
       deploymentAdmin: opts.deploymentAdmin ?? false,
     })
     .returning();
-  return { ...row, pat: (await createApiKey(row.id, "laptop")).token };
+  return { ...row, pat: await laptopPat(row.id) };
+}
+
+/**
+ * A personal access token for `userId`, stored the way api-key-service stores
+ * one (the prefix and a SHA-256 of a random 32-byte value), written here so
+ * the test's tokens don't come from `createApiKey`.
+ */
+async function laptopPat(userId: string): Promise<string> {
+  const pat = `optio_pat_${randomBytes(32).toString("hex")}`;
+  await db.insert(apiKeys).values({
+    userId,
+    name: "laptop",
+    prefix: pat.slice(0, 12),
+    hashedKey: createHash("sha256").update(pat).digest("hex"),
+  });
+  return pat;
 }
 
 /** A workspace with its own admin, which the deployment admin isn't in. */
@@ -405,6 +420,62 @@ describe("the workspace's activity log", () => {
     expect(await noteDeploymentAdminAccess(t.id, optio.id, tomorrow)).toBe(false);
     expect(await entries(t.id, optio.id)).toHaveLength(2);
   });
+
+  it("records acting on another workspace through /api/workspaces/:id while the active one is theirs", async () => {
+    helmDefault(true);
+    const optio = await person("optio", { deploymentAdmin: true });
+    const own = await workspaceService.createWorkspace(
+      { name: "Own", slug: `o-${tag()}` },
+      optio.id,
+    );
+    const b = await team("B");
+    // No x-workspace-id: the active workspace is their own (an admin membership).
+    const who = await app.inject({ url: "/api/probe/whoami", headers: bearer(optio.pat) });
+    expect(who.json()).toEqual({ workspaceId: own.id, role: "admin" });
+
+    const renamed = await app.inject({
+      method: "PATCH",
+      url: `/api/workspaces/${b.id}`,
+      headers: bearer(optio.pat),
+      payload: { name: "Renamed from elsewhere" },
+    });
+    expect(renamed.statusCode).toBe(200);
+    const logged = await settle(b.id, optio.id);
+    expect(logged).toHaveLength(1);
+    expect(logged[0].result).toMatchObject({ role: "admin", via: "deployment_admin" });
+    expect(await entries(own.id, optio.id)).toHaveLength(0);
+  });
+
+  it.each([
+    ["GET", "", undefined],
+    ["GET", "/members", undefined],
+    ["POST", "/members", "member"],
+    ["PATCH", "/members/:member", undefined],
+    ["DELETE", "/members/:member", undefined],
+    ["POST", "/switch", undefined],
+  ] as const)(
+    "records %s /api/workspaces/:id%s on another workspace",
+    async (method, suffix, role) => {
+      helmDefault(true);
+      const optio = await person("optio", { deploymentAdmin: true });
+      await workspaceService.createWorkspace({ name: "Own", slug: `o-${tag()}` }, optio.id);
+      const b = await team("B");
+      const someone = await person("someone");
+      if (suffix.includes(":member")) await workspaceService.addMember(b.id, someone.id, "member");
+      const res = await app.inject({
+        method,
+        url: `/api/workspaces/${b.id}${suffix.replace(":member", someone.id)}`,
+        headers: bearer(optio.pat),
+        ...(role
+          ? { payload: { userId: someone.id, role } }
+          : method === "PATCH"
+            ? { payload: { role: "viewer" } }
+            : {}),
+      });
+      expect(res.statusCode).toBeLessThan(300);
+      expect(await settle(b.id, optio.id)).toHaveLength(1);
+    },
+  );
 
   it("records access through the controller MCP (/api/mcp, outside the auth plugin)", async () => {
     helmDefault(true);

@@ -38,6 +38,13 @@ vi.mock("../services/workspace-service.js", () => ({
   WorkspaceSettingsError: class WorkspaceSettingsError extends Error {},
 }));
 
+vi.mock("../services/deployment-admin-audit.js", () => ({
+  accessNotingDeploymentAdmin: async (...args: unknown[]) => {
+    const role = await mockGetUserRole(...args);
+    return role ? { role, viaDeploymentAdmin: false } : null;
+  },
+}));
+
 const mockIsDeploymentAdmin = vi.fn();
 vi.mock("../services/sign-in-config-service.js", () => ({
   isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),

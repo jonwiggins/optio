@@ -4,9 +4,14 @@
  * `workspace.deployment_admin_access` entry in its activity log the first
  * time each day a deployment admin's request there is allowed by the grant
  * rather than a membership (none, or a lower role) — from the web, the CLI, a
- * token, the controller MCP (`/api/mcp`) or a WebSocket alike: every place
- * that resolves a caller's role in a workspace for a request goes through
- * `accessNotingDeploymentAdmin`. One entry per admin, per
+ * token, the controller MCP (`/api/mcp`) or a WebSocket alike, and in the
+ * workspace a route names in its path (`/api/workspaces/:id/*`, which need
+ * not be the caller's active one): every place that resolves a caller's role
+ * in a workspace for a request goes through `accessNotingDeploymentAdmin`
+ * (the auth plugin for the active workspace, `controller-auth.ts`,
+ * `ws/ws-auth.ts`, `ws/ws-authz.ts`, `routes/workspaces.ts`). Checks that a
+ * resource is in the caller's active workspace need nothing more: that
+ * workspace was noted when the request was authenticated. One entry per admin, per
  * workspace, per UTC day: a Redis key remembers the day (single-key, so it
  * works in cluster mode too).
  */

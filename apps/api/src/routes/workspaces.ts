@@ -6,6 +6,17 @@ import { isDeploymentAdmin } from "../services/sign-in-config-service.js";
 import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
 import { WorkspaceSchema, WorkspaceMemberSchema } from "../schemas/workspace.js";
 import { workspaceCreationRefusal } from "../services/deployment-admin-gates.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
+
+/**
+ * The caller's role in workspace `id` (from the path, which need not be their
+ * active workspace): a deployment admin acting there through the grant is
+ * noted in that workspace's activity log, as the auth plugin does for the
+ * active one.
+ */
+async function roleIn(id: string, userId: string) {
+  return (await accessNotingDeploymentAdmin(id, userId))?.role ?? null;
+}
 
 const createWorkspaceSchema = z
   .object({
@@ -192,7 +203,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       const workspace = await workspaceService.getWorkspace(id);
       if (!workspace) return reply.status(404).send({ error: "Workspace not found" });
 
-      const role = await workspaceService.getUserRole(id, req.user.id);
+      const role = await roleIn(id, req.user.id);
       if (!role) return reply.status(403).send({ error: "Not a member of this workspace" });
 
       reply.send({ workspace, role });
@@ -250,7 +261,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
 
-      const role = await workspaceService.getUserRole(id, req.user.id);
+      const role = await roleIn(id, req.user.id);
       if (role !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
       if (req.body.autoJoinDomains !== undefined) {
@@ -292,7 +303,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
 
-      const role = await workspaceService.getUserRole(id, req.user.id);
+      const role = await roleIn(id, req.user.id);
       if (role !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
       await workspaceService.deleteWorkspace(id);
@@ -321,6 +332,8 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
+      // Noted in the workspace switched to when it is reached through the grant.
+      await roleIn(id, req.user.id);
       try {
         await workspaceService.switchWorkspace(req.user.id, id);
       } catch (err) {
@@ -355,7 +368,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
 
-      const role = await workspaceService.getUserRole(id, req.user.id);
+      const role = await roleIn(id, req.user.id);
       if (!role) return reply.status(403).send({ error: "Not a member of this workspace" });
 
       const [members, deploymentAdmins] = await Promise.all([
@@ -393,7 +406,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id } = req.params;
 
-      const callerRole = await workspaceService.getUserRole(id, req.user.id);
+      const callerRole = await roleIn(id, req.user.id);
       if (callerRole !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
       try {
@@ -433,7 +446,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id, userId } = req.params;
 
-      const callerRole = await workspaceService.getUserRole(id, req.user.id);
+      const callerRole = await roleIn(id, req.user.id);
       if (callerRole !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
       await workspaceService.updateMemberRole(id, userId, req.body.role);
@@ -461,7 +474,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       if (!req.user) return reply.status(401).send({ error: "Authentication required" });
       const { id, userId } = req.params;
 
-      const callerRole = await workspaceService.getUserRole(id, req.user.id);
+      const callerRole = await roleIn(id, req.user.id);
       if (callerRole !== "admin") return reply.status(403).send({ error: "Admin role required" });
 
       await workspaceService.removeMember(id, userId);
