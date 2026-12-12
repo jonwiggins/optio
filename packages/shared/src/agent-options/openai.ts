@@ -8,7 +8,7 @@ import type { ProviderCatalog } from "./types.js";
  * the machine's Codex model catalog (`codex debug models`: the models, their
  * reasoning efforts and defaults, in Codex's own order) and the options
  * endpoint merges it in (`mergeCodexModels`). This baseline mirrors that
- * catalog as of Codex 0.172 (`codex debug models --bundled`: the list the
+ * catalog as of Codex 0.177.3 (`codex debug models --bundled`: the list the
  * release ships with, the one a pod's Codex starts from) for installs with
  * no machine paired; older ids stay so saved rows keep their label. The
  * CLI's `cli-probes.test.ts` holds it to that list.
@@ -21,6 +21,8 @@ import type { ProviderCatalog } from "./types.js";
 const FULL_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const MAX_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh"];
+// Codex 0.177.3 lists persistent as an effort on GPT-6.3-Astra only.
+const PERSISTENT_EFFORTS = [...FULL_EFFORTS, "persistent"];
 
 export const OPENAI_CATALOG: ProviderCatalog = {
   provider: "openai",
@@ -28,11 +30,19 @@ export const OPENAI_CATALOG: ProviderCatalog = {
   modelField: "copilotModel",
   models: [
     {
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3-Astra",
+      description: "Our most capable and intuitive model.",
+      efforts: PERSISTENT_EFFORTS,
+      defaultEffort: "low",
+      source: "baseline",
+    },
+    {
       id: "gpt-6.2-sol",
       label: "GPT-6.2-Sol",
       description: "Fast, go-to model for coding and everyday work.",
-      // The default (`resolveModelId` with no input: what work with no model
-      // saved runs), as it is Codex's own: the first entry of its list.
+      // Keep Optio's fallback on Sol. Moving existing work to Astra without
+      // a model selection would change its price.
       latest: true,
       efforts: FULL_EFFORTS,
       defaultEffort: "low",
@@ -41,7 +51,7 @@ export const OPENAI_CATALOG: ProviderCatalog = {
     {
       id: "gpt-6.2-astra",
       label: "GPT-6.2-Astra",
-      description: "Our most capable model for complex coding and professional work.",
+      description: "Previous generation model for complex coding and professional work.",
       efforts: FULL_EFFORTS,
       defaultEffort: "low",
       source: "baseline",
@@ -159,6 +169,8 @@ export const OPENAI_CATALOG: ProviderCatalog = {
         { value: "xhigh", label: "Extra high" },
         { value: "max", label: "Max" },
         { value: "ultra", label: "Ultra" },
+        // Persistent comes from the selected model's efforts only, so
+        // unknown models and the CLI default never offer it.
       ],
     },
     {

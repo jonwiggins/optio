@@ -19,7 +19,8 @@ import { countByOwner, inOwnerFilter, ownerOf, ownerScope, privateHint } from "@
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { ManagedChip } from "@/components/ui/managed-chip";
-import type { ManagedBy } from "@optio/shared";
+import { keywordHarness, promptSkills, type ManagedBy, type KeywordContext } from "@optio/shared";
+import { PromptEditor } from "@/components/prompt-editor/prompt-editor";
 
 type TemplateKind = "prompt" | "review" | "job" | "task";
 type PickedScope = "organization" | "private";
@@ -403,6 +404,26 @@ function TemplateEditor({
   const [preview, setPreview] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // A library prompt can be reused with another repo, owner or harness.
+  // Show the selected harness's defaults, then check the actual work again in What.
+  const harness = form.defaultAgentType.trim() || null;
+  const known = keywordHarness(harness);
+  const [skills, setSkills] = useState<KeywordContext["skills"]>(null);
+  useEffect(() => {
+    setSkills(null);
+    if (!known) return;
+    let live = true;
+    api
+      .getWorkEnvironment({ agentType: known, owner: ownerOf(scope) })
+      .then((o) => {
+        if (live) setSkills(promptSkills(o, known));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [known, scope]);
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -526,15 +547,16 @@ function TemplateEditor({
 
         <div>
           <label className="block text-sm text-text-muted mb-1.5">Prompt</label>
-          <textarea
+          <PromptEditor
             rows={10}
-            aria-label="Prompt"
+            ariaLabel="Prompt"
+            context={{ harness, skills, delivery: null }}
             value={form.template}
-            onChange={(e) => setForm((f) => ({ ...f, template: e.target.value }))}
+            onChange={(template) => setForm((f) => ({ ...f, template }))}
             placeholder={
               "Use {{param}} for substitution.\n{{#if flag}}...{{/if}} for conditionals."
             }
-            className={inputClass({ className: "text-xs font-mono" })}
+            className="text-xs font-mono"
           />
         </div>
 

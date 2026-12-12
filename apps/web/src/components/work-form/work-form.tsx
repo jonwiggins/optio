@@ -11,12 +11,16 @@ import {
   GITHUB_REVIEW_STATES,
   getProviderCatalog,
   isSelfSecretTriggerType,
+  promptDeliveryFor,
+  promptSkills,
   providerForAgentType,
   type AgentCredential,
   type AgentCredentialMethodOption,
+  type KeywordContext,
   type ModelProvider,
   type PickableSecret,
   type SelfSecretTriggerType,
+  type WorkEnvironmentOptions,
   type WorkFormDefaults,
 } from "@optio/shared";
 import {
@@ -138,6 +142,7 @@ import { detailHref, type EditTarget } from "./load";
 import { OwnerRow, SignInRow } from "./who-extras";
 import { AddCredentialDialog } from "./add-credential-dialog";
 import { EnvironmentPanel } from "./environment-panel";
+import { PromptEditor } from "@/components/prompt-editor/prompt-editor";
 
 /**
  * The one creation form. Configure When, Where, Who, What, Then, and Name
@@ -755,6 +760,19 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const provider = pickedProvider(draft, providers);
   const providerModels = providerModelsFor(draft, provider);
   const podWork = isPodWork(draft);
+  // What the What section checks the prompt's keywords against: the agent
+  // harness, how Optio hands it the prompt, and the skills its pod will have
+  // (from the Environment panel; unknown on a machine, which has its own).
+  const [envOptions, setEnvOptions] = useState<WorkEnvironmentOptions | null>(null);
+  const keywordContext = useMemo<KeywordContext>(
+    () => ({
+      harness: isCommand(draft) ? "" : draft.runtime,
+      delivery: promptDeliveryFor(kind, local),
+      skills:
+        podWork && envOptions ? promptSkills(envOptions, draft.runtime, draft.settings) : null,
+    }),
+    [draft, kind, local, podWork, envOptions],
+  );
   // Every piece of pod work has an Owner: the organization's or yours. A
   // private provider or secret picked below switches it to you (`withOwner`
   // and friends in the model), with `ownerNote` saying why. The Owner row
@@ -1142,6 +1160,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                           setDraft(next);
                         }}
                         onChange={(settings) => setDraft((d) => ({ ...d, settings }))}
+                        onOptions={setEnvOptions}
                       />
                     </div>
                   )}
@@ -1260,28 +1279,34 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                         </select>
                       )}
                     </div>
-                    <textarea
-                      ref={promptRef}
-                      id="work-prompt"
-                      rows={5}
-                      value={draft.prompt}
-                      onChange={(e) => setDraft({ prompt: e.target.value })}
-                      placeholder={
-                        isCommand(draft)
-                          ? "./scripts/nightly-report.sh --since yesterday"
-                          : (PROMPT_PLACEHOLDER[draft.when] ??
-                            (draft.then === "waits-for-messages"
-                              ? "Who this agent is and what it should do on its first turn."
-                              : draft.withRepo
-                                ? "Describe the change. Be specific about files to modify and expected behavior."
-                                : "Describe what the agent should do. Reference Connections for external systems."))
-                      }
-                      className={cn(
-                        INPUT,
-                        "resize-y min-h-36 leading-relaxed",
-                        isCommand(draft) && "font-mono",
-                      )}
-                    />
+                    {isCommand(draft) ? (
+                      <textarea
+                        ref={promptRef}
+                        id="work-prompt"
+                        rows={5}
+                        value={draft.prompt}
+                        onChange={(e) => setDraft({ prompt: e.target.value })}
+                        placeholder="./scripts/nightly-report.sh --since yesterday"
+                        className={cn(INPUT, "resize-y min-h-36 leading-relaxed font-mono")}
+                      />
+                    ) : (
+                      <PromptEditor
+                        textareaRef={promptRef}
+                        id="work-prompt"
+                        value={draft.prompt}
+                        onChange={(prompt) => setDraft({ prompt })}
+                        context={keywordContext}
+                        placeholder={
+                          PROMPT_PLACEHOLDER[draft.when] ??
+                          (draft.then === "waits-for-messages"
+                            ? "Who this agent is and what it should do on its first turn."
+                            : draft.withRepo
+                              ? "Describe the change. Be specific about files to modify and expected behavior."
+                              : "Describe what the agent should do. Reference Connections for external systems.")
+                        }
+                        className="min-h-36"
+                      />
+                    )}
                     {draft.when !== "manual" && (
                       <div className="mt-2">
                         <p className="text-xs text-text-muted/60 mb-1.5">

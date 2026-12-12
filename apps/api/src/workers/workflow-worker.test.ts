@@ -1,3 +1,4 @@
+import { checkPromptKeywords, promptDeliveryFor } from "@optio/shared";
 import { describe, it, expect, vi } from "vitest";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────────
@@ -103,6 +104,22 @@ import {
 } from "./workflow-worker.js";
 
 describe("renderWorkflowPrompt", () => {
+  it("warns about literal conditionals before a Claude Job command", () => {
+    const template = "{{#if urgent}}/goal tests pass{{/if}}";
+    const rendered = renderWorkflowPrompt(template, { urgent: true });
+    expect(rendered).toBe(template);
+    const context = {
+      harness: "claude-code",
+      delivery: promptDeliveryFor("standalone", false),
+      skills: [],
+    };
+    expect(checkPromptKeywords(template, context)[0]).toMatchObject({
+      severity: "warning",
+      message: expect.stringContaining("Jobs leave"),
+    });
+    expect(checkPromptKeywords("/goal {{target}}", context)[0].severity).toBe("active");
+  });
+
   it("replaces param variables in the template", () => {
     const template = "Analyze {{repo}} and fix {{issue}}";
     const params = { repo: "my-app", issue: "bug #42" };

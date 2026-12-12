@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OPENAI_CATALOG, resolveModelId } from "@optio/shared";
+import { OPENAI_CATALOG, optionChoicesFor, resolveModelId } from "@optio/shared";
 import { parseClaudeHelp, parseCodexModels } from "../local/cli-probes.js";
 
 // Trimmed from `claude --help` (Claude Code 2.1.282): the choices wrap
@@ -149,8 +149,9 @@ describe("parseCodexModels", () => {
 });
 
 // `codex debug models --bundled` of the Codex the agent images install
-// (0.172.0; 0.171.0 ships the same list), in the order the binary prints it,
-// minus the long fields.
+// (0.177.3, which made GPT-6.3-Astra the default and gave it the Persistent
+// effort: codex-rs/models-manager/models.json at rust-v0.177.3), in the order
+// the binary prints it, minus the long fields.
 const SIX = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const bundled = (
   slug: string,
@@ -169,21 +170,25 @@ const bundled = (
   visibility,
   priority,
 });
-const BUNDLED_0_172 = {
+const BUNDLED_0_177_3 = {
   models: [
+    bundled("gpt-6.3-astra", "GPT-6.3-Astra", "Our most capable and intuitive model.", 1, "low", [
+      ...SIX,
+      "persistent",
+    ]),
     bundled(
       "gpt-6.2-sol",
       "GPT-6.2-Sol",
       "Fast, go-to model for coding and everyday work.",
-      1,
+      2,
       "low",
       SIX,
     ),
     bundled(
       "gpt-6.2-astra",
       "GPT-6.2-Astra",
-      "Our most capable model for complex coding and professional work.",
-      2,
+      "Previous generation model for complex coding and professional work.",
+      3,
       "low",
       SIX,
     ),
@@ -191,7 +196,7 @@ const BUNDLED_0_172 = {
       "gpt-6-astra",
       "GPT-6-Astra",
       "Previous generation model for complex coding and professional work.",
-      5,
+      6,
       "low",
       SIX,
     ),
@@ -199,7 +204,7 @@ const BUNDLED_0_172 = {
       "gpt-6.1-sol",
       "GPT-6.1-Sol",
       "Previous generation model for coding and everyday work.",
-      4,
+      5,
       "low",
       SIX,
     ),
@@ -207,7 +212,7 @@ const BUNDLED_0_172 = {
       "gpt-6.1-terra",
       "GPT-6.1 Terra",
       "Efficient model that excels at visual understanding and computer use.",
-      3,
+      4,
       "low",
       SIX,
     ),
@@ -215,7 +220,7 @@ const BUNDLED_0_172 = {
       "gpt-6-sol",
       "GPT-6-Sol",
       "Legacy model for coding and everyday work.",
-      6,
+      7,
       "medium",
       SIX,
     ),
@@ -223,7 +228,7 @@ const BUNDLED_0_172 = {
       "gpt-6-luna",
       "GPT-6-Luna",
       "Fast and affordable model for easier tasks.",
-      7,
+      8,
       "medium",
       SIX.slice(0, 5),
     ),
@@ -231,7 +236,7 @@ const BUNDLED_0_172 = {
       "gpt-5.6-sol",
       "GPT-5.6-Sol",
       "Legacy model for coding and everyday work.",
-      8,
+      9,
       "low",
       SIX,
     ),
@@ -239,7 +244,7 @@ const BUNDLED_0_172 = {
       "gpt-5.6-terra",
       "GPT-5.6-Terra",
       "Legacy balanced model for agentic coding.",
-      9,
+      10,
       "medium",
       SIX,
     ),
@@ -247,7 +252,7 @@ const BUNDLED_0_172 = {
       "gpt-5.6-luna",
       "GPT-5.6-Luna",
       "Legacy fast model for simpler tasks.",
-      10,
+      11,
       "medium",
       SIX.slice(0, 5),
     ),
@@ -255,7 +260,7 @@ const BUNDLED_0_172 = {
       "gpt-daybreak-blue-latest",
       "Daybreak Blue",
       "Latest frontier agentic coding model for broad defensive cybersecurity work.",
-      11,
+      12,
       "low",
       SIX,
       "hide",
@@ -264,12 +269,12 @@ const BUNDLED_0_172 = {
       "gpt-daybreak-red-latest",
       "Daybreak Red",
       "Cyber-permissive variant of our latest frontier agentic coding model for advanced, authorized cybersecurity research.",
-      12,
+      13,
       "medium",
       SIX,
       "hide",
     ),
-    bundled("gpt-5.5", "GPT-5.5", "Legacy coding model.", 13, "medium", SIX.slice(0, 4)),
+    bundled("gpt-5.5", "GPT-5.5", "Legacy coding model.", 14, "medium", SIX.slice(0, 4)),
     bundled(
       "codex-auto-review",
       "Codex Auto Review",
@@ -285,10 +290,11 @@ const BUNDLED_0_172 = {
 // #863: an install with no machine paired offers the baseline alone, and it
 // had stopped at GPT-5.6 while the pods' Codex had moved on to GPT-6.
 describe("the OpenAI baseline catalog", () => {
-  const codex = parseCodexModels(JSON.stringify(BUNDLED_0_172))!;
+  const codex = parseCodexModels(JSON.stringify(BUNDLED_0_177_3))!;
 
   it("leads with what the images' Codex lists, in its order", () => {
     expect(codex.map((m) => m.id)).toEqual([
+      "gpt-6.3-astra",
       "gpt-6.2-sol",
       "gpt-6.2-astra",
       "gpt-6.1-terra",
@@ -313,12 +319,22 @@ describe("the OpenAI baseline catalog", () => {
     ).toEqual(codex);
   });
 
-  it("defaults to Codex's own default, the first model it lists", () => {
-    expect(codex[0].id).toBe("gpt-6.2-sol");
+  it("keeps Sol as the fallback and lets work opt in to Astra", () => {
+    expect(codex[0].id).toBe("gpt-6.3-astra");
     expect(OPENAI_CATALOG.models.filter((m) => m.latest).map((m) => m.id)).toEqual(["gpt-6.2-sol"]);
     expect(resolveModelId("openai", undefined)).toBe("gpt-6.2-sol");
+    expect(resolveModelId("openai", "gpt-6.3-astra")).toBe("gpt-6.3-astra");
     // A saved choice is not moved.
     expect(resolveModelId("openai", "gpt-5.6-sol")).toBe("gpt-5.6-sol");
+  });
+
+  it("offers Persistent only for the model that lists it", () => {
+    const effort = OPENAI_CATALOG.options.find((o) => o.key === "copilotEffort")!;
+    const astra = OPENAI_CATALOG.models.find((m) => m.id === "gpt-6.3-astra");
+    const sol = OPENAI_CATALOG.models.find((m) => m.id === "gpt-6.2-sol");
+    expect(optionChoicesFor(effort, astra).map((c) => c.value)).toContain("persistent");
+    expect(optionChoicesFor(effort, undefined).map((c) => c.value)).not.toContain("persistent");
+    expect(optionChoicesFor(effort, sol).map((c) => c.value)).not.toContain("persistent");
   });
 
   it("keeps the ids Codex no longer lists, so a saved choice keeps its label", () => {

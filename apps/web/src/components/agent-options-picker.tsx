@@ -167,7 +167,9 @@ export function AgentOptionsPicker({
   const unlisted =
     !!modelValue && !(latestAliases && isAlias) && !catalog.models.some((m) => m.id === modelValue);
 
-  const selectedModel = catalog.models.find((m) => m.id === modelValue);
+  const selectedModel = providerModels
+    ? undefined
+    : catalog.models.find((m) => m.id === modelValue);
   // Fields this run takes: all of them in a pod; on a machine, only what the
   // daemon hands the agent CLI.
   const fields = modelOnly ? [] : catalog.options.filter((f) => optionRunsOn(f, runsOn));
@@ -177,11 +179,12 @@ export function AgentOptionsPicker({
     if (key === catalog.modelField) {
       // A reasoning effort the newly picked model doesn't take goes back to
       // its default rather than riding along into a run it would fail.
-      const model = catalog.models.find((m) => m.id === value);
+      const model = providerModels ? undefined : catalog.models.find((m) => m.id === value);
       for (const f of catalog.options) {
         const v = next[f.key];
-        if (f.modelEfforts && model?.efforts && typeof v === "string" && v) {
-          if (!model.efforts.includes(v)) next[f.key] = "";
+        if (f.modelEfforts && typeof v === "string" && v) {
+          if ((model?.efforts || v === "persistent") && !model?.efforts?.includes(v))
+            next[f.key] = "";
         }
       }
     }
@@ -329,7 +332,10 @@ export function AgentOptionsPicker({
                   ? `Default (${choices.find((c) => c.value === modelDefault)?.label ?? modelDefault})`
                   : "Default"
                 : null;
-            const help = choices.find((c) => c.value === val)?.description ?? field.helpText;
+            const help =
+              provider === "openai" && field.modelEfforts && val === "persistent"
+                ? "Persistent mode can spend hours on a single request and use more tokens. The run's time limit still applies."
+                : (choices.find((c) => c.value === val)?.description ?? field.helpText);
             return (
               <div key={field.key}>
                 <label

@@ -912,6 +912,59 @@ test.describe("Remembered agent settings", () => {
   });
 });
 
+test.describe("Prompt keywords", () => {
+  test("checks the selected harness and live skill overrides without changing the prompt", async ({
+    page,
+  }) => {
+    const name = `ship-${stamp}`;
+    const { skill } = await api("/api/skills", {
+      method: "POST",
+      body: JSON.stringify({ name, prompt: "Publish the report", owner: "workspace" }),
+    });
+    try {
+      await open(page);
+      await choosePreset(page, "Scheduled run");
+      await who(page, "Claude Code").click();
+      const text = `/${name} staging`;
+      await prompt(page).fill(text);
+      const mark = page.getByTestId("prompt-highlights").locator("mark");
+      await expect(mark).toHaveAttribute("data-severity", "active");
+      await page
+        .getByTestId("work-environment")
+        .getByRole("button", { name: /^Environment/ })
+        .click();
+      await page
+        .getByRole("group", { name: "Skills", exact: true })
+        .getByRole("button", { name: new RegExp(name) })
+        .click();
+      await expect(mark).toHaveAttribute("data-severity", "warning");
+      await expect(page.getByText(/is off for this work/)).toBeVisible();
+      await who(page, "OpenAI Codex").click();
+      await expect(page.getByText(`Codex invokes skills as $${name}.`)).toBeVisible();
+      await expect(prompt(page)).toHaveValue(text);
+    } finally {
+      await api(`/api/skills/${skill.id}`, { method: "DELETE" });
+    }
+  });
+
+  test("the library rechecks saved syntax for the default agent", async ({ page }) => {
+    await page.goto("/templates");
+    await expect(page.getByRole("heading", { name: "E2E seed prompt" })).toBeVisible();
+    await page.getByRole("button", { name: "New prompt", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New prompt" });
+    const agent = dialog.getByRole("textbox", { name: "Default agent type" });
+    const prompt = dialog.getByRole("textbox", { name: "Prompt", exact: true });
+    await agent.fill("claude-code");
+    await prompt.fill("/goal Tests pass");
+    await expect(dialog.getByText(/Claude sets a goal/)).toBeVisible();
+    await agent.fill("codex");
+    await expect(dialog.getByText(/Codex runs \/goal/)).toBeVisible();
+    await expect(prompt).toHaveValue("/goal Tests pass");
+    await dialog.getByRole("button", { name: "Request goal" }).click();
+    await expect(prompt).toHaveValue(/^Use the create_goal tool.*\nTests pass$/);
+  });
+});
+
 test.describe("Where → Environment", () => {
   test("environment: a Job leaves out a workspace MCP server and runs its own setup commands", async ({
     page,

@@ -350,6 +350,48 @@ describe("skill-service", () => {
       expect(files[1].content).toBe("Run tests");
     });
 
+    it("keeps a usable Codex skill when YAML with an unresolved alias cannot serialize", () => {
+      const prompt = "---\nfilter: *all\n---\nDeploy";
+      const [file] = buildSkillSetupFiles(
+        [{ ...baseSkill, id: "s-1", name: "deploy", description: "Deploy safely", prompt }],
+        "/run/codex/skills",
+      );
+      expect(file.content).toBe(
+        '---\nname: "deploy"\ndescription: "Deploy safely"\n---\n\n' + prompt,
+      );
+    });
+
+    it("uses the Optio name and supplies missing Codex metadata without losing skill files", () => {
+      const files = buildSkillSetupFiles(
+        [
+          {
+            ...baseSkill,
+            id: "s-1",
+            name: "deploy",
+            layout: "skill-dir",
+            description: "Deploy safely",
+            prompt: "---\nname: old\nmetadata: {version: 1}\n---\nDeploy",
+            files: [
+              { relativePath: "notes/doc.md", content: "read me" },
+              { relativePath: "../other", content: "no" },
+            ],
+          },
+          { ...baseSkill, id: "s-2", name: "../unsafe", prompt: "no" },
+        ],
+        "/run/codex/skills",
+      );
+      expect(files).toHaveLength(2);
+      expect(files[0].path).toBe("/run/codex/skills/deploy/SKILL.md");
+      expect(files[0].content).toContain("name: deploy");
+      expect(files[0].content).toContain("description: Deploy safely");
+      expect(files[0].content).toContain("metadata:");
+      expect(files[0].content).toMatch(/---\nDeploy$/);
+      expect(files[1]).toEqual({
+        path: "/run/codex/skills/deploy/notes/doc.md",
+        content: "read me",
+      });
+    });
+
     it("returns empty array for no skills", () => {
       const files = buildSkillSetupFiles([]);
       expect(files).toEqual([]);

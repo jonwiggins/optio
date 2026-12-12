@@ -49,7 +49,10 @@ export function EnvironmentPanel({
   entryOn,
   onToggleEntry,
   onChange,
+  onOptions,
 }: {
+  /** Share this exact environment with the prompt editor, including reloads. */
+  onOptions?: (options: WorkEnvironmentOptions | null) => void;
   settings: WorkSettings;
   /** The repo the work runs in, if any (its settings are the defaults). */
   repoUrl: string | null;
@@ -82,14 +85,20 @@ export function EnvironmentPanel({
 
   useEffect(() => {
     let live = true;
+    setOptions(null);
+    onOptions?.(null);
     api
       .getWorkEnvironment({ repoUrl, agentType, owner })
-      .then((o) => live && setOptions(o))
-      .catch(() => live && setOptions(null));
+      .then((o) => {
+        if (!live) return;
+        setOptions(o);
+        onOptions?.(o);
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };
-  }, [repoUrl, agentType, owner, reloads]);
+  }, [repoUrl, agentType, owner, reloads, onOptions]);
 
   useEffect(() => {
     if (!pendingEntry || !options) return;

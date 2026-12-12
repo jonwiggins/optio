@@ -82,3 +82,6 @@ export { changeRequestAbbrev, isMergeRequest } from "./utils/change-request.js";
 export * from "./pr-inbox/index.js";
 
 export { workOrigin, type WorkOrigin } from "./work/origin.js";
+
+// The keywords an agent harness acts on in a prompt (docs/prompt-keywords.md).
+export * from "./prompt-keywords/index.js";
