@@ -17,7 +17,7 @@ const { parse } = require("yaml");
 const ENV = "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES";
 
 const helmAvailable = spawnSync("helm", ["version", "--short"]).status === 0;
-describe("deployment admins of every workspace in the chart", { skip: !helmAvailable }, () => {
+describe("deployment settings pinned by the chart", { skip: !helmAvailable }, () => {
   const render = (...extra) =>
     spawnSync(
       "helm",
@@ -52,6 +52,13 @@ describe("deployment admins of every workspace in the chart", { skip: !helmAvail
   it("renders an explicit true or false, which pins the switch", () => {
     assert.equal(config("--set", "auth.deploymentAdminsAllWorkspaces=true")[ENV], "true");
     assert.equal(config("--set", "auth.deploymentAdminsAllWorkspaces=false")[ENV], "false");
+  });
+
+  it("leaves run retention to the app unless explicitly set, including zero", () => {
+    const retention = "OPTIO_RUN_LOG_RETENTION_DAYS";
+    assert.equal(Object.hasOwn(config(), retention), false);
+    assert.equal(config("--set", "retention.runLogsDays=0")[retention], "0");
+    assert.equal(config("--set", "retention.runLogsDays=30")[retention], "30");
   });
 
   it("refuses anything but true, false or null", () => {

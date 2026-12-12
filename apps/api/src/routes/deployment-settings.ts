@@ -29,6 +29,7 @@ import {
   SESSION_IDLE_MINUTES,
   SESSION_MAX_HOURS,
 } from "../services/credential-lifetimes.js";
+import { RUN_RETENTION } from "../services/run-retention.js";
 import { logAction } from "../services/optio-action-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 
@@ -41,7 +42,8 @@ import { isAuthDisabled } from "../services/oauth/index.js";
  * `OPTIO_ONBOARDING` / chart `onboarding.enabled`, and the session and CLI
  * key lifetimes in services/credential-lifetimes.ts). A setting declared
  * `configWins` (`deploymentAdminsAllWorkspaces`: `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`
- * / chart `auth.deploymentAdminsAllWorkspaces`) is instead pinned by its env
+ * / chart `auth.deploymentAdminsAllWorkspaces`, `runRetentionDays`:
+ * `OPTIO_RUN_LOG_RETENTION_DAYS` / chart `retention.runLogsDays`) is pinned by its env
  * var when that is set: reported with `source: "config"` and `configEnv`, and a
  * change to it is refused with a 409 (`PINNABLE` below).
  *
@@ -120,6 +122,9 @@ const SettingsResponseSchema = z.object({
   cliKeyMaxDays: DeploymentLimitSchema.describe(
     "Days a key made by a CLI login lasts (none: it never expires); new keys only",
   ),
+  runRetention: DeploymentLimitSchema.describe(
+    "Days to keep logs, transcripts and prompts of finished work across all workspaces (null = keep forever)",
+  ),
   deploymentAdminsAllWorkspaces: DeploymentSwitchSchema.describe(
     "Deployment admins are admins of every workspace, member or not (off by default)",
   ),
@@ -143,6 +148,16 @@ const UpdateBodySchema = z
     sessionMaxHours: limitInput(SESSION_MAX_HOURS, "Session max lifetime in hours"),
     sessionIdleMinutes: limitInput(SESSION_IDLE_MINUTES, "Session idle timeout in minutes"),
     cliKeyMaxDays: limitInput(CLI_KEY_MAX_DAYS, "CLI key lifetime in days"),
+    runRetentionDays: z
+      .number()
+      .int()
+      .min(RUN_RETENTION.min)
+      .max(RUN_RETENTION.max)
+      .nullable()
+      .optional()
+      .describe(
+        "Delete finished work's logs, transcripts and prompts after this many days, or null to keep forever",
+      ),
     deploymentAdminsAllWorkspaces: z
       .boolean()
       .nullable()
@@ -165,6 +180,7 @@ const PINNABLE = [
   ["sessionIdleMinutes", SESSION_IDLE_MINUTES],
   ["cliKeyMaxDays", CLI_KEY_MAX_DAYS],
   ["deploymentAdminsAllWorkspaces", DEPLOYMENT_ADMINS_ALL_WORKSPACES],
+  ["runRetentionDays", RUN_RETENTION],
 ] as const satisfies ReadonlyArray<
   readonly [keyof z.infer<typeof UpdateBodySchema>, ConfigPinnable]
 >;
@@ -179,6 +195,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
     sessionMaxHours: await withBounds(SESSION_MAX_HOURS),
     sessionIdleMinutes: await withBounds(SESSION_IDLE_MINUTES),
     cliKeyMaxDays: await withBounds(CLI_KEY_MAX_DAYS),
+    runRetention: await withBounds(RUN_RETENTION),
     deploymentAdminsAllWorkspaces: await switchPolicy(DEPLOYMENT_ADMINS_ALL_WORKSPACES),
     canEdit: await requesterIsDeploymentAdmin(req),
     mayCreateWorkspace: await mayCreateWorkspace(req),
@@ -192,7 +209,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         summary: "Deployment-wide settings",
         description:
           "Who may create workspaces, whether the getting-started guide shows, and the " +
-          "session and CLI key lifetimes (and where each comes from), whether the caller may change the settings, and " +
+          "session and CLI key lifetimes, run retention (and where each comes from), whether the caller may change the settings, and " +
           "whether the caller may create a workspace now.",
         tags: ["Setup & Settings"],
         response: { 200: SettingsResponseSchema, 401: ErrorResponseSchema },
@@ -253,6 +270,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         ["sessionMaxHours", SESSION_MAX_HOURS],
         ["sessionIdleMinutes", SESSION_IDLE_MINUTES],
         ["cliKeyMaxDays", CLI_KEY_MAX_DAYS],
+        ["runRetentionDays", RUN_RETENTION],
       ] as const) {
         if (req.body[field] !== undefined) changes.push([limit.key, req.body[field]]);
       }

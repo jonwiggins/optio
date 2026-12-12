@@ -16,6 +16,7 @@ import {
   type WorkSettings,
 } from "@optio/shared";
 import { publishEvent } from "./event-bus.js";
+import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 import { visibleOwner, type Actor } from "./ownership.js";
 import { repoDefaultBranch } from "./repo-service.js";
 import { logger } from "../logger.js";
@@ -39,6 +40,15 @@ export class StateRaceError extends Error {
     );
     this.name = "StateRaceError";
   }
+}
+
+/** Caller-supplied task metadata without the run retention's `retention` key. */
+function withoutRetentionMarker(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!metadata || !Object.hasOwn(metadata, "retention")) return metadata;
+  const { retention: _retention, ...rest } = metadata;
+  return rest;
 }
 
 export async function createTask(
@@ -73,7 +83,9 @@ export async function createTask(
       agentType: input.agentType,
       ticketSource: input.ticketSource,
       ticketExternalId: input.ticketExternalId,
-      metadata: input.metadata,
+      // `retention` is the run retention's own marker (services/pruned-run.ts):
+      // never taken from a caller, who could otherwise lock their own task.
+      metadata: withoutRetentionMarker(input.metadata),
       maxRetries: input.maxRetries ?? 3,
       priority: input.priority ?? 100,
       createdBy: input.createdBy ?? undefined,
@@ -423,6 +435,9 @@ export async function claimTransitionIn(
 
 type WrittenTransition = Awaited<ReturnType<typeof writeTransition>>;
 
+/** The run retention hasn't cleared this task's prompt (services/pruned-run.ts). */
+const notPruned = sql`(${tasks.metadata} -> 'retention' ->> 'prunedAt') IS NULL`;
+
 /** The read, validation, CAS update and event row of a transition. */
 async function writeTransition(
   exec: TransitionExecutor,
@@ -437,6 +452,13 @@ async function writeTransition(
 
   const currentState = task.state as TaskState;
   transition(currentState, toState); // throws if invalid
+  // Back to queued runs the agent on the task's prompt: one the run retention
+  // removed would run nothing (services/pruned-run.ts). Every way back —
+  // retry, resume, force-restart, a chat message, bulk retry, Slack, the
+  // controller, the PR panel, the reconciler — comes through here.
+  if (toState === TaskState.QUEUED && isPromptPruned(task)) {
+    throw new RunPrunedError(currentState, toState);
+  }
 
   const updateFields: Record<string, unknown> = {
     state: toState,
@@ -483,11 +505,19 @@ async function writeTransition(
   }
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
+  // (and, back to queued, if the run retention hasn't cleared the prompt since:
+  // its sweep may mark the row between our read and this write).
   const update = (extra: Record<string, unknown> = {}) =>
     exec
       .update(tasks)
       .set({ ...updateFields, ...extra })
-      .where(and(eq(tasks.id, id), eq(tasks.state, currentState as any)))
+      .where(
+        and(
+          eq(tasks.id, id),
+          eq(tasks.state, currentState as any),
+          toState === TaskState.QUEUED ? notPruned : undefined,
+        ),
+      )
       .returning();
   // Back to queued is a new attempt (docs/plans/scale-out.md §2): no agent
   // started, nothing consumed, nobody attached — and the last attempt's
@@ -510,8 +540,15 @@ async function writeTransition(
   }
 
   if (updated.length === 0) {
-    // Another worker changed the state between our read and write
-    const [fresh] = await exec.select({ state: tasks.state }).from(tasks).where(eq(tasks.id, id));
+    // Another worker changed the state between our read and write, or the
+    // run retention cleared the prompt meanwhile.
+    const [fresh] = await exec
+      .select({ state: tasks.state, metadata: tasks.metadata })
+      .from(tasks)
+      .where(eq(tasks.id, id));
+    if (toState === TaskState.QUEUED && fresh && isPromptPruned(fresh)) {
+      throw new RunPrunedError(fresh.state as TaskState, toState);
+    }
     throw new StateRaceError(currentState, toState, fresh?.state as TaskState);
   }
 
@@ -810,6 +847,8 @@ export async function getTaskLogs(
 export async function forceRedoTask(id: string) {
   const task = await getTask(id);
   if (!task) throw new Error(`Task not found: ${id}`);
+  // Redo runs the prompt again: one the run retention removed would run nothing.
+  if (isPromptPruned(task)) throw new RunPrunedError(task.state as TaskState);
 
   // A local task's previous attempt may still be running in its terminal.
   if (task.localTerminalId) {
@@ -829,7 +868,7 @@ export async function forceRedoTask(id: string) {
       tx,
       { kind: "work-run", id },
       async (fresh) => {
-        await tx
+        const redone = await tx
           .update(tasks)
           .set({
             state: TaskState.QUEUED,
@@ -850,7 +889,10 @@ export async function forceRedoTask(id: string) {
             ...fresh,
             updatedAt: new Date(),
           })
-          .where(eq(tasks.id, id));
+          .where(and(eq(tasks.id, id), notPruned))
+          .returning({ id: tasks.id });
+        // The run retention cleared the prompt since we read it: roll back.
+        if (redone.length === 0) throw new RunPrunedError(fromState);
         return true;
       },
     );
