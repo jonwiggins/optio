@@ -112,9 +112,10 @@ How it works (`POST /api/local/hosts/:id/claim`, `services/local-claim-service.t
    (Codex thread ids are UUIDv7, so the day folder is tried first). A transcript that is
    not a plain file owned by the daemon's user (a planted symlink) is ignored; a Codex
    subagent's thread is refused. The daemon verifies transcript identity and checks
-   every recorded working directory. It uses the latest working directory and only
-   reads a title for an allowed, inactive conversation. That title may be the first
-   80 characters of a prompt. Optio streams the conversation after the agent starts.
+   every recorded working directory. It uses the latest working directory. The default
+   title comes from the agent and folder, so it contains no prompt text. Optio streams
+   the parent conversation after launch. It omits separate subagent transcripts
+   because those sessions may have worked in other directories.
 3. Each working directory must resolve inside a shared folder. The API checks the
    launch directory against its own allowlist. A missing directory returns 400
    `dir_missing`. An unshared one returns 400 `outside_allowlist` with `session.cwd`,
@@ -127,7 +128,8 @@ How it works (`POST /api/local/hosts/:id/claim`, `services/local-claim-service.t
    no override. If Codex keeps the rollout open after the client exits, wait
    for it to release the file. The daemon needs `ps` and, for Codex, `lsof`.
    It checks again immediately before starting the agent, including after waits
-   for capacity or reconnection. A later refusal appears as a terminal error.
+   for capacity or reconnection. A disconnect cancels a check still in progress.
+   A later refusal appears as a terminal error.
 5. Claim and Resume share a database lock while reserving a session on a machine.
    A matching open terminal is reused (200). An exited session keeps its place in
    Work when reclaimed in the same folder. An explicit permission mode wins on a new
@@ -820,7 +822,7 @@ toolUseId, isError, at}]}` — new conversation entries distilled from the agent
   while the row is live; the server bounds text (16 KB) / detail (8 KB) and caps a terminal
   at 20 000 entries
 - `{type:"session-lookup-result", requestId, session?, error?, code?}` — answer to
-  `session-lookup`: `session` is `{agent, sessionId, cwd, dir?, title?, lastActivityAt?,
+  `session-lookup`: `session` is `{agent, sessionId, cwd, dir?, lastActivityAt?,
 live?}`; `code` (`not_found`, `outside_allowlist`, `dir_missing`) says why it can't be
   claimed. Delivered only to the request in flight, from the host it was sent to
 - `{type:"dirs-result", requestId, dirs?, path?, error?}` — answer to `dirs`: the whole

@@ -174,7 +174,6 @@ const ClaimableSessionSchema = z
       .optional()
       .describe("The allowlisted directory the session ran in (where the claim opens it)"),
     cwd: z.string().describe("The working directory the session's transcript recorded"),
-    title: z.string().optional().describe("The session's name, or its first prompt"),
     lastActivityAt: z.string().optional(),
     live: z
       .string()

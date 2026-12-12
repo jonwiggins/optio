@@ -101,13 +101,24 @@ export interface TerminalManagerOptions {
 
 export class TerminalManager {
   private readonly terminals = new Map<string, ManagedTerminal>();
-  private readonly checking = new Map<string, string>();
+  // Object identity separates a cancelled lookup from a retry of the same id.
+  private readonly checking = new Map<string, { sessionId: string }>();
 
   constructor(private readonly opts: TerminalManagerOptions) {}
 
   /** Known: running, or exited with its final frames not yet sent. */
   has(terminalId: string): boolean {
     return this.terminals.has(terminalId);
+  }
+
+  /** A claimed parent gives us no authority over separate child histories. */
+  canReadSubagents(terminalId: string): boolean {
+    const term = this.terminals.get(terminalId);
+    return !!term && !term.claimId;
+  }
+
+  cancelPendingClaims(): void {
+    this.checking.clear();
   }
 
   /** Known and its process still running. */
@@ -135,6 +146,9 @@ export class TerminalManager {
    * refuse the screen and exit code that follow.
    */
   terminalsSync(): LocalDaemonTerminalSync[] {
+    // Hello reconciles any omitted launches as exited. No unfinished check
+    // from the previous connection may launch a PTY after that snapshot.
+    this.cancelPendingClaims();
     return [...this.terminals.keys()].map((terminalId) => ({ terminalId, running: true }));
   }
 
@@ -145,6 +159,7 @@ export class TerminalManager {
       this.opts.send({ type: "started", terminalId: msg.terminalId });
       return;
     }
+    let pending: { sessionId: string } | undefined;
     try {
       let claimId: string | undefined;
       let codexRollout: string | undefined;
@@ -155,21 +170,22 @@ export class TerminalManager {
         }
         claimId = resumeSessionId.toLowerCase();
         if (
-          [...this.checking.values()].includes(claimId) ||
+          [...this.checking.values()].some((check) => check.sessionId === claimId) ||
           [...this.terminals.values()].some((t) => !t.exited && t.claimId === claimId)
         ) {
           throw new Error("The session is already open in Optio");
         }
         // A claim may have waited for capacity or a reconnection. Check the
         // actual transcript and process table again immediately before PTY creation.
-        this.checking.set(msg.terminalId, claimId);
+        pending = { sessionId: claimId };
+        this.checking.set(msg.terminalId, pending);
         const allowedDirs = this.opts.getAllowedDirs();
         const result = await (this.opts.lookupClaim ?? lookupSession)({
           agent,
           sessionId: claimId,
           allowedDirs,
         });
-        if (!this.checking.has(msg.terminalId)) return;
+        if (this.checking.get(msg.terminalId) !== pending) return;
         if (result.error !== undefined) throw new Error(result.error);
         if (result.session.live) throw new Error(`Session unavailable: ${result.session.live}`);
         if (
@@ -286,11 +302,13 @@ export class TerminalManager {
       this.sendSize(term);
       this.opts.onStatus?.(`spawned terminal ${msg.terminalId} (${msg.spec.kind}) in ${dir}`);
     } catch (err) {
+      if (pending && this.checking.get(msg.terminalId) !== pending) return;
       const message = err instanceof Error ? err.message : String(err);
       this.opts.send({ type: "spawn-error", terminalId: msg.terminalId, message });
       this.opts.onStatus?.(`spawn failed for terminal ${msg.terminalId}: ${message}`);
     } finally {
-      this.checking.delete(msg.terminalId);
+      if (pending && this.checking.get(msg.terminalId) === pending)
+        this.checking.delete(msg.terminalId);
     }
   }
 

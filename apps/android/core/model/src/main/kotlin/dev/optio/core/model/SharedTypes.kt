@@ -2832,8 +2832,6 @@ data class LocalClaimableSession(
     val dir: String? = null,
     /** The working directory the transcript recorded. */
     val cwd: String,
-    /** The session's first prompt, clipped: a title for the claimed terminal. */
-    val title: String? = null,
     /** When the transcript was last written (ISO). */
     val lastActivityAt: String? = null,
     /**

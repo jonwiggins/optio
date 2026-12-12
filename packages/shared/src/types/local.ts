@@ -550,8 +550,8 @@ export type LocalDaemonMessage =
     }
   /**
    * Answer to `session-lookup`: the session as the machine found it — which
-   * agent wrote it, the allowlisted directory it ran in, a title from its
-   * first prompt, and whether it still looks open in another terminal — or
+   * agent wrote it, the allowlisted directory it ran in, and whether it
+   * still looks open in another terminal — or
    * why it can't be claimed (`code`).
    */
   | {
@@ -716,8 +716,6 @@ export interface LocalClaimableSession {
   dir?: string;
   /** The working directory the transcript recorded. */
   cwd: string;
-  /** The session's first prompt, clipped: a title for the claimed terminal. */
-  title?: string;
   /** When the transcript was last written (ISO). */
   lastActivityAt?: string;
   /**

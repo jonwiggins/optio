@@ -145,12 +145,54 @@ describe("session claim checks at spawn", () => {
     await pending;
     expect(h.spawned).toHaveLength(0);
   });
+  function deferLookup() {
+    type Result = { session: typeof session; path: string };
+    let resolve!: (value: Result) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<Result>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+  it("never spawns after reconnect omitted a delayed claim from hello", async () => {
+    const delayed = deferLookup();
+    const { manager, sent } = setup({ lookupClaim: () => delayed.promise });
+    const old = manager.spawn(msg);
+    expect(manager.terminalsSync()).toEqual([]);
+    delayed.resolve({ session, path });
+    await old;
+    expect(h.spawned).toHaveLength(0);
+    expect(sent).toEqual([]);
+  });
+  it("ignores stale lookups even when the same terminal id is retried", async () => {
+    const old = deferLookup();
+    const retry = deferLookup();
+    let calls = 0;
+    const { manager, sent } = setup({
+      lookupClaim: () => (calls++ === 0 ? old.promise : retry.promise),
+    });
+    const first = manager.spawn(msg);
+    manager.cancelPendingClaims();
+    const second = manager.spawn(msg);
+    old.reject(new Error("disconnected"));
+    await first;
+    expect(sent).toEqual([]);
+    retry.resolve({ session, path });
+    await second;
+    expect(h.spawned).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "started" });
+    manager.killAll();
+  });
   it("pins the validated path to the resumed Codex process and spawns once", async () => {
     const { manager } = setup({ lookupClaim: async () => ({ session, path }) });
     await Promise.all([manager.spawn(msg), manager.spawn({ ...msg, terminalId: "double" })]);
     expect(h.spawned).toHaveLength(1);
     expect(h.spawned[0].spawnArgs.join(" ")).toContain(sessionId);
     expect(manager.livePids()[0].codexRollout).toBe(path);
+    expect(manager.canReadSubagents(msg.terminalId)).toBe(false);
+    spawnTerminal(manager, "regular");
+    expect(manager.canReadSubagents("regular")).toBe(true);
     manager.killAll();
   });
 });

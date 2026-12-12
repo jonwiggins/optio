@@ -15,7 +15,6 @@ import {
   allowlistedSpelling,
   lookupSession,
   registeredClaudePid,
-  sessionTitle,
   type LookupOptions,
 } from "../local/session-lookup.js";
 
@@ -108,8 +107,8 @@ describe("lookupSession", () => {
       sessionId: CLAUDE_ID,
       cwd,
       dir: cwd,
-      title: "Fix the flaky login test",
     });
+    expect(result.session).not.toHaveProperty("title");
     expect(result.session?.live).toBeUndefined();
   });
 
@@ -129,8 +128,8 @@ describe("lookupSession", () => {
     expect(found.session).toMatchObject({
       agent: "codex",
       dir: m.repo,
-      title: "Bump the API to v2",
     });
+    expect(found.session).not.toHaveProperty("title");
     const wrongAgent = await lookupSession({ ...base, agent: "claude-code" });
     expect(wrongAgent.code).toBe("not_found");
     expect(wrongAgent.error).toMatch(/No Claude Code session/);
@@ -178,11 +177,11 @@ describe("lookupSession", () => {
     expect(result.code).toBe("outside_allowlist");
     expect(result.session?.cwd).toBe(m.outside);
     expect(result.session?.dir).toBeUndefined();
-    expect(result.session?.title).toBeUndefined();
+    expect(result.session).not.toHaveProperty("title");
     expect(result.session?.lastActivityAt).toBeUndefined();
   });
 
-  it("validates every directory in history before sharing any title and uses the latest one", async () => {
+  it("validates every directory in history and uses the latest one", async () => {
     const m = machine();
     writeClaude(m.claudeDir, m.repo, [
       claudeTurn(m.repo, "hello"),
@@ -191,7 +190,7 @@ describe("lookupSession", () => {
     const opts = { ...quiet, sessionId: CLAUDE_ID, allowedDirs: [m.repo], claudeDir: m.claudeDir };
     const denied = await lookupSession(opts);
     expect(denied.code).toBe("outside_allowlist");
-    expect(denied.session?.title).toBeUndefined();
+    expect(denied.session).not.toHaveProperty("title");
     expect((await lookupSession({ ...opts, allowedDirs: [m.repo, m.outside] })).session?.dir).toBe(
       m.outside,
     );
@@ -354,28 +353,5 @@ describe("allowlistedSpelling", () => {
     // A sibling that shares a prefix is not inside.
     mkdirSync(`${m.repo}-other`);
     expect(allowlistedSpelling(`${m.repo}-other`, [m.repo])).toBeNull();
-  });
-});
-
-describe("sessionTitle", () => {
-  it("prefers the name the person gave the session, then its AI title", () => {
-    const m = machine();
-    const path = writeClaude(m.claudeDir, m.repo, [
-      claudeTurn(m.repo, "first prompt"),
-      { type: "ai-title", aiTitle: "AI's name", sessionId: CLAUDE_ID },
-      { type: "custom-title", customTitle: "My name", sessionId: CLAUDE_ID },
-    ]);
-    expect(sessionTitle("claude-code", path)).toBe("My name");
-  });
-
-  it("skips Claude Code's own bookkeeping to find the first real prompt", () => {
-    const m = machine();
-    const path = writeClaude(m.claudeDir, m.repo, [
-      { ...claudeTurn(m.repo, "<command-name>/clear</command-name>"), isMeta: true },
-      claudeTurn(m.repo, "  Write\n the   docs  ".repeat(20)),
-    ]);
-    const title = sessionTitle("claude-code", path)!;
-    expect(title.startsWith("Write the docs Write")).toBe(true);
-    expect(title.length).toBeLessThanOrEqual(80);
   });
 });

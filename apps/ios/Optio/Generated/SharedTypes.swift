@@ -5905,8 +5905,6 @@ public struct LocalClaimableSession: Codable, Hashable, Sendable {
     public let dir: String?
     /// The working directory the transcript recorded.
     public let cwd: String
-    /// The session's first prompt, clipped: a title for the claimed terminal.
-    public let title: String?
     /// When the transcript was last written (ISO).
     public let lastActivityAt: String?
     /// Why the session looks open in another terminal (a live `claude` process
@@ -5920,7 +5918,6 @@ public struct LocalClaimableSession: Codable, Hashable, Sendable {
         case sessionId = "sessionId"
         case dir = "dir"
         case cwd = "cwd"
-        case title = "title"
         case lastActivityAt = "lastActivityAt"
         case live = "live"
     }
@@ -5930,7 +5927,6 @@ public struct LocalClaimableSession: Codable, Hashable, Sendable {
         sessionId: String,
         dir: String? = nil,
         cwd: String,
-        title: String? = nil,
         lastActivityAt: String? = nil,
         live: String? = nil
     ) {
@@ -5938,7 +5934,6 @@ public struct LocalClaimableSession: Codable, Hashable, Sendable {
         self.sessionId = sessionId
         self.dir = dir
         self.cwd = cwd
-        self.title = title
         self.lastActivityAt = lastActivityAt
         self.live = live
     }

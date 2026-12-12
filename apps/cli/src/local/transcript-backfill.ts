@@ -112,6 +112,7 @@ export function readSessionTranscript(opts: {
   configDir?: string;
   codexHome?: string;
   subagentsOnly?: boolean;
+  claimSession?: boolean;
   /** The prompt the session was spawned with, tagged `prompt` like the live stream does. */
   launchPrompt?: string;
 }): SessionTranscript {
@@ -128,7 +129,11 @@ export function readSessionTranscript(opts: {
     return { entries: [], error: "The session ran outside this machine's allowlisted dirs" };
   }
   const format = codex ? "codex" : "claude";
-  const subagents = new SubagentTracker(path, format, opts.codexHome).poll();
+  // The claim verified only the parent. Child sessions can have entirely
+  // different working directories, even if filed under this Claude session.
+  const subagents = opts.claimSession
+    ? []
+    : new SubagentTracker(path, format, opts.codexHome).poll();
   if (opts.subagentsOnly) return { entries: [], subagents };
   const tracker = new TranscriptTracker();
   tracker.setLaunchPrompt("backfill", opts.launchPrompt);

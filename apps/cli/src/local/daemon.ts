@@ -205,7 +205,7 @@ export async function runDaemon(opts: {
   const flushTranscript = (terminalId: string): void => {
     const known = transcript.paths().find(([id]) => id === terminalId);
     if (!known) return;
-    if (ws?.readyState === WebSocket.OPEN) {
+    if (ws?.readyState === WebSocket.OPEN && manager.canReadSubagents(terminalId)) {
       let reader = subagents.get(terminalId);
       if (!reader || reader.path !== known[1]) {
         reader = { path: known[1], tracker: new SubagentTracker(known[1], known[2]) };
@@ -529,6 +529,7 @@ export async function runDaemon(opts: {
       agent: msg.agent,
       sessionId: msg.agentSessionId,
       subagentsOnly: msg.subagentsOnly,
+      claimSession: msg.claimSession,
       allowedDirs: allowedDirs().map((d) => d.path),
       launchPrompt: msg.prompt,
     });
@@ -727,7 +728,10 @@ export async function runDaemon(opts: {
           clearInterval(pingTimer);
           pingTimer = null;
         }
-        if (ws === socket) ws = null;
+        if (ws === socket) {
+          manager.cancelPendingClaims();
+          ws = null;
+        }
         if (!shuttingDown) {
           const why = reason.toString() || `code ${code}`;
           status(yellow(`disconnected (${why})`));

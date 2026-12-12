@@ -60,7 +60,6 @@ const found = (over: Partial<LocalClaimableSession> = {}): Answer => ({
     sessionId: SESSION,
     cwd: `${DIR}/web`,
     dir: `${DIR}/web`,
-    title: "Fix the flaky login test",
     ...over,
   },
 });
@@ -103,7 +102,7 @@ describe("claimSession", () => {
     expect(session?.agent).toBe("claude-code");
     expect(terminal).toMatchObject({
       dir: `${DIR}/web`,
-      title: "Fix the flaky login test",
+      title: "claude-code · web",
       spawnedBy: "manual",
       agentSessionId: null,
       state: "launching",
@@ -125,6 +124,47 @@ describe("claimSession", () => {
       dir: `${DIR}/web`,
       spec: { kind: "agent", agent: "claude-code", resumeSessionId: SESSION },
     });
+  });
+
+  it("never stores a prompt-derived title, including across retention", async () => {
+    const { pruneRunData, resetRetentionRest } = await import("./run-retention.js");
+    const host = await makeHost(
+      found({ title: "private first prompt" } as Partial<LocalClaimableSession>),
+    );
+    const { terminal } = await claim(host);
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    resetRetentionRest();
+    await pruneRunData(new Date(Date.now() + 3 * 86_400_000), 1);
+    const row = await getTerminal(terminal.id);
+    expect(row?.contentPrunedAt).toBeInstanceOf(Date);
+    expect(row?.title).toBe("claude-code · web");
+  });
+  it("rejects both live and backfilled child histories on a claimed terminal", async () => {
+    const { storeSubagent, listSubagents } = await import("./local-subagent-service.js");
+    const host = await makeHost(found());
+    const { terminal } = await claim(host);
+    await handleStarted(host.id, terminal.id);
+    const batch = {
+      agent: {
+        id: "child",
+        runtime: "claude",
+        parentId: null,
+        name: "private",
+        status: "completed",
+        startedAt: null,
+        lastActivityAt: null,
+        entryCount: 0,
+        toolCalls: 0,
+        usage: null,
+      },
+      entries: [],
+    };
+    await storeSubagent(host.id, terminal.id, batch);
+    expect(await listSubagents(terminal.id)).toEqual([]);
+    await handleExit(host.id, terminal.id, 0);
+    await storeSubagent(host.id, terminal.id, batch, true);
+    expect(await listSubagents(terminal.id)).toEqual([]);
   });
 
   it("passes the agent, permission mode and title the caller gave", async () => {
@@ -225,7 +265,7 @@ describe("claimSession", () => {
     expect(err.status).toBe(400);
     expect(err.details).toBe("outside_allowlist");
     expect(err.session?.cwd).toBe("/home/dev/secret");
-    expect(err.session?.title).toBeUndefined();
+    expect(err.session).not.toHaveProperty("title");
   });
 
   it("checks the dir against its own copy of the allowlist too", async () => {
@@ -233,7 +273,7 @@ describe("claimSession", () => {
     const host = await makeHost(found({ dir: "/etc", cwd: "/etc" }));
     const err = await refusal(claim(host));
     expect(err.details).toBe("outside_allowlist");
-    expect(err.session?.title).toBeUndefined();
+    expect(err.session).not.toHaveProperty("title");
     expect(host.daemon.of("spawn")).toHaveLength(0);
   });
 

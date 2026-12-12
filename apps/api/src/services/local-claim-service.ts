@@ -8,7 +8,7 @@
  * `codex resume <id>` in the directory the session ran in.
  *
  * The transcript never leaves the machine for this: the daemon answers with
- * the agent, the directory and a title, and the resumed CLI reads its own
+ * the agent, directory, and activity status. The resumed CLI reads its own
  * files as it always does. The directory must be one the machine shares
  * with Optio (its allowlist), checked by the daemon and again here and at
  * spawn. A session that still looks open in another terminal is refused.
@@ -129,7 +129,8 @@ async function findSession(
   if (result.session.sessionId !== sessionId || (agent && agent !== result.session.agent)) {
     throw new ClaimError("The machine returned a different session", 404, "not_found");
   }
-  return result.session;
+  const { agent: foundAgent, cwd, dir, lastActivityAt, live } = result.session;
+  return { agent: foundAgent, sessionId, cwd, dir, lastActivityAt, live };
 }
 
 function locationOnly({ sessionId, agent, cwd }: LocalClaimableSession) {
@@ -229,7 +230,8 @@ export async function claimSession(
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
     },
-    title: input.title?.trim() || session.title || undefined,
+    // Titles outlive retention. Never copy a transcript-derived label here.
+    title: input.title?.trim() || undefined,
     // A session the person brought in by hand: it always starts, and goes
     // quiet on exit like any session they opened.
     spawnedBy: "manual",

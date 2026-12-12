@@ -1,14 +1,5 @@
 import { execFile } from "node:child_process";
-import {
-  closeSync,
-  createReadStream,
-  lstatSync,
-  openSync,
-  readSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import {
   CLAIM_SESSION_ID_RE,
@@ -17,9 +8,8 @@ import {
   type LocalSessionLookupError,
 } from "@optio/shared";
 import { codexHomeDir, findCodexRollout } from "./codex-sessions.js";
-import { codexSessionMeta, entriesFromCodexLine } from "./codex-transcript.js";
+import { codexSessionMeta } from "./codex-transcript.js";
 import { claudeConfigDir, findClaudeTranscript } from "./transcript-backfill.js";
-import { entriesFromLine } from "./transcript-tracker.js";
 
 /**
  * Claiming a session started outside Optio: the daemon's half. The person
@@ -80,11 +70,6 @@ export type LookupResult =
 
 /** A transcript written to more recently than this looks open somewhere. */
 const RECENT_WRITE_MS = 60_000;
-/** How far into a transcript to look for its first prompt. */
-const TITLE_SCAN_MAX = 4 * 1024 * 1024;
-/** How much of a Claude transcript's end to read for a later title. */
-const TITLE_TAIL = 512 * 1024;
-const TITLE_MAX = 80;
 const COMMAND_TIMEOUT_MS = 3000;
 
 export async function lookupSession(opts: LookupOptions): Promise<LookupResult> {
@@ -161,15 +146,12 @@ export async function lookupSession(opts: LookupOptions): Promise<LookupResult> 
     session.live = "the transcript changed during lookup";
   } else if (live) {
     session.live = live;
-  } else {
-    const title = sessionTitle(agent, path);
-    if (title) session.title = title;
   }
   return { session, path };
 }
 
 // A CLI may resume in a different directory. Check the whole history before
-// sharing a title or streaming any turns. Read in chunks, bounding each line
+// streaming any turns. Read in chunks, bounding each line
 // so a malformed file can't consume the daemon's memory.
 async function sessionHistory(
   agent: LocalClaimAgent,
@@ -272,84 +254,6 @@ export function allowlistedSpelling(resolved: string, allowedDirs: string[]): st
     }
   }
   return null;
-}
-
-function readHead(path: string, max: number): string | null {
-  return readRange(path, 0, max);
-}
-
-function readRange(path: string, start: number, max: number): string | null {
-  let fd: number;
-  try {
-    fd = openSync(path, "r");
-  } catch {
-    return null;
-  }
-  try {
-    const buf = Buffer.allocUnsafe(max);
-    let total = 0;
-    while (total < max) {
-      const n = readSync(fd, buf, total, max - total, start + total);
-      if (n <= 0) break;
-      total += n;
-    }
-    return buf.toString("utf-8", 0, total);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
- * A title for the claimed terminal: the name the person gave the session
- * (Claude Code's `/rename`), else its AI title, else its first prompt.
- */
-export function sessionTitle(agent: LocalClaimAgent, path: string): string | null {
-  const head = readHead(path, TITLE_SCAN_MAX) ?? "";
-  if (agent === "claude-code") {
-    let size = 0;
-    try {
-      size = lstatSync(path).size;
-    } catch {
-      // keep 0
-    }
-    const tail =
-      size > TITLE_SCAN_MAX
-        ? (readRange(path, Math.max(0, size - TITLE_TAIL), TITLE_TAIL) ?? "")
-        : "";
-    const named = lastTitle(head + "\n" + tail);
-    if (named) return clipTitle(named);
-  }
-  for (const line of head.split("\n")) {
-    if (!line.trim()) continue;
-    const entries = agent === "codex" ? entriesFromCodexLine(line) : entriesFromLine(line);
-    const prompt = entries?.find(
-      (e) => e.role === "user" && e.kind === "text" && (!e.source || e.source === "prompt"),
-    );
-    if (prompt?.text.trim()) return clipTitle(prompt.text);
-  }
-  return null;
-}
-
-/** The last custom title in Claude Code transcript text, else its last AI title. */
-function lastTitle(text: string): string | null {
-  let custom: string | null = null;
-  let ai: string | null = null;
-  for (const line of text.split("\n")) {
-    if (!line.includes("-title")) continue;
-    try {
-      const d = JSON.parse(line) as { type?: unknown; customTitle?: unknown; aiTitle?: unknown };
-      if (d.type === "custom-title" && typeof d.customTitle === "string") custom = d.customTitle;
-      if (d.type === "ai-title" && typeof d.aiTitle === "string") ai = d.aiTitle;
-    } catch {
-      // a torn line
-    }
-  }
-  return (custom ?? ai)?.trim() || null;
-}
-
-function clipTitle(text: string): string {
-  const one = text.replace(/\s+/g, " ").trim();
-  return one.length > TITLE_MAX ? `${one.slice(0, TITLE_MAX - 1)}…` : one;
 }
 
 /**

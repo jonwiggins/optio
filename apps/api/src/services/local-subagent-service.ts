@@ -14,7 +14,8 @@ export async function storeSubagent(
   const result = subagentBatchSchema.safeParse(raw);
   if (!result.success) return;
   const { agent, entries } = sanitizeJson(result.data);
-  await writeTerminalContent(hostId, terminalId, backfill, async (tx) => {
+  await writeTerminalContent(hostId, terminalId, backfill, async (tx, row) => {
+    if (row.spec.claimSession) return;
     await tx
       .insert(localSubagents)
       .values({ terminalId, agentId: agent.id, summary: agent })

@@ -1342,6 +1342,7 @@ export async function requestTranscriptBackfill(
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (row.state !== "exited" && row.state !== "error") return false;
   if (row.contentPrunedAt || spec.kind !== "agent" || !row.agentSessionId) return false;
+  if (spec.claimSession && subagentsOnly) return false;
   // The CLIs whose transcripts the daemon can read off disk.
   if (spec.agent !== "claude-code" && spec.agent !== "codex") return false;
   for (const [id, b] of backfills) {
