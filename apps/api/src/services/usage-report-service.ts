@@ -127,15 +127,15 @@ export async function getUsageReport(query: {
 // ── CSV ──────────────────────────────────────────────────────────────────────
 
 /**
- * One CSV cell. Text that a spreadsheet would read as a formula (it starts
- * with = + - @, a tab or a carriage return) gets a leading apostrophe; repo
- * URLs, model names and display names are user-controlled. Then RFC 4180
- * quoting.
+ * One CSV cell. Text that a spreadsheet would read as a formula (its first
+ * non-whitespace character is = + - @, or it starts with a tab or a carriage
+ * return) gets a leading apostrophe; repo URLs, model names and display
+ * names are user-controlled. Then RFC 4180 quoting.
  */
 export function csvCell(value: string | number | null, text = true): string {
   if (value === null) return "";
   let s = String(value);
-  if (text && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (text && /^(?:[\t\r]|\s*[=+\-@])/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) || s !== s.trim() ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
