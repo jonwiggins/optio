@@ -16,7 +16,7 @@ import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
 import { requireRole } from "../plugins/auth.js";
 import { logAction } from "../services/optio-action-service.js";
-import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/run-retention.js";
+import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
 import {
   TaskSchema,

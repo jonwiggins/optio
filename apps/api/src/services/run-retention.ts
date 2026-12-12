@@ -2,16 +2,19 @@
  * Retention for what finished work leaves behind (docs/log-retention.md).
  *
  * Off by default: run logs, transcripts and prompts are kept until someone
- * deletes the run, as before. With `OPTIO_RUN_LOG_RETENTION_DAYS=N` (Helm
- * `retention.runLogsDays`), the housekeeping tick (workers/sweep-worker.ts,
- * every 30 s on one replica) removes, for work that finished more than N
- * days ago:
+ * deletes the run, as before. A deployment admin sets a number of days on
+ * Settings → Access → Run retention, unless the deployment's config sets it
+ * (`OPTIO_RUN_LOG_RETENTION_DAYS`, Helm `retention.runLogsDays`), which then
+ * wins (`RUN_RETENTION`, a `ConfigOverridable` in deployment-settings.ts).
+ * The setting is deployment-wide: every workspace, private rows included.
+ * With N days set, the housekeeping tick (workers/sweep-worker.ts, every
+ * 30 s on one replica) removes, for work that finished more than N days ago:
  *
  * - the rows of its logs and transcripts: `task_logs` (tasks, Job runs,
  *   PR-review runs, persistent-agent turns), the messages sent to a task,
  *   an interactive session's chat events, a PR review's chat, a persistent
- *   agent's processed inbox, an Optio Local terminal's transcript and final
- *   screen;
+ *   agent's processed inbox, an Optio Local terminal's transcript, its
+ *   subagents' transcripts and summaries, and its final screen;
  * - the text of its prompts and results, on rows that stay: a run's prompt,
  *   result summary, error, review comments and Job output; a review run's
  *   prompt, result and error; a turn's prompt, wake payload, summary and
@@ -19,40 +22,62 @@
  *
  * The run rows themselves (title, state, times, cost and tokens), the state
  * history, the usage numbers and the audit trail stay: they say what ran and
- * what it cost, not what it read or printed.
+ * what it cost, not what it read or printed. A Job run's `params` stay too:
+ * retrying it renders its prompt from them again.
  *
  * "Finished" is a terminal state with its end time past the cutoff, and no
  * agent recorded as started; queued, running and waiting work is never
- * touched, nor is a session that is still active or a run whose PR is
- * still open. Each step deletes or
- * clears at most `RETENTION_BATCH` rows per tick, so locks stay short and a
- * large backlog drains over a few ticks; once a pass finds nothing left it
- * rests for `RETENTION_REST_MS`.
+ * touched, nor is a session that is still active, a run whose PR is still
+ * open, or a run whose outcome is unknown (`recovery_required`: it waits for
+ * someone to inspect it). Each step deletes or clears at most
+ * `RETENTION_BATCH` rows per tick, so locks stay short and a large backlog
+ * drains over a few ticks; once a pass finds nothing left it rests for
+ * `RETENTION_REST_MS`.
+ *
+ * A repo task whose prompt was cleared never runs again: every way back to
+ * `queued` (retry, redo, resume, force-restart, a chat message, bulk retry,
+ * Slack, the controller and the PR panel) goes through `transitionTask` or
+ * `forceRedoTask`, which refuse it with `RunPrunedError`, and the task worker
+ * fails one that reached the queue anyway rather than start an agent on an
+ * empty prompt.
  */
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { logger } from "../logger.js";
+import { overridablePolicy, type ConfigOverridable } from "./deployment-settings.js";
 
 /** Rows one step deletes or clears per tick. */
 export const RETENTION_BATCH = 1000;
 /** After a pass that found nothing more, the next one waits this long. */
-export const RETENTION_REST_MS = 60 * 60 * 1000;
+const RETENTION_REST_MS = 60 * 60 * 1000;
+/** The shortest retention accepted (a day). */
+export const RETENTION_MIN_DAYS = 1;
 /** The longest retention accepted (100 years). */
 export const RETENTION_MAX_DAYS = 36_500;
 const DAY_MS = 86_400_000;
 
 let warnedInvalid = false;
 
+/** A retention the app may save: whole days from 1 to RETENTION_MAX_DAYS. */
+export function isRetentionDays(v: unknown): v is number {
+  return (
+    typeof v === "number" &&
+    Number.isInteger(v) &&
+    v >= RETENTION_MIN_DAYS &&
+    v <= RETENTION_MAX_DAYS
+  );
+}
+
 /**
- * `OPTIO_RUN_LOG_RETENTION_DAYS` as whole days, or null for "keep forever":
- * unset, empty, 0, or not a whole number from 1 to RETENTION_MAX_DAYS (an
- * invalid value is logged once and keeps everything, never deletes more).
+ * The config's retention as whole days, or null for "keep forever": empty,
+ * 0, or not a whole number from 1 to RETENTION_MAX_DAYS (an invalid value is
+ * logged once and keeps everything, never deletes more).
  */
-export function runLogRetentionDays(env: NodeJS.ProcessEnv = process.env): number | null {
-  const raw = (env.OPTIO_RUN_LOG_RETENTION_DAYS ?? "").trim();
+function parseRetentionDays(value: string): number | null {
+  const raw = value.trim();
   if (raw === "" || raw === "0") return null;
   const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
-  if (Number.isInteger(n) && n >= 1 && n <= RETENTION_MAX_DAYS) return n;
+  if (isRetentionDays(n)) return n;
   if (!warnedInvalid) {
     warnedInvalid = true;
     logger.warn(
@@ -63,26 +88,42 @@ export function runLogRetentionDays(env: NodeJS.ProcessEnv = process.env): numbe
   return null;
 }
 
-/** A run whose prompt the retention removed: it can't be run again as it was. */
-export function isPromptPruned(run: { metadata?: Record<string, unknown> | null }): boolean {
-  const retention = run.metadata?.retention as { prunedAt?: unknown } | undefined;
-  return typeof retention?.prunedAt === "string";
+/** `OPTIO_RUN_LOG_RETENTION_DAYS` read strictly (`parseRetentionDays`); null when unset. */
+export function runLogRetentionDays(env: NodeJS.ProcessEnv = process.env): number | null {
+  return parseRetentionDays(env.OPTIO_RUN_LOG_RETENTION_DAYS ?? "");
 }
 
-export const PROMPT_PRUNED_MESSAGE =
-  "This run's prompt and logs were removed by the retention policy, so it can't run again. Create a new task instead.";
+/**
+ * The run retention: days, or null to keep everything. Saved in the app by a
+ * deployment admin unless `OPTIO_RUN_LOG_RETENTION_DAYS` is set, which wins
+ * (even "0" or a value it can't read, both of which mean off).
+ */
+export const RUN_RETENTION: ConfigOverridable<number | null> = {
+  key: "retention.runLogDays",
+  env: "OPTIO_RUN_LOG_RETENTION_DAYS",
+  fromEnv: parseRetentionDays,
+  isValue: (v): v is number | null => isRetentionDays(v),
+  fallback: null,
+};
+
+/** The retention in force now (null: off). A setting that can't be read is off. */
+export async function runRetentionDays(): Promise<number | null> {
+  return (await overridablePolicy(RUN_RETENTION)).value;
+}
 
 // ── What "finished before the cutoff" means, per kind ──────────────────────
 
 /**
  * A row of the runs table (tasks and Job runs), alias `t`. A run whose PR is
  * still open is still watched (the reconciler may resume it with the PR's
- * review), so it isn't finished yet.
+ * review), so it isn't finished yet; nor is one whose outcome is unknown
+ * (`recovery_required`), which is kept whole for someone to inspect.
  */
 const finishedRun = (cutoff: Date) => sql`
   t.state IN ('completed', 'failed', 'cancelled')
   AND COALESCE(t.completed_at, t.updated_at) < ${cutoff.toISOString()}::timestamptz
   AND t.exec_state IS DISTINCT FROM 'started'
+  AND t.recovery_required IS NOT TRUE
   AND (t.pr_url IS NULL OR t.pr_state IN ('merged', 'closed'))`;
 
 /** A PR-review run, alias `r`. */
@@ -179,6 +220,27 @@ const STEPS: Array<[string, Step]> = [
       WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
+    // A Local terminal's subagents (Claude Code's Task tool): their
+    // transcripts first, in batches, then the summaries left with none (a
+    // summary's delete cascades to its entries, which must not be unbounded).
+    "terminal subagent transcripts",
+    (c) => sql`DELETE FROM local_subagent_entries WHERE (terminal_id, agent_id, seq) IN (
+      SELECT x.terminal_id, x.agent_id, x.seq FROM local_subagent_entries x
+      JOIN local_terminals lt ON lt.id = x.terminal_id
+      WHERE ${endedTerminal(c)} LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+  ],
+  [
+    "terminal subagents",
+    (c) => sql`DELETE FROM local_subagents WHERE (terminal_id, agent_id) IN (
+      SELECT x.terminal_id, x.agent_id FROM local_subagents x
+      JOIN local_terminals lt ON lt.id = x.terminal_id
+      WHERE ${endedTerminal(c)}
+        AND NOT EXISTS (
+          SELECT 1 FROM local_subagent_entries e
+          WHERE e.terminal_id = x.terminal_id AND e.agent_id = x.agent_id)
+      LIMIT ${RETENTION_BATCH}) RETURNING 1`,
+  ],
+  [
     "terminal screens",
     (c) => sql`DELETE FROM local_terminal_snapshots WHERE terminal_id IN (
       SELECT x.terminal_id FROM local_terminal_snapshots x
@@ -245,25 +307,28 @@ const STEPS: Array<[string, Step]> = [
 
 /** When the next pass may start (this process; another replica starts at once). */
 let restUntil = 0;
+/** The retention the last pass ran with: a change ends the rest at once. */
+let restDays: number | null = null;
 
 /** Forget the rest period (tests). */
 export function resetRetentionRest(): void {
   restUntil = 0;
+  restDays = null;
 }
 
 /**
  * One retention step of the housekeeping tick: nothing when retention is
- * off or the last pass caught up less than RETENTION_REST_MS ago;
- * otherwise each store loses at most RETENTION_BATCH rows of finished work
- * older than the retention. Returns how many rows it deleted or cleared.
+ * off or the last pass caught up less than RETENTION_REST_MS ago (with the
+ * same retention); otherwise each store loses at most RETENTION_BATCH rows
+ * of finished work older than the retention. Returns how many rows it
+ * deleted or cleared. `days` defaults to the setting in force.
  */
-export async function pruneRunData(
-  now: Date = new Date(),
-  days: number | null = runLogRetentionDays(),
-): Promise<number> {
-  if (days === null) return 0;
+export async function pruneRunData(now: Date = new Date(), days?: number | null): Promise<number> {
+  const retention = days === undefined ? await runRetentionDays() : days;
+  if (retention === null || !isRetentionDays(retention)) return 0;
+  if (retention !== restDays) restUntil = 0;
   if (now.getTime() < restUntil) return 0;
-  const cutoff = new Date(now.getTime() - days * DAY_MS);
+  const cutoff = new Date(now.getTime() - retention * DAY_MS);
   let total = 0;
   let more = false;
   for (const [name, step] of STEPS) {
@@ -272,6 +337,7 @@ export async function pruneRunData(
     total += rows.length;
     if (rows.length >= RETENTION_BATCH) more = true;
   }
+  restDays = retention;
   if (!more) restUntil = now.getTime() + RETENTION_REST_MS;
   return total;
 }

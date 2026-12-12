@@ -9,10 +9,13 @@ vi.mock("../logger.js", () => ({
 
 import {
   RETENTION_MAX_DAYS,
-  isPromptPruned,
+  RUN_RETENTION,
+  isRetentionDays,
   pruneRunData,
   runLogRetentionDays,
 } from "./run-retention.js";
+import { isPromptPruned } from "./pruned-run.js";
+import { configOverride } from "./deployment-settings.js";
 
 const days = (value: string | undefined) =>
   runLogRetentionDays(value === undefined ? {} : { OPTIO_RUN_LOG_RETENTION_DAYS: value });
@@ -36,6 +39,34 @@ describe("runLogRetentionDays", () => {
       expect(days(bad)).toBeNull();
     }
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("RUN_RETENTION (config over the app)", () => {
+  const over = (value: string | undefined) =>
+    configOverride(
+      RUN_RETENTION,
+      value === undefined ? {} : { OPTIO_RUN_LOG_RETENTION_DAYS: value },
+    );
+
+  it("leaves the setting to the app when the env var is unset or blank", () => {
+    expect(over(undefined)).toBeNull();
+    expect(over("")).toBeNull();
+    expect(over("  ")).toBeNull();
+  });
+
+  it("takes the config's value when it is set, a bad one or 0 meaning off", () => {
+    expect(over("90")).toEqual({ value: 90 });
+    expect(over("0")).toEqual({ value: null });
+    expect(over("30d")).toEqual({ value: null });
+    expect(over("-1")).toEqual({ value: null });
+  });
+
+  it("stores only whole days from 1 to the maximum", () => {
+    for (const ok of [1, 90, RETENTION_MAX_DAYS]) expect(isRetentionDays(ok)).toBe(true);
+    for (const bad of [0, -1, 1.5, RETENTION_MAX_DAYS + 1, "90", null, NaN]) {
+      expect(isRetentionDays(bad)).toBe(false);
+    }
   });
 });
 

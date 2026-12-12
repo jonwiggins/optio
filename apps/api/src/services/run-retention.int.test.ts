@@ -4,12 +4,15 @@
  * recent work, running work and active sessions keep everything; with
  * retention off nothing is touched; a large backlog drains in batches.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
+import { TaskState } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
   localHosts,
+  localSubagentEntries,
+  localSubagents,
   localTerminals,
   localTerminalSnapshots,
   localTerminalTranscripts,
@@ -34,18 +37,23 @@ import {
 } from "../test-utils/integration/fixtures.js";
 import {
   RETENTION_BATCH,
-  isPromptPruned,
+  RUN_RETENTION,
   pruneRunData,
   resetRetentionRest,
 } from "./run-retention.js";
+import { setDeploymentSetting } from "./deployment-settings.js";
+import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 
 const DAY = 86_400_000;
 const NOW = new Date();
 const ago = (days: number) => new Date(NOW.getTime() - days * DAY);
 const RETAIN = 30;
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(async () => {
   resetRetentionRest();
+  await setDeploymentSetting(RUN_RETENTION.key, null, null);
   // Each test sees only its own rows.
   await db.execute(sql`DO $$ BEGIN
     SET LOCAL client_min_messages = warning;
@@ -197,7 +205,49 @@ async function terminal(endedDaysAgo: number | null) {
   await db
     .insert(localTerminalSnapshots)
     .values({ terminalId: t.id, data: Buffer.from("x"), cols: 80, rows: 24 });
+  // A subagent (Claude Code's Task tool) with its own transcript.
+  await db.insert(localSubagents).values({
+    terminalId: t.id,
+    agentId: "sub-1",
+    summary: {
+      id: "sub-1",
+      parentId: null,
+      runtime: "claude",
+      name: "search the codebase for the secret plan",
+      status: "completed",
+      startedAt: null,
+      lastActivityAt: null,
+      entryCount: 2,
+      toolCalls: 0,
+      usage: null,
+    },
+  });
+  await db.insert(localSubagentEntries).values(
+    [1, 2].map((seq) => ({
+      terminalId: t.id,
+      agentId: "sub-1",
+      seq,
+      entry: {
+        seq,
+        role: "assistant",
+        kind: "text",
+        text: "subagent says",
+        detail: null,
+        toolName: null,
+      },
+    })) as Array<typeof localSubagentEntries.$inferInsert>,
+  );
   return t;
+}
+
+async function subagentsOf(terminalId: string) {
+  return {
+    agents: await db.select().from(localSubagents).where(eq(localSubagents.terminalId, terminalId)),
+    entries: await db
+      .select()
+      .from(localSubagentEntries)
+      .where(eq(localSubagentEntries.terminalId, terminalId)),
+  };
 }
 
 describe("run retention", () => {
@@ -300,6 +350,8 @@ describe("run retention", () => {
       .from(localTerminals)
       .where(eq(localTerminals.id, oldTerminal.id));
     expect(lt.preview).toBeNull();
+    // The terminal's subagents go with its transcript (#941's stores).
+    expect(await subagentsOf(oldTerminal.id)).toEqual({ agents: [], entries: [] });
   });
 
   it("keeps recent work, running work and active sessions whole", async () => {
@@ -377,6 +429,65 @@ describe("run retention", () => {
         .from(localTerminalTranscripts)
         .where(eq(localTerminalTranscripts.terminalId, liveTerminal.id)),
     ).toHaveLength(1);
+    const liveSubagents = await subagentsOf(liveTerminal.id);
+    expect(liveSubagents.agents).toHaveLength(1);
+    expect(liveSubagents.entries).toHaveLength(2);
+  });
+
+  it("never touches a run whose outcome is unknown (recovery_required), however old", async () => {
+    const uncertain = await insertTask({
+      state: "failed",
+      prompt: "inspect me first",
+      resultSummary: "half done",
+      errorMessage: "the instance went away",
+      completedAt: ago(400),
+      recoveryRequired: true,
+    });
+    await addLogs({ taskId: uncertain.id });
+    await db.insert(taskMessages).values({ taskId: uncertain.id, content: "what happened?" });
+    const job = await insertWorkflow();
+    const uncertainJobRun = await insertWorkflowRun(job.id, {
+      state: "failed",
+      prompt: "job prompt",
+      finishedAt: ago(400),
+      recoveryRequired: true,
+    });
+    await addLogs({ taskId: uncertainJobRun.id });
+
+    await pruneRunData(NOW, RETAIN);
+
+    expect(await logsOf(uncertain.id)).toHaveLength(2);
+    expect(
+      await db.select().from(taskMessages).where(eq(taskMessages.taskId, uncertain.id)),
+    ).toHaveLength(1);
+    const r = await run(uncertain.id);
+    expect(r).toMatchObject({
+      prompt: "inspect me first",
+      resultSummary: "half done",
+      errorMessage: "the instance went away",
+    });
+    expect(isPromptPruned(r)).toBe(false);
+    expect(await logsOf(uncertainJobRun.id)).toHaveLength(2);
+    expect((await run(uncertainJobRun.id)).prompt).toBe("job prompt");
+  });
+
+  it("the housekeeping pass follows the setting in force: the app's, unless the config sets one", async () => {
+    vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "");
+    const old = await finishedTask(45);
+    // Nothing saved, nothing configured: off.
+    expect(await pruneRunData(NOW)).toBe(0);
+    expect(await logsOf(old.id)).toHaveLength(2);
+
+    // The config says off ("0") over the app's 30 days: nothing goes.
+    await setDeploymentSetting(RUN_RETENTION.key, RETAIN, null);
+    vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "0");
+    expect(await pruneRunData(NOW)).toBe(0);
+    expect(await logsOf(old.id)).toHaveLength(2);
+
+    // Unset, the app's 30 days apply.
+    vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "");
+    expect(await pruneRunData(NOW)).toBeGreaterThan(0);
+    expect(await logsOf(old.id)).toHaveLength(0);
   });
 
   it("off (null days) deletes nothing, however old", async () => {
@@ -429,14 +540,68 @@ describe("run retention", () => {
   });
 
   it("a task whose prompt was removed can't be retried or redone; a recent one isn't marked", async () => {
-    const { controlTask, TaskControlError } = await import("./task-control-service.js");
+    const { controlTask } = await import("./task-control-service.js");
     const old = await finishedTask(45, "failed");
     await pruneRunData(NOW, RETAIN);
     for (const action of ["retry", "redo"] as const) {
-      await expect(controlTask(old.id, action)).rejects.toBeInstanceOf(TaskControlError);
+      await expect(controlTask(old.id, action)).rejects.toBeInstanceOf(RunPrunedError);
     }
     expect((await run(old.id)).state).toBe("failed");
     const recent = await finishedTask(1, "failed");
     expect(isPromptPruned(await run(recent.id))).toBe(false);
+  });
+
+  it("no path re-queues a task whose prompt was removed, a new prompt included", async () => {
+    const taskService = await import("./task-service.js");
+    const { controlTask } = await import("./task-control-service.js");
+    const { handleSlackAction } = await import("./slack-service.js");
+    const { bulkRoutes } = await import("../routes/bulk.js");
+    const { buildRouteTestApp } = await import("../test-utils/build-route-test-app.js");
+
+    const old = await finishedTask(45, "failed");
+    await pruneRunData(NOW, RETAIN);
+    expect(isPromptPruned(await run(old.id))).toBe(true);
+    const stillFailed = async () => {
+      const r = await run(old.id);
+      expect(r.state).toBe("failed");
+      expect(r.prompt).toBe("");
+    };
+
+    // The choke point every path goes through.
+    await expect(
+      taskService.transitionTask(old.id, TaskState.QUEUED, "user_retry"),
+    ).rejects.toBeInstanceOf(RunPrunedError);
+    await expect(taskService.forceRedoTask(old.id)).rejects.toBeInstanceOf(RunPrunedError);
+    await stillFailed();
+
+    // Resume and force-restart (HTTP, the controller, the PR panel), even
+    // with a fresh prompt: the agent would run without its task.
+    await expect(
+      controlTask(old.id, "resume", { prompt: "carry on with the plan" }),
+    ).rejects.toThrow(/removed by the retention policy/);
+    await expect(
+      controlTask(old.id, "restart", { prompt: "start over on the branch" }),
+    ).rejects.toBeInstanceOf(RunPrunedError);
+    await stillFailed();
+
+    // The Slack "Retry" button says why and leaves it alone.
+    const slack = await handleSlackAction("retry_task", old.id);
+    expect(slack.text).toMatch(/removed by the retention policy/);
+    await stillFailed();
+
+    // Bulk retry skips it and retries the rest.
+    const other = await finishedTask(1, "failed");
+    const app = await buildRouteTestApp(bulkRoutes, {
+      user: { id: crypto.randomUUID(), workspaceId: null, workspaceRole: "admin" },
+    });
+    try {
+      const res = await app.inject({ method: "POST", url: "/api/tasks/bulk/retry-failed" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ retried: 1, total: 2 });
+    } finally {
+      await app.close();
+    }
+    await stillFailed();
+    expect((await run(other.id)).state).toBe("queued");
   });
 });

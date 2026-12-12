@@ -7,6 +7,7 @@ import { TaskState } from "@optio/shared";
 import * as taskService from "../services/task-service.js";
 import * as messageService from "../services/task-message-service.js";
 import { deliverTaskMessage } from "../services/task-message-delivery.js";
+import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getRedisClient } from "../services/event-bus.js";
 import { taskQueue } from "../workers/task-worker.js";
@@ -125,6 +126,12 @@ export async function messageRoutes(rawApp: FastifyInstance) {
             `(needs_attention / pr_opened / failed / cancelled). ` +
             `This task is not in a state where a message can be delivered.`,
         });
+      }
+
+      // Past the run retention the task's prompt is gone: a message would
+      // resume an agent with no task (services/pruned-run.ts).
+      if (!isRunning && isPromptPruned(task)) {
+        return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
       }
 
       // Mid-turn messaging (running) requires the claude-code stream-json

@@ -12,11 +12,15 @@ import {
   requesterIsDeploymentAdmin,
 } from "../services/deployment-admin-gates.js";
 import {
+  ConfigManagedError,
   ONBOARDING,
   WORKSPACE_CREATION_KEY,
+  configOverride,
   isLimitValue,
   limitPolicy,
+  overridablePolicy,
   setDeploymentSetting,
+  setOverridable,
   switchPolicy,
   workspaceCreationPolicy,
   type DeploymentLimit,
@@ -28,7 +32,11 @@ import {
 } from "../services/credential-lifetimes.js";
 import { logAction } from "../services/optio-action-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
-import { runLogRetentionDays } from "../services/run-retention.js";
+import {
+  RETENTION_MAX_DAYS,
+  RETENTION_MIN_DAYS,
+  RUN_RETENTION,
+} from "../services/run-retention.js";
 
 /**
  * Deployment-wide settings (services/deployment-settings.ts), on
@@ -39,9 +47,10 @@ import { runLogRetentionDays } from "../services/run-retention.js";
  * `OPTIO_ONBOARDING` / chart `onboarding.enabled`, and the session and CLI
  * key lifetimes in services/credential-lifetimes.ts).
  *
- * The run retention (services/run-retention.ts) is the deployment's alone
- * (`OPTIO_RUN_LOG_RETENTION_DAYS`, chart `retention.runLogsDays`): read-only
- * here, at `/api/deployment-settings/retention`.
+ * The run retention (services/run-retention.ts) goes the other way: saved
+ * here unless the deployment's config sets it (`OPTIO_RUN_LOG_RETENTION_DAYS`,
+ * chart `retention.runLogsDays`), which then wins; a change while it does is
+ * a 409 (`ConfigManagedError`), and nothing in the request is saved.
  *
  * A feature that adds a setting adds its field to `SettingsResponseSchema`
  * and `UpdateBodySchema`, and its line to `current` and the `changes` below;
@@ -88,6 +97,21 @@ const withBounds = async (limit: DeploymentLimit) => ({
   max: limit.max,
 });
 
+/** A setting the deployment's config overrides (services/deployment-settings.ts `OverridablePolicy`). */
+const RunRetentionSchema = z.object({
+  value: z
+    .number()
+    .int()
+    .nullable()
+    .describe("Days finished work's logs, transcripts and prompts are kept; null = kept forever"),
+  source: z
+    .enum(["config", "app", "default"])
+    .describe("config: set by the deployment's config (read-only here); app: saved here; default"),
+  env: z.string().describe("The env var that overrides the setting when set"),
+  min: z.number().int(),
+  max: z.number().int(),
+});
+
 const SettingsResponseSchema = z.object({
   remoteWorkspaces: DeploymentSwitchSchema,
   workspaceCreation: z
@@ -109,16 +133,11 @@ const SettingsResponseSchema = z.object({
   cliKeyMaxDays: DeploymentLimitSchema.describe(
     "Days a key made by a CLI login lasts (none: it never expires); new keys only",
   ),
+  runRetention: RunRetentionSchema.describe(
+    "Days after which finished work's logs, transcripts and prompts are deleted, in every workspace (off by default)",
+  ),
   canEdit: z.boolean().describe("The caller is a deployment admin"),
   mayCreateWorkspace: z.boolean().describe("The caller may create a workspace now"),
-});
-
-const RetentionResponseSchema = z.object({
-  runLogsDays: z
-    .number()
-    .int()
-    .nullable()
-    .describe("Days finished work's logs, transcripts and prompts are kept; null = kept forever"),
 });
 
 const UpdateBodySchema = z
@@ -137,6 +156,18 @@ const UpdateBodySchema = z
     sessionMaxHours: limitInput(SESSION_MAX_HOURS, "Session max lifetime in hours"),
     sessionIdleMinutes: limitInput(SESSION_IDLE_MINUTES, "Session idle timeout in minutes"),
     cliKeyMaxDays: limitInput(CLI_KEY_MAX_DAYS, "CLI key lifetime in days"),
+    runRetentionDays: z
+      .number()
+      .int()
+      .min(RETENTION_MIN_DAYS)
+      .max(RETENTION_MAX_DAYS)
+      .nullable()
+      .optional()
+      .describe(
+        `Delete finished work's logs, transcripts and prompts after this many days ` +
+          `(${RETENTION_MIN_DAYS} to ${RETENTION_MAX_DAYS}); null = keep them forever. ` +
+          "409 while OPTIO_RUN_LOG_RETENTION_DAYS sets it",
+      ),
   })
   .describe("Deployment settings to change");
 
@@ -150,6 +181,11 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
     sessionMaxHours: await withBounds(SESSION_MAX_HOURS),
     sessionIdleMinutes: await withBounds(SESSION_IDLE_MINUTES),
     cliKeyMaxDays: await withBounds(CLI_KEY_MAX_DAYS),
+    runRetention: {
+      ...(await overridablePolicy(RUN_RETENTION)),
+      min: RETENTION_MIN_DAYS,
+      max: RETENTION_MAX_DAYS,
+    },
     canEdit: await requesterIsDeploymentAdmin(req),
     mayCreateWorkspace: await mayCreateWorkspace(req),
   });
@@ -162,7 +198,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         summary: "Deployment-wide settings",
         description:
           "Who may create workspaces, whether the getting-started guide shows, and the " +
-          "session and CLI key lifetimes (and where each comes from), whether the caller may change the settings, and " +
+          "session and CLI key lifetimes, the run retention (and where each comes from), whether the caller may change the settings, and " +
           "whether the caller may create a workspace now.",
         tags: ["Setup & Settings"],
         response: { 200: SettingsResponseSchema, 401: ErrorResponseSchema },
@@ -177,28 +213,6 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
     },
   );
 
-  app.get(
-    "/api/deployment-settings/retention",
-    {
-      schema: {
-        operationId: "getRunRetention",
-        summary: "How long run logs, transcripts and prompts are kept",
-        description:
-          "Days after which the logs, transcripts and prompts of finished work are deleted, " +
-          "or null when they are kept until the run is deleted (the default). Set by the " +
-          "deployment (`OPTIO_RUN_LOG_RETENTION_DAYS`).",
-        tags: ["Setup & Settings"],
-        response: { 200: RetentionResponseSchema, 401: ErrorResponseSchema },
-      },
-    },
-    async (req, reply) => {
-      if (!req.user && !isAuthDisabled()) {
-        return reply.status(401).send({ error: "Authentication required" });
-      }
-      reply.send({ runLogsDays: runLogRetentionDays() });
-    },
-  );
-
   app.put(
     "/api/deployment-settings",
     {
@@ -206,13 +220,16 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         operationId: "updateDeploymentSettings",
         summary: "Change deployment-wide settings",
         description:
-          "Deployment admins only. `null` returns a setting to the deployment's default.",
+          "Deployment admins only. `null` returns a setting to the deployment's default " +
+          "(for `runRetentionDays`: keep forever). 409, saving nothing, when the request " +
+          "changes a setting the deployment's config sets.",
         tags: ["Setup & Settings"],
         body: UpdateBodySchema,
         response: {
           200: SettingsResponseSchema,
           401: ErrorResponseSchema,
           403: ErrorResponseSchema,
+          409: ErrorResponseSchema,
         },
       },
     },
@@ -226,6 +243,10 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         "Only a deployment admin changes deployment settings",
       );
       if (refused) return reply;
+      // Refused before anything is saved: the config owns the retention.
+      if (req.body.runRetentionDays !== undefined && configOverride(RUN_RETENTION)) {
+        return reply.status(409).send({ error: new ConfigManagedError(RUN_RETENTION.env).message });
+      }
       const changes: Array<[string, unknown]> = [];
       if (req.body.remoteWorkspaces !== undefined)
         changes.push([REMOTE_WORKSPACES_SWITCH.key, req.body.remoteWorkspaces]);
@@ -239,8 +260,14 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
       ] as const) {
         if (req.body[field] !== undefined) changes.push([limit.key, req.body[field]]);
       }
+      if (req.body.runRetentionDays !== undefined)
+        changes.push([RUN_RETENTION.key, req.body.runRetentionDays]);
       for (const [key, value] of changes) {
-        await setDeploymentSetting(key, value, req.user?.id ?? null);
+        if (key === RUN_RETENTION.key) {
+          await setOverridable(RUN_RETENTION, value as number | null, req.user?.id ?? null);
+        } else {
+          await setDeploymentSetting(key, value, req.user?.id ?? null);
+        }
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,

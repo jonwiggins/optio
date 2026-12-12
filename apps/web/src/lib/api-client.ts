@@ -178,13 +178,23 @@ export interface DeploymentSettings {
   sessionMaxHours?: DeploymentLimit;
   sessionIdleMinutes?: DeploymentLimit;
   cliKeyMaxDays?: DeploymentLimit;
+  /** Run retention (docs/log-retention.md); absent on older servers. */
+  runRetention?: RunRetention;
   canEdit: boolean;
   mayCreateWorkspace: boolean;
 }
 
-/** How long finished work's logs, transcripts and prompts are kept (null: until the run is deleted). */
+/**
+ * How long finished work's logs, transcripts and prompts are kept, in every
+ * workspace (null: until the run is deleted). `config`: set by the
+ * deployment's config (`env`), read-only in the app.
+ */
 export interface RunRetention {
-  runLogsDays: number | null;
+  value: number | null;
+  source: "config" | "app" | "default";
+  env: string;
+  min: number;
+  max: number;
 }
 
 export interface DeploymentAdmin {
@@ -229,7 +239,6 @@ export interface VisibleSecret extends SecretRef {
 export const api = {
   getFeatures: () => request<DeploymentFeatures>("/api/features"),
   getDeploymentSettings: () => request<DeploymentSettings>("/api/deployment-settings"),
-  getRunRetention: () => request<RunRetention>("/api/deployment-settings/retention"),
   updateDeploymentSettings: (data: {
     workspaceCreation?: "admins" | "everyone" | null;
     remoteWorkspaces?: boolean | null;
@@ -237,6 +246,7 @@ export const api = {
     sessionMaxHours?: number | null;
     sessionIdleMinutes?: number | null;
     cliKeyMaxDays?: number | null;
+    runRetentionDays?: number | null;
   }) =>
     request<DeploymentSettings>("/api/deployment-settings", {
       method: "PUT",

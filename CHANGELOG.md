@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Run retention: delete old run logs, transcripts and prompts (off by default).** A deployment admin sets it on Settings → Access → Run retention: Keep forever (the default) or Delete after N days (whole days, 1 to 36500). It is deployment-wide: every workspace, private work included. The housekeeping tick then deletes the logs, Local terminal transcripts (subagents' included), session chat and review chat of work that finished more than N days ago, and clears its prompts, results and errors; the run rows, their cost, the state history, a Job run's params and the audit trail stay, and a run whose PR is still open or whose outcome is unknown (`recovery_required`) is never touched. The deployment's config can set it instead (Helm `retention.runLogsDays`, `OPTIO_RUN_LOG_RETENTION_DAYS`) and then wins: Settings shows it read-only and `PUT /api/deployment-settings` answers 409. The chart renders the variable only when the value is set. Changes are deployment-admin only and recorded in the action log. A task whose prompt was removed can no longer be queued again by any path (retry, redo, resume, force-restart, a chat message, bulk retry, Slack, the controller, the PR panel): create a new task instead. See `docs/log-retention.md` (#751).
+
 ## [0.27.0] - 2026-12-11
 
 ### Security

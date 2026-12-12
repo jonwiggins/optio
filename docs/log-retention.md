@@ -6,62 +6,105 @@ given and the result it produced. A deployment that has to follow a records
 policy (for example "logs for 90 days") can set a retention instead, and Optio
 deletes that data on its own once the work is old enough.
 
+**The retention is deployment-wide.** It applies to every workspace on the
+deployment, and to private work (rows only their owner can see) as much as to
+the organization's. There is no per-workspace or per-person setting.
+
 ## Turning it on
 
-Set the number of days in the Helm chart:
+A deployment admin sets it on **Settings → Access → Run retention**: **Keep
+forever** (the default) or **Delete after N days**, a whole number of days from
+1 to 36500. Saving a number of days asks for confirmation first, since deleted
+data can't be recovered. The API is `PUT /api/deployment-settings` with
+`{ "runRetentionDays": 90 }` (or `null` to keep forever); only a deployment
+admin may change it, and each change is recorded in the action log
+(`deployment_settings.update`, key `retention.runLogDays`).
+
+The deployment's config can set it instead, and then **the config wins**:
 
 ```yaml
 retention:
   runLogsDays: 90
 ```
 
-or, without the chart, the API's environment:
+in the Helm chart, or `OPTIO_RUN_LOG_RETENTION_DAYS=90` in the API's
+environment without the chart. While it is set, Settings shows the value greyed
+out with "Set by OPTIO_RUN_LOG_RETENTION_DAYS in the deployment config", the API
+reports it as `source: "config"`, and `PUT` answers 409 without saving anything
+in the request. The chart renders the variable only when `retention.runLogsDays`
+is set (the default is unset), so a chart install leaves the choice to the app.
 
-```
-OPTIO_RUN_LOG_RETENTION_DAYS=90
-```
-
-`0`, empty or unset keeps everything (the default). The value is whole days
-from 1 to 36500; anything else is logged as a warning and keeps everything.
-Deployment admins see the setting on **Settings → Access → Run retention**
-(read-only: the deployment owns it). A new value applies once the API restarts
-with it.
+The config's value is read strictly: whole days from 1 to 36500. `0` means keep
+everything; so does any value it can't read (`90d`, `-1`, `1.5`), with a
+warning in the API log. Either way the config still owns the setting: unset the
+value, not set it to `0`, to choose in the app. A new config value applies once
+the API restarts with it; a change in the app applies at the next housekeeping
+pass.
 
 ## What is deleted
 
 For work that **finished** more than N days ago:
 
-| Kind of work            | Deleted rows                                         | Cleared text (the row stays)                               |
-| ----------------------- | ---------------------------------------------------- | ---------------------------------------------------------- |
-| Repo tasks and Job runs | log lines, messages sent to the task                 | prompt, result summary, error, review comments, Job output |
-| PR review runs          | log lines; the review's chat once the review settled | prompt, result summary, error                              |
-| Persistent agent turns  | log lines; inbox messages the turn processed         | prompt, wake payload, summary, error                       |
-| Interactive sessions    | chat events                                          | first prompt, each turn's prompt                           |
-| Optio Local terminals   | transcript, final screen                             | output preview                                             |
+| Kind of work            | Deleted rows                                                                     | Cleared text (the row stays)                               |
+| ----------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Repo tasks and Job runs | log lines, messages sent to the task                                             | prompt, result summary, error, review comments, Job output |
+| PR review runs          | log lines; the review's chat once the review settled                             | prompt, result summary, error                              |
+| Persistent agent turns  | log lines; inbox messages the turn processed                                     | prompt, wake payload, summary, error                       |
+| Interactive sessions    | chat events                                                                      | first prompt, each turn's prompt                           |
+| Optio Local terminals   | transcript, subagent transcripts and summaries (`local_subagent*`), final screen | output preview                                             |
 
 "Finished" means a terminal state (completed, failed or cancelled; an ended
 session; an exited terminal; a settled review) with its end time older than
-the cutoff, and no agent still recorded as running. Queued, running and
-waiting work, a run whose pull request is still open (it is still watched and
-may be resumed), active sessions and open reviews are never touched, however
-old.
+the cutoff, and no agent still recorded as running. These are never touched,
+however old:
 
-What stays: the run rows themselves (title, state, times, the PR it opened),
-their cost and token counts, the state history, and the audit trail. They say
-what ran and what it cost, not what it read or printed. The audit trail has
-its own retention.
+- queued, running and waiting work, active sessions and open reviews;
+- a run whose pull request is still open (it is still watched and may be
+  resumed);
+- a run whose outcome is unknown (`recovery_required`: the instance running it
+  went away mid-run). It is kept whole for someone to inspect before deciding
+  what to do with it.
 
-A task whose prompt was removed can't be retried or force-redone (the API
-answers 409); create a new task instead. A Job run can still be retried: it
-renders its prompt from the Job again.
+## What stays
+
+- The run rows themselves (title, state, times, the PR it opened), their cost
+  and token counts, and the usage numbers. They say what ran and what it cost,
+  not what it read or printed.
+- The state history (`task_events`). Its `message` column can hold the first
+  200 characters of a chat message, a resume prompt or an error that moved the
+  task; those stay with the history.
+- A Job run's `params`, the values its trigger passed in. Retrying a Job run
+  renders its prompt from the Job and these params again, so they are kept.
+- The audit trail (the action log), which has its own retention.
+- Trigger deliveries (`trigger_events`, `trigger_occurrences`), which have
+  their own retention whatever this setting says: a delivered payload is
+  emptied after a day and the row deleted after 90 days; a failed one keeps its
+  payload so it can be retried (see [trigger-delivery.md](trigger-delivery.md)).
+
+## A task whose prompt was removed never runs again
+
+A repo task whose prompt was cleared is marked (`metadata.retention.prunedAt`)
+and can't go back to the queue by any path: retry, force-redo, resume,
+force-restart, a chat message, bulk retry, the Slack "Retry" button, the
+controller MCP and the pull-request panel all answer 409 (or say so in Slack)
+with "This run's prompt and logs were removed by the retention policy". That
+includes a resume or restart that brings a new prompt: the agent would start
+without its task, its earlier context gone too. Create a new task instead. The
+refusal is in `transitionTask` and `forceRedoTask`, which every path goes
+through, and the task worker fails such a task rather than start an agent on
+an empty prompt should one reach the queue anyway.
+
+A Job run can still be retried: it renders its prompt from the Job again.
 
 ## How it runs
 
 The housekeeping tick (every 30 seconds, on one API replica at a time) runs
 the retention step. Each step deletes or clears at most 1000 rows per kind of
 data, so locks stay short and a large backlog drains over a few ticks without
-slowing the API. Once a pass finds nothing left it rests for an hour. The
-code is `apps/api/src/services/run-retention.ts`.
+slowing the API. Once a pass finds nothing left it rests for an hour; a change
+of the setting ends the rest at once. The code is
+`apps/api/src/services/run-retention.ts`; the setting is a `ConfigOverridable`
+in `apps/api/src/services/deployment-settings.ts`.
 
 Deleted rows are gone from the database; backups taken before keep them until
 the backups themselves expire (see [backup.md](backup.md)).

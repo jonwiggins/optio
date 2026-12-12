@@ -17,6 +17,13 @@ import { deploymentSettings } from "../db/schema.js";
  * | `workspaces.creation` | `"admins"`, `"everyone"` | `OPTIO_WORKSPACE_CREATION` (chart `workspaces.creation`), `everyone`  |
  * | `onboarding.enabled`  | `true`, `false`          | `OPTIO_ONBOARDING` (chart `onboarding.enabled`), `false`              |
  *
+ * Settings the config overrides (a set env var wins over the app; see
+ * `ConfigOverridable` below):
+ *
+ * | Key                    | Values             | Config                                                                     |
+ * | ---------------------- | ------------------ | -------------------------------------------------------------------------- |
+ * | `retention.runLogDays` | days, 1 to 36500   | `OPTIO_RUN_LOG_RETENTION_DAYS` (chart `retention.runLogsDays`); none = off |
+ *
  * Sign-in session and CLI key lifetimes are limits (services/credential-lifetimes.ts).
  *
  * Other deployment-wide settings live here too:
@@ -206,6 +213,86 @@ export async function limitPolicy(limit: DeploymentLimit): Promise<LimitPolicy> 
 /** The limit now (null: none), remembered for `SWITCH_CACHE_MS` (the hot path). */
 export async function limitValue(limit: DeploymentLimit): Promise<number | null> {
   return limitFrom(limit, await storedRemembered(limit.key)).value;
+}
+
+// ── Settings the deployment's config overrides ──────────────────────────────
+//
+// The other way round from switches and limits: a deployment admin sets the
+// value in the app, unless the deployment's config (an env var, from the
+// chart) sets it, and then the config wins. The app shows it read-only and a
+// change is refused (`ConfigManagedError`, a 409). An env var that is unset
+// or blank leaves the setting to the app; any other value is the config's,
+// read by `fromEnv` (which decides what a value it can't read means).
+
+/** A deployment setting the config overrides when it sets one. */
+export interface ConfigOverridable<T> {
+  readonly key: string;
+  readonly env: string;
+  /** The env var's (trimmed, non-empty) value as a setting value. */
+  readonly fromEnv: (raw: string) => T;
+  /** A value the app may store. */
+  readonly isValue: (v: unknown) => v is T;
+  /** The value when neither the config nor the app sets one. */
+  readonly fallback: T;
+}
+
+export interface OverridablePolicy<T> {
+  value: T;
+  /** `config`: the env var sets it (read-only in the app); `app`: saved in the app; `default`: neither. */
+  source: "config" | "app" | "default";
+  /** The env var that overrides it (named in the app when it does). */
+  env: string;
+}
+
+/** The config's value for the setting, or null when the config leaves it to the app. */
+export function configOverride<T>(
+  setting: ConfigOverridable<T>,
+  env: NodeJS.ProcessEnv = process.env,
+): { value: T } | null {
+  const raw = (env[setting.env] ?? "").trim();
+  return raw === "" ? null : { value: setting.fromEnv(raw) };
+}
+
+/**
+ * The setting now and where it comes from. A saved value that can't be read
+ * (or a read that fails) counts as none: the fallback applies.
+ */
+export async function overridablePolicy<T>(
+  setting: ConfigOverridable<T>,
+): Promise<OverridablePolicy<T>> {
+  const env = setting.env;
+  const config = configOverride(setting);
+  if (config) return { value: config.value, source: "config", env };
+  const stored = await storedOrUndefined(setting.key);
+  return setting.isValue(stored)
+    ? { value: stored, source: "app", env }
+    : { value: setting.fallback, source: "default", env };
+}
+
+/** A change to a setting the deployment's config sets. */
+export class ConfigManagedError extends Error {
+  readonly statusCode = 409;
+  constructor(readonly env: string) {
+    super(`Set by ${env} in the deployment config; change it there`);
+    this.name = "ConfigManagedError";
+  }
+}
+
+/**
+ * Save the setting (null: remove it, so the fallback applies). Refused with
+ * `ConfigManagedError` while the config sets it; a value it can't store is a
+ * RangeError (the route validates first).
+ */
+export async function setOverridable<T>(
+  setting: ConfigOverridable<T>,
+  value: T | null,
+  updatedBy: string | null,
+): Promise<void> {
+  if (configOverride(setting)) throw new ConfigManagedError(setting.env);
+  if (value !== null && !setting.isValue(value)) {
+    throw new RangeError(`Not a valid value for ${setting.key}`);
+  }
+  await setDeploymentSetting(setting.key, value, updatedBy);
 }
 
 /** Forget every remembered switch (tests). */

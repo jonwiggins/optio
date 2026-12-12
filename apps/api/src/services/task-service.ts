@@ -16,6 +16,7 @@ import {
   type WorkSettings,
 } from "@optio/shared";
 import { publishEvent } from "./event-bus.js";
+import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 import { visibleOwner, type Actor } from "./ownership.js";
 import { repoDefaultBranch } from "./repo-service.js";
 import { logger } from "../logger.js";
@@ -437,6 +438,13 @@ async function writeTransition(
 
   const currentState = task.state as TaskState;
   transition(currentState, toState); // throws if invalid
+  // Back to queued runs the agent on the task's prompt: one the run retention
+  // removed would run nothing (services/pruned-run.ts). Every way back —
+  // retry, resume, force-restart, a chat message, bulk retry, Slack, the
+  // controller, the PR panel, the reconciler — comes through here.
+  if (toState === TaskState.QUEUED && isPromptPruned(task)) {
+    throw new RunPrunedError(currentState, toState);
+  }
 
   const updateFields: Record<string, unknown> = {
     state: toState,
@@ -810,6 +818,8 @@ export async function getTaskLogs(
 export async function forceRedoTask(id: string) {
   const task = await getTask(id);
   if (!task) throw new Error(`Task not found: ${id}`);
+  // Redo runs the prompt again: one the run retention removed would run nothing.
+  if (isPromptPruned(task)) throw new RunPrunedError(task.state as TaskState);
 
   // A local task's previous attempt may still be running in its terminal.
   if (task.localTerminalId) {
