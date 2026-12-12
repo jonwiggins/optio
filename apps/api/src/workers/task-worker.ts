@@ -42,6 +42,7 @@ import { db } from "../db/client.js";
 import { tasks, workRuns } from "../db/schema.js";
 import { eq, sql, and } from "drizzle-orm";
 import * as taskService from "../services/task-service.js";
+import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import * as repoPool from "../services/repo-pool-service.js";
 import { publishEvent } from "../services/event-bus.js";
 import {
@@ -163,6 +164,21 @@ export function startTaskWorker() {
         const currentTask = await taskService.getTask(taskId);
         if (!currentTask || currentTask.state !== "queued") {
           log.info({ state: currentTask?.state }, "Skipping — task is not in queued state");
+          return;
+        }
+
+        // A task whose prompt the run retention removed never starts an agent
+        // (services/pruned-run.ts): transitionTask refuses to queue one, so
+        // reaching here means a write that went around it. Fail it, saying why.
+        if (isPromptPruned(currentTask)) {
+          log.warn("Prompt removed by the run retention: failing instead of running");
+          await taskService.transitionTask(
+            taskId,
+            TaskState.FAILED,
+            "prompt_pruned",
+            PROMPT_PRUNED_MESSAGE,
+          );
+          await taskService.updateTaskResult(taskId, undefined, PROMPT_PRUNED_MESSAGE);
           return;
         }
 

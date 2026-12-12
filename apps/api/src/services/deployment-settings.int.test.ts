@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
-import { users, workspaceMembers } from "../db/schema.js";
+import { and, eq, sql } from "drizzle-orm";
+import { optioActions, users, workspaceMembers } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { deploymentSettingsRoutes } from "../routes/deployment-settings.js";
@@ -14,6 +15,7 @@ import {
   setDeploymentSetting,
   switchEnabled,
 } from "./deployment-settings.js";
+import { RUN_RETENTION, runRetentionDays } from "./run-retention.js";
 
 beforeEach(async () => {
   vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
@@ -21,6 +23,8 @@ beforeEach(async () => {
   vi.stubEnv("OPTIO_WORKSPACE_CREATION", "");
   vi.stubEnv("OPTIO_REMOTE_WORKSPACES", "false");
   vi.stubEnv("OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES", "");
+  vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "");
+  await setDeploymentSetting(RUN_RETENTION.key, null, null);
   forgetSwitches();
   await setDeploymentSetting("remoteWorkspaces.enabled", null, null);
   await setDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key, null, null);
@@ -131,6 +135,13 @@ describe("deployment workspace-creation policy", () => {
           max: 10_080,
         },
         cliKeyMaxDays: { value: null, environment: null, source: "environment", min: 1, max: 3650 },
+        runRetention: {
+          value: null,
+          environment: null,
+          source: "environment",
+          min: 1,
+          max: 36_500,
+        },
         deploymentAdminsAllWorkspaces: { value: false, environment: false, source: "environment" },
         canEdit: false,
         mayCreateWorkspace: true,
@@ -302,4 +313,115 @@ describe("a setting the deployment's config pins (deploymentAdminsAllWorkspaces)
       }
     },
   );
+});
+
+describe("run retention setting (config over the app)", () => {
+  const put = (app: Awaited<ReturnType<typeof appAs>>, payload: Record<string, unknown>) =>
+    app.inject({ method: "PUT", url: "/api/deployment-settings", payload });
+
+  it("a deployment admin sets days or keeps forever; each change is audited", async () => {
+    const admin = await appAs(true);
+    try {
+      const set = await put(admin, { runRetentionDays: 90 });
+      expect(set.statusCode).toBe(200);
+      expect(set.json().runRetention).toMatchObject({ value: 90, source: "app" });
+      expect(await runRetentionDays()).toBe(90);
+      const off = await put(admin, { runRetentionDays: null });
+      expect(off.statusCode).toBe(200);
+      expect(off.json().runRetention).toMatchObject({ value: null, source: "environment" });
+      expect(await getDeploymentSetting(RUN_RETENTION.key)).toBeUndefined();
+      expect(await runRetentionDays()).toBeNull();
+      // logAction writes asynchronously. Check both changes and their scope.
+      await vi.waitFor(async () => {
+        const audited = await db
+          .select({ workspaceId: optioActions.workspaceId, result: optioActions.result })
+          .from(optioActions)
+          .where(
+            and(
+              eq(optioActions.action, "deployment_settings.update"),
+              sql`${optioActions.result}->>'key' = ${RUN_RETENTION.key}`,
+            ),
+          );
+        expect(audited).toEqual(
+          expect.arrayContaining(
+            [90, null].map((value) => ({
+              workspaceId: null,
+              result: { key: RUN_RETENTION.key, value },
+            })),
+          ),
+        );
+      });
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it("accepts only whole days from 1 to 36500", async () => {
+    const admin = await appAs(true);
+    try {
+      for (const bad of [0, -1, 36_501, 1.5, "90"]) {
+        expect((await put(admin, { runRetentionDays: bad })).statusCode).toBe(400);
+      }
+      expect(await getDeploymentSetting(RUN_RETENTION.key)).toBeUndefined();
+      expect((await put(admin, { runRetentionDays: 1 })).statusCode).toBe(200);
+      expect((await put(admin, { runRetentionDays: 36_500 })).statusCode).toBe(200);
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it("is refused to anyone but a deployment admin", async () => {
+    const workspaceAdmin = await appAs();
+    try {
+      expect((await put(workspaceAdmin, { runRetentionDays: 30 })).statusCode).toBe(403);
+      expect(await getDeploymentSetting(RUN_RETENTION.key)).toBeUndefined();
+    } finally {
+      await workspaceAdmin.close();
+    }
+  });
+
+  it("the config wins when set: shown as config-managed, a change is a 409 that saves nothing", async () => {
+    const admin = await appAs(true);
+    try {
+      expect((await put(admin, { runRetentionDays: 400 })).statusCode).toBe(200);
+      vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "30");
+      const read = await admin.inject({ method: "GET", url: "/api/deployment-settings" });
+      expect(read.json().runRetention).toMatchObject({
+        value: 30,
+        source: "config",
+        environment: 30,
+        configEnv: "OPTIO_RUN_LOG_RETENTION_DAYS",
+      });
+      expect(await runRetentionDays()).toBe(30);
+
+      const refused = await put(admin, {
+        runRetentionDays: 7,
+        onboarding: true,
+        deploymentAdminsAllWorkspaces: true,
+      });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error).toBe(
+        "Set by OPTIO_RUN_LOG_RETENTION_DAYS in the deployment config; change it there",
+      );
+      // Nothing in the request was saved.
+      expect(await getDeploymentSetting(RUN_RETENTION.key)).toBe(400);
+      expect(await getDeploymentSetting(DEPLOYMENT_ADMINS_ALL_WORKSPACES.key)).toBeUndefined();
+      expect(await getDeploymentSetting("onboarding.enabled")).toBeUndefined();
+      // Other settings still change while the config holds the retention.
+      expect((await put(admin, { onboarding: false })).statusCode).toBe(200);
+      await setDeploymentSetting("onboarding.enabled", null, null);
+
+      // "0" or a value it can't read is the config saying off: still config's.
+      for (const off of ["0", "90d"]) {
+        vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", off);
+        expect(await runRetentionDays()).toBeNull();
+        expect((await put(admin, { runRetentionDays: 7 })).statusCode).toBe(409);
+      }
+      // Unset again: the app's saved value applies.
+      vi.stubEnv("OPTIO_RUN_LOG_RETENTION_DAYS", "");
+      expect(await runRetentionDays()).toBe(400);
+    } finally {
+      await admin.close();
+    }
+  });
 });

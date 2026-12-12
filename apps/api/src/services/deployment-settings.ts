@@ -17,6 +17,7 @@ import { deploymentSettings } from "../db/schema.js";
  * | `workspaces.creation` | `"admins"`, `"everyone"` | `OPTIO_WORKSPACE_CREATION` (chart `workspaces.creation`), `everyone`  |
  * | `onboarding.enabled`  | `true`, `false`          | `OPTIO_ONBOARDING` (chart `onboarding.enabled`), `false`              |
  * | `deployment-admins.all-workspaces` | `true`, `false` | `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES` (chart `auth.deploymentAdminsAllWorkspaces`) pins it when set (config wins); else `false` |
+ * | `retention.runLogDays` | 1 to 36500 days | `OPTIO_RUN_LOG_RETENTION_DAYS` (chart `retention.runLogsDays`) pins it when set; otherwise keep forever by default |
  *
  * Sign-in session and CLI key lifetimes are limits (services/credential-lifetimes.ts).
  *
@@ -105,8 +106,7 @@ export function pinnedBy(
 
 /**
  * The message refusing a change to settings the deployment's config pins
- * (the route answers 409 `{ error }` with it — the same words and shape as
- * PR #751's `ConfigManagedError`), or null when none of `changes` is pinned.
+ * (the route answers 409 `{ error }`), or null when none of `changes` is pinned.
  * `changes` pairs each field in the request body with its setting.
  */
 export function configPinnedRefusal(
@@ -232,6 +232,8 @@ export interface DeploymentLimit extends ConfigPinnable {
   readonly key: string;
   readonly min: number;
   readonly max: number;
+  /** Optional diagnostic when an invalid config value disables the limit. */
+  readonly onInvalidEnv?: () => void;
 }
 
 export interface LimitPolicy {
@@ -254,9 +256,11 @@ export function isLimitValue(limit: DeploymentLimit, v: unknown): v is number {
 /** The environment's answer for a limit; null when unset, 0 or invalid. */
 function envLimit(limit: DeploymentLimit, env: NodeJS.ProcessEnv = process.env): number | null {
   const raw = (env[limit.env] ?? "").trim();
-  if (!/^\d+$/.test(raw)) return null;
-  const n = Number(raw);
-  return isLimitValue(limit, n) && n > 0 ? n : null;
+  if (!raw) return null;
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (isLimitValue(limit, n)) return n === 0 ? null : n;
+  limit.onInvalidEnv?.();
+  return null;
 }
 
 function limitFrom(limit: DeploymentLimit, stored: unknown): LimitPolicy {

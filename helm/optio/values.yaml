@@ -1035,6 +1035,17 @@ metrics:
       grafana_dashboard: "1"
     annotations: {}
 
+# Retention for what finished work leaves behind (docs/log-retention.md).
+retention:
+  # Days after which the logs, session transcripts and prompts of finished
+  # work are deleted, in every workspace (the run rows, their cost and the
+  # audit trail stay). Unset (the default): deployment admins choose on
+  # Settings -> Access -> Run retention, which keeps everything until they do.
+  # Set, it wins over the app, which then shows it read-only: whole days from
+  # 1 to 36500, or 0 to keep everything; any other value also keeps
+  # everything (with a warning in the API log). (OPTIO_RUN_LOG_RETENTION_DAYS)
+  runLogsDays: null
+
 # Starter prompts are added only on demand unless enabled here.
 prompts:
   starters: false
