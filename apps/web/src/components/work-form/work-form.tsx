@@ -12,6 +12,7 @@ import {
   getProviderCatalog,
   isSelfSecretTriggerType,
   promptDeliveryFor,
+  promptSkills,
   providerForAgentType,
   type AgentCredential,
   type AgentCredentialMethodOption,
@@ -79,7 +80,6 @@ import { useLocalHosts } from "@/hooks/use-local-hosts";
 import { useFeatures } from "@/hooks/use-features";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import {
-  overrideOn,
   EMPTY_DRAFT,
   IDENTITY_KEY,
   KIND_NOUN,
@@ -768,13 +768,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     () => ({
       harness: isCommand(draft) ? "" : draft.runtime,
       delivery: promptDeliveryFor(kind, local),
-      skills:
-        podWork && envOptions
-          ? envOptions.skills.map((s) => ({
-              name: s.name,
-              on: overrideOn(draft.settings.skills, s.id, s.default),
-            }))
-          : null,
+      skills: podWork && envOptions ? promptSkills(envOptions, draft.settings) : null,
     }),
     [draft, kind, local, podWork, envOptions],
   );

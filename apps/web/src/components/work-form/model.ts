@@ -1310,6 +1310,10 @@ export function withProvider(d: WorkDraft, p: ModelProvider | null): WorkDraft {
   const field = modelFieldFor(d.runtime);
   const options = { ...d.agentOptions };
   const wasProvider = !!modelProviderIdFrom(options);
+  // Provider model IDs have no advertised reasoning efforts. Persistent
+  // requires explicit model support, including when returning to Default.
+  if (d.runtime === "codex" && (p || wasProvider) && options.copilotEffort === "persistent")
+    delete options.copilotEffort;
   if (!p) {
     delete options[MODEL_PROVIDER_OPTION_KEY];
     // The provider's model id means nothing to the default sign-in.

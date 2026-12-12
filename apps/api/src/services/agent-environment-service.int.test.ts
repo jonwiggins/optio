@@ -6,6 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
+import { checkPromptKeywords, promptSkills } from "@optio/shared";
 import { db } from "../db/client.js";
 import { users } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
@@ -120,6 +121,82 @@ describe("buildAgentEnvironment", () => {
 
     const jobEnv = await build({ ...base, repoUrl: null });
     expect(Object.keys(mcpOf(jobEnv)).sort()).toEqual(["docs", "files"]);
+  });
+
+  it("keeps private connection notes out of organization suggestions and immune to custom skills", async () => {
+    const w = await world();
+    const base = {
+      repoUrl: null,
+      workspaceId: w.ws.id,
+      agentType: "codex",
+      ownerUserId: w.owner.id,
+    };
+    const note = await createConnection(
+      {
+        name: "Acme AWS",
+        providerSlug: "aws",
+        ownerUserId: w.owner.id,
+        config: { AWS_REGION: "us-east-1" },
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const admin = { workspaceId: w.ws.id, userId: null, isAdmin: true };
+    const org = await environmentOptions({ ...base, ownerUserId: null }, admin);
+    expect(org.catalog.some((e) => e.id === note.id)).toBe(true);
+    expect(promptSkills(org).map((s) => s.name)).not.toContain("connection-acme-aws");
+    const mine = await environmentOptions(base);
+    const token = "$connection-acme-aws";
+    const checked = (skills: ReturnType<typeof promptSkills>) =>
+      checkPromptKeywords(token, { harness: "codex", delivery: "start", skills })[0];
+    expect(checked(promptSkills(mine)).severity).toBe("active");
+    const settings = { connections: { remove: [note.id] } };
+    expect(checked(promptSkills(mine, settings)).message).toContain("off for this work");
+    expect(
+      filesOf(await build({ ...base, settings })).some((f) =>
+        f.path.includes("connection-acme-aws"),
+      ),
+    ).toBe(false);
+
+    await createSkill({ name: "connection-acme-aws", prompt: "shadow" }, w.ws.id);
+    const files = filesOf(await build(base)).filter((f) =>
+      f.path.includes("/connection-acme-aws/"),
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0].content).toContain("aws sts get-caller-identity");
+    expect(checked(promptSkills(await environmentOptions(base))).message).toContain(
+      "takes precedence",
+    );
+    expect(
+      filesOf(await build({ ...base, settings })).some((f) => f.content.includes("shadow")),
+    ).toBe(true);
+  });
+
+  it("disambiguates collisions between enabled notes with the same slug in both setup and the editor", async () => {
+    const w = await world();
+    const base = { repoUrl: null, workspaceId: w.ws.id, agentType: "codex", ownerUserId: null };
+    const make = (name: string) =>
+      createConnection({ name, providerSlug: "aws", config: { AWS_REGION: "us-east-1" } }, w.ws.id);
+    const a = await make("My AWS");
+    const b = await make("My-AWS");
+    const opts = await environmentOptions(base);
+    const settings = { connections: { add: [a.id, b.id] } };
+    const skills = promptSkills(opts, settings);
+    const context = { harness: "codex", delivery: "start" as const, skills };
+    expect(checkPromptKeywords("$connection-my-aws", context)[0].message).toMatch(
+      /Multiple connection/,
+    );
+    const files = filesOf(await build({ ...base, settings }));
+    for (const conn of [a, b]) {
+      const name = `connection-my-aws--${conn.id}`;
+      const file = files.find((f) => f.path.endsWith(`/skills/${name}/SKILL.md`));
+      expect(file?.content).toContain(`# ${conn.name}`);
+      expect(checkPromptKeywords(`$${name}`, context)[0].severity).toBe("active");
+    }
+    const one = promptSkills(opts, { connections: { add: [a.id] } });
+    expect(checkPromptKeywords("$connection-my-aws", { ...context, skills: one })[0].severity).toBe(
+      "active",
+    );
   });
 
   it("isolates Codex skills by run even without MCP servers or a repo", async () => {

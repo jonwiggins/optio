@@ -19,7 +19,7 @@ import { countByOwner, inOwnerFilter, ownerOf, ownerScope, privateHint } from "@
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { ManagedChip } from "@/components/ui/managed-chip";
-import { keywordHarness, type ManagedBy, type KeywordContext } from "@optio/shared";
+import { keywordHarness, promptSkills, type ManagedBy, type KeywordContext } from "@optio/shared";
 import { PromptEditor } from "@/components/prompt-editor/prompt-editor";
 
 type TemplateKind = "prompt" | "review" | "job" | "task";
@@ -416,7 +416,7 @@ function TemplateEditor({
     api
       .getWorkEnvironment({ agentType: known, owner: ownerOf(scope) })
       .then((o) => {
-        if (live) setSkills(o.skills.map((s) => ({ name: s.name, on: s.default })));
+        if (live) setSkills(promptSkills(o));
       })
       .catch(() => {});
     return () => {

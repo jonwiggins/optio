@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyKeywordSuggestion,
   checkPromptKeywords,
+  promptSkills,
   findPromptTokens,
   keywordSuggestions,
   promptDeliveryFor,
@@ -168,6 +169,41 @@ describe("promptDeliveryFor", () => {
     expect(promptDeliveryFor("pod-session", false)).toBeNull();
     expect(promptDeliveryFor("repo-task", true)).toBe("start");
     expect(promptDeliveryFor("local-blueprint", true)).toBe("start");
+  });
+});
+
+describe("effective skills", () => {
+  it("includes only note-bearing, enabled connections usable by this work", () => {
+    const item = (id: string) => ({ id, name: id, scope: "workspace", default: true });
+    const env = {
+      skills: [],
+      mcpServers: [],
+      repo: null,
+      connections: [item("work"), item("tools"), item("off")],
+      catalog: ["work", "private", "tools", "off"].map((id) => ({
+        ...item(id),
+        kind: "connection" as const,
+        parts: [id === "tools" ? ("tools" as const) : ("note" as const)],
+        enabled: id !== "off",
+      })),
+    };
+    const ctx = { ...codex, skills: promptSkills(env) };
+    expect(ctx.skills).toEqual([{ name: "connection-work", on: true }]);
+    expect(one("$connection-work", ctx).severity).toBe("active");
+    expect(
+      one("$connection-work", {
+        ...ctx,
+        skills: promptSkills(env, { connections: { remove: ["work"] } }),
+      }).severity,
+    ).toBe("warning");
+    expect(
+      one("/connection-work", { ...ctx, harness: "claude-code", delivery: null }).severity,
+    ).toBe("info");
+  });
+
+  it("flags a masked leading slash after a literal Job conditional", () => {
+    expect(one("{{#if urgent}}/goal tests pass{{/if}}", claude).severity).toBe("warning");
+    expect(one("{{#if urgent}}/deploy now{{/if}}", claude).severity).toBe("warning");
   });
 });
 

@@ -1,0 +1,102 @@
+import {
+  applyIdOverrides,
+  type WorkEnvironmentItem,
+  type WorkEnvironmentOptions,
+  type WorkSettings,
+} from "../work/settings.js";
+
+export interface PromptSkill {
+  name: string;
+  on: boolean;
+  warning?: string;
+}
+
+/** A file-system-safe slug for a connection's skill directory. */
+export function connectionSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "connection";
+}
+
+function noteName(name: string): string {
+  return `connection-${connectionSlug(name).slice(0, 160).replace(/-+$/, "")}`;
+}
+
+/**
+ * Resolve *enabled* notes only. When names collapse to the same slug, keep
+ * both under distinct names. A normal slug can never contain the double dash.
+ * The IDs are the same UUIDs the work already uses for its overrides.
+ */
+export function connectionSkillNames(notes: { id: string; name: string }[]) {
+  const taken = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const note of notes) {
+    const base = noteName(note.name);
+    if (taken.has(base)) ambiguous.add(base);
+    taken.add(base);
+  }
+  const names = new Map<string, string>();
+  for (const note of notes) {
+    const base = noteName(note.name);
+    const name = ambiguous.has(base) ? `${base}--${connectionSlug(note.id)}` : base;
+    names.set(note.id, name);
+    taken.add(name);
+  }
+  // Reserve ambiguous base names too. A custom skill cannot take their place.
+  return { names, reserved: taken, ambiguous };
+}
+
+/** The same owner-scoped resources and effective overrides used to build the pod. */
+export function promptSkills(env: WorkEnvironmentOptions, settings?: WorkSettings): PromptSkill[] {
+  const enabledIds = (items: WorkEnvironmentItem[], part: "connections" | "skills") =>
+    new Set(
+      applyIdOverrides(
+        items.filter((s) => s.default),
+        items,
+        (s) => s.id,
+        settings?.[part],
+      ).map((s) => s.id),
+    );
+  // The catalog can include other users' private connections for an admin.
+  // Only env.connections is scoped to what the work's owner can actually use.
+  const notes = new Set(
+    env.catalog
+      .filter((e) => e.kind === "connection" && e.enabled && e.parts.includes("note"))
+      .map((e) => e.id),
+  );
+  const available = env.connections.filter((c) => notes.has(c.id));
+  const on = enabledIds(available, "connections");
+  const { names, reserved, ambiguous } = connectionSkillNames(
+    available.filter((c) => on.has(c.id)),
+  );
+  const skills = enabledIds(env.skills, "skills");
+  const conflicts = new Set(
+    env.skills.filter((s) => skills.has(s.id) && reserved.has(s.name)).map((s) => s.name),
+  );
+  const out: PromptSkill[] = [];
+  for (const name of ambiguous) {
+    out.push({
+      name,
+      on: false,
+      warning:
+        "Multiple connection notes share this name. Choose a skill with its connection ID or rename a connection.",
+    });
+  }
+  for (const conn of available) {
+    const name = names.get(conn.id) ?? noteName(conn.name);
+    if (!on.has(conn.id) && reserved.has(name)) continue;
+    out.push({
+      name,
+      on: on.has(conn.id),
+      ...(conflicts.has(name)
+        ? { warning: "The connection note takes precedence over a custom skill with this name." }
+        : {}),
+    });
+  }
+  for (const s of env.skills) {
+    if (!reserved.has(s.name)) out.push({ name: s.name, on: skills.has(s.id) });
+  }
+  return out;
+}

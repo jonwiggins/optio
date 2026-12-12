@@ -29,6 +29,8 @@ field.
 
 - Jobs and Local launches send the prompt directly. Local work uses the
   machine's skills. Optio can't check which ones are installed there.
+  Jobs substitute simple `{{param}}` values and leave `{{#if}}` blocks as text.
+  Place the command first, before any template markers.
 - Repo Tasks and scheduled repo work in pods put the prompt in a task file.
   The agent reads the file after receiving its instructions. A command in that
   file doesn't reach the CLI's command parser.
@@ -44,6 +46,13 @@ outside that list. Codex pods get custom skills and connection notes in
 `$CODEX_HOME/skills/<name>/SKILL.md` under the run's own home. Optio supplies
 the configured name and any missing description. Single-file custom commands
 also become Codex skills. Marketplace skills remain specific to Claude Code.
+
+An enabled connection with a note reserves its skill directory. For example,
+a connection named **My AWS** provides `connection-my-aws` and takes precedence
+over a custom skill with that name. If two connected names produce the same
+slug, each note gets a separate name ending in `--<connection-id>`. The editor
+warns when the shorter name would be ambiguous. Renaming a connection or
+changing its toggle updates these names.
 
 ## Set a goal
 

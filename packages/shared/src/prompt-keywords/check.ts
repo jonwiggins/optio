@@ -4,6 +4,7 @@
  * the work doesn't have, or a prompt Optio doesn't hand over as the agent's
  * first message.
  */
+import type { PromptSkill } from "./skills.js";
 import type { WorkKind } from "../work/spec.js";
 import {
   CLAUDE_COMMANDS,
@@ -53,7 +54,7 @@ export interface KeywordContext {
    * The skills the work could have, and whether it will (its environment):
    * null = not known (work on a machine uses the machine's own).
    */
-  skills: Array<{ name: string; on: boolean }> | null;
+  skills: PromptSkill[] | null;
 }
 
 /** `active`: the harness acts on it here. `warning`: it won't, though it looks meant to. */
@@ -141,9 +142,7 @@ function checkSlash(t: PromptToken, ctx: KeywordContext): CheckedKeyword | null 
         ...base,
         severity: "active",
         docsUrl,
-        message: `${claude.description} Needs Claude Code ${claude.minVersion}+.${
-          t.conditional ? " Only when its {{#if}} block renders." : ""
-        }`,
+        message: `${claude.description} Needs Claude Code ${claude.minVersion}+.`,
       };
     }
     if (harness === "codex")
@@ -440,6 +439,26 @@ export function checkPromptKeywords(prompt: string, ctx: KeywordContext): Checke
         break;
     }
     if (checked) {
+      if (checked.kind === "skill") {
+        const warning = skillNamed(ctx, t.name)?.warning;
+        if (warning) checked = { ...checked, severity: "warning", message: warning };
+      }
+      // Jobs substitute simple parameters only. A literal {{#if}} before a
+      // slash command prevents Claude from dispatching the command.
+      if (
+        ctx.harness === "claude-code" &&
+        ctx.delivery === "start" &&
+        t.type === "slash" &&
+        t.atStart &&
+        prompt.slice(0, t.start).trim()
+      ) {
+        checked = {
+          ...checked,
+          severity: "warning",
+          message:
+            "A template marker comes before this command. Jobs leave {{#if}} blocks as text. Put the command first.",
+        };
+      }
       out.push(checked);
       reached = t.end;
     }
@@ -479,7 +498,9 @@ export function keywordSuggestions(prompt: string, ctx: KeywordContext): Keyword
     });
   if (ctx.delivery === "file") return out;
   const startsWithSlash = /^\s*\//.test(prompt.replace(/\{\{[^{}]*\}\}/g, ""));
-  const skills = [...new Set((ctx.skills ?? []).filter((s) => s.on).map((s) => s.name))]
+  const skills = [
+    ...new Set((ctx.skills ?? []).filter((s) => s.on && !s.warning).map((s) => s.name)),
+  ]
     .filter((name) =>
       harness === "claude-code"
         ? /^[A-Za-z][\w:.-]*$/.test(name) && name !== "goal" && !CLAUDE_COMMANDS.has(name)

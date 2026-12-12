@@ -11,6 +11,7 @@
  * them or take from them (`packages/shared/src/work/settings.ts`).
  */
 import {
+  connectionSkillNames,
   loadWithOverrides,
   type AgentContainerConfig,
   type CustomSkillConfig,
@@ -24,7 +25,6 @@ import {
 import type { logger } from "../logger.js";
 import { getConnectionsForTask, isSecretRef, listConnections } from "./connection-service.js";
 import {
-  connectionSlug,
   parseArgLines,
   parseEnvLines,
   renderEnvTemplates,
@@ -313,15 +313,15 @@ export async function connectionShellEnv(
  */
 function connectionNoteFile(
   conn: ResolvedConnection,
+  name: string,
   skillsDir = ".claude/skills",
 ): SetupFile | null {
   const note = conn.note?.trim();
   if (!note) return null;
-  const slug = connectionSlug(conn.connectionName);
   const description = `How to use ${conn.connectionName} (${conn.providerName})`;
   const content = [
     "---",
-    `name: connection-${slug}`,
+    `name: ${name}`,
     `description: ${JSON.stringify(description)}`,
     "---",
     "",
@@ -330,7 +330,7 @@ function connectionNoteFile(
     note,
     "",
   ].join("\n");
-  return { path: `${skillsDir}/connection-${slug}/SKILL.md`, content };
+  return { path: `${skillsDir}/${name}/SKILL.md`, content };
 }
 
 /**
@@ -375,6 +375,11 @@ export async function buildAgentEnvironment(
     );
     install.push(...servers.flatMap((s) => (s.installCommand ? [s.installCommand] : [])));
   }
+  const notes = connectionSkillNames(
+    connections
+      .filter((c) => c.note?.trim())
+      .map((c) => ({ id: c.connectionId, name: c.connectionName })),
+  );
   for (const conn of connections) {
     const entry = await connectionMcpEntry(conn, input);
     if (entry) {
@@ -382,7 +387,8 @@ export async function buildAgentEnvironment(
       mcp[conn.connectionName] = server;
       if (installCommand) install.push(installCommand);
     }
-    const note = connectionNoteFile(conn, codexSkills);
+    const name = notes.names.get(conn.connectionId);
+    const note = name && connectionNoteFile(conn, name, codexSkills);
     if (note) setupFiles.push(note);
   }
   const access = input.settings?.controllerAccess;
@@ -426,7 +432,7 @@ export async function buildAgentEnvironment(
       { servers: servers.length, connections: connections.length },
       "Injecting MCP servers and connections",
     );
-  } else if (codexSkills && (skills.length || connections.some((c) => c.note?.trim()))) {
+  } else if (codexSkills && (skills.length || notes.names.size)) {
     // A skill-only run needs CODEX_HOME just as one with MCP servers does.
     Object.assign(env, harnessMcpFiles("codex", {}, setupFiles, home));
   } else if (writesOpencodeRunConfig(agentType)) {
@@ -439,13 +445,16 @@ export async function buildAgentEnvironment(
   if (install.length > 0) env.OPTIO_MCP_INSTALL_COMMANDS = install.join(" && ");
 
   if (skills.length > 0) {
-    setupFiles.push(...buildSkillSetupFiles(skills, codexSkills));
-    log.info({ count: skills.length, agentType }, "Injecting custom skills");
+    // Reserve the entire directory, including files alongside SKILL.md.
+    const effective = skills.filter((skill) => !notes.reserved.has(skill.name));
+    setupFiles.push(...buildSkillSetupFiles(effective, codexSkills));
+    log.info({ count: effective.length, agentType }, "Injecting custom skills");
   }
   if (installed.length > 0) {
     const { readInstalledSkillFiles } = await import("../workers/skill-sync-worker.js");
     let injected = 0;
     for (const skill of installed) {
+      if (notes.reserved.has(skill.name)) continue;
       try {
         // From the database: synced on any instance, read on this one.
         const files = await readInstalledSkillFiles(skill.id, skill.resolvedSha);

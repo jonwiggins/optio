@@ -350,6 +350,17 @@ describe("skill-service", () => {
       expect(files[1].content).toBe("Run tests");
     });
 
+    it("keeps a usable Codex skill when YAML with an unresolved alias cannot serialize", () => {
+      const prompt = "---\nfilter: *all\n---\nDeploy";
+      const [file] = buildSkillSetupFiles(
+        [{ ...baseSkill, id: "s-1", name: "deploy", description: "Deploy safely", prompt }],
+        "/run/codex/skills",
+      );
+      expect(file.content).toBe(
+        '---\nname: "deploy"\ndescription: "Deploy safely"\n---\n\n' + prompt,
+      );
+    });
+
     it("uses the Optio name and supplies missing Codex metadata without losing skill files", () => {
       const files = buildSkillSetupFiles(
         [

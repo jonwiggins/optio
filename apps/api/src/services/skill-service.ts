@@ -201,12 +201,17 @@ function codexSkillPrompt({ name, description, prompt }: CustomSkillConfig): str
   const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(prompt);
   const fallback = description?.trim() || `The ${name} skill`;
   if (header) {
-    const doc = parseDocument(header[1], { logLevel: "silent" });
-    if (!doc.errors.length && isMap(doc.contents)) {
-      doc.set("name", name);
-      const summary = doc.get("description");
-      if (typeof summary !== "string" || !summary.trim()) doc.set("description", fallback);
-      return `---\n${doc.toString()}---\n${prompt.slice(header[0].length)}`;
+    try {
+      const doc = parseDocument(header[1], { logLevel: "silent" });
+      if (!doc.errors.length && isMap(doc.contents)) {
+        doc.set("name", name);
+        const summary = doc.get("description");
+        if (typeof summary !== "string" || !summary.trim()) doc.set("description", fallback);
+        return `---\n${doc.toString()}---\n${prompt.slice(header[0].length)}`;
+      }
+    } catch {
+      // YAML can parse successfully and still fail to serialize, for example
+      // when an alias has no anchor. Keep the original prompt as the body.
     }
   }
   return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(fallback)}\n---\n\n${prompt}`;
