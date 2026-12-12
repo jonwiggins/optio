@@ -6,6 +6,7 @@ import type {
   RepoIdentifier,
   PullRequest,
   CICheck,
+  PrCheckDetails,
   Review,
   InlineComment,
   IssueComment,
@@ -267,6 +268,66 @@ export class GitHubPlatform implements GitPlatform {
       if (data.length < 100) break;
     }
     return out;
+  }
+
+  /** Include commit status contexts (external CI) alongside native check runs. */
+  async getCheckDetails(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails> {
+    const sha = encodeURIComponent(commitSha);
+    const read = async (
+      path: string,
+      key: "check_runs" | "workflow_runs" | "statuses",
+    ): Promise<PrCheckDetails> => {
+      const checks: PrCheckDetails["checks"] = [];
+      for (let page = 1; page <= 5; page++) {
+        const url = this.url(
+          ri,
+          `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`,
+        );
+        const data = await this.fetchJson<any>(url, {
+          headers: this.headers(),
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+        });
+        const rows = data[key];
+        for (const r of rows) {
+          checks.push(
+            key === "statuses"
+              ? {
+                  name: r.context,
+                  status: r.state,
+                  url: r.target_url,
+                }
+              : {
+                  name: r.name ?? "Check",
+                  status: r.status === "completed" ? (r.conclusion ?? "unknown") : r.status,
+                  url: r.html_url,
+                },
+          );
+        }
+        if (checks.length >= data.total_count || rows.length < 100) {
+          return { checks, partial: checks.length < data.total_count };
+        }
+      }
+      return { checks, partial: true };
+    };
+
+    const [runs, statuses] = await Promise.allSettled([
+      read(`/commits/${sha}/check-runs?filter=latest`, "check_runs").catch(async (err) => {
+        if (!(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body))) throw err;
+        const workflows = await read(`/actions/runs?head_sha=${sha}`, "workflow_runs");
+        return { ...workflows, workflowsOnly: true };
+      }),
+      read(`/commits/${sha}/status`, "statuses"),
+    ]);
+    const native = runs.status === "fulfilled" ? runs.value : null;
+    const external = statuses.status === "fulfilled" ? statuses.value : null;
+    const checks = [...(native?.checks ?? []), ...(external?.checks ?? [])];
+    if ((!native || !external) && !checks.length) throw new Error("Could not read CI checks");
+    return {
+      checks,
+      partial: !native || !external || native.partial || external.partial,
+      workflowsOnly: native?.workflowsOnly,
+    };
   }
 
   async getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]> {

@@ -38,6 +38,27 @@ Changes requested, Approved, …).
 
 GitHub issues stay in the **Inbox** (`/issues`).
 
+## Inspect individual CI checks
+
+Select the **CI** chip to see the current commit and each check's status.
+Failures appear first, followed by work in progress. A linked check opens
+the job on GitHub or GitLab in a new tab. The same control appears on task
+and review details and next to open PRs in Local and pod sessions. The PR
+number still opens the pull request.
+
+While open, the panel refreshes every 30 seconds. Use **Refresh checks** for
+an immediate update. Press Escape or click outside to close it. A fresh read
+can show a newer commit than the cached row. The panel is informational and
+has no effect on merge or retry decisions.
+
+`GET /api/pull-requests/checks?prUrl=…` reads only repositories registered in
+the active workspace. GitHub reports check runs and external commit statuses.
+When the token only allows GitHub Actions summaries, the panel labels the
+workflow results. GitLab reports pipeline jobs and downstream triggers,
+including manual jobs and allowed failures. A warning appears if a source
+failed or the five-page limit per source may have omitted checks. CodeCommit
+has no native checks.
+
 ## Who "you" are
 
 Optio matches PRs to you by your handle on the platform: the GitHub / GitLab

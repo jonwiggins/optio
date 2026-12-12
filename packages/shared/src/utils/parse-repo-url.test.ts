@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   knownHostPlatform,
   parsePrUrl,
+  prCheckLink,
   parseRepoUrl,
   resolveRepoPlatform,
 } from "./parse-repo-url.js";
@@ -383,5 +384,26 @@ describe("resolveRepoPlatform", () => {
     expect(resolveRepoPlatform("https://git.example.com/acme/app", null)).toBe("github");
     expect(resolveRepoPlatform("https://git.example.com/acme/app", "bogus")).toBe("github");
     expect(resolveRepoPlatform("not a url", null)).toBeNull();
+  });
+});
+
+describe("prCheckLink", () => {
+  it("accepts only same-repo job paths on HTTPS, without credentials, fragments or query strings", () => {
+    const repo = parsePrUrl("https://github.com/Owner/App/pull/4")!;
+    const job = "https://github.com/owner/app/actions/runs/3/job/4";
+    expect(prCheckLink(repo, job + "?token=sensitive#details")).toBe(job);
+    for (const target of [
+      null,
+      "javascript:alert(1)",
+      "http://github.com/Owner/App/runs/4",
+      "https://user:password@github.com/Owner/App/runs/4",
+      "https://github.com.evil.invalid/Owner/App/runs/4",
+      "https://github.com/Owner/Other/runs/4",
+      "https://github.com/owner/app/settings",
+    ])
+      expect(prCheckLink(repo, target)).toBeUndefined();
+    const mr = parsePrUrl("https://gitlab.com/team/subgroup/app/-/merge_requests/1")!;
+    const gitlabJob = "https://gitlab.com/team/subgroup/app/-/jobs/42";
+    expect(prCheckLink(mr, gitlabJob)).toBe(gitlabJob);
   });
 });

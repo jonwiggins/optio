@@ -1,5 +1,6 @@
 import type {
   AnySignInSettings,
+  PrCheckDetails,
   SignInProviderTestResult,
   PublicSignInProvider,
 } from "@optio/shared";
@@ -1742,6 +1743,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+
+  getPrChecks: (prUrl: string, signal: AbortSignal) =>
+    request<PrCheckDetails & { headSha: string }>(
+      `/api/pull-requests/checks?prUrl=${encodeURIComponent(prUrl)}`,
+      { signal },
+    ),
 
   getPrStatus: (prUrl: string) =>
     request<{

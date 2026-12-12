@@ -1,3 +1,4 @@
+import { PrChecks } from "@/components/pr-checks";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -13,17 +14,21 @@ type PrState = "open" | "merged" | "closed" | string | null | undefined;
  * chip, merge button).
  */
 export function PrStatusBar({
+  prUrl,
+  headSha,
   checksStatus,
   reviewStatus,
   prState,
   actions,
 }: {
+  prUrl?: string | null;
+  headSha?: string | null;
   checksStatus?: ChecksStatus;
   reviewStatus?: ReviewStatus;
   prState?: PrState;
   actions?: ReactNode;
 }) {
-  const hasChecks = checksStatus && checksStatus !== "none";
+  const hasChecks = prUrl || (checksStatus && checksStatus !== "none");
   const hasReview = reviewStatus && reviewStatus !== "none";
   const hasPrState = prState && prState !== "open";
   if (!hasChecks && !hasReview && !hasPrState && !actions) return null;
@@ -31,30 +36,40 @@ export function PrStatusBar({
   return (
     <div className="flex items-center gap-4 text-xs flex-wrap">
       {hasChecks && (
-        <span
-          className={cn(
-            "flex items-center gap-1.5",
-            checksStatus === "passing"
-              ? "text-success"
-              : checksStatus === "failing"
-                ? "text-error"
-                : "text-warning",
+        <PrChecks prUrl={prUrl} headSha={headSha}>
+          {!checksStatus || checksStatus === "none" ? (
+            checksStatus ? (
+              "No CI"
+            ) : (
+              "CI checks"
+            )
+          ) : (
+            <span
+              className={cn(
+                "flex items-center gap-1.5",
+                checksStatus === "passing"
+                  ? "text-success"
+                  : checksStatus === "failing"
+                    ? "text-error"
+                    : "text-warning",
+              )}
+            >
+              <span
+                className={cn(
+                  "w-2 h-2 rounded-full",
+                  checksStatus === "passing"
+                    ? "bg-success"
+                    : checksStatus === "failing"
+                      ? "bg-error"
+                      : checksStatus === "pending"
+                        ? "bg-warning animate-pulse"
+                        : "bg-warning",
+                )}
+              />
+              CI: {checksStatus}
+            </span>
           )}
-        >
-          <span
-            className={cn(
-              "w-2 h-2 rounded-full",
-              checksStatus === "passing"
-                ? "bg-success"
-                : checksStatus === "failing"
-                  ? "bg-error"
-                  : checksStatus === "pending"
-                    ? "bg-warning animate-pulse"
-                    : "bg-warning",
-            )}
-          />
-          CI: {checksStatus}
-        </span>
+        </PrChecks>
       )}
       {hasReview && (
         <span

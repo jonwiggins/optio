@@ -1,5 +1,6 @@
 "use client";
 
+import { PrChecks } from "@/components/pr-checks";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { OpenTerminalButton } from "@/components/open-terminal-button";
@@ -475,29 +476,37 @@ function PrBadge({ pr }: { pr: any }) {
     }[pr.prReviewStatus as string] ?? null;
 
   return (
-    <a
-      href={pr.prUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors"
-    >
-      <PrIcon state={pr.prState} className="w-3 h-3" />
-      <span className="font-medium">#{pr.prNumber}</span>
-      <span
-        className={cn(
-          "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
-          pr.prState === "merged"
-            ? "bg-purple-500/10 text-purple-400"
-            : pr.prState === "closed"
-              ? "bg-error/10 text-error"
-              : "bg-success/10 text-success",
-        )}
+    <span className="shrink-0 flex items-stretch rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors">
+      <a
+        href={pr.prUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex items-center gap-2 px-2.5 py-1.5"
       >
-        {pr.prState ?? "open"}
-      </span>
-      {checksIcon}
-      {reviewIcon}
-      <ExternalLink className="w-3 h-3 text-text-muted" />
-    </a>
+        <PrIcon state={pr.prState} className="w-3 h-3" />
+        <span className="font-medium">#{pr.prNumber}</span>
+        <span
+          className={cn(
+            "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
+            pr.prState === "merged"
+              ? "bg-purple-500/10 text-purple-400"
+              : pr.prState === "closed"
+                ? "bg-error/10 text-error"
+                : "bg-success/10 text-success",
+          )}
+        >
+          {pr.prState ?? "open"}
+        </span>
+        {reviewIcon}
+        <ExternalLink className="w-3 h-3 text-text-muted" />
+      </a>
+      <PrChecks
+        prUrl={pr.prUrl}
+        label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
+        className="gap-1 rounded-l-none border-l border-border px-2"
+      >
+        {checksIcon} CI
+      </PrChecks>
+    </span>
   );
 }

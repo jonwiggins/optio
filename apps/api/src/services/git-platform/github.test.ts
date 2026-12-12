@@ -45,6 +45,69 @@ describe("GitHubPlatform", () => {
     expect(platform.type).toBe("github");
   });
 
+  describe("getCheckDetails", () => {
+    it("lists latest check runs and external status contexts on the same SHA, with pagination", async () => {
+      const queued = { name: "Tests", status: "queued" };
+      mockJsonResponse({ total_count: 101, check_runs: Array(100).fill(queued) });
+      mockJsonResponse({
+        total_count: 1,
+        statuses: [
+          { context: "deploy", state: "pending", target_url: "https://preview.example.org" },
+        ],
+      });
+      mockJsonResponse({
+        total_count: 101,
+        check_runs: [
+          {
+            name: "Build",
+            status: "completed",
+            conclusion: "cancelled",
+            html_url: "https://github.com/acme/widgets/runs/1",
+          },
+        ],
+      });
+      const details = await platform.getCheckDetails(ri, "abc");
+      expect(details.partial).toBe(false);
+      expect(details.checks).toHaveLength(102);
+      expect(details.checks[0]).toEqual(queued);
+      expect(details.checks.slice(-2)).toEqual([
+        { name: "Build", status: "cancelled", url: "https://github.com/acme/widgets/runs/1" },
+        { name: "deploy", status: "pending", url: "https://preview.example.org" },
+      ]);
+      expect(mockFetch.mock.calls[0][0]).toContain("/commits/abc/check-runs?filter=latest");
+      expect(mockFetch.mock.calls[1][0]).toContain("/commits/abc/status?");
+      expect(mockFetch.mock.calls[2][0]).toContain("page=2");
+    });
+
+    it("flags workflow-only access and unavailable status contexts", async () => {
+      mockJsonResponse({ message: "Resource not accessible by personal access token" }, false, 403);
+      mockJsonResponse({}, false, 403);
+      mockJsonResponse({ total_count: 1, workflow_runs: [{ name: "CI", status: "in_progress" }] });
+      await expect(platform.getCheckDetails(ri, "abc")).resolves.toEqual({
+        partial: true,
+        workflowsOnly: true,
+        checks: [{ name: "CI", status: "in_progress" }],
+      });
+      expect(mockFetch.mock.calls[2][0]).toContain("/actions/runs?head_sha=abc");
+    });
+
+    it("flags a capped page and never reports an unreadable list as empty", async () => {
+      const page = {
+        total_count: 501,
+        check_runs: Array(100).fill({ name: "job", status: "queued" }),
+      };
+      mockJsonResponse(page);
+      mockJsonResponse({ total_count: 0, statuses: [] });
+      for (let n = 1; n < 5; n++) mockJsonResponse(page);
+      const details = await platform.getCheckDetails(ri, "abc");
+      expect(details.partial).toBe(true);
+      expect(details.checks).toHaveLength(500);
+      mockJsonResponse({}, false, 403);
+      mockJsonResponse({ total_count: 0, statuses: [] });
+      await expect(platform.getCheckDetails(ri, "abc")).rejects.toThrow("Could not read");
+    });
+  });
+
   describe("findPullRequestsByHeadPrefix", () => {
     it("lists open PRs and keeps those whose head branch has the prefix", async () => {
       mockJsonResponse([

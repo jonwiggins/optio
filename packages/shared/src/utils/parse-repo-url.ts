@@ -261,3 +261,24 @@ export function parsePrUrl(url: string): (RepoIdentifier & { prNumber: number })
 
   return null;
 }
+
+/** External CI targets are user-controlled. Link only to a job in this repo
+ * on the same HTTPS forge. Discard query strings, fragments and credentials. */
+export function prCheckLink(repo: RepoIdentifier, target: unknown): string | undefined {
+  if (typeof target !== "string") return;
+  try {
+    const url = new URL(target);
+    if (url.origin !== `https://${repo.host}` || url.username || url.password) return;
+    const prefix = `/${repo.owner}/${repo.repo}/`;
+    if (!url.pathname.toLowerCase().startsWith(prefix.toLowerCase())) return;
+    const job = url.pathname.slice(prefix.length);
+    const pattern =
+      repo.platform === "gitlab"
+        ? /^-\/(?:jobs|pipelines)\/\d+\/?$/
+        : /^(?:actions\/runs\/\d+(?:\/job\/\d+)?|runs\/\d+)\/?$/;
+    if (pattern.test(job)) return url.origin + url.pathname;
+  } catch {
+    // No link for a non-URL target.
+  }
+  return undefined;
+}

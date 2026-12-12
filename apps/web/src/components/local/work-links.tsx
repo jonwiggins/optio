@@ -1,5 +1,6 @@
 "use client";
 
+import { PrChecks } from "@/components/pr-checks";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Check, ChevronDown, ChevronUp, ExternalLink, Hash } from "lucide-react";
@@ -55,7 +56,10 @@ function isPr(link: WorkLink, status: WorkLinkStatus | undefined): boolean {
   // A bare ref the host answered for as a PR (a closed issue reads `done`, so
   // `closed` is a PR too).
   const s = status?.state;
-  return link.kind === "ref" && (s === "draft" || s === "merged" || s === "closed");
+  return (
+    link.kind === "ref" &&
+    (status?.checks !== undefined || s === "draft" || s === "merged" || s === "closed")
+  );
 }
 
 function WorkLinkIcon({
@@ -147,32 +151,50 @@ export function WorkLinkBadge({
   size?: "xs" | "sm";
 }) {
   const standing = describeWorkLinkStatus(status);
+  const checks = isPr(link, status) && (status?.state === "open" || status?.state === "draft");
   return (
-    <a
-      href={link.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={[linkTitle(link, status), standing, link.url].filter(Boolean).join(" · ")}
-      data-state={status?.state ?? undefined}
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md border bg-bg-card/60 font-mono max-w-full",
-        borderTint(link, status),
-        "text-text-muted hover:text-text hover:border-border-strong transition-colors",
-        status?.state === "canceled" && "line-through decoration-text-muted/60",
-        size === "xs" ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
+    <span className="inline-flex items-stretch max-w-full">
+      <a
+        href={link.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={[linkTitle(link, status), standing, link.url].filter(Boolean).join(" · ")}
+        data-state={status?.state ?? undefined}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.stopPropagation()}
+        className={cn(
+          "inline-flex items-center gap-1 rounded-md border bg-bg-card/60 font-mono max-w-full",
+          borderTint(link, status),
+          checks && "rounded-r-none",
+          "text-text-muted hover:text-text hover:border-border-strong transition-colors",
+          status?.state === "canceled" && "line-through decoration-text-muted/60",
+          size === "xs" ? "px-1.5 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
+        )}
+      >
+        <WorkLinkIcon
+          link={link}
+          status={status}
+          className={size === "xs" ? "w-3 h-3" : "w-3.5 h-3.5"}
+        />
+        <span className="truncate">{link.label}</span>
+        <WorkLinkMark link={link} status={status} size={size} />
+        {size === "sm" && <ExternalLink className="w-3 h-3 opacity-40 shrink-0" />}
+      </a>
+      {checks && (
+        <PrChecks
+          prUrl={
+            link.provider === "github" ? link.url.replace(/\/issues\/(\d+)$/, "/pull/$1") : link.url
+          }
+          label={`CI checks for ${link.label}${status.checks ? `, ${status.checks}` : ""}`}
+          className={cn(
+            "rounded-l-none border border-l-0 px-1 text-[10px] font-medium bg-bg-card/60",
+            borderTint(link, status),
+          )}
+        >
+          CI
+        </PrChecks>
       )}
-    >
-      <WorkLinkIcon
-        link={link}
-        status={status}
-        className={size === "xs" ? "w-3 h-3" : "w-3.5 h-3.5"}
-      />
-      <span className="truncate">{link.label}</span>
-      <WorkLinkMark link={link} status={status} size={size} />
-      {size === "sm" && <ExternalLink className="w-3 h-3 opacity-40 shrink-0" />}
-    </a>
+    </span>
   );
 }
 
