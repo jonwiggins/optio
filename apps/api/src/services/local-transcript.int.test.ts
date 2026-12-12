@@ -579,20 +579,50 @@ describe("Local run retention", () => {
     expect(row?.title).toBe("nightly check");
   });
 
-  it("clears the default title generated from a command", async () => {
+  const longCommand = "echo 🔒 sensitive-text-before-more-than-forty-characters";
+  it.each([
+    { command: "echo sensitive", prefix: "echo sensitive" },
+    { command: longCommand, prefix: longCommand.slice(0, 40) },
+    // The 40th UTF-16 unit is a lone high surrogate, stored as U+FFFD.
+    { command: "a".repeat(39) + "🔒 tail", prefix: "a".repeat(39) + "\uFFFD" },
+  ])("clears the generated title for $command", async ({ command, prefix }) => {
     const host = await makeHost();
     const terminal = await createTerminal({
       host,
       userId: null,
       workspaceId: null,
       dir: "/home/dev/scratch",
-      spec: { kind: "command", command: "echo sensitive" },
+      spec: { kind: "command", command },
     });
-    expect(terminal.title).toBe("echo sensitive · scratch");
+    expect(terminal.title).toBe(`${prefix} · scratch`);
     await handleStarted(host.id, terminal.id);
     await handleExit(host.id, terminal.id, 0);
     await sweep();
     expect((await getTerminal(terminal.id))?.title).toBe("Command");
+  });
+
+  it("also clears a code-point prefix and preserves custom titles with the same suffix", async () => {
+    const host = await makeHost();
+    const generated = Array.from(longCommand).slice(0, 40).join("") + " · scratch";
+    const custom = "echo 🔒 · scratch";
+    const create = async (title: string) => {
+      const terminal = await createTerminal({
+        host,
+        title,
+        userId: null,
+        workspaceId: null,
+        dir: "/home/dev/scratch",
+        spec: { kind: "command", command: longCommand },
+      });
+      await handleStarted(host.id, terminal.id);
+      await handleExit(host.id, terminal.id, 0);
+      return terminal.id;
+    };
+    const generatedId = await create(generated);
+    const customId = await create(custom);
+    await sweep();
+    expect((await getTerminal(generatedId))?.title).toBe("Command");
+    expect((await getTerminal(customId))?.title).toBe(custom);
   });
 
   it("serializes a backfill write and a fresh request against the sweep's uncommitted mark", async () => {

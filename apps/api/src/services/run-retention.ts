@@ -150,6 +150,28 @@ const endedTerminal = (cutoff: Date) => sql`
   )`;
 
 /**
+ * Match the exact generated title in either 40-character format, preserving
+ * custom titles. PostgreSQL left counts code points. createTerminal's
+ * JS slice(0, 40) counts UTF-16 units, two for a supplementary character.
+ * A split surrogate was written as U+FFFD. Only the first 40 code points
+ * can contribute to either prefix.
+ */
+const commandPrefix = sql`left(lt.spec->>'command', 40)`;
+const commandTitleSuffix = sql`' · ' ||
+  COALESCE(NULLIF(regexp_replace(rtrim(lt.dir, '/'), '^.*/', ''), ''), lt.dir)`;
+const utf16CommandPrefix = sql`(
+  SELECT string_agg(CASE
+    WHEN units <= 40 THEN ch
+    WHEN units = 41 AND ascii(ch) > 65535 THEN chr(65533)
+    ELSE '' END, '' ORDER BY pos)
+  FROM (
+    SELECT ch, pos,
+      sum(CASE WHEN ascii(ch) > 65535 THEN 2 ELSE 1 END) OVER (ORDER BY pos) AS units
+    FROM string_to_table(${commandPrefix}, NULL) WITH ORDINALITY AS chars(ch, pos)
+  ) prefix
+)`;
+
+/**
  * A PR review, alias `pr`, with no run of it still going, whose PR is known
  * to be merged or closed. Reviews don't record their PR's state, so it is
  * read from Optio's tasks on the same PR (their `pr_state` and `task_prs`);
@@ -267,8 +289,8 @@ const STEPS: Array<[string, Step]> = [
         content_pruned_at = ${now.toISOString()}::timestamptz,
         preview = NULL, command = NULL,
         title = CASE WHEN lt.spec->>'kind' = 'command'
-          AND lt.title = left(lt.spec->>'command', 40) || ' · ' ||
-            COALESCE(NULLIF(regexp_replace(rtrim(lt.dir, '/'), '^.*/', ''), ''), lt.dir)
+          AND (lt.title = ${commandPrefix} || ${commandTitleSuffix}
+            OR lt.title = ${utf16CommandPrefix} || ${commandTitleSuffix})
           THEN 'Command' ELSE lt.title END,
         spec = lt.spec - 'prompt' - 'command'
       WHERE lt.id IN (
