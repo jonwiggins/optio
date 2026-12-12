@@ -21,7 +21,7 @@ describe("Usage page: deployment report", () => {
   it.each([
     [{ isAdmin: true, isDeploymentAdmin: true }, true],
     [{ isAdmin: true, isDeploymentAdmin: false }, false],
-    [{ isAdmin: false, isDeploymentAdmin: true }, false],
+    [{ isAdmin: false, isDeploymentAdmin: true }, true],
     [{ isAdmin: false, isDeploymentAdmin: false }, false],
   ])("for %j shows the all-workspaces report: %s", (who, shown) => {
     Object.assign(view, who);

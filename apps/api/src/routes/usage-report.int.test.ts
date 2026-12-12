@@ -134,7 +134,7 @@ describe("deployment usage report (integration)", () => {
       url: `/api/admin/usage/report?from=2026-01-01&to=2026-03-31&groupBy=${groupBy}${extra}`,
     });
     expect(res.statusCode).toBe(200);
-    return res.json() as { totals: { costUsd: string; runs: number; tokens: number }; rows: Row[] };
+    return res.json<{ totals: { costUsd: string; runs: number; tokens: number }; rows: Row[] }>();
   };
 
   it("totals the whole range across workspaces", async () => {

@@ -17,9 +17,9 @@ export type ReportGroup = (typeof REPORT_GROUPS)[number];
 /** The longest range one report covers, in days (inclusive). */
 export const MAX_REPORT_DAYS = 366;
 /** More groups than this are cut off and the report says so. */
-export const MAX_REPORT_ROWS = 5000;
+const MAX_REPORT_ROWS = 5000;
 
-export interface ReportRow extends UsageMetrics {
+interface ReportRow extends UsageMetrics {
   /** The grouped value: a workspace or person id, repo URL, model, agent or `YYYY-MM`. */
   key: string | null;
   /** What to show for it. */

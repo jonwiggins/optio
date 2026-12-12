@@ -72,7 +72,7 @@ function Sparkline({ values }: { values: number[] }) {
 }
 export default function UsagePage() {
   usePageTitle("Usage");
-  const { isAdmin, isDeploymentAdmin } = useCurrentUser();
+  const { isDeploymentAdmin } = useCurrentUser();
   const [query, setQuery] = useState<UsageQuery>({
     days: 30,
     kind: "all",
@@ -668,7 +668,7 @@ export default function UsagePage() {
           </p>
         </>
       )}
-      {isAdmin && isDeploymentAdmin && <DeploymentUsageReportPanel />}
+      {isDeploymentAdmin && <DeploymentUsageReportPanel />}
       {budget && (
         <BudgetDialog
           budget={budget === true ? undefined : budget}
