@@ -84,6 +84,23 @@ describe("one server", () => {
     });
   }, 180_000);
 
+  it("a task's agent that outlives its turn is stopped, and its run counts as finished", async () => {
+    await withLogs(cluster, async () => {
+      const api = cluster.client(cluster.servers.indexOf(cluster.live()[0]));
+      const taskId = await createTask(api, REPO_A, "[[mock:pr]] [[mock:linger]]");
+      const task = await waitWorkRunState(
+        taskId,
+        ["pr_opened", "failed", "needs_attention"],
+        "task",
+      );
+      expect(task.state).toBe("pr_opened");
+      expect(task.cost_usd).toBe("0.0123");
+      expect(task.exec_state).toBe("exited");
+      expect(exitCodeOf(cluster, taskId)).toBe(143);
+      await noRecoveryFailures([taskId]);
+    });
+  }, 120_000);
+
   it("(12) booting a server while runs are in flight fails nothing and takes nothing", async () => {
     await withLogs(cluster, async () => {
       const live = cluster.live()[0];

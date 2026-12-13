@@ -257,6 +257,7 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     lines,
     exitCode: isError ? 1 : 0,
     echoStdin: directive(haystack, "echo-stdin"),
+    linger: directive(haystack, "linger"),
   };
 }
 

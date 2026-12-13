@@ -90,6 +90,12 @@ export const ATTACH_RENEW_MS = parseIntEnv(
  * before the process goes on closing (well under the pod's 60 s grace).
  */
 export const DETACH_SETTLE_WAIT_MS = parseIntEnv("OPTIO_DETACH_SETTLE_WAIT_MS", 20_000);
+/**
+ * How long an agent may stay silent after its terminal event (its stdin
+ * already closed) before `stopAfterTurn` stops it: claude does not exit
+ * while a background command it started is still running.
+ */
+export const TURN_EXIT_GRACE_MS = parseIntEnv("OPTIO_TURN_EXIT_GRACE_MS", 60_000);
 /** Test knob (the scale-out e2e tier): a pause right after a run's exit is recorded. */
 const SETTLE_PAUSE_MS = parseIntEnv("OPTIO_SETTLE_PAUSE_MS", 0);
 /**
@@ -763,6 +769,13 @@ export interface StreamRunInput {
   publish(row: LogRow): Promise<void>;
   /** After each chunk of output (a heartbeat). */
   onChunk?(): Promise<void>;
+  /**
+   * Stop the agent (TERM, scoped to its supervisor's pid) once it has been
+   * silent for TURN_EXIT_GRACE_MS after its terminal event. Only for kinds
+   * whose verdict is the output's (tasks, review runs): the stop's exit
+   * code would fail the others.
+   */
+  stopAfterTurn?: boolean;
   log?: typeof logger;
 }
 
@@ -856,6 +869,18 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
   // Shutdown let the run go while the attach exec was opening: sever it now.
   if (hold.released) attachment.close();
   const splitter = new LineSplitter(0);
+  let afterTurnTimer: NodeJS.Timeout | undefined;
+  const stopAfterTurn = () => {
+    const pid = hold.agent?.pid;
+    if (taken || hold.lost || hold.released || !pid) return;
+    log.warn(
+      { graceMs: TURN_EXIT_GRACE_MS, pid },
+      "The agent is still running after its turn: stopping it",
+    );
+    runtime
+      .killRun(handle, { runId: ref.id, runDir, signal: "TERM", pid })
+      .catch((err) => log.warn({ err }, "Could not stop the agent after its turn"));
+  };
   const lost = async (): Promise<StreamRunResult> => ({
     outcome: (await classifyLoss(hold)) === "taken" ? { kind: "taken" } : { kind: "reset" },
     consumedBytes: consumed,
@@ -934,6 +959,11 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
       if (lines.length > 0) await handleLines(lines);
       if (taken || hold.lost) break;
       await input.onChunk?.();
+      if (sawTerminal && input.stopAfterTurn) {
+        clearTimeout(afterTurnTimer);
+        afterTurnTimer = setTimeout(stopAfterTurn, TURN_EXIT_GRACE_MS);
+        afterTurnTimer.unref();
+      }
     }
   } catch (err) {
     if (!taken && !hold.lost) {
@@ -946,6 +976,8 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
       hold.attachment = null;
       throw err;
     }
+  } finally {
+    clearTimeout(afterTurnTimer);
   }
 
   const exit = await attachment.exit;
