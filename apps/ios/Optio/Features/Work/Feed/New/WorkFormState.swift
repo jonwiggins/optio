@@ -276,6 +276,7 @@ final class WorkFormState {
         draft = F.normalize(p.apply(draft))
         preset = id
         touched = true
+        adoptFirstRepoIfNeeded()
         adoptHostIfNeeded()
         // A chip that leaves the options blank starts from your saved settings.
         if draft.agentOptions.isEmpty { startFromSavedOptions() }
@@ -312,6 +313,7 @@ final class WorkFormState {
             d.withRepo = target == .cluster
             d.agentOptions = [:]
         }
+        adoptFirstRepoIfNeeded()
         adoptHostIfNeeded()
     }
 
@@ -383,23 +385,28 @@ final class WorkFormState {
     /// to choices the user has left alone, even if they edited another field.
     func applyRepos(_ list: [SessionFormRepo]) {
         repos = list
-        // Pre-select the first repo once the list is known, like the Task form did.
-        if draft.repoId.isEmpty, let first = list.first {
-            var d = draft
-            d.repoId = first.id
-            d.repoUrl = first.repoUrl
-            if !editedBranch, !isLocal { d.repoBranch = first.defaultBranch }
-            if pickedRuntime || touchedRuntimes.contains(d.runtime) {
-                draft = d
-                return
-            }
-            // The repo's own settings take precedence over remembered settings.
-            if d.agentOptions.isEmpty, F.repoDefaultsApply(d) {
-                d.agentOptions = F.optionsFromRepo(runtime: d.runtime, repo: first.raw)
-            }
-            draft = F.withRepoDefaults(d, repo: first.raw)
-            dropUnusableProvider()
+        adoptFirstRepoIfNeeded()
+    }
+
+    /// Local uses the checkout on the machine. Defer the pod repo and branch
+    /// together until both the list and a pod destination are available.
+    private func adoptFirstRepoIfNeeded() {
+        guard !isLocal, draft.repoId.isEmpty, let first = repos.first else { return }
+        draft.repoId = first.id
+        draft.repoUrl = first.repoUrl
+        if !editedBranch { draft.repoBranch = first.defaultBranch }
+
+        guard F.repoDefaultsApply(draft), !touchedRuntimes.contains(draft.runtime) else { return }
+        if pickedRuntime {
+            // Keep the chosen agent. Its untouched options now have a repo to
+            // resolve against, just as if the runtime had been picked last.
+            draft.agentOptions = [:]
+            startFromSavedOptions()
+        } else {
+            seedOptionsIfNeeded()
+            draft = F.withRepoDefaults(draft, repo: first.raw)
         }
+        dropUnusableProvider()
     }
 
     private func loadHosts() async {

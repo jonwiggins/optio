@@ -76,6 +76,69 @@ final class CompactWorkFormTests: XCTestCase {
     }
 
     @MainActor
+    func testRepoListArrivingDuringLocalWorkSetsTheBranchWhenReturningToAPod() throws {
+        let repo = try XCTUnwrap(SessionFormRepo([
+            "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+            "defaultBranch": .string("develop"), "defaultAgentType": .string("codex"),
+        ]))
+        for preset in ["pr", "assign", nil] {
+            let state = WorkFormState(api: APIClient())
+            state.applyPreset("chat")
+            state.setRuntime("gemini")
+            state.applyRepos([repo])
+            XCTAssertTrue(state.isLocal)
+            XCTAssertEqual(state.draft.repoBranch, "main", "Local keeps its own base branch")
+            if let preset { state.applyPreset(preset) } else { state.setWhere(.cluster) }
+            state.edit { $0.prompt = "Check the release" }
+            let body = WorkForm.specFor(state.draft, repoUrl: state.effectiveRepoUrl, name: "Check")
+            XCTAssertEqual(body["where"]?.objectValue?["repoBranch"], .string("develop"), preset ?? "Where")
+            XCTAssertEqual(body["who"]?.objectValue?["runtime"], .string("gemini"))
+        }
+
+        let edited = WorkFormState(api: APIClient())
+        edited.applyPreset("chat")
+        edited.setWithRepo(true)
+        edited.edit { $0.repoBranch = "release" }
+        edited.applyRepos([repo])
+        XCTAssertEqual(edited.draft.repoBranch, "release")
+        edited.setWhere(.cluster)
+        XCTAssertEqual(edited.draft.repoBranch, "release")
+    }
+
+    @MainActor
+    func testPickingTheRuntimeBeforeOrAfterReposLoadAppliesTheSameOptionPrecedence() throws {
+        let settings = WorkFormDefaults(agentOptions: ["gemini": [
+            "geminiApprovalMode": .string("yolo"), "geminiModel": .string("saved-model"),
+        ]])
+        for configured in [true, false] {
+            let repo = try XCTUnwrap(SessionFormRepo([
+                "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+                "defaultAgentType": .string("codex"),
+                "geminiApprovalMode": .string(configured ? "default" : "yolo"),
+            ]))
+            let early = WorkFormState(api: APIClient())
+            early.applySavedDefaults(settings)
+            early.setRuntime("gemini")
+            early.applyRepos([repo])
+            let late = WorkFormState(api: APIClient())
+            late.applySavedDefaults(settings)
+            late.applyRepos([repo])
+            late.setRuntime("gemini")
+            XCTAssertEqual(early.draft.runtime, "gemini")
+            XCTAssertEqual(early.draft.agentOptions, late.draft.agentOptions)
+            XCTAssertEqual(early.draft.agentOptions["geminiApprovalMode"], .string(configured ? "default" : "yolo"))
+            if !configured { XCTAssertEqual(early.draft.agentOptions["geminiModel"], .string("saved-model")) }
+
+            let edited = WorkFormState(api: APIClient())
+            edited.applySavedDefaults(settings)
+            edited.setRuntime("gemini")
+            edited.setOption("geminiApprovalMode", .string("auto_edit"))
+            edited.applyRepos([repo])
+            XCTAssertEqual(edited.draft.agentOptions["geminiApprovalMode"], .string("auto_edit"))
+        }
+    }
+
+    @MainActor
     func testCompactSummaryShowsEffectiveMergePolicyAndSelectedBranch() throws {
         let state = WorkFormState(api: APIClient())
         state.applyPreset("assign")
