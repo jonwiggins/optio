@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-13
+
 ### Security
 
+- Repo tasks and PR reviews clear inherited GitHub and GitLab token variables before applying the credentials for that run (#959).
 - New generic webhooks in the web UI get a signing key by default. Copy it before saving. After configuring existing senders, admins can [require signatures](docs/trigger-delivery.md#requiring-signatures-across-a-deployment) for all generic hooks with Helm `webhook.requireSigned: true`. Keyless deliveries then return HTTP 401.
 - Signed generic webhooks verify the exact HTTP body. Senders must sign the same bytes they send. Optio encrypts existing signing keys at startup and stores only digests of Pylon, Alertmanager, Datadog and Jenkins tokens. See [upgrade and rollback notes](docs/trigger-delivery.md#authenticating-incoming-hooks).
 - Optio Local authenticates Claude Code hooks with a separate random token for each terminal. Upgrade the CLI and restart the daemon to use it.
@@ -17,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Helm can read the passwords for bundled PostgreSQL and Redis from Kubernetes Secrets you already manage. Set `postgresql.auth.existingSecret` or `redis.auth.existingSecret` in your values file (#906).
 - **Prompt keywords in New work and Prompts.** Claude Code and Codex prompts highlight commands, skills and modes and flag mismatches with the selected agent or environment. Insert Claude Code's `/goal` or ask Codex to create a goal. Codex pods can now load Optio skills from their run's own home. See [Prompt keywords and goals](docs/prompt-keywords.md).
 - **GPT-6.3 Astra and Persistent reasoning effort** are available for Codex. Optio keeps GPT-6.2 Sol as its fallback model.
 - **Claim a Claude Code or Codex session you started outside Optio.** Paste the session's resume key (the id in `claude --resume <id>` or `codex resume <id>`, or the command itself) into **Claim a session** on the Work list or on a machine on the Machines page, or run `optio local claim <id>` on the machine, and Optio continues it there as an Optio Local session you can watch and chat with from the web and the apps, earlier conversation included. The machine's daemon finds the session in the agent's own transcripts and resumes it in the directory it ran in, which must be one the machine shares with Optio (the dialog offers to add it). A session that still looks open in another terminal is refused. Close it there and wait at least a minute before trying again. `POST /api/local/hosts/:id/claim`; restart `optio local up` after upgrading the CLI. Claiming into a pod is not supported yet. See "Claim a session started outside Optio" in `docs/optio-local.md`.
@@ -26,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A deployment-wide usage and cost report.** Deployment admins get an **All workspaces** panel on `/usage`: pick a range of whole UTC days (up to 366) and group the usage ledger by workspace, person, repository, model, agent or month, then read the table or download it as CSV. The same report is `GET /api/admin/usage/report` (JSON) and `GET /api/admin/usage/report.csv`; both take the deployment admin role alone, whatever the caller's role in the current workspace, and every CSV download is recorded in the action log. CSV cells that a spreadsheet would read as a formula are prefixed with an apostrophe. See `docs/usage.md` (#758).
 - **Deployment admins as admins of every workspace.** Settings → Access → **Admins of every workspace** (`deployment-admins.all-workspaces`; off by default) makes the deployment admins — the group managed under Sign-in → Deployment admins — admins of every workspace, including ones they aren't members of. A deployment admin turns it on there, or the deployment's config sets it (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, Helm `auth.deploymentAdminsAllWorkspaces`, unset by default): when config sets it, config wins — `GET /api/deployment-settings` reports `source: "config"` with `configEnv`, `PUT` refuses a change with a 409 ("Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES in the deployment config; change it there"), and Settings shows the value greyed out. A role read on every request, never stored as a membership, so removing someone from the group or turning the switch off removes the access. Each workspace's members list shows them with their emails (`deploymentAdmins` in `GET /api/workspaces/:id/members`), its activity log records the days they act there (`workspace.deployment_admin_access`; from the web, the CLI, a token, the controller MCP or a WebSocket), and `GET /api/workspaces` marks the workspaces they reach this way (`viaDeploymentAdmin`). Removing a deployment admin is now logged too (`sign_in.deployment_admin_removed`). Membership, not the grant, still decides whose private secrets a workspace admin may delete. See `docs/sign-in.md` (#766).
 - **Expand CI checks on a pull request.** See which jobs failed, which are still running and which passed, with direct links to GitHub and GitLab jobs. Open the CI chip on Pull requests, task and review details, or a session's PR badge.
+
+### Fixed
+
+- The Compact layout keeps fields visible on smaller laptops when the form shows Local or authentication warnings (#960).
+- Tasks waiting for plan approval no longer show a failure notice or suggest recovery (#971).
+- GitHub token status and replacement use the GitHub login when the profile has no display name (#972).
+- On Android, if you lose the connection after approving a request, the app still reminds you to check Work before trying again (#973).
+- When a task cannot read the status of an open PR, its log now explains why polling paused, when it will retry and how to resolve common GitHub or GitLab access errors (#975).
+- Requeued PR reviews recover their instructions. Manual reviews keep your prompt, even without a PR. Both skip planning mode (#976).
+
+### Changed
+
+- The README shows the current web and iOS workflows. The [software factory roadmap](docs/software-factory.md) describes planned features (#958).
+- The [Optio Local guide](docs/optio-local.md) explains how to sign in to Codex on paired machines and in pods. The previous instructions referred to a command the CLI never shipped (#974).
+- The [MCP guide](docs/controller-mcp.md) explains which hosts work without authentication, when API keys require sign-in and how to use SSH forwarding (#977).
 
 ## [0.27.0] - 2026-12-11
 
