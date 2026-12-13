@@ -1,6 +1,7 @@
 import { workOrigin, type WorkTrigger } from "@optio/shared";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
+import { usageBudgets, workspaces } from "../db/schema.js";
 import type { UsageBudget, UsageMetrics, UsageQuery, UsageResponse } from "@optio/shared";
 import type { Actor } from "./ownership.js";
 
@@ -42,6 +43,66 @@ export function metrics(row: Aggregate | undefined): UsageMetrics {
 }
 export const usageScope = (workspaceId: string | null) =>
   workspaceId ? sql`workspace_id = ${workspaceId}::uuid` : sql`workspace_id IS NULL`;
+
+async function getDefaultWorkspaceId(): Promise<string | null> {
+  const [ws] = await db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.slug, "default"));
+  return ws?.id ?? null;
+}
+
+/** The body of POST /api/usage/budgets, after the route's schema validation. */
+export type UsageBudgetBody = {
+  name: string;
+  subjectKind: UsageBudget["subjectKind"];
+  subjectId?: string | null;
+  tokenLimit?: number | null;
+  costLimit?: string | null;
+  action: UsageBudget["action"];
+  enabled?: boolean;
+};
+
+/** A budget request the route answers with a 400. */
+export class UsageBudgetError extends Error {}
+
+/**
+ * The workspace a budget applies to. With authentication disabled the principal carries no
+ * workspace; fall back to the default workspace the same way `createRepo` does (#964), so a
+ * single-workspace install can still configure budgets.
+ */
+async function resolveBudgetWorkspaceId(actor: Actor): Promise<string> {
+  const workspaceId = actor.workspaceId || (await getDefaultWorkspaceId());
+  if (!workspaceId) throw new UsageBudgetError("Select an organization to configure budgets");
+  return workspaceId;
+}
+
+export async function saveUsageBudget(actor: Actor, b: UsageBudgetBody): Promise<UsageBudget[]> {
+  const workspaceId = await resolveBudgetWorkspaceId(actor);
+  if (b.subjectKind !== "organization") {
+    const [valid] = await db.execute(
+      sql`SELECT 1 FROM usage_ledger WHERE workspace_id=${workspaceId}::uuid AND subject_kind=${b.subjectKind} AND subject_id=${b.subjectId}::uuid LIMIT 1`,
+    );
+    if (!valid)
+      throw new UsageBudgetError(
+        "Choose a person or work from this organization’s usage leaderboard",
+      );
+  }
+  await db.execute(sql`INSERT INTO usage_budgets(workspace_id,subject_kind,subject_id,name,token_limit,cost_limit,action,enabled)
+      VALUES(${workspaceId}::uuid,${b.subjectKind},${b.subjectId ?? null}::uuid,${b.name},${b.tokenLimit ?? null},${b.costLimit ?? null}::numeric,${b.action},${b.enabled ?? true})
+      ON CONFLICT (workspace_id,subject_kind,(COALESCE(subject_id,'00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE SET name=EXCLUDED.name,token_limit=EXCLUDED.token_limit,cost_limit=EXCLUDED.cost_limit,action=EXCLUDED.action,enabled=EXCLUDED.enabled,updated_at=now()`);
+  return listUsageBudgets(workspaceId);
+}
+
+/** Returns false when no budget with that id belongs to the resolved workspace. */
+export async function deleteUsageBudget(actor: Actor, id: string): Promise<boolean> {
+  const workspaceId = await resolveBudgetWorkspaceId(actor);
+  const rows = await db
+    .delete(usageBudgets)
+    .where(and(eq(usageBudgets.id, id), sql`${usageBudgets.workspaceId}=${workspaceId}::uuid`))
+    .returning({ id: usageBudgets.id });
+  return rows.length > 0;
+}
 
 export async function listUsageBudgets(workspaceId: string | null): Promise<UsageBudget[]> {
   if (!workspaceId) return [];

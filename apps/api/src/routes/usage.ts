@@ -2,10 +2,12 @@ import { UsageBudgetSchema, UsageResponseSchema } from "../schemas/usage.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { and, eq, sql } from "drizzle-orm";
-import { db } from "../db/client.js";
-import { usageBudgets } from "../db/schema.js";
-import { getUsage, listUsageBudgets } from "../services/usage-service.js";
+import {
+  getUsage,
+  saveUsageBudget,
+  deleteUsageBudget,
+  UsageBudgetError,
+} from "../services/usage-service.js";
 import { actorOf } from "../services/ownership.js";
 import { requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
@@ -110,23 +112,12 @@ export async function usageRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const actor = actorOf(req),
-        b = req.body;
-      if (!actor.workspaceId)
-        return reply.status(400).send({ error: "Select an organization to configure budgets" });
-      if (b.subjectKind !== "organization") {
-        const [valid] = await db.execute(
-          sql`SELECT 1 FROM usage_ledger WHERE workspace_id=${actor.workspaceId}::uuid AND subject_kind=${b.subjectKind} AND subject_id=${b.subjectId}::uuid LIMIT 1`,
-        );
-        if (!valid)
-          return reply
-            .status(400)
-            .send({ error: "Choose a person or work from this organization’s usage leaderboard" });
+      try {
+        return { budgets: await saveUsageBudget(actorOf(req), req.body) };
+      } catch (err) {
+        if (err instanceof UsageBudgetError) return reply.status(400).send({ error: err.message });
+        throw err;
       }
-      await db.execute(sql`INSERT INTO usage_budgets(workspace_id,subject_kind,subject_id,name,token_limit,cost_limit,action,enabled)
-      VALUES(${actor.workspaceId}::uuid,${b.subjectKind},${b.subjectId ?? null}::uuid,${b.name},${b.tokenLimit ?? null},${b.costLimit ?? null}::numeric,${b.action},${b.enabled ?? true})
-      ON CONFLICT (workspace_id,subject_kind,(COALESCE(subject_id,'00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE SET name=EXCLUDED.name,token_limit=EXCLUDED.token_limit,cost_limit=EXCLUDED.cost_limit,action=EXCLUDED.action,enabled=EXCLUDED.enabled,updated_at=now()`);
-      return { budgets: await listUsageBudgets(actor.workspaceId) };
     },
   );
   app.delete(
@@ -142,17 +133,8 @@ export async function usageRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const actor = actorOf(req);
-      const rows = await db
-        .delete(usageBudgets)
-        .where(
-          and(
-            eq(usageBudgets.id, req.params.id),
-            sql`${usageBudgets.workspaceId}=${actor.workspaceId}::uuid`,
-          ),
-        )
-        .returning({ id: usageBudgets.id });
-      if (!rows.length) return reply.status(404).send({ error: "Budget not found" });
+      const deleted = await deleteUsageBudget(actorOf(req), req.params.id);
+      if (!deleted) return reply.status(404).send({ error: "Budget not found" });
       return reply.status(204).send();
     },
   );
