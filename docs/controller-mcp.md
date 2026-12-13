@@ -42,10 +42,10 @@ returns HTTP 401. Listing or creating API keys requires a signed-in user, so
 `GET` and `POST /api/auth/api-keys` also return HTTP 401 in this mode.
 
 Without credentials, the hostname in the HTTP `Host` header must be
-`localhost` or a literal IP address (including `[::1]` for IPv6 loopback).
-Other names, even private DNS names, return HTTP 403 `Host not allowed`
-to prevent DNS rebinding. Restrict access to trusted computers. The anonymous
-controller can manage work without signing in.
+`localhost`, a literal IPv4 address or IPv6 loopback (`[::1]`). Other IPv6
+addresses and DNS names, including private names, return HTTP 403
+`Host not allowed`. This check guards against DNS rebinding. Restrict access
+to trusted computers because the controller can manage work without sign-in.
 
 To connect from a trusted computer, forward a loopback port over SSH.
 Run this on the client, replacing `user@optio-host` with the SSH destination

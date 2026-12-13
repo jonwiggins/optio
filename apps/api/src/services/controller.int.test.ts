@@ -664,14 +664,22 @@ describe("controller MCP against Postgres and Redis", () => {
     const app = Fastify();
     await app.register(controllerMcpRoutes);
     closes.push(() => app.close());
-    const response = await app.inject({
-      method: "POST",
-      url: url.pathname,
-      headers: { host: url.host, accept: "application/json, text/event-stream" },
-      payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json().result.tools.length).toBeGreaterThan(0);
+    const list = (host: string) =>
+      app.inject({
+        method: "POST",
+        url: url.pathname,
+        headers: { host, accept: "application/json, text/event-stream" },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+      });
+    for (const host of [url.host, "localhost:40400", "[::1]:40400"]) {
+      const response = await list(host);
+      expect(response.statusCode).toBe(200);
+      expect(response.json().result.tools.length).toBeGreaterThan(0);
+    }
+    const rejected = await list("[2001:db8::1]:40400");
+    expect(rejected.statusCode).toBe(403);
+    expect(rejected.json()).toEqual({ error: "Host not allowed" });
+    expect(guide).toMatch(/`Host`[^.]*\bIPv4\b/);
   });
 
   it("HTTP MCP authenticates each request with PAT roles and rejects browser origins and malformed tokens", async () => {
