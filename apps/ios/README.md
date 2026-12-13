@@ -183,11 +183,11 @@ the widget extension sees the same list.
   `SessionStore.generation`, which the tab shell is keyed on, so every screen
   restarts with fresh state for the new instance. `More › Servers` renames,
   recolours, forgets and adds servers; "Sign out" forgets the active one.
-- **Widgets.** The Agents widget takes a _Server_ option: one server, or (the
-  default) all paired servers, with a coloured server dot on each row. Snapshots are
-  cached per server, so one laptop being offline only flags its rows. The Run widget's
-  targets are namespaced `<serverId>|local:<uuid>` / `<serverId>|job:<uuid>`; legacy
-  ids without a prefix fire on the active server.
+- **Widgets.** The Work widget shows all paired servers by default, with a coloured
+  server dot on each row. Pick one in _Server_ to filter the list. Snapshots are
+  cached per server, so one laptop going offline only flags its rows. The Start widget's
+  targets use `<serverId>|local:<uuid>` or `<serverId>|job:<uuid>`. Legacy targets
+  without a prefix run on the active server.
 - **Deep links.** Any `optio://` link may carry `?server=<id>`; `MainTabView`
   switches first, stashes the link in `NotificationHandler`, and the rebuilt shell
   routes it. Widgets and Live Activity buttons always set it. APNs payloads carry no
@@ -248,7 +248,11 @@ bash scripts/test-glance-policy.sh
 ```
 
 The test log prints the `optio-widget-shots` directory containing PNG contact
-sheets. The full `OptioTests` suite covers deep links, snoozing, activity state
+sheets. Preview the Work widget on the Home Screen in [small](Design/widgets/small-dark.png),
+[medium](Design/widgets/medium-dark.png) and [large](Design/widgets/large-dark.png)
+sizes, or see the [Lock Screen layouts](Design/widgets/rectangular.png).
+
+The full `OptioTests` suite covers deep links, snoozing, activity state
 and actions. A paired-device check is still needed for physical Watch delivery
 and system rendering of tinted widgets.
 
