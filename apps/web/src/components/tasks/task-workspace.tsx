@@ -297,6 +297,11 @@ export function TaskWorkspace({
     task.state === "needs_attention" &&
     events.length > 0 &&
     events[events.length - 1]?.trigger === "plan_review";
+  // The worker stores the approval request in errorMessage. The plan review bar handles it.
+  const showTaskWarning =
+    task.errorMessage &&
+    !isPlanReview &&
+    (task.state === "failed" || task.state === "needs_attention");
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="task-workspace">
@@ -396,7 +401,7 @@ export function TaskWorkspace({
           </button>
         </div>
       )}
-      {task.errorMessage && (task.state === "failed" || task.state === "needs_attention") && (
+      {showTaskWarning && (
         <div
           role="status"
           className="shrink-0 border-b border-warning/20 bg-warning/5 px-4 py-2 text-xs text-warning"
@@ -723,9 +728,8 @@ export function TaskWorkspace({
                   {/* Error panel — only for terminal failures and needs_attention. A task
           in pr_opened state is healthy (the PR is being monitored); a stale
           errorMessage there shouldn't paint it red. */}
-                  {task.errorMessage &&
+                  {showTaskWarning &&
                     !prAttention &&
-                    (task.state === "failed" || task.state === "needs_attention") &&
                     (() => {
                       const classified = classifyError(task.errorMessage);
                       if (classified.recovery === "github-token") {

@@ -302,3 +302,43 @@ test("PR follow-up is presented as attention, while an unavailable task still le
     await run.done();
   }
 });
+
+test("a task awaiting plan approval shows the review controls without failure notices", async ({
+  page,
+  request,
+}) => {
+  const fullName = `e2e-org/plan-review-${Date.now()}`;
+  const repoUrl = `https://github.com/${fullName}`;
+  const created = await request.post(`${API}/api/repos`, { data: { repoUrl, fullName } });
+  expect(created.ok()).toBe(true);
+  const { repo } = await created.json();
+  let taskId: string | undefined;
+  try {
+    const updated = await request.patch(`${API}/api/repos/${repo.id}`, {
+      data: { planningModeEnabled: true },
+    });
+    expect(updated.ok()).toBe(true);
+    const started = await request.post(`${API}/api/tasks`, {
+      data: {
+        title: "Review a plan",
+        prompt: "Plan a test for checkout retries.",
+        repoUrl,
+        agentType: "claude-code",
+      },
+    });
+    expect(started.ok()).toBe(true);
+    taskId = (await started.json()).task.id;
+    await expect
+      .poll(async () => (await (await request.get(`${API}/api/tasks/${taskId}`)).json()).task.state)
+      .toBe("needs_attention");
+
+    await page.goto(`/work/${taskId}`);
+    const workspace = page.getByTestId("task-workspace");
+    await expect(workspace.getByRole("button", { name: "Approve & Execute" })).toBeVisible();
+    await expect(workspace.getByText("Task failed", { exact: false })).toHaveCount(0);
+    await expect(workspace.getByText("Suggested fix", { exact: true })).toHaveCount(0);
+  } finally {
+    if (taskId) await request.post(`${API}/api/tasks/${taskId}/cancel`);
+    await request.delete(`${API}/api/repos/${repo.id}`);
+  }
+});
