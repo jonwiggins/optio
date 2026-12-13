@@ -914,6 +914,10 @@ function taskSetupLines(
 
   const setup = [
     "set -e",
+    // Clear pod-level git tokens inherited from whichever run started the
+    // shared repo pod; envExports below re-exports them if this run supplies
+    // its own.
+    "unset GITHUB_TOKEN GITLAB_TOKEN",
     ...envExports,
     `exec 7>${shellQuote(`/workspace/.task-${taskId}.lock`)}`,
     "flock -n 7 || { echo 'Previous task process is still running; inspect it before retrying.' >&2; exit 75; }",

@@ -1381,6 +1381,25 @@ describe("the task start script (the run protocol)", () => {
     }
     expect(buildTaskStartScript(taskId, env, agent)).not.toContain("review-draft.json");
   });
+
+  it("clears pod-level GITHUB_TOKEN and GITLAB_TOKEN unless supplied by the run", () => {
+    const withoutTokens = buildTaskStartScript(taskId, env, agent);
+    expect(withoutTokens).toContain("unset GITHUB_TOKEN GITLAB_TOKEN");
+    expect(withoutTokens).not.toContain("export GITHUB_TOKEN=");
+    expect(withoutTokens).not.toContain("export GITLAB_TOKEN=");
+
+    const withTokens = buildTaskStartScript(
+      taskId,
+      { ...env, GITHUB_TOKEN: "run-gh-tok", GITLAB_TOKEN: "run-gl-tok" },
+      agent,
+    );
+    const unsetIdx = withTokens.indexOf("unset GITHUB_TOKEN GITLAB_TOKEN");
+    const ghExportIdx = withTokens.indexOf("export GITHUB_TOKEN='run-gh-tok'");
+    const glExportIdx = withTokens.indexOf("export GITLAB_TOKEN='run-gl-tok'");
+    expect(unsetIdx).toBeGreaterThan(-1);
+    expect(ghExportIdx).toBeGreaterThan(unsetIdx);
+    expect(glExportIdx).toBeGreaterThan(unsetIdx);
+  });
 });
 
 describe("repo pod GitLab host allowlist", () => {
