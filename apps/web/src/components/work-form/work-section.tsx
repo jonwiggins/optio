@@ -21,7 +21,7 @@ export function WorkSection({
       <section
         id={id}
         aria-labelledby={`${id}-heading`}
-        className={`min-w-0 scroll-mt-4 rounded-xl border border-border/80 bg-bg-card/50 p-3 ${compact === "inline" ? "flex items-start gap-3" : "space-y-2"}`}
+        className={`min-w-0 scroll-mt-4 rounded-xl border border-border/80 bg-bg-card/50 px-3 py-(--work-panel-gap) ${compact === "inline" ? "flex items-start gap-3" : "space-y-(--work-field-gap)"}`}
       >
         <h2
           id={`${id}-heading`}
