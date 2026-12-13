@@ -6,7 +6,7 @@ import {
   type PrReviewFileComment,
 } from "@optio/shared";
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { ControllerError, requireChange, requireManage, tenant } from "./controller-access.js";
+import { ControllerError, requireChange, requireManage } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
@@ -23,17 +23,26 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
   const parsed = parsePrUrl(prUrl);
   if (!parsed) throw new ControllerError(400, "Invalid PR URL");
   const repoUrl = normalizeRepoUrl(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`);
+  // A principal with no workspace (auth disabled) sees every repo, the way
+  // `listControllerRepos` treats a missing workspace — a repo row always has
+  // one, so the tenant filter would otherwise match nothing. The review then
+  // belongs to the repo's own workspace, not the actor's absent one.
   const [repo] = await db
     .select()
     .from(repos)
-    .where(and(eq(repos.repoUrl, repoUrl), tenant(repos.workspaceId, p.actor.workspaceId)));
+    .where(
+      and(
+        eq(repos.repoUrl, repoUrl),
+        p.actor.workspaceId ? eq(repos.workspaceId, p.actor.workspaceId) : undefined,
+      ),
+    );
   if (!repo) throw new ControllerError(404, "Repository not found in this workspace");
   try {
     const result = await reviews.launchPrReview({
       prUrl,
-      workspaceId: p.actor.workspaceId ?? undefined,
+      workspaceId: repo.workspaceId ?? undefined,
       createdBy: p.actor.userId ?? undefined,
-      expectedWorkspaceId: p.actor.workspaceId,
+      expectedWorkspaceId: repo.workspaceId,
     });
     return {
       id: result.review.id,
