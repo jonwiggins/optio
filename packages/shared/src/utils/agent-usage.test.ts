@@ -14,7 +14,7 @@ describe("usage estimates", () => {
   // model, or default to any model, that the table cannot price.
   it("prices the default Codex model and every model the Codex picker offers", () => {
     const offered = OPENAI_CATALOG.models.map((m) => m.id);
-    expect(offered).toHaveLength(14);
+    expect(offered).toHaveLength(15);
     const unpriced = [resolveModelId("openai", undefined)!, ...offered].filter(
       (id) => priceForModel(id) === null,
     );
@@ -83,6 +83,14 @@ describe("usage estimates", () => {
         priceForModel("gpt-5.6-sol")!,
       ),
     ).toBeCloseTo(9, 10);
+  });
+  it("prices GPT-6.3 Astra at the same standard rate as GPT-6.2 Astra", () => {
+    expect(priceForModel("gpt-6.3-astra")).toEqual({
+      input: 8,
+      output: 40,
+      cacheRead: 0.4,
+      cacheWrite: 10,
+    });
   });
   it("prices GPT-6.2 and GPT-6.1-Terra at their list rates, long context and Fast included", () => {
     expect(priceForModel("gpt-6.2-sol")).toEqual({

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { localAgentParams } from "@optio/shared";
 import { buildAgentCommand } from "../local/agent-command.js";
 
 const SETTINGS = "/home/u/.config/optio/local/claude-hooks.json";
@@ -8,6 +9,16 @@ const CODEX = "codex --dangerously-bypass-approvals-and-sandbox";
 const CODEX_EXEC = "codex exec --dangerously-bypass-approvals-and-sandbox";
 
 describe("buildAgentCommand", () => {
+  it("passes Persistent through the Local Codex reasoning effort option", () => {
+    const opts = localAgentParams("codex", {
+      copilotModel: "gpt-6.3-astra",
+      copilotEffort: "persistent",
+    });
+    expect(buildAgentCommand("codex", "fix tests", SETTINGS, opts)).toBe(
+      `${CODEX} -m 'gpt-6.3-astra' -c 'model_reasoning_effort="persistent"' 'fix tests'`,
+    );
+  });
+
   it("claude-code includes --settings, auto mode and the single-quoted prompt", () => {
     expect(buildAgentCommand("claude-code", "fix the login bug", SETTINGS)).toBe(
       `${CLAUDE} 'fix the login bug'`,

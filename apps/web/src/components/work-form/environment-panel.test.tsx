@@ -107,6 +107,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("EnvironmentPanel", () => {
+  it("shares only the selected environment with the editor and clears it on failure", async () => {
+    const onOptions = vi.fn();
+    const { rerender, props } = setup({ onOptions });
+    await loaded();
+    expect(onOptions).toHaveBeenLastCalledWith(catalog());
+    mocks.getWorkEnvironment.mockRejectedValueOnce(new Error("unavailable"));
+    rerender(<EnvironmentPanel {...props} owner="workspace" />);
+    await waitFor(() => expect(onOptions).toHaveBeenLastCalledWith(null));
+  });
+
   it("loads defaults for the selected work and keeps controller access opt-in", async () => {
     const { onChange } = setup();
     expect(screen.getByRole("button", { name: /Environment/ })).toHaveAttribute(

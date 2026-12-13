@@ -110,6 +110,38 @@ test("switch layouts without dropping the draft, then open a pod session", async
   });
 });
 
+test("Compact keeps the Codex goal readable and carries the draft back to Standard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page);
+  await prompt(page).fill("/goal All tests pass");
+  await layoutButton(page, "Compact").click();
+  await page.getByLabel("Runtime", { exact: true }).selectOption("codex");
+  const model = page.getByLabel("Model", { exact: true });
+  const effort = page.getByLabel("Reasoning effort", { exact: true });
+  await model.selectOption("gpt-6.3-astra");
+  await effort.selectOption("persistent");
+  const mark = page.getByTestId("prompt-highlights").locator("mark");
+  await expect(mark).toHaveAttribute("data-severity", "warning");
+  await page.getByRole("button", { name: "Request goal" }).click();
+  await expect(mark).toHaveAttribute("data-severity", "info");
+  const goal = page
+    .getByRole("list", { name: "Keywords in this prompt" })
+    .getByRole("button", { name: /^Goal/ });
+  // A long explanation must not squeeze this short label onto a second line.
+  expect(
+    await goal.evaluate(
+      (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+    ),
+  ).toBeLessThan(2);
+  await layoutButton(page, "Standard").click();
+  await expect(prompt(page)).toHaveValue(/^Use the create_goal tool.*\nAll tests pass$/);
+  await expect(effort).toHaveValue("persistent");
+  await model.selectOption("gpt-6.2-sol");
+  await expect(effort).toHaveValue("");
+});
+
 test("compact triggers keep their configuration and respect disabled modes", async ({ page }) => {
   await open(page);
   await layoutButton(page, "Compact").click();
