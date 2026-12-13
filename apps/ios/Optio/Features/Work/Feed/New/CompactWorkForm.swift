@@ -58,6 +58,7 @@ extension WorkFormState {
 struct CompactWorkForm: View {
     @Bindable var state: WorkFormState
     let editor: PromptEditorController
+    let narrow: Bool
 
     var body: some View {
         Section {
@@ -85,6 +86,8 @@ struct CompactWorkForm: View {
                 Label(title, systemImage: icon)
             }
         }
+        // On smaller phones reclaim padding while keeping a 44 pt tap target.
+        .listRowInsets(narrow ? EdgeInsets(top: Spacing.xs, leading: Spacing.m, bottom: Spacing.xs, trailing: Spacing.m) : nil)
         .accessibilityLabel(title)
         .accessibilityValue(value)
     }

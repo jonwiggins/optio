@@ -76,7 +76,7 @@ final class MobileDesignUITests: XCTestCase {
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
         compact.tap()
         XCTAssertTrue(app.buttons["Name & more"].waitForExistence(timeout: 5))
-        if app.frame.height >= 844 {
+        if app.frame.height >= 812 {
             XCTAssertTrue(app.buttons["Name & more"].isHittable, "The ordinary portrait overview fits on a phone")
         }
 

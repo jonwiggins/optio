@@ -111,6 +111,7 @@ private struct FormBody: View {
     let onCreated: (WorkForm.Created) -> Void
 
     @State private var layout = WorkFormLayout.standard
+    @State private var narrow = false
     private var preferenceKey: String? {
         WorkFormLayout.preferenceKey(serverID: session.activeServer?.id, userID: session.user?.id)
     }
@@ -126,7 +127,7 @@ private struct FormBody: View {
                     layoutPicker.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
                 if layout == .compact {
-                    CompactWorkForm(state: state, editor: editor)
+                    CompactWorkForm(state: state, editor: editor, narrow: narrow)
                 } else {
                     PresetsRow(state: state)
                     WhenSection(state: state)
@@ -165,7 +166,11 @@ private struct FormBody: View {
             .scrollContentBackground(.hidden)
             .background(Surface.page)
             .contentMargins(.top, 0, for: .scrollContent)
-            .listSectionSpacing(Spacing.l)
+            .transformEnvironment(\.defaultMinListRowHeight) { height in
+                if layout == .compact && narrow { height = 44 }
+            }
+            .onGeometryChange(for: Bool.self) { $0.size.width < 400 } action: { narrow = $0 }
+            .listSectionSpacing(layout == .compact && narrow ? Spacing.s : Spacing.l)
             .scrollDismissesKeyboard(.interactively)
             .tint(AppTheme.accent)
             .animation(.snappy, value: state.draft.when)
