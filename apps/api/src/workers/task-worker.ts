@@ -126,7 +126,7 @@ export function startTaskWorker() {
         resumeSessionId,
         resumePrompt,
         restartFromBranch,
-        reviewOverride,
+        reviewOverride: queuedReview,
         provisioningRetryCount = 0,
       } = job.data as {
         taskId: string;
@@ -356,6 +356,14 @@ export function startTaskWorker() {
         // Get task details
         const task = await taskService.getTask(taskId);
         if (!task) throw new Error(`Task not found: ${taskId}`);
+
+        // Recovery, retry and redo may enqueue just the task ID. A review
+        // must never fall through to the repo's coding or planning prompt.
+        let reviewOverride = queuedReview;
+        if (task.taskType === "review" && !reviewOverride) {
+          const { restoreReviewOverride } = await import("../services/review-service.js");
+          reviewOverride = await restoreReviewOverride(task);
+        }
 
         // Get agent adapter and build config
         const adapter = getAdapter(task.agentType);
