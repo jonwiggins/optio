@@ -83,7 +83,14 @@ async function fetchPrContext(
 
 type ReviewTask = Pick<
   NonNullable<Awaited<ReturnType<typeof taskService.getTask>>>,
-  "parentTaskId" | "workspaceId" | "ownerUserId" | "repoUrl" | "agentType" | "metadata" | "prompt"
+  | "id"
+  | "parentTaskId"
+  | "workspaceId"
+  | "ownerUserId"
+  | "repoUrl"
+  | "agentType"
+  | "metadata"
+  | "prompt"
 >;
 
 async function reviewInputs(parentTaskId: string, existing?: ReviewTask) {
@@ -108,7 +115,7 @@ async function reviewInputs(parentTaskId: string, existing?: ReviewTask) {
     const oldNumber = /^Review PR #(\d+) for: /.exec(existing.prompt)?.[1];
     if (
       (target != null && target !== parentTask.prUrl) ||
-      (target == null && oldNumber && Number(oldNumber) !== parsed.prNumber)
+      (target == null && Number(oldNumber) !== parsed.prNumber)
     ) {
       throw new Error("The parent task's pull request changed. Start a new review.");
     }
@@ -215,8 +222,23 @@ async function renderReview({
   };
 }
 
-/** An ID-only queue job must recover the review or fail before starting an agent. */
+/** Restore only a launchReview job. Manual review subtasks supply their own instructions. */
 export async function restoreReviewOverride(task: ReviewTask) {
+  if (task.metadata?.reviewPrUrl == null) {
+    // Older generated reviews have no pinned URL. Their durable transition
+    // distinguishes them from user-written prompts, even identical ones.
+    const events = await taskService.getTaskEvents(task.id);
+    if (
+      !events.some(
+        (e) =>
+          e.trigger === "review_requested" &&
+          e.fromState === TaskState.PENDING &&
+          e.toState === TaskState.QUEUED,
+      )
+    ) {
+      return undefined;
+    }
+  }
   if (!task.parentTaskId) throw new Error("Review task has no parent");
   return renderReview(await reviewInputs(task.parentTaskId, task));
 }

@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getTask: vi.fn(),
+  getTaskEvents: vi.fn(),
   getRepoByUrl: vi.fn(),
   getGitPlatformForRepo: vi.fn(),
   createSubtask: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("./task-service.js", () => ({
   getTask: mocks.getTask,
+  getTaskEvents: mocks.getTaskEvents,
   transitionTask: mocks.transitionTask,
 }));
 vi.mock("./repo-service.js", () => ({ getRepoByUrl: mocks.getRepoByUrl }));
@@ -21,6 +23,9 @@ import { launchReview, restoreReviewOverride } from "./review-service.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getTaskEvents.mockResolvedValue([
+    { trigger: "review_requested", fromState: "pending", toState: "queued" },
+  ]);
   mocks.getRepoByUrl.mockResolvedValue({ reviewModel: "sonnet" });
   mocks.createSubtask.mockResolvedValue({ id: "review-1" });
   mocks.getGitPlatformForRepo.mockResolvedValue({
@@ -67,6 +72,7 @@ const parent = {
   prUrl: "https://github.com/org/repo/pull/42",
 };
 const child = {
+  id: "review-1",
   parentTaskId: parent.id,
   workspaceId: parent.workspaceId,
   ownerUserId: parent.ownerUserId,
@@ -80,9 +86,9 @@ it("rebuilds a legacy queued review with the same owner, agent and review contex
   mocks.getTask.mockResolvedValue(parent);
   mocks.getRepoByUrl.mockResolvedValue({ reviewAgentType: "gemini", reviewModel: "sonnet" });
   const restored = await restoreReviewOverride({ ...child, metadata: null });
-  expect(restored.model).toBe("sonnet");
-  expect(restored.taskFileContent).toContain(parent.prompt);
-  expect(restored.taskFileContent).toContain(parent.prUrl);
+  expect(restored?.model).toBe("sonnet");
+  expect(restored?.taskFileContent).toContain(parent.prompt);
+  expect(restored?.taskFileContent).toContain(parent.prUrl);
   expect(mocks.getGitPlatformForRepo).toHaveBeenCalledWith(parent.repoUrl, {
     userId: parent.ownerUserId,
     server: false,
@@ -103,5 +109,22 @@ it.each([
   mocks.getTask.mockResolvedValue({ ...parent, ...change });
   await expect(restoreReviewOverride(child)).rejects.toThrow();
   await expect(restoreReviewOverride({ ...child, metadata: null })).rejects.toThrow();
+  expect(mocks.getGitPlatformForRepo).not.toHaveBeenCalled();
+});
+
+it("keeps manual review instructions even if they match a generated PR summary", async () => {
+  mocks.getTaskEvents.mockResolvedValue([
+    { trigger: "subtask_queued", fromState: "pending", toState: "queued" },
+  ]);
+  await expect(restoreReviewOverride({ ...child, metadata: null })).resolves.toBeUndefined();
+  expect(mocks.getTask).not.toHaveBeenCalled();
+  expect(mocks.getGitPlatformForRepo).not.toHaveBeenCalled();
+});
+
+it("refuses a legacy generated review when its original target cannot be verified", async () => {
+  mocks.getTask.mockResolvedValue(parent);
+  await expect(restoreReviewOverride({ ...child, metadata: null, prompt: "" })).rejects.toThrow(
+    "pull request changed",
+  );
   expect(mocks.getGitPlatformForRepo).not.toHaveBeenCalled();
 });

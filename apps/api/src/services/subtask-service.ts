@@ -39,8 +39,7 @@ export async function createSubtask(input: SubtaskInput) {
     title: input.title,
     prompt: input.prompt,
     // Pin only the target. The review context may include private discussion.
-    metadata:
-      input.taskType === "review" && parent.prUrl ? { reviewPrUrl: parent.prUrl } : undefined,
+    metadata: input.reviewPrUrl ? { reviewPrUrl: input.reviewPrUrl } : undefined,
     repoUrl: parent.repoUrl,
     agentType: input.agentType ?? parent.agentType,
     priority: input.priority ?? Math.max(1, (parent.priority ?? 100) - 1),

@@ -365,6 +365,8 @@ export function startTaskWorker() {
           reviewOverride = await restoreReviewOverride(task);
         }
 
+        const isReviewTask = !!reviewOverride || task.taskType === "review";
+
         // Get agent adapter and build config
         const adapter = getAdapter(task.agentType);
         // Personal work runs with its owner's secrets; organization work never
@@ -465,7 +467,7 @@ export function startTaskWorker() {
 
         // Enable planning mode for fresh runs (not resumed) when repo has it enabled
         const isPlanningRun =
-          !!repoConfig?.planningModeEnabled && !resumeSessionId && !reviewOverride;
+          !!repoConfig?.planningModeEnabled && !resumeSessionId && !isReviewTask;
 
         // Draft PRs when the repo or the task's own settings ask for them.
         const cautious = task.settings?.cautiousMode === true || !!promptConfig.cautiousMode;
@@ -498,7 +500,10 @@ export function startTaskWorker() {
         });
 
         // Apply review overrides if this is a review task
-        const finalRenderedPrompt = reviewOverride?.renderedPrompt ?? renderedPrompt;
+        // A manual review has its own instructions, with or without a parent PR.
+        const finalRenderedPrompt =
+          reviewOverride?.renderedPrompt ??
+          (isReviewTask ? `Review the following request.\n\n${task.prompt}` : renderedPrompt);
         const finalTaskFileContent = reviewOverride?.taskFileContent ?? taskFileContent;
         const finalTaskFilePath = reviewOverride?.taskFilePath ?? taskFilePath;
         // Per-run agent options (the New session form's Who parameters) win
@@ -756,7 +761,7 @@ export function startTaskWorker() {
             workspaceId: taskWorkspaceId,
             ownerUserId: runOwnerUserId,
             credentialProfile: workCredentialProfile(task),
-            isolationPurpose: reviewOverride || task.taskType === "review" ? "review" : "work",
+            isolationPurpose: isReviewTask ? "review" : "work",
             reserveSlot: true,
           },
         );
@@ -770,8 +775,7 @@ export function startTaskWorker() {
         // If a previous run already opened a PR for this task's branch,
         // skip the agent entirely and transition straight to pr_opened.
         // This avoids wasting compute on tasks killed by restarts/reconcile.
-        const isReviewTask0 = !!reviewOverride || task.taskType === "review";
-        if (!restartFromBranch && !resumeSessionId && !isReviewTask0) {
+        if (!restartFromBranch && !resumeSessionId && !isReviewTask) {
           const existingPr = await checkExistingPr(task.repoUrl, taskId, taskWorkspaceId);
           if (existingPr) {
             log.info(
@@ -794,7 +798,6 @@ export function startTaskWorker() {
         // Build the agent command based on type. `pr_review` no longer
         // exists as a tasks.taskType — external PR reviews run under
         // pr_review_runs via pr-review-worker.ts.
-        const isReviewTask = !!reviewOverride || task.taskType === "review";
         const agentCommand = buildAgentCommand(task.agentType, allEnv, {
           resumeSessionId,
           resumePrompt,
