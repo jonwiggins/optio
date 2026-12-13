@@ -152,17 +152,17 @@ export function PromptEditor({
                   onClick={() => select(k)}
                   title={k.message}
                   className={cn(
-                    "inline-flex max-w-[40%] [overflow-wrap:anywhere] items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px]",
+                    "inline-flex shrink-0 max-w-[40%] [overflow-wrap:anywhere] items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px]",
                     CHIP[k.severity],
                   )}
                 >
-                  <Icon className="h-3 w-3" aria-hidden="true" />
+                  <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
                   {k.token.type === "goal-request" ? "Goal" : k.token.text}
                   <span className="sr-only"> ({SEVERITY_WORD[k.severity]})</span>
                 </button>
                 <span
                   className={cn(
-                    "pt-0.5 leading-snug",
+                    "min-w-0 [overflow-wrap:anywhere] pt-0.5 leading-snug",
                     k.severity === "warning" ? "text-text" : "text-text-muted",
                   )}
                 >
