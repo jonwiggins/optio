@@ -29,10 +29,13 @@ class OptioAssistantTest {
             eventually { vm.state.value.ready }
         }
     }
-    private fun proposal(socket: FakeSocket) {
+    private fun sendProposal(socket: FakeSocket) {
         socket.sendText("""{"type":"action_proposal","actionId":"11111111-1111-4111-8111-111111111111","description":"Create work","items":[],"work":[{"name":"Fix login","what":{"prompt":"Fix login"},"where":{"runTarget":"local","localDir":"/repo"}}]}""")
+    }
+    private fun proposal(socket: FakeSocket) {
+        sendProposal(socket)
         socket.sendText("""{"type":"status","status":"waiting_for_approval"}""")
-        eventually { vm.state.value.pending && vm.state.value.ready }
+        eventually { vm.state.value.pending && vm.state.value.status == "waiting_for_approval" }
     }
     @Test fun sendsPatAndWorkspaceAndStreamsResponse() {
         val socket = connect()
@@ -94,6 +97,22 @@ class OptioAssistantTest {
         proposal(socket)
         main.onMain { vm.decide("11111111-1111-4111-8111-111111111111", true) }
         socket.awaitText()
+        main.onMain { vm.disconnect() }
+        assertEquals("Approved", vm.state.value.messages.first().action?.decision)
+        assertTrue(vm.state.value.messages.last().content.contains("Check Work before repeating"))
+        assertTrue(vm.state.value.messages.last().error)
+    }
+    @Test fun lateApprovalStatusKeepsUncertainResultWarning() {
+        val socket = connect()
+        sendProposal(socket)
+        eventually { vm.state.value.pending && vm.state.value.ready }
+        main.onMain { vm.decide("11111111-1111-4111-8111-111111111111", true) }
+        assertEquals("approve", Json.parseToJsonElement(socket.awaitText()).jsonObject["type"]?.stringValue)
+
+        // Deliver the proposal's status after the user approved. The runtime marks its arrival.
+        socket.sendText("""{"type":"status","status":"waiting_for_approval","runtime":"codex"}""")
+        eventually { vm.state.value.runtime == "codex" }
+        assertTrue(vm.state.value.busy)
         main.onMain { vm.disconnect() }
         assertEquals("Approved", vm.state.value.messages.first().action?.decision)
         assertTrue(vm.state.value.messages.last().content.contains("Check Work before repeating"))
