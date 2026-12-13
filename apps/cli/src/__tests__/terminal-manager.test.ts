@@ -84,7 +84,7 @@ function setup(extra: Partial<TerminalManagerOptions> = {}) {
 }
 
 function spawnTerminal(manager: TerminalManager, terminalId: string) {
-  manager.spawn({
+  void manager.spawn({
     type: "spawn",
     terminalId,
     dir: os.tmpdir(),
@@ -105,6 +105,96 @@ const exitSent = (sent: LocalDaemonMessage[]) =>
 
 beforeEach(() => {
   h.spawned.length = 0;
+});
+
+describe("session claim checks at spawn", () => {
+  const sessionId = "019b0000-1111-7222-8333-444444444444";
+  const msg = {
+    type: "spawn",
+    terminalId: "claim",
+    dir: os.tmpdir(),
+    cols: 80,
+    rows: 24,
+    spec: { kind: "agent", agent: "codex", resumeSessionId: sessionId, claimSession: true },
+  } as const;
+  const session = { sessionId, cwd: msg.dir, dir: msg.dir, agent: msg.spec.agent };
+  const path = `/sessions/2025/01/01/rollout-old-${sessionId}.jsonl`;
+
+  it("does not start a claim after the conversation has reopened", async () => {
+    const { manager, sent } = setup({
+      lookupClaim: async () => ({ session: { ...session, live: "open" }, path }),
+    });
+    await manager.spawn(msg);
+    expect(h.spawned).toHaveLength(0);
+    expect(sent[0]).toMatchObject({ type: "spawn-error", terminalId: "claim" });
+  });
+  it("rechecks shared roots before spawning and respects cancellation during lookup", async () => {
+    let dirs = [os.tmpdir()];
+    const { manager } = setup({
+      getAllowedDirs: () => dirs,
+      lookupClaim: async () => {
+        dirs = [];
+        return { session, path };
+      },
+    });
+    await manager.spawn(msg);
+    expect(h.spawned).toHaveLength(0);
+    const cancelled = setup({ lookupClaim: async () => ({ session, path }) });
+    const pending = cancelled.manager.spawn(msg);
+    cancelled.manager.kill(msg.terminalId);
+    await pending;
+    expect(h.spawned).toHaveLength(0);
+  });
+  function deferLookup() {
+    type Result = { session: typeof session; path: string };
+    let resolve!: (value: Result) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<Result>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+  it("never spawns after reconnect omitted a delayed claim from hello", async () => {
+    const delayed = deferLookup();
+    const { manager, sent } = setup({ lookupClaim: () => delayed.promise });
+    const old = manager.spawn(msg);
+    expect(manager.terminalsSync()).toEqual([]);
+    delayed.resolve({ session, path });
+    await old;
+    expect(h.spawned).toHaveLength(0);
+    expect(sent).toEqual([]);
+  });
+  it("ignores stale lookups even when the same terminal id is retried", async () => {
+    const old = deferLookup();
+    const retry = deferLookup();
+    let calls = 0;
+    const { manager, sent } = setup({
+      lookupClaim: () => (calls++ === 0 ? old.promise : retry.promise),
+    });
+    const first = manager.spawn(msg);
+    manager.cancelPendingClaims();
+    const second = manager.spawn(msg);
+    old.reject(new Error("disconnected"));
+    await first;
+    expect(sent).toEqual([]);
+    retry.resolve({ session, path });
+    await second;
+    expect(h.spawned).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "started" });
+    manager.killAll();
+  });
+  it("pins the validated path to the resumed Codex process and spawns once", async () => {
+    const { manager } = setup({ lookupClaim: async () => ({ session, path }) });
+    await Promise.all([manager.spawn(msg), manager.spawn({ ...msg, terminalId: "double" })]);
+    expect(h.spawned).toHaveLength(1);
+    expect(h.spawned[0].spawnArgs.join(" ")).toContain(sessionId);
+    expect(manager.livePids()[0].codexRollout).toBe(path);
+    expect(manager.canReadSubagents(msg.terminalId)).toBe(false);
+    spawnTerminal(manager, "regular");
+    expect(manager.canReadSubagents("regular")).toBe(true);
+    manager.killAll();
+  });
 });
 
 it("issues a distinct hook token per spawn and forgets it with the terminal", () => {

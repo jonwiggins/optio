@@ -66,6 +66,12 @@ export const LocalHostSchema = z
       .boolean()
       .optional()
       .describe("The connected daemon refreshes agent limits on request (false while offline)"),
+    claimSessions: z
+      .boolean()
+      .optional()
+      .describe(
+        "The connected daemon can find a Claude Code or Codex session started outside Optio, to claim it (false while offline)",
+      ),
     awsProfiles: z
       .array(z.string())
       .nullable()

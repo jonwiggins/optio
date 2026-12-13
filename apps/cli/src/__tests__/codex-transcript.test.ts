@@ -487,6 +487,12 @@ describe("CodexSessionFinder", () => {
       { terminalId: "one", pid: 100, dir: "/home/dev/optio" },
       { terminalId: "two", pid: 300, dir: "/home/dev/optio" },
     ];
+    // A claim must never attach to the unrelated recent rollout in the
+    // same cwd when its own rollout is outside the index window.
+    const pinned = "/sessions/2025/01/01/rollout-old-019b0000-1111-7222-8333-444444444444.jsonl";
+    expect([...(await finder.scan([{ ...terminals[0], codexRollout: pinned }]))]).toEqual([
+      ["one", pinned],
+    ]);
     // Only the first session exists yet: the first terminal's; the second has none.
     expect([...(await finder.scan(terminals))]).toEqual([["one", first.path]]);
     // The second session appears (started with the second Codex): the second terminal's —
