@@ -1,5 +1,5 @@
 {
-  "captured": "2026-12-12",
+  "captured": "2026-12-13",
   "content": "Fictional example data. Live session activity and usage are simulated. Screens are rendered by the real web, SwiftUI, and Jetpack Compose apps. Apple glance surfaces are native component snapshots.",
   "images": [
     {
@@ -31,18 +31,18 @@
       "bytes": 92208
     },
     {
-      "captured": "2026-12-12",
+      "captured": "2026-12-13",
       "file": "ios-glances.webp",
       "width": 1616,
-      "height": 994,
-      "bytes": 44772
+      "height": 1414,
+      "bytes": 76732
     },
     {
-      "captured": "2026-12-12",
+      "captured": "2026-12-13",
       "file": "ios-new-work.webp",
       "width": 1320,
       "height": 2868,
-      "bytes": 94774
+      "bytes": 86120
     },
     {
       "captured": "2026-10-17",

@@ -90,17 +90,17 @@ Optio has a **SwiftUI iOS app** and a **Jetpack Compose Android app**. Check the
   &nbsp;
   <img src="apps/site/public/screenshots/showcase/ios-session.webp" alt="Continue the checkout conversation with Claude Code on iPhone" width="30%" />
   &nbsp;
-  <img src="apps/site/public/screenshots/showcase/ios-new-work.webp" alt="Schedule a daily briefing on a pod in the iOS app" width="30%" />
+  <img src="apps/site/public/screenshots/showcase/ios-new-work.webp" alt="Schedule a morning release brief in the Compact layout of New work on iPhone" width="30%" />
 </p>
 
-On **iOS**, find a session that needs you, reply to the checkout agent or schedule a daily briefing. Home Screen and Lock Screen widgets, Live Activities, Dynamic Island and the Apple Watch Smart Stack keep decisions in reach. On **Android**, follow the [Work feed](apps/site/public/screenshots/showcase/android-work.webp) through home-screen widgets, notifications and an ongoing watch notification.
+On **iOS**, find a session that needs you, reply to the checkout agent or schedule a morning release brief in the Compact layout. Home Screen and Lock Screen widgets, Live Activities, Dynamic Island and the Apple Watch Smart Stack keep decisions in reach. On **Android**, follow the [Work feed](apps/site/public/screenshots/showcase/android-work.webp) through home-screen widgets, notifications and an ongoing watch notification.
 
 <details>
 <summary>See the iOS widgets and Live Activity</summary>
 
-![Native Apple widget, Live Activity, and Watch Smart Stack component captures with example states](apps/site/public/screenshots/showcase/ios-glances.webp)
+![Work and plan usage widgets, a checkout question in the Live Activity and Dynamic Island, a release brief shortcut, and Lock Screen and Apple Watch cards](apps/site/public/screenshots/showcase/ios-glances.webp)
 
-_Native Apple components with sample data. The iPhone Live Activity mirrors to the Apple Watch Smart Stack._
+_Native SwiftUI previews with sample data. The iPhone Live Activity mirrors to the Apple Watch Smart Stack._
 
 </details>
 

@@ -82,11 +82,15 @@ status logic, and the split view waits for the terminal playback.
 The creation-form capture expands Environment and frames the trigger choices. Its connection credentials are dummy values; the form is never submitted.
 
 Build and install the native **Debug** apps using the [iOS](../../apps/ios/README.md)
-and [Android lab](../../apps/android/e2e/README.md) instructions. Start an iPhone
-simulator and Android emulator, then:
+and [Android lab](../../apps/android/e2e/README.md) instructions. Use a disposable
+iPhone simulator and Android emulator. The Compact capture uses an iPhone 18 Pro
+Max in dark mode with the simulator clock set to 9:41.
 
 ```bash
-OPTIO_SHOWCASE_SIMULATOR=<simulator-uuid> \
+export OPTIO_SHOWCASE_SIMULATOR="<simulator-uuid>"
+xcrun simctl ui "$OPTIO_SHOWCASE_SIMULATOR" appearance dark
+xcrun simctl status_bar "$OPTIO_SHOWCASE_SIMULATOR" override --time 09:41 \
+  --batteryState charged --batteryLevel 100 --cellularMode active --cellularBars 4 --wifiBars 3
 OPTIO_SHOWCASE_EMULATOR=emulator-5562 \
 node scripts/showcase/capture-mobile.mjs
 ```
@@ -96,10 +100,23 @@ Work, Recurring, a conversation, and New work, plus the iOS Overview. It never i
 physical phone. The Android emulator uses a fixed demo clock and suppresses
 heads-up alerts while capturing. The Android capture uses an adb tunnel to the private API and waits for each screen’s example content before capturing. Raw PNGs go to `/tmp/optio-showcase-shots`.
 
-For the Apple component sheet, run
-`WidgetContactSheetTests/testProductGalleryGlances` under the `WidgetSnapshots`
-scheme. Copy the simulator output `optio-widget-shots/product-glances-dark.png` to
-`/tmp/optio-showcase-shots/ios-glances.png`.
+The iPhone New work screen uses Compact with a scheduled morning release brief.
+The Apple component sheet shows that brief in the Start widget and the same
+storefront project in Work, the Live Activity and the Apple Watch Smart Stack.
+To refresh the gallery and the iOS widget reference sheets, run the
+[`WidgetSnapshots` tests](../../apps/ios/README.md#widgets-live-activities-and-apple-watch).
+From the repository root, set `WIDGET_SHOTS` to the `optio-widget-shots` directory
+printed by the test log and copy the dark mode screenshots.
+
+```bash
+cp "$WIDGET_SHOTS/product-glances-dark.png" /tmp/optio-showcase-shots/ios-glances.png
+for size in small medium large; do
+  cp "$WIDGET_SHOTS/sessions-$size-dark.png" "apps/ios/Design/widgets/$size-dark.png"
+done
+cp "$WIDGET_SHOTS/sessions-accessories-dark.png" apps/ios/Design/widgets/rectangular.png
+```
+
+Optimize the captures and rebuild the social card.
 
 ```bash
 # Install cwebp with your package manager if needed.

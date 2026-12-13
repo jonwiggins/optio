@@ -516,10 +516,6 @@ struct WhoSection: View {
         } footer: {
             Text(footer)
         }
-        .task(id: state.draft.runtime) { state.loadCatalog() }
-        .task(id: "\(state.draft.runtime)|\(F.effectiveOwner(state.draft).rawValue)|\(state.isLocal)") {
-            await state.loadCredentials()
-        }
     }
 
     private var footer: String {
@@ -713,6 +709,7 @@ private struct NewPodSecretSheet: View {
 struct WhatSection: View {
     @Bindable var state: WorkFormState
     let editor: PromptEditorController
+    var compact = false
 
     private var placeholder: String {
         if state.isCommand { return "./scripts/report.sh \"$title\"" }
@@ -734,14 +731,18 @@ struct WhatSection: View {
 
     var body: some View {
         Section {
-            PromptEditor(text: Binding(get: { state.draft.prompt }, set: { v in state.edit { $0.prompt = v } }), placeholder: placeholder, controller: editor)
+            PromptEditor(
+                text: Binding(get: { state.draft.prompt }, set: { v in state.edit { $0.prompt = v } }),
+                placeholder: placeholder, controller: editor, minHeight: compact ? 74 : 128
+            )
             if !state.params.isEmpty {
                 ChipRow(chips: state.params.map { Chip(value: $0, label: "{{\($0)}}") }, selection: nil, mono: true) { p in
                     state.edit { d in editor.insert("{{\(p)}}", into: &d.prompt) }
                 }
             }
         } header: {
-            FormSectionHeader("What", question: question, anchor: .prompt) {
+            FormSectionHeader(compact ? (state.isCommand ? "Command" : "Prompt") : "What",
+                              question: compact ? nil : question, anchor: .prompt) {
                 if !state.templates.isEmpty, !state.isCommand {
                     Menu {
                         ForEach(state.templates) { t in
@@ -765,7 +766,7 @@ struct WhatSection: View {
         if state.kind == .localTerminal { return "Optional for a terminal: typed into the shell once it opens." }
         switch state.draft.when {
         case .manual: return nil
-        case .schedule: return "A schedule carries no parameters."
+        case .schedule: return compact ? nil : "A schedule carries no parameters."
         case .webhook: return "Any top-level field of the POSTed JSON is available as {{field}}."
         default: return "Tap a parameter to insert it at the cursor."
         }
