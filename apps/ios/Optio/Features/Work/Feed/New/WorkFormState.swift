@@ -178,6 +178,8 @@ final class WorkFormState {
     var defaultCredential: AgentCredential? { credentials.first { $0.default } }
     private var credentialsKeyNow: String { "\(draft.runtime)|\(F.effectiveOwner(draft).rawValue)" }
 
+    var credentialContext: String { "\(credentialsKeyNow)|\(isLocal)" }
+
     func setCredential(_ c: AgentCredential?) {
         touchedRuntimes.insert(draft.runtime)
         let wasMine = draft.owner == .me
@@ -187,7 +189,7 @@ final class WorkFormState {
             : nil
     }
 
-    /// Fetch how the current runtime may sign in, for the work's owner (the Who section's task).
+    /// Fetch how the current runtime may sign in, for the work's owner (even when Who is collapsed).
     func loadCredentials() async {
         guard showsCredentials else {
             credentials = []
@@ -199,7 +201,7 @@ final class WorkFormState {
         let runtime = draft.runtime
         credentialsLoading = credentials.isEmpty
         if let r = try? await api.listAgentCredentials(agentType: runtime, owner: F.effectiveOwner(draft)),
-           runtime == draft.runtime {
+           !Task.isCancelled, key == credentialsKeyNow, showsCredentials {
             credentials = F.usableCredentials(r.credentials)
             addableCredentials = r.addable
             credentialsKey = key

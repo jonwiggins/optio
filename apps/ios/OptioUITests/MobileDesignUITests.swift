@@ -53,6 +53,9 @@ final class MobileDesignUITests: XCTestCase {
         needsYou.tap()
         XCTAssertFalse(needsYou.isSelected)
         app.buttons["New work"].firstMatch.tap()
+        let standard = app.segmentedControls.buttons["Standard"]
+        XCTAssertTrue(standard.waitForExistence(timeout: 5))
+        if !standard.isSelected { standard.tap() }
         let examples = app.buttons["Use an example"].firstMatch
         XCTAssertTrue(examples.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Open a PR"].exists)
@@ -61,6 +64,53 @@ final class MobileDesignUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open a PR"].waitForExistence(timeout: 3))
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5))
+    }
+
+    func testCompactWorkRoundTrip() throws {
+        let app = try launch(section: "work")
+        let newWork = app.buttons["New work"].firstMatch
+        XCTAssertTrue(newWork.waitForExistence(timeout: 15))
+        newWork.tap()
+        let compact = app.segmentedControls.buttons["Compact"]
+        let standard = app.segmentedControls.buttons["Standard"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(app.buttons["Name & more"].waitForExistence(timeout: 5))
+        if app.frame.height >= 844 {
+            XCTAssertTrue(app.buttons["Name & more"].isHittable, "The ordinary portrait overview fits on a phone")
+        }
+
+        // A layout change by itself neither dirties nor creates a draft.
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(newWork.waitForExistence(timeout: 5))
+        newWork.tap()
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        XCTAssertTrue(compact.isSelected)
+        app.buttons["Use an example"].firstMatch.tap()
+        app.buttons["Scheduled run"].tap()
+        app.buttons["Access"].tap()
+        app.buttons["Owner"].tap()
+        app.buttons["Private"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("Summarize release blockers.")
+        let who = app.buttons["Who"].value as? String
+        XCTAssertNotNil(who)
+        standard.tap()
+        XCTAssertTrue(standard.isSelected)
+        XCTAssertTrue(app.buttons["Daily 09:00 UTC"].firstMatch.waitForExistence(timeout: 5))
+        compact.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Summarize release blockers.")
+        XCTAssertEqual(app.buttons["When"].value as? String, "Daily 09:00 UTC")
+        XCTAssertEqual(app.buttons["Access"].value as? String, "Private")
+        XCTAssertEqual(app.buttons["Who"].value as? String, who)
+        save(app, "ios-new-work-compact")
+        standard.tap()
+        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Discard"].tap()
     }
 
     func testHubDestinationsRemainReachable() throws {

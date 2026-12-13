@@ -9,11 +9,20 @@ scheduled blueprints, Local automations and terminals, pod sessions, persistent
 agents — into one list (`Features/Work/Feed/WorkFeed.swift`, a port of the
 web's `lib/work-feed.ts`) with Active / Recurring / Agents / History / All
 views; rows open the per-kind detail screens (there are no per-kind lists, on
-web or here). Local Automations are edited under Library › Machines. "New work" opens
-the native five-attribute form (`Features/Work/Feed/New/`, a port of the web's
-`components/work-form/`): a grouped Form — When · Where · Who · What · Then ·
-Name — with example presets up top and a pinned bar that describes what the answers
-make and holds the one button that makes it.
+web or here). Local Automations are edited under Library › Machines.
+
+**New work** opens the native creation form. Switch between **Standard** (the
+default) and **Compact** at the top, even midway through a draft. The app
+remembers your choice on this device for each account and server.
+
+- In Standard, scroll through When, Where, Who, Access, What, Then and Name.
+- In Compact, edit the prompt directly and tap a row to change its settings.
+  Tap the stack icon at the top for examples. **Name & more** includes the run
+  name, dependencies and other advanced options when they apply.
+
+Both layouts use the same form and submission flow under `Features/Work/Feed/New/`.
+Tap a missing item in the summary to go directly to it.
+
 Connect to your own Optio API over HTTPS, your local network, or Tailscale. With
 Tailscale, the phone and server join the same tailnet and the app uses the
 server's MagicDNS address.
