@@ -25,8 +25,16 @@ export function connectionSlug(name: string): string {
 // https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/skills/src/parser.rs
 export const CODEX_SKILL_NAME_LIMIT = 64;
 
+/** Match Rust's split_whitespace().join(" "), including Unicode whitespace. */
+export function codexSkillName(name: string): string {
+  return name
+    .split(/\p{White_Space}+/u)
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function codexSkillNameTooLong(name: string): boolean {
-  return [...name.trim().replace(/\s+/g, " ")].length > CODEX_SKILL_NAME_LIMIT;
+  return [...codexSkillName(name)].length > CODEX_SKILL_NAME_LIMIT;
 }
 
 function noteName(name: string, harness: string | null, suffix = ""): string {
@@ -67,6 +75,34 @@ export function connectionSkillNames(
   return { names, reserved: taken, ambiguous };
 }
 
+/**
+ * Codex matches the normalized name in the header, regardless of the
+ * directory. Two matches disable invocation. Give notes precedence and
+ * leave out every ambiguous custom skill until the user picks just one.
+ */
+export function customSkillNames(
+  enabled: { name: string }[],
+  harness: string | null,
+  reserved: ReadonlySet<string>,
+) {
+  const normalize = (name: string) => (harness === "codex" ? codexSkillName(name) : name);
+  const seen = new Set<string>();
+  const conflicts = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const skill of enabled) {
+    const name = normalize(skill.name);
+    if (!name) continue;
+    if (reserved.has(name)) conflicts.add(name);
+    else if (harness === "codex" && seen.has(name)) ambiguous.add(name);
+    seen.add(name);
+  }
+  function nameFor(raw: string) {
+    const name = normalize(raw);
+    return reserved.has(name) || ambiguous.has(name) ? null : name;
+  }
+  return { nameFor, conflicts, ambiguous };
+}
+
 /** The same owner-scoped resources and effective overrides used to build the pod. */
 export function promptSkills(
   env: WorkEnvironmentOptions,
@@ -96,10 +132,20 @@ export function promptSkills(
     harness,
   );
   const skills = enabledIds(env.skills, "skills");
-  const conflicts = new Set(
-    env.skills.filter((s) => skills.has(s.id) && reserved.has(s.name)).map((s) => s.name),
+  const custom = customSkillNames(
+    env.skills.filter((s) => skills.has(s.id)),
+    harness,
+    reserved,
   );
   const out: PromptSkill[] = [];
+  for (const name of custom.ambiguous) {
+    out.push({
+      name,
+      on: false,
+      warning:
+        "Multiple custom skills share this name in Codex. Rename a skill or enable only one under Where → Environment.",
+    });
+  }
   for (const name of ambiguous) {
     out.push({
       name,
@@ -114,13 +160,14 @@ export function promptSkills(
     out.push({
       name,
       on: on.has(conn.id),
-      ...(conflicts.has(name)
+      ...(custom.conflicts.has(name)
         ? { warning: "The connection note takes precedence over a custom skill with this name." }
         : {}),
     });
   }
   for (const s of env.skills) {
-    if (!reserved.has(s.name)) out.push({ name: s.name, on: skills.has(s.id) });
+    const name = custom.nameFor(s.name);
+    if (name) out.push({ name, on: skills.has(s.id) });
   }
   return out;
 }

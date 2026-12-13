@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { customSkills } from "../db/schema.js";
 import { usableBy, visibleOwner, type Actor } from "./ownership.js";
 import { isSafeSkillName } from "../utils/skill-name.js";
-import { codexSkillNameTooLong } from "@optio/shared";
+import { codexSkillName, codexSkillNameTooLong } from "@optio/shared";
 import type {
   CreateCustomSkillInput,
   CustomSkillConfig,
@@ -188,7 +188,9 @@ export function buildSkillSetupFiles(
       if (skill.layout !== "skill-dir") continue;
       for (const f of skill.files ?? []) {
         const sanitized = sanitizeRelativePath(f.relativePath);
-        if (!sanitized || (codexSkillsDir && sanitized === "SKILL.md")) continue;
+        // Codex discovers nested SKILL.md files too. Only our generated
+        // header participates in name resolution with the prompt editor.
+        if (!sanitized || (codexSkillsDir && sanitized.split("/").at(-1) === "SKILL.md")) continue;
         out.push({ path: `${baseDir}/${sanitized}`, content: f.content });
       }
     } else {
@@ -199,7 +201,9 @@ export function buildSkillSetupFiles(
 }
 
 /** Codex requires name and description. Match the name shown in Environment. */
-function codexSkillPrompt({ name, description, prompt }: CustomSkillConfig): string {
+function codexSkillPrompt({ name: rawName, description, prompt }: CustomSkillConfig): string {
+  // Normalize only the header. Keep the validated directory name intact.
+  const name = codexSkillName(rawName);
   const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(prompt);
   const fallback = description?.trim() || `The ${name} skill`;
   if (header) {

@@ -361,6 +361,27 @@ describe("skill-service", () => {
       );
     });
 
+    it("keeps Codex from discovering another skill in an attachment", () => {
+      const skill = {
+        ...baseSkill,
+        id: "s-1",
+        name: "deploy ",
+        layout: "skill-dir" as const,
+        prompt: "Deploy",
+        files: [
+          { relativePath: "examples/SKILL.md", content: "An unrelated skill" },
+          { relativePath: "examples/usage.md", content: "Usage" },
+        ],
+      };
+      const files = buildSkillSetupFiles([skill], "/run/codex/skills");
+      expect(files.map((f) => f.path)).toEqual([
+        "/run/codex/skills/deploy /SKILL.md",
+        "/run/codex/skills/deploy /examples/usage.md",
+      ]);
+      expect(files[0].content).toContain('name: "deploy"');
+      expect(buildSkillSetupFiles([skill])).toHaveLength(3);
+    });
+
     it("uses the Optio name and supplies missing Codex metadata without losing skill files", () => {
       const files = buildSkillSetupFiles(
         [

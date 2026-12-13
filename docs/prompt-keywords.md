@@ -57,8 +57,13 @@ changing its toggle updates these names.
 [Codex limits skill names to 64 characters](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/skills/src/parser.rs).
 Optio shortens connection names to fit, including the `connection-` prefix.
 If the shortened names collide, Optio reserves space for the full ID suffix.
-Custom skills keep their configured names. Codex pods skip oversized custom
-skills and the editor warns on mentions of them.
+Codex trims skill names and turns each run of whitespace into one space.
+If two enabled custom skills now share a name, Optio leaves both out of the
+Codex pod and warns in the editor. Enable just one under **Where → Environment**
+or rename one. A connection note still takes precedence over a custom skill.
+Codex pods skip oversized custom skills and the editor warns on mentions
+of them. Optio omits extra files named `SKILL.md` from Codex skills because
+Codex would discover them as separate skills.
 
 ## Set a goal
 

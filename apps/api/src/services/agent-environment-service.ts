@@ -12,6 +12,7 @@
  */
 import {
   connectionSkillNames,
+  customSkillNames,
   loadWithOverrides,
   type AgentContainerConfig,
   type CustomSkillConfig,
@@ -447,7 +448,8 @@ export async function buildAgentEnvironment(
 
   if (skills.length > 0) {
     // Reserve the entire directory, including files alongside SKILL.md.
-    const effective = skills.filter((skill) => !notes.reserved.has(skill.name));
+    const custom = customSkillNames(skills, agentType, notes.reserved);
+    const effective = skills.filter((skill) => custom.nameFor(skill.name));
     setupFiles.push(...buildSkillSetupFiles(effective, codexSkills));
     log.info({ count: effective.length, agentType }, "Injecting custom skills");
   }

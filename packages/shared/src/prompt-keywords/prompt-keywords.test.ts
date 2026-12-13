@@ -240,6 +240,52 @@ describe("effective skills", () => {
     expect(one(`/${long}`, { ...claude, skills }).severity).toBe("active");
   });
 
+  it("checks and suggests only unambiguous Codex names after whitespace normalization", () => {
+    const item = (id: string, name: string) => ({ id, name, scope: "workspace", default: true });
+    const env = {
+      skills: [
+        item("a", "deploy"),
+        item("b", "\u0085deploy "),
+        item("c", "  release\u00a0  notes "),
+      ],
+      mcpServers: [],
+      repo: null,
+      connections: [],
+      catalog: [],
+    };
+    const ctx = { ...codex, skills: promptSkills(env, "codex") };
+    expect(one("$deploy", ctx)).toMatchObject({
+      severity: "warning",
+      message: expect.stringContaining("Multiple custom skills"),
+    });
+    expect(keywordSuggestions("", ctx).map((s) => s.label)).not.toContain("$deploy");
+    expect(ctx.skills).toContainEqual({ name: "release notes", on: true });
+    const settings = { skills: { remove: ["a"] } };
+    const single = { ...codex, skills: promptSkills(env, "codex", settings) };
+    expect(one("$deploy", single).severity).toBe("active");
+    expect(keywordSuggestions("", single).map((s) => s.label)).toContain("$deploy");
+    expect(promptSkills(env, "claude-code")).toEqual(
+      env.skills.map(({ name }) => ({ name, on: true })),
+    );
+  });
+
+  it("warns on a custom skill shadowing a note after Codex trims its name", () => {
+    const conn = { id: "c", name: "Foo", scope: "workspace", default: true };
+    const env = {
+      skills: [{ ...conn, id: "s", name: "connection-foo " }],
+      mcpServers: [],
+      repo: null,
+      connections: [conn],
+      catalog: [{ ...conn, kind: "connection" as const, parts: ["note" as const], enabled: true }],
+    };
+    const ctx = { ...codex, skills: promptSkills(env, "codex") };
+    expect(one("$connection-foo", ctx)).toMatchObject({
+      severity: "warning",
+      message: expect.stringContaining("takes precedence"),
+    });
+    expect(keywordSuggestions("", ctx).map((s) => s.label)).not.toContain("$connection-foo");
+  });
+
   it("includes only note-bearing, enabled connections usable by this work", () => {
     const item = (id: string) => ({ id, name: id, scope: "workspace", default: true });
     const env = {

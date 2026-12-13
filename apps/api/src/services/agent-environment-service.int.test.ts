@@ -176,6 +176,74 @@ describe("buildAgentEnvironment", () => {
     ).toBe(true);
   });
 
+  it("reserves a connection note even when the custom skill has trailing whitespace", async () => {
+    const ws = await insertWorkspace();
+    const base = { repoUrl: null, workspaceId: ws.id, agentType: "codex", ownerUserId: null };
+    const note = await createConnection(
+      { name: "Foo", providerSlug: "aws", config: { AWS_REGION: "us-east-1" } },
+      ws.id,
+    );
+    await createSkill(
+      {
+        name: "connection-foo ",
+        prompt: "Custom instructions",
+        layout: "skill-dir",
+        files: [{ relativePath: "example.md", content: "Extra instructions" }],
+      },
+      ws.id,
+    );
+    const opts = await environmentOptions(base);
+    const settings = { connections: { add: [note.id] } };
+    const context = {
+      harness: base.agentType,
+      delivery: "start" as const,
+      skills: promptSkills(opts, base.agentType, settings),
+    };
+    const files = filesOf(await build({ ...base, settings })).filter((f) =>
+      f.path.includes("/skills/"),
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0].content).toContain("aws sts get-caller-identity");
+    expect(checkPromptKeywords("$connection-foo", context)[0].message).toContain(
+      "takes precedence",
+    );
+
+    // Without the note, the same mention can load the custom skill.
+    const custom = filesOf(await build(base)).find((f) => f.path.endsWith("/SKILL.md"));
+    expect(custom?.content).toContain("Custom instructions");
+    expect(custom?.content).toContain('name: "connection-foo"');
+    expect(
+      checkPromptKeywords("$connection-foo", {
+        ...context,
+        skills: promptSkills(opts, base.agentType),
+      })[0].severity,
+    ).toBe("active");
+  });
+
+  it("omits both ambiguous Codex skills until only one is enabled", async () => {
+    const ws = await insertWorkspace();
+    const base = { repoUrl: null, workspaceId: ws.id, agentType: "codex", ownerUserId: null };
+    const original = await createSkill({ name: "deploy", prompt: "First" }, ws.id);
+    await createSkill({ name: "\u00a0deploy ", prompt: "Second" }, ws.id);
+    const opts = await environmentOptions(base);
+    const settings = { skills: { remove: [original.id] } };
+    const files = (env: Env) => filesOf(env).filter((f) => f.path.endsWith("/SKILL.md"));
+    expect(files(await build(base))).toHaveLength(0);
+    expect(promptSkills(opts, base.agentType)).toContainEqual({
+      name: "deploy",
+      on: false,
+      warning: expect.stringContaining("Multiple custom skills"),
+    });
+    const single = files(await build({ ...base, settings }));
+    expect(single).toHaveLength(1);
+    expect(single[0].content).toContain("Second");
+    expect(promptSkills(opts, base.agentType, settings)).toContainEqual({
+      name: "deploy",
+      on: true,
+    });
+    expect(skillPaths(await build({ ...base, agentType: "claude-code" }))).toHaveLength(2);
+  });
+
   it("disambiguates collisions between enabled notes with the same slug in both setup and the editor", async () => {
     const w = await world();
     const base = { repoUrl: null, workspaceId: w.ws.id, agentType: "codex", ownerUserId: null };

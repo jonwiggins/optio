@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
-import type { KeywordContext } from "@optio/shared";
+import { promptSkills, type KeywordContext } from "@optio/shared";
 import { PromptEditor } from "./prompt-editor";
 
 afterEach(cleanup);
@@ -68,6 +68,37 @@ describe("PromptEditor", () => {
       />,
     );
     expect(within(list()).getByRole("listitem")).toHaveTextContent(/triage is off for this work/);
+  });
+
+  it("warns about a normalized Codex collision until the user disables one skill", () => {
+    const env = {
+      skills: ["deploy", "deploy "].map((name, index) => ({
+        id: String(index),
+        name,
+        scope: "workspace",
+        default: true,
+      })),
+      connections: [],
+      catalog: [],
+      mcpServers: [],
+      repo: null,
+    };
+    const editor = (remove: string[]) => (
+      <Harness
+        initial="$deploy"
+        context={{
+          harness: "codex",
+          delivery: "start",
+          skills: promptSkills(env, "codex", { skills: { remove } }),
+        }}
+      />
+    );
+    const { rerender } = render(editor([]));
+    const item = () => within(list()).getByRole("listitem");
+    expect(item()).toHaveAttribute("data-severity", "warning");
+    expect(item()).toHaveTextContent(/Multiple custom skills/);
+    rerender(editor(["0"]));
+    expect(item()).toHaveAttribute("data-severity", "active");
   });
 
   it("adds a keyword with one click", () => {
