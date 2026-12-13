@@ -195,9 +195,17 @@ over (`services/local-auth-refresh-service.ts`, `cli/src/local/claude-credential
   one short turn on the smallest model, no tools, no session file) so Claude Code refreshes
   the token with its refresh token and writes the new one where `claude login` does, then
   reads again. Concurrent requests share one renewal. Only when that fails does the server
-  say "sign in again on that machine". Codex needs none of this: a pod's Codex signs in with
-  an OpenAI API key or the managed app-server (`CODEX_AUTH_MODE`), never with a copy of a
-  machine's ChatGPT login.
+  say "sign in again on that machine".
+
+## Codex sign-in
+
+For **My machine**, sign in to Codex on the paired machine. Local runs use the
+Codex CLI and its credentials there.
+
+For **Optio pod**, configure credentials separately. Select Codex in **Who**
+and choose **Add credentials** next to **Signed in with**. The dialog accepts
+an OpenAI API key or a Codex app-server URL. Pairing a machine does not copy
+its ChatGPT login into a pod.
 
 ## Local runs: Tasks and Jobs on your machine
 
@@ -1112,48 +1120,7 @@ before.
 - Terminal survival across daemon restarts (PTYs are daemon children; `claude --continue`
   in the same dir is the recovery path).
 
-## Codex ChatGPT login from your machine
-
-Codex pod work can use your machine's ChatGPT login as well as an OpenAI API key.
-In **Who → Signed in with → Add credentials → ChatGPT login**, choose **Use login
-from _machine_**, or export a short-lived token on macOS and paste it in the same
-form:
-
-```sh
-optio local codex-token | pbcopy
-```
-
-On Linux use `wl-copy` instead of `pbcopy`; on Windows use `clip`. The command
-requires an updated Optio CLI and a Codex CLI signed in with `codex login`. It asks
-Codex's stdio app server for `getAuthStatus` with `includeToken` and `refreshToken`,
-so both file and OS keyring logins work. It emits only the access token. Never
-paste it into chat, logs, or an issue. The setup wizard offers the same controls.
-
-An updated Local daemon advertises `codexCredentials` and answers a provider-tagged
-`credentials` request. Older daemons continue to support Claude only. Importing
-selects personal or organization ownership; members can import their own login,
-and only deployment admins can share a login across the deployment. Tokens are stored encrypted as
-`CODEX_AUTH_TOKEN`, with `CODEX_AUTH_MODE=chatgpt`. No refresh token leaves the
-machine. Credentials do not cross Redis: the API instance connected to that daemon
-performs the import and returns only the outcome.
-
-A daemon import remembers its source machine. The token-validation worker refreshes
-that source when the token has less than ten minutes left, and reconnecting the
-source checks again. Automatic refresh does not switch ChatGPT accounts. Manual
-pastes disconnect the source; pasted tokens must be replaced when they expire.
-Removing a credential or switching sign-in methods stops automatic renewal.
-
-Every Codex run writes an access-only `auth.json` with mode 600 inside its private
-`CODEX_HOME`, which is removed with the run home. Concurrent pods never receive the
-machine's rotating refresh token. The integration was checked with Codex CLI
-0.164.0, including a real access-only inference turn. Background refresh requires
-the source machine and its updated daemon to be online.
-
-OpenAI documents local login storage and copying a login cache to headless hosts
-in [Codex authentication](https://learn.chatgpt.com/docs/auth). Optio shares only
-the short-lived access credential and leaves renewal on the source machine.
-
-### One session workspace for local and pod work
+## One session workspace for local and pod work
 
 The `/work/:id` sidebar uses the Local session rail for both locations. Local
 terminals and pod sessions share search (including agent and location), stable
