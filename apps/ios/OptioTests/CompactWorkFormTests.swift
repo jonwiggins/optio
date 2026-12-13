@@ -139,6 +139,108 @@ final class CompactWorkFormTests: XCTestCase {
     }
 
     @MainActor
+    func testLateRepoOptionsKeepOnlyTheEditedParametersInTheSubmittedSpec() throws {
+        let settings = WorkFormDefaults(agentOptions: ["gemini": [
+            "geminiApprovalMode": .string("yolo"), "geminiModel": .string("saved-model"),
+        ]])
+        let repo = try XCTUnwrap(SessionFormRepo([
+            "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+            "defaultAgentType": .string("codex"),
+            "geminiApprovalMode": .string("default"), "geminiModel": .string("gemini-2.5-pro"),
+        ]))
+        for early in [true, false] {
+            for (key, value) in [
+                ("geminiModel", "gemini-2.5-flash"), ("geminiApprovalMode", "yolo"), ("geminiApprovalMode", ""),
+            ] {
+                let state = WorkFormState(api: APIClient())
+                state.applySavedDefaults(settings)
+                if !early { state.applyRepos([repo]) }
+                state.setRuntime("gemini")
+                state.setOption(key, .string(value))
+                state.edit { $0.prompt = "Check release" }
+                if early { state.applyRepos([repo]) }
+                XCTAssertTrue(state.canSubmit)
+                let body = WorkForm.specFor(state.draft, repoUrl: state.effectiveRepoUrl, name: "Check")
+                let options = try XCTUnwrap(body["who"]?.objectValue?["agentOptions"]?.objectValue)
+                XCTAssertEqual(options["geminiModel"], .string(key == "geminiModel" ? value : "gemini-2.5-pro"))
+                let approval = key == "geminiApprovalMode" ? value : "default"
+                XCTAssertEqual(options["geminiApprovalMode"], approval.isEmpty ? nil : .string(approval))
+            }
+        }
+    }
+
+    @MainActor
+    func testLateRepoOptionsRespectSavedSettingsAndExplicitResets() throws {
+        let settings = WorkFormDefaults(agentOptions: ["gemini": ["geminiApprovalMode": .string("auto_edit")]])
+        let repo = try XCTUnwrap(SessionFormRepo([
+            "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+            "geminiApprovalMode": .string("yolo"), "geminiModel": .string("gemini-2.5-pro"),
+        ]))
+        for reset in [true, false] {
+            let state = WorkFormState(api: APIClient())
+            state.applySavedDefaults(settings)
+            state.setRuntime("gemini")
+            if reset { state.resetLastSettings() }
+            state.setOption("geminiModel", .string("gemini-2.5-flash"))
+            state.applyRepos([repo])
+            XCTAssertEqual(state.draft.agentOptions["geminiApprovalMode"], .string(reset ? "yolo" : "auto_edit"))
+            XCTAssertEqual(state.draft.agentOptions["geminiModel"], .string("gemini-2.5-flash"))
+        }
+    }
+
+    @MainActor
+    func testLateRepoOptionsKeepSignInAndProviderModelTogether() throws {
+        let repo = try XCTUnwrap(SessionFormRepo([
+            "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+            "defaultAgentType": .string("codex"), "claudeModel": .string("sonnet"), "claudeEffort": .string("medium"),
+        ]))
+        let provider = ModelProvider(
+            id: "p", workspaceId: "w", ownerUserId: "a", ownerName: nil, kind: .bedrock, name: "Bedrock",
+            agents: [.claudeCode], region: "us-west-2",
+            models: ModelProviderModels(claudeCode: [ModelProviderModel(id: "custom-model")]),
+            localAwsProfile: nil, podCredential: .accessKey, hasPodCredentials: true, mine: true,
+            canEdit: true, createdAt: "", updatedAt: ""
+        )
+        let account = AgentCredential(
+            id: "secret:11111111-1111-1111-1111-111111111111", kind: .secret, method: .apiKey,
+            label: "Personal account", secretName: "ANTHROPIC_API_KEY", owner: .me, ownerUserId: "a", default: false
+        )
+        for useProvider in [true, false] {
+            let state = WorkFormState(api: APIClient())
+            state.providers = [provider]
+            state.credentials = [account]
+            if useProvider { state.setProvider(provider) } else { state.setCredential(account) }
+            state.applyRepos([repo])
+            XCTAssertEqual(state.draft.runtime, "claude-code")
+            XCTAssertEqual(state.draft.owner, .me)
+            XCTAssertEqual(WorkForm.credentialId(state.draft), useProvider ? nil : account.id)
+            XCTAssertEqual(WorkForm.modelProviderId(state.draft), useProvider ? provider.id : nil)
+            XCTAssertEqual(state.draft.agentOptions["claudeModel"], .string(useProvider ? "custom-model" : "sonnet"))
+            XCTAssertEqual(state.draft.agentOptions["claudeEffort"], .string("medium"))
+        }
+
+        // Changing back to organization work drops private sign-in. Even a
+        // repo without its own defaults must not restore the discarded picks.
+        let unconfigured = try XCTUnwrap(SessionFormRepo(["id": .string("app"), "repoUrl": .string("https://github.com/acme/app")]))
+        for saved in [
+            ["modelProvider": AnyCodable.string(provider.id), "claudeModel": .string("custom-model")],
+            ["credential": AnyCodable.string(account.id)],
+        ] {
+            let state = WorkFormState(api: APIClient())
+            state.providers = [provider]
+            state.credentials = [account]
+            state.applySavedDefaults(WorkFormDefaults(agentOptions: ["claude-code": saved]))
+            state.setRuntime("claude-code")
+            state.setOwner(.me)
+            state.setOwner(.workspace)
+            state.applyRepos([unconfigured])
+            XCTAssertEqual(state.draft.owner, .workspace)
+            XCTAssertNil(WorkForm.credentialId(state.draft))
+            XCTAssertNil(WorkForm.modelProviderId(state.draft))
+        }
+    }
+
+    @MainActor
     func testCompactSummaryShowsEffectiveMergePolicyAndSelectedBranch() throws {
         let state = WorkFormState(api: APIClient())
         state.applyPreset("assign")

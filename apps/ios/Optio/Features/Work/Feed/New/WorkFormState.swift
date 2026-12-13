@@ -54,6 +54,8 @@ final class WorkFormState {
     var reposLoading = true
     private var editedBranch = false
     private var pickedRuntime = false
+    private var editedOptionKeys: Set<String> = []
+    private var editingSavedOptions = false
     var hosts: [LocalHost] = []
     var hostsLoading = true
     var templates: [PromptTemplateRow] = []
@@ -119,6 +121,7 @@ final class WorkFormState {
     /// (unless you've changed them here); else the repo's column defaults.
     private func startFromSavedOptions() {
         guard draft.agentOptions.isEmpty else { return }
+        editedOptionKeys.removeAll()
         let saved = touchedRuntimes.contains(draft.runtime) ? nil : F.savedOptions(savedDefaults, runtime: draft.runtime, providers: providers)
         draft = F.startWith(draft, runtime: draft.runtime, repo: repoRow?.raw, saved: saved, providers: providers)
     }
@@ -147,6 +150,7 @@ final class WorkFormState {
 
     /// Back to the repo's defaults: its agent (when it can run here) and that agent's parameters.
     func resetRepoDefaults() {
+        editedOptionKeys.removeAll()
         touchedRuntimes.insert(draft.runtime)
         let repo = repoRow?.raw
         edit { d in d = F.resetToRepoDefaults(d, repo: repo) }
@@ -162,7 +166,7 @@ final class WorkFormState {
     }
 
     func setProvider(_ p: ModelProvider?) {
-        touchedRuntimes.insert(draft.runtime)
+        recordOptionEdit(F.modelProviderKey)
         let wasMine = draft.owner == .me
         edit { d in d = F.pickProvider(d, p) }
         ownerNote = (!wasMine && draft.owner == .me && !isLocal) ? "Private now — \(p?.name ?? "this provider") is yours, so the work runs as you." : nil
@@ -170,7 +174,10 @@ final class WorkFormState {
 
     func setOwner(_ owner: ResourceOwner) {
         ownerNote = nil
-        edit { d in d = F.setOwner(d, owner, providers: providers, secrets: pickable, credentials: credentials) }
+        let next = F.setOwner(draft, owner, providers: providers, secrets: pickable, credentials: credentials)
+        // A switch to Organization can explicitly clear a personal sign-in.
+        if next.agentOptions != draft.agentOptions { recordOptionEdit(F.credentialKey, F.modelProviderKey) }
+        edit { $0 = next }
     }
 
     // MARK: Credentials ("Signed in with")
@@ -184,7 +191,7 @@ final class WorkFormState {
     var credentialContext: String { "\(credentialsKeyNow)|\(isLocal)" }
 
     func setCredential(_ c: AgentCredential?) {
-        touchedRuntimes.insert(draft.runtime)
+        recordOptionEdit(F.credentialKey, F.modelProviderKey)
         let wasMine = draft.owner == .me
         edit { d in d = F.pickCredential(d, c, providers: providers) }
         ownerNote = (!wasMine && draft.owner == .me && !isLocal)
@@ -274,6 +281,7 @@ final class WorkFormState {
     func applyPreset(_ id: String) {
         guard let p = F.preset(id) else { return }
         draft = F.normalize(p.apply(draft))
+        editedOptionKeys.removeAll()
         preset = id
         touched = true
         adoptFirstRepoIfNeeded()
@@ -361,8 +369,16 @@ final class WorkFormState {
         adoptHostIfNeeded()
     }
 
-    func setOption(_ key: String, _ value: F.OptionValue) {
+    /// Before the first repo arrives, any initial options came from saved
+    /// settings. A reset or a runtime change starts a fresh set of edits.
+    private func recordOptionEdit(_ keys: String...) {
+        if editedOptionKeys.isEmpty { editingSavedOptions = !draft.agentOptions.isEmpty }
+        editedOptionKeys.formUnion(keys)
         touchedRuntimes.insert(draft.runtime)
+    }
+
+    func setOption(_ key: String, _ value: F.OptionValue) {
+        recordOptionEdit(key)
         edit { $0.agentOptions[key] = value }
     }
 
@@ -396,8 +412,22 @@ final class WorkFormState {
         draft.repoUrl = first.repoUrl
         if !editedBranch { draft.repoBranch = first.defaultBranch }
 
-        guard F.repoDefaultsApply(draft), !touchedRuntimes.contains(draft.runtime) else { return }
-        if pickedRuntime {
+        guard F.repoDefaultsApply(draft) else { return }
+        if !editedOptionKeys.isEmpty {
+            // Resolve the same defaults as a pick made after loading, then
+            // keep only explicit edits (including a cleared option). A model
+            // selected from a custom provider belongs to that provider.
+            let current = draft.agentOptions
+            var options = F.startingOptions(draft, runtime: draft.runtime, repo: first.raw,
+                                            saved: editingSavedOptions ? current : nil).options
+            let model = F.modelField(forRuntime: draft.runtime)
+            if F.modelProviderId(draft) != nil,
+               editedOptionKeys.contains(F.modelProviderKey) || editedOptionKeys.contains(model) {
+                editedOptionKeys.formUnion([F.modelProviderKey, model])
+            }
+            for key in editedOptionKeys { options[key] = current[key] }
+            draft.agentOptions = options
+        } else if pickedRuntime || touchedRuntimes.contains(draft.runtime) {
             // Keep the chosen agent. Its untouched options now have a repo to
             // resolve against, just as if the runtime had been picked last.
             draft.agentOptions = [:]
