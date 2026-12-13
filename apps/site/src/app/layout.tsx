@@ -17,6 +17,10 @@ const ibmPlexMono = IBM_Plex_Mono({
   variable: "--font-ibm-mono",
 });
 
+const title = "Optio — Coding agent orchestration for your software factory";
+const description =
+  "Build a self-hosted AI software factory with Optio. Run coding agents on Kubernetes or your own machines and follow pull requests, CI checks and reviews.";
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://optio.host"),
   icons: {
@@ -27,18 +31,16 @@ export const metadata: Metadata = {
     apple: "/apple-touch-icon.png",
   },
   title: {
-    default: "Optio — All your agent work. One place to run it.",
+    default: title,
     template: "%s | Optio",
   },
-  description:
-    "Run coding agents, automate workflows, and pick up sessions from native iOS and Android apps. Self-hosted on Kubernetes and your own machines. Open source, MIT licensed.",
+  description,
   openGraph: {
     type: "website",
     locale: "en_US",
     siteName: "Optio",
-    title: "Optio — All your agent work. One place to run it.",
-    description:
-      "Coding agents, scheduled jobs, event automations, and interactive sessions. Your cluster, your machines, and native apps in your pocket.",
+    title,
+    description,
     images: [
       {
         url: "/og-image.png",
@@ -50,9 +52,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Optio — All your agent work. One place to run it.",
-    description:
-      "Coding agents, scheduled jobs, event automations, and interactive sessions. Your cluster, your machines, and native apps in your pocket.",
+    title,
+    description,
     images: ["/og-image.png"],
   },
   robots: {

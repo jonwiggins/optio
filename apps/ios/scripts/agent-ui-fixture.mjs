@@ -1,4 +1,4 @@
-// Isolated, in-memory protocol fixture for OptioAssistantWorkspaceUITests.
+// Isolated, in-memory protocol fixture for the Agent and New work UI tests.
 // Run: node apps/ios/scripts/agent-ui-fixture.mjs
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -39,6 +39,10 @@ const sessions = [
   clients: new Set(),
 }));
 const send = (s, f) => s.clients.forEach((c) => c.readyState === 1 && c.send(JSON.stringify(f)));
+// Let the New work test open a detail and edit the draft while the initial
+// repo request is in flight, without sleeping or depending on simulator speed.
+let pendingRepos;
+let repoRequests = 0;
 const server = http.createServer(async (req, res) => {
   let raw = "";
   for await (const c of req) raw += c;
@@ -49,6 +53,31 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(v));
   };
   if (path === "/fixture") return json({ fixture: "optio-agent-ui" });
+  if (path === "/fixture/repos/hold") {
+    pendingRepos?.resolve();
+    pendingRepos = Promise.withResolvers();
+    repoRequests = 0;
+    return json(repoRequests);
+  }
+  if (path === "/fixture/repos/release") {
+    pendingRepos?.resolve();
+    pendingRepos = undefined;
+    return json(repoRequests);
+  }
+  if (path === "/api/repos" && pendingRepos) {
+    repoRequests++;
+    await pendingRepos.promise;
+    return json({
+      repos: [
+        {
+          id: "11111111-1111-1111-1111-111111111111",
+          fullName: "demo/catalog",
+          repoUrl: "https://github.com/demo/catalog",
+          defaultBranch: "develop",
+        },
+      ],
+    });
+  }
   if (path === "/api/auth/me")
     return json({
       user: { id: "fixture", displayName: "UI Tester", workspaceRole: "admin" },

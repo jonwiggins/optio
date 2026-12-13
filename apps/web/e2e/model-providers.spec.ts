@@ -45,6 +45,11 @@ test.describe("Model providers", () => {
       body: JSON.stringify({ name: secretName, value: "x" }),
     });
 
+    // Keep the fixture's Bedrock choice out of the shared e2e user's next
+    // form. Its seeded Local machine cannot use this provider.
+    await page.route("**/api/me/work-defaults", (route) =>
+      route.fulfill({ json: { defaults: {} } }),
+    );
     await page.goto("/work/new");
     await expect(page.getByRole("heading", { name: "New work" })).toBeVisible({
       timeout: 30_000,

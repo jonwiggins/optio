@@ -52,6 +52,31 @@ export interface TriggerConfig {
   ticketLabels?: string[];
 }
 
+/** Picking a trigger by hand and starting on the deployment's only trigger use the same defaults. */
+export function triggerConfigFor(
+  type: TriggerType,
+  current: TriggerConfig,
+  features: DeploymentFeatures,
+  savedWebhook?: TriggerConfig,
+): TriggerConfig {
+  switch (type) {
+    case "manual":
+      return { type };
+    case "schedule":
+      return { type, cronExpression: current.cronExpression ?? "0 9 * * *" };
+    case "webhook":
+      if (current.type === type) return current;
+      if (savedWebhook?.type === type) return savedWebhook;
+      return { type, webhookPath: `hook-${randomSlug()}`, webhookKey: newTriggerSecret() };
+    case "ticket":
+      return {
+        type,
+        ticketSource: current.ticketSource ?? defaultTicketSource(features),
+        ticketLabels: current.ticketLabels ?? [],
+      };
+  }
+}
+
 const CRON_PRESETS: Array<{ label: string; expr: string }> = [
   { label: "Every hour", expr: "0 * * * *" },
   { label: "Every 6h", expr: "0 */6 * * *" },
@@ -82,6 +107,8 @@ interface Props {
   hideManual?: boolean;
   /** Optional label shown above the type pills. */
   label?: string;
+  /** A compact control that still uses this picker's initialization for built-in triggers. */
+  typePicker?: (pick: (type: TriggerType) => void) => React.ReactNode;
   /** Extra pills rendered after the built-in ones (e.g. event triggers the caller owns). */
   extra?: React.ReactNode;
   /** True when one of the caller's extra pills is the active one. */
@@ -103,6 +130,7 @@ export function TriggerSelector({
   hideManual = false,
   label,
   extra,
+  typePicker,
   extraActive = false,
   hideConfig = false,
   manualLabel = "Manual",
@@ -121,71 +149,62 @@ export function TriggerSelector({
     return preset ? `Runs: ${preset} (UTC)` : "Five-field cron expression (UTC).";
   }, [value.type, value.cronExpression]);
 
-  const setType = (t: TriggerType) => {
-    const next: TriggerConfig = { type: t };
-    if (t === "schedule") next.cronExpression = value.cronExpression ?? "0 9 * * *";
-    if (t === "webhook") {
-      if (value.type === "webhook") return onChange(value);
-      if (savedWebhook?.type === "webhook") return onChange(savedWebhook);
-      next.webhookPath = `hook-${randomSlug()}`;
-      next.webhookKey = newTriggerSecret();
-    }
-    if (t === "ticket") {
-      next.ticketSource = value.ticketSource ?? defaultTicketSource(features);
-      next.ticketLabels = value.ticketLabels ?? [];
-    }
-    onChange(next);
-  };
+  const setType = (type: TriggerType) =>
+    onChange(triggerConfigFor(type, value, features, savedWebhook));
 
   return (
     <div className="space-y-3">
       {label && <label className="block text-sm text-text-muted">{label}</label>}
-      <SegmentedGroup
-        size="md"
-        surface={inset ? "bg" : "card"}
-        columns={evenColumns(
-          (hideManual || !offers("manual") ? 0 : 1) + builtIn + Children.count(extra),
-          PILLS_PER_ROW,
-        )}
-      >
-        {!hideManual && offers("manual") && (
-          <TriggerTypeButton
-            icon={<Play className="w-3.5 h-3.5" />}
-            label={manualLabel}
-            active={!extraActive && value.type === "manual"}
-            onClick={() => setType("manual")}
-            disabled={disabledTypes.manual}
-          />
-        )}
-        {offers("schedule") && (
-          <TriggerTypeButton
-            icon={<Clock className="w-3.5 h-3.5" />}
-            label="Schedule"
-            active={!extraActive && value.type === "schedule"}
-            onClick={() => setType("schedule")}
-            disabled={disabledTypes.schedule}
-          />
-        )}
-        {offers("webhook") && (
-          <TriggerTypeButton
-            icon={<Webhook className="w-3.5 h-3.5" />}
-            label="Webhook"
-            active={!extraActive && value.type === "webhook"}
-            onClick={() => setType("webhook")}
-            disabled={disabledTypes.webhook}
-          />
-        )}
-        {offers("ticket") && (
-          <TriggerTypeButton
-            icon={<Ticket className="w-3.5 h-3.5" />}
-            label="Ticket"
-            active={!extraActive && value.type === "ticket"}
-            onClick={() => setType("ticket")}
-            disabled={disabledTypes.ticket}
-          />
-        )}
-        {extra}
-      </SegmentedGroup>
+      {typePicker ? (
+        typePicker(setType)
+      ) : (
+        <SegmentedGroup
+          size="md"
+          surface={inset ? "bg" : "card"}
+          columns={evenColumns(
+            (hideManual || !offers("manual") ? 0 : 1) + builtIn + Children.count(extra),
+            PILLS_PER_ROW,
+          )}
+        >
+          {!hideManual && offers("manual") && (
+            <TriggerTypeButton
+              icon={<Play className="w-3.5 h-3.5" />}
+              label={manualLabel}
+              active={!extraActive && value.type === "manual"}
+              onClick={() => setType("manual")}
+              disabled={disabledTypes.manual}
+            />
+          )}
+          {offers("schedule") && (
+            <TriggerTypeButton
+              icon={<Clock className="w-3.5 h-3.5" />}
+              label="Schedule"
+              active={!extraActive && value.type === "schedule"}
+              onClick={() => setType("schedule")}
+              disabled={disabledTypes.schedule}
+            />
+          )}
+          {offers("webhook") && (
+            <TriggerTypeButton
+              icon={<Webhook className="w-3.5 h-3.5" />}
+              label="Webhook"
+              active={!extraActive && value.type === "webhook"}
+              onClick={() => setType("webhook")}
+              disabled={disabledTypes.webhook}
+            />
+          )}
+          {offers("ticket") && (
+            <TriggerTypeButton
+              icon={<Ticket className="w-3.5 h-3.5" />}
+              label="Ticket"
+              active={!extraActive && value.type === "ticket"}
+              onClick={() => setType("ticket")}
+              disabled={disabledTypes.ticket}
+            />
+          )}
+          {extra}
+        </SegmentedGroup>
+      )}
 
       {!hideConfig && !extraActive && value.type === "schedule" && (
         <div className={`p-3 rounded-lg ${panelBg} border border-border space-y-2`}>

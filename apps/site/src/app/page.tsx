@@ -4,6 +4,8 @@ import { ProductTour } from "@/components/product-tour";
 import { CodeBlock } from "@/components/docs/code-block";
 
 const github = "https://github.com/jonwiggins/optio";
+const overview =
+  "Build your software factory with Optio. Run coding agents and automations on your Kubernetes cluster or your own machines.";
 const runtimes = [
   "Claude Code",
   "OpenAI Codex",
@@ -82,8 +84,7 @@ export default function Home() {
             name: "Optio",
             applicationCategory: "DeveloperApplication",
             operatingSystem: "Web, iOS, Android; Kubernetes server",
-            description:
-              "Self-hosted orchestration for coding agents, automated workflows, and interactive sessions.",
+            description: overview,
             url: "https://optio.host",
             license: `${github}/blob/main/LICENSE`,
             offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
@@ -110,10 +111,7 @@ export default function Home() {
                 Turn a prompt into a pull request. Put a workflow on a schedule. Pick up a session
                 from your phone.
               </p>
-              <p className="hero-description">
-                Optio runs coding agents and automations on your Kubernetes cluster or your own
-                machines—with one place to follow the work.
-              </p>
+              <p className="hero-description">{overview}</p>
               <div className="landing-actions">
                 <a href={github} className="landing-button primary">
                   View on GitHub <span aria-hidden="true">↗</span>

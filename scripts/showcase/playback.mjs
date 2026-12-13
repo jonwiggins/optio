@@ -72,9 +72,13 @@ const records = [
     agent: "claude-code",
     attention: "needs_you",
     trigger: m.examples.local,
-    query: "Make checkout easier to use from the keyboard. Preserve the payment flow.",
+    query: "Make checkout work with just a keyboard. Keep payment validation intact.",
+    followUp: [
+      "Tab escapes to the cart behind the dialog. I’ll keep focus inside checkout and return it to the cart on close.",
+      "Please add a regression test and check WebKit too.",
+    ],
     reply:
-      "Ready for your review\n\nThe checkout dialog now keeps focus inside the form and returns it to the trigger when it closes.\n\n• Added Escape to dismiss and clear field labels.\n• Preserved payment validation and submission.\n• Added keyboard navigation coverage.\n\nWould you like me to open a draft PR?",
+      "Ready for your review\n\nTab now stays inside checkout. Escape closes the dialog and returns focus to the cart.\n\n• Added a focus trap in CheckoutDialog.tsx.\n• Verified that invalid cards still block payment.\n• All 12 tests pass in WebKit and Chromium.\n\nShould I open a draft PR for the accessibility team?",
     screen: [
       "Claude Code  ·  storefront",
       "Example session · simulated activity",
@@ -116,16 +120,22 @@ const records = [
     agent: null,
     attention: "idle",
     screen: [
-      "Storefront  ·  example workspace",
+      "Storefront  ·  checkout regression suite",
       "",
-      "$ pnpm test:smoke",
+      "$ pnpm test:smoke --project webkit",
+      "  Running 4 tests using 2 workers",
       "",
       "✓ Product catalog loads",
       "✓ Search preserves query state",
       "✓ Checkout supports keyboard navigation",
       "✓ API health check passes",
       "",
-      "4 checks passed · example output",
+      "4 passed (6.8s)",
+      "",
+      "$ git diff --stat",
+      " src/ui/CheckoutDialog.tsx  | 18 ++++++++++++++----",
+      " tests/keyboard.spec.ts     | 26 ++++++++++++++++++++++++++",
+      " 2 files changed, 40 insertions(+), 4 deletions(-)",
       "",
       "$",
     ],
@@ -152,27 +162,29 @@ for (const s of records) {
   sessions.set(t.id, s);
   m.live[s.key] = t.id;
   await new Promise((r) => setTimeout(r, 250));
-  send({ type: "attention", terminalId: t.id, state: s.attention, reason: "Example activity" });
+  send({
+    type: "attention",
+    terminalId: t.id,
+    state: s.attention,
+    reason: s.attention === "needs_you" ? "Open a draft PR for review?" : "activity",
+  });
   send({
     type: "preview",
     terminalId: t.id,
-    preview: s.reply?.replace("## ", "").split("\n")[0] ?? "Example shell ready",
+    preview: s.reply?.replace("## ", "").split("\n")[0] ?? "4 smoke checks passed",
     lastActivityAt: new Date().toISOString(),
   });
   if (s.agent)
     send({
       type: "transcript",
       terminalId: t.id,
-      entries: [
-        {
-          seq: 1,
-          role: "user",
-          kind: "text",
-          text: s.query,
-          at: new Date(Date.now() - 150000).toISOString(),
-        },
-        { seq: 2, role: "assistant", kind: "text", text: s.reply, at: new Date().toISOString() },
-      ],
+      entries: [s.query, ...(s.followUp ?? []), s.reply].map((text, i, entries) => ({
+        seq: i + 1,
+        role: i % 2 === 0 ? "user" : "assistant",
+        kind: "text",
+        text,
+        at: new Date(Date.now() - (entries.length - i - 1) * 60000).toISOString(),
+      })),
     });
 }
 send({
