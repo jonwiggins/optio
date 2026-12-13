@@ -1085,6 +1085,119 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
     expect(page.backfilling).toBe(false);
     expect(page.entries.map((e) => e.text)).toEqual(["Triage PR #607", "…", "Do not merge."]);
   });
+  it("claims a session started outside Optio: the daemon finds it, the server resumes it", async () => {
+    const SESSION = "8672b843-21cc-417c-b448-d94edc82df7d";
+    type ClaimBody = TerminalBody & {
+      reused: boolean;
+      error?: string;
+      details?: string;
+      session?: Json;
+    };
+    const claim = (hostId: string, body: Json) =>
+      api<ClaimBody>(`/api/local/hosts/${hostId}/claim`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+
+    // A daemon from before claiming is never asked.
+    const olderId = await registerHost("e2e-claim-older");
+    const older = new FakeDaemon(wsBase);
+    cleanups.push(() => older.close());
+    await older.connect(olderId, DIRS);
+    await waitFor(async () => {
+      const { body } = await api<{ hosts: Array<HostBody["host"] & { claimSessions?: boolean }> }>(
+        "/api/local/hosts",
+      );
+      return body.hosts.find((h) => h.id === olderId)?.state === "online" ? true : null;
+    });
+    const unsupported = await claim(olderId, { key: SESSION });
+    expect(unsupported.status).toBe(409);
+    expect(unsupported.body.details).toBe("unsupported");
+
+    const hostId = await registerHost("e2e-claim");
+    const daemon = new FakeDaemon(wsBase);
+    cleanups.push(() => daemon.close());
+    await daemon.connect(hostId, DIRS, [], { claimSessions: true });
+    await waitFor(async () => {
+      const { body } = await api<{ hosts: Array<HostBody["host"] & { claimSessions?: boolean }> }>(
+        "/api/local/hosts",
+      );
+      return body.hosts.find((h) => h.id === hostId)?.claimSessions ? true : null;
+    });
+
+    // Nothing that holds an id is refused before the machine is asked.
+    const junk = await claim(hostId, { key: "claude --resume ../../etc/passwd" });
+    expect(junk.status).toBe(400);
+    expect(junk.body.details).toBe("invalid_id");
+
+    // Not on this machine.
+    const missing = claim(hostId, { key: SESSION });
+    const ask1 = await daemon.next((m) => m.type === "session-lookup");
+    expect(ask1).toMatchObject({ sessionId: SESSION });
+    daemon.send({
+      type: "session-lookup-result",
+      requestId: ask1.requestId,
+      error: "No Claude Code or Codex session on this machine",
+      code: "not_found",
+    });
+    expect((await missing).status).toBe(404);
+
+    // Still open in another terminal: refused even with a legacy override. The
+    // pasted command names the agent, so only Claude Code's sessions are searched.
+    const session = {
+      agent: "claude-code",
+      sessionId: SESSION,
+      cwd: "/tmp/e2e-repo/web",
+      dir: "/tmp/e2e-repo/web",
+      title: "Fix the flaky login test",
+      live: "Claude Code (pid 4242) has this session open",
+    };
+    const live = claim(hostId, { key: `claude --resume ${SESSION.toUpperCase()}` });
+    const ask2 = await daemon.next((m) => m.type === "session-lookup");
+    expect(ask2).toMatchObject({ sessionId: SESSION, agent: "claude-code" });
+    daemon.send({ type: "session-lookup-result", requestId: ask2.requestId, session });
+    const refused = await live;
+    expect(refused.status).toBe(409);
+    expect(refused.body.details).toBe("session_live");
+    expect(refused.body.session).toMatchObject({ cwd: "/tmp/e2e-repo/web" });
+
+    const forced = claim(hostId, { key: SESSION, force: true });
+    const ask3 = await daemon.next((m) => m.type === "session-lookup");
+    daemon.send({ type: "session-lookup-result", requestId: ask3.requestId, session });
+    expect((await forced).status).toBe(409);
+
+    const closed = claim(hostId, { key: SESSION });
+    const ask4 = await daemon.next((m) => m.type === "session-lookup");
+    daemon.send({
+      type: "session-lookup-result",
+      requestId: ask4.requestId,
+      session: { ...session, live: undefined },
+    });
+    const claimed = await closed;
+    expect(claimed.status).toBe(201);
+    expect(claimed.body.terminal).toMatchObject({
+      dir: "/tmp/e2e-repo/web",
+      state: "launching",
+      spec: { kind: "agent", agent: "claude-code", resumeSessionId: SESSION },
+    });
+    const spawn = await daemon.next((m) => m.type === "spawn");
+    expect(spawn).toMatchObject({
+      terminalId: claimed.body.terminal.id,
+      dir: "/tmp/e2e-repo/web",
+      spec: { kind: "agent", agent: "claude-code", resumeSessionId: SESSION },
+    });
+    daemon.send({ type: "started", terminalId: claimed.body.terminal.id });
+    await waitFor(async () =>
+      (await getTerminal(claimed.body.terminal.id)).state === "running" ? true : null,
+    );
+
+    // Claiming it again finds the open terminal without asking the machine.
+    const again = await claim(hostId, { key: SESSION });
+    expect(again.status).toBe(200);
+    expect(again.body.reused).toBe(true);
+    expect(again.body.terminal.id).toBe(claimed.body.terminal.id);
+  });
+
   it("adds and removes a machine's directories through its daemon", async () => {
     type HostDirs = HostBody["host"] & { dirs: Json[]; manageDirs?: boolean };
     type DirBody = { host: HostDirs; path: string };

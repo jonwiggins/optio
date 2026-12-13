@@ -112,6 +112,34 @@ describe("readSessionTranscript", () => {
     expect(entries[3].text).toBe("Do not merge — it's a test.");
   });
 
+  it("omits unverified child histories on both backfill paths for claims", () => {
+    const configDir = claudeDir(conversation());
+    const folder = join(configDir, "projects", "-home-dev-optio", SESSION, "subagents");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "agent-a1.jsonl"),
+      JSON.stringify({
+        ...line("user", "private turn", "/outside"),
+        isSidechain: true,
+        agentId: "a1",
+      }) + "\n",
+    );
+    const opts = {
+      agent: "claude-code",
+      sessionId: SESSION,
+      allowedDirs: ["/home/dev/optio"],
+      configDir,
+    };
+    expect(readSessionTranscript(opts).subagents).toHaveLength(1);
+    const parent = readSessionTranscript({ ...opts, claimSession: true });
+    expect(parent.entries).toHaveLength(4);
+    expect(parent.subagents).toEqual([]);
+    expect(readSessionTranscript({ ...opts, claimSession: true, subagentsOnly: true })).toEqual({
+      entries: [],
+      subagents: [],
+    });
+  });
+
   it("accepts a session that ran below an allowlisted dir", () => {
     const configDir = claudeDir(conversation("/home/dev/optio/apps/api"));
     const { entries } = readSessionTranscript({

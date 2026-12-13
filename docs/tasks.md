@@ -22,6 +22,8 @@ The New work form (`/work/new`, `apps/web/src/components/work-form/`) asks these
 
 > Started by GitHub events, a Claude Code run in an Optio pod with acme/app that opens a PR and exits when done.
 
+On **New work**, choose **Standard** (the default) or **Compact** at the top. Compact puts setup on the left and the prompt, completion settings, name and Start button on the right. On narrow screens these stack in the same order. Expand **Environment**, **What happens to the PR** or **More** for the details. Switching layouts keeps the current draft. Optio remembers the layout for your account in this browser. When sign-in is off, the browser has one local preference.
+
 Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled run**, **Persistent agent** — but any point in the space is reachable.
 
 ## From attributes to a storage kind
