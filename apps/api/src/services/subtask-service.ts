@@ -11,6 +11,7 @@ export interface SubtaskInput {
   title: string;
   prompt: string;
   taskType?: string; // "review" | "step" | "child"
+  reviewPrUrl?: string;
   blocksParent?: boolean;
   agentType?: string;
   priority?: number;
@@ -22,6 +23,9 @@ export interface SubtaskInput {
 export async function createSubtask(input: SubtaskInput) {
   const parent = await taskService.getTask(input.parentTaskId);
   if (!parent) throw new Error("Parent task not found");
+  if (input.reviewPrUrl && parent.prUrl !== input.reviewPrUrl) {
+    throw new Error("The parent task's pull request changed. Start a new review.");
+  }
 
   // Get next subtask order
   const [maxOrder] = await db
@@ -34,6 +38,8 @@ export async function createSubtask(input: SubtaskInput) {
   const subtask = await taskService.createTask({
     title: input.title,
     prompt: input.prompt,
+    // Pin only the target. The review context may include private discussion.
+    metadata: input.reviewPrUrl ? { reviewPrUrl: input.reviewPrUrl } : undefined,
     repoUrl: parent.repoUrl,
     agentType: input.agentType ?? parent.agentType,
     priority: input.priority ?? Math.max(1, (parent.priority ?? 100) - 1),

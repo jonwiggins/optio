@@ -83,6 +83,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<{ status: numbe
 }
 
 interface TaskRow {
+  metadata?: { reviewPrUrl?: string; run?: { isPlanningRun: boolean; isReviewTask: boolean } };
   id: string;
   state: string;
   prUrl: string | null;
@@ -107,13 +108,13 @@ interface LogRow {
 }
 
 /** Create an ad-hoc repo task. Mock directives go in the TITLE (see header). */
-async function createTask(title: string): Promise<string> {
+async function createTask(title: string, repoUrl = REPO_URL): Promise<string> {
   const { status, body } = await api<{ task: TaskRow }>("/api/tasks", {
     method: "POST",
     body: JSON.stringify({
       title,
       prompt: `E2E scenario: ${title}`,
-      repoUrl: REPO_URL,
+      repoUrl,
       agentType: "claude-code",
     }),
   });
@@ -157,7 +158,106 @@ async function waitForEventTrigger(taskId: string, trigger: string): Promise<Tas
   );
 }
 
+async function planningRepo(name: string) {
+  const fullName = `e2e-org/${name}`;
+  const repoUrl = `https://github.com/${fullName}`;
+  const repo = await api<{ repo: { id: string } }>("/api/repos", {
+    method: "POST",
+    body: JSON.stringify({ repoUrl, fullName }),
+  });
+  expect(repo.status).toBe(201);
+  const config = await api(`/api/repos/${repo.body.repo.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      planningModeEnabled: true,
+      maxConcurrentTasks: 1,
+      reviewPromptTemplate: "Inspect PR #{{PR_NUMBER}} using {{TASK_FILE}}",
+    }),
+  });
+  expect(config.status).toBe(200);
+  return repoUrl;
+}
+
 describe("repo-task e2e", () => {
+  it.each([false, true])(
+    "preserves manual review instructions on retry (parent PR %s)",
+    async (hasPr) => {
+      const repoUrl = await planningRepo(`manual-review-${hasPr}`);
+      const parentId = await createTask(hasPr ? "Task [[mock:pr]]" : "Task", repoUrl);
+      const parent = await waitForTaskState(parentId, ["pr_opened", "needs_attention", "failed"]);
+      expect(parent.state).toBe(hasPr ? "pr_opened" : "needs_attention");
+      const prompt = "Check this migration for data loss [[mock:fail]]";
+      const manual = await api<{ subtask: TaskRow }>(`/api/tasks/${parentId}/subtasks`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: "Review the schema",
+          taskType: "review",
+          prompt,
+          blocksParent: true,
+        }),
+      });
+      expect(manual.status).toBe(201);
+      const id = manual.body.subtask.id;
+      for (const attempt of [1, 2]) {
+        if (attempt === 2) {
+          const retry = await api(`/api/tasks/${id}/retry`, { method: "POST", body: "{}" });
+          expect(retry.status).toBe(200);
+        }
+        const outcome = await waitFor(
+          async () => {
+            const { body } = await api<{ events: TaskEvent[] }>(`/api/tasks/${id}/events`);
+            return (
+              body.events.filter(
+                (e) =>
+                  ["provisioning_retry", "agent_failure"].includes(e.trigger) ||
+                  ["failed", "completed", "needs_attention"].includes(e.toState),
+              )[attempt - 1] ?? null
+            );
+          },
+          { timeoutMs: 30_000, label: `manual review attempt ${attempt}` },
+        );
+        expect(outcome.trigger).toBe("agent_failure");
+        const task = await getTask(id);
+        expect(task.errorMessage).toBe("Mock agent failure");
+        expect(task.state).toBe("failed");
+        expect(task.metadata?.run).toMatchObject({ isReviewTask: true, isPlanningRun: false });
+        expect(task.metadata?.reviewPrUrl).toBeUndefined();
+        expect(task.inputTokens).toBe(attempt * 100);
+        const logs = await api<{ logs: LogRow[] }>(`/api/tasks/${id}/logs`);
+        expect(logs.body.logs.map((l) => l.content).join("\n")).toContain(prompt);
+      }
+    },
+  );
+
+  it("keeps the review prompt when a planning repo requeues a review by ID", async () => {
+    const repoUrl = await planningRepo("review-requeue");
+    const parentId = await createTask("Review this [[mock:pr]]", repoUrl);
+    const parent = await waitForTaskState(parentId, ["pr_opened", "failed", "needs_attention"]);
+    expect(parent.state).toBe("pr_opened");
+    expect(parent.metadata?.run?.isPlanningRun).toBe(true);
+    const review = await api<{ reviewTaskId: string }>(`/api/tasks/${parentId}/review`, {
+      method: "POST",
+      body: "{}",
+    });
+    expect(review.status).toBe(201);
+    const id = review.body.reviewTaskId;
+    const checkReview = async () => {
+      const task = await waitForTaskState(id, ["completed", "failed", "needs_attention"]);
+      expect(task.state).toBe("completed");
+      expect(task.metadata?.reviewPrUrl).toBe(parent.prUrl);
+      expect(task.metadata?.run).toMatchObject({ isPlanningRun: false, isReviewTask: true });
+      const logs = await api<{ logs: LogRow[] }>(`/api/tasks/${id}/logs`);
+      expect(logs.body.logs.map((l) => l.content).join("\n")).toContain(
+        `Inspect PR #${parent.prUrl!.split("/").pop()} using .optio/review-context.md`,
+      );
+    };
+    await checkReview();
+    // Like queue recovery, redo enqueues just the ID. The previous logs are cleared.
+    const redo = await api(`/api/tasks/${id}/force-redo`, { method: "POST", body: "{}" });
+    expect(redo.status).toBe(200);
+    await checkReview();
+  });
+
   it("reaches pr_opened with the PR URL, cost, and agent logs", async () => {
     const taskId = await createTask("Open a PR [[mock:pr]]");
 
