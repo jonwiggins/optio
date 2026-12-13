@@ -9,8 +9,8 @@ const slides = [
     label: "Work",
     title: "A home for every kind of work.",
     text: "Keep one-off tasks, recurring automations, local sessions, and persistent agents in the same feed. See what is running, what finished, and what needs you.",
-    image: "web-work",
-    alt: "Optio Work feed with scheduled, GitHub, Linear, ticket, Slack, and PagerDuty example workflows",
+    image: "web-board",
+    alt: "Work board showing which sessions need you and which are running, queued or waiting",
   },
   {
     id: "compose",
