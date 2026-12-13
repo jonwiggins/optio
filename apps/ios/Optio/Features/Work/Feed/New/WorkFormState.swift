@@ -52,6 +52,8 @@ final class WorkFormState {
 
     var repos: [SessionFormRepo] = []
     var reposLoading = true
+    private var editedBranch = false
+    private var pickedRuntime = false
     var hosts: [LocalHost] = []
     var hostsLoading = true
     var templates: [PromptTemplateRow] = []
@@ -102,6 +104,7 @@ final class WorkFormState {
     func edit(_ change: (inout F.Draft) -> Void) {
         var d = draft
         change(&d)
+        if d.repoBranch != draft.repoBranch { editedBranch = true }
         draft = F.normalize(d)
         preset = nil
         touched = true
@@ -323,6 +326,7 @@ final class WorkFormState {
     }
 
     func setRuntime(_ runtime: String) {
+        pickedRuntime = true
         edit { d in
             d.runtime = runtime
             d.agentOptions = [:]
@@ -372,15 +376,24 @@ final class WorkFormState {
     private func loadRepos() async {
         defer { reposLoading = false }
         guard let list = try? await api.listReposRaw() else { return }
+        applyRepos(list)
+    }
+
+    /// Where and Who are editable while the list loads. Apply defaults only
+    /// to choices the user has left alone, even if they edited another field.
+    func applyRepos(_ list: [SessionFormRepo]) {
         repos = list
         // Pre-select the first repo once the list is known, like the Task form did.
         if draft.repoId.isEmpty, let first = list.first {
             var d = draft
             d.repoId = first.id
             d.repoUrl = first.repoUrl
-            d.repoBranch = first.defaultBranch
-            // (or keeps your saved settings, when those were applied first);
-            // a repo with defaults of its own takes over the agent.
+            if !editedBranch, !isLocal { d.repoBranch = first.defaultBranch }
+            if pickedRuntime || touchedRuntimes.contains(d.runtime) {
+                draft = d
+                return
+            }
+            // The repo's own settings take precedence over remembered settings.
             if d.agentOptions.isEmpty, F.repoDefaultsApply(d) {
                 d.agentOptions = F.optionsFromRepo(runtime: d.runtime, repo: first.raw)
             }

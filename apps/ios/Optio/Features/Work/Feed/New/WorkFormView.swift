@@ -53,19 +53,18 @@ struct WorkFormView: View {
                     TriggerSecretSheet(secret: secret, baseURL: api.baseURL, onDone: finishPending)
                 }
             }
-            .task {
-                if state == nil {
-                    let s = WorkFormState(api: api)
-                    state = s
-                    await s.load()
-                    #if DEBUG
-                    s.applyDevScript()
-                    #endif
-                }
-            }
         }
-        // Keep loading while a detail is pushed so runtime and owner changes
-        // update the credential and model pickers immediately in both layouts.
+        // These requests belong to the whole sheet. Pushing a compact detail
+        // hides the root screen and cancels any task attached to that screen.
+        .task {
+            guard state == nil else { return }
+            let form = WorkFormState(api: api)
+            state = form
+            await form.load()
+            #if DEBUG
+            if !form.touched, !Task.isCancelled { form.applyDevScript() }
+            #endif
+        }
         .task(id: state?.draft.runtime) { state?.loadCatalog() }
         .task(id: state?.credentialContext) { await state?.loadCredentials() }
         .interactiveDismissDisabled((state?.submitting ?? false) || dirty)

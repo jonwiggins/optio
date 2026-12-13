@@ -113,6 +113,47 @@ final class MobileDesignUITests: XCTestCase {
         app.buttons["Discard"].tap()
     }
 
+    /// scripts/agent-ui-fixture.mjs holds the repo list until Where is open.
+    @MainActor
+    func testRepoLoadSurvivesLayoutSwitchAndCompactNavigation() async throws {
+        guard let server = ProcessInfo.processInfo.environment["OPTIO_UITEST_AGENT_SERVER_URL"],
+              let url = URL(string: server), url.host == "127.0.0.1" else {
+            throw XCTSkip("Start the isolated agent-ui-fixture and set OPTIO_UITEST_AGENT_SERVER_URL")
+        }
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "/fixture"))
+        let marker = try JSONDecoder().decode([String: String].self, from: data)
+        guard marker["fixture"] == "optio-agent-ui" else { return XCTFail("Expected the isolated fixture") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--optio-ui-test-server=\(server)"]
+        app.launchEnvironment["OPTIO_DEV_SECTION"] = "work"
+        app.launchEnvironment["OPTIO_DEV_NO_PUSH_PROMPT"] = "1"
+        app.launch()
+        let newWork = app.buttons["New work"].firstMatch
+        XCTAssertTrue(newWork.waitForExistence(timeout: 15))
+        _ = try await URLSession.shared.data(from: url.appending(path: "/fixture/repos/hold"))
+        newWork.tap()
+        let standard = app.segmentedControls.buttons["Standard"]
+        XCTAssertTrue(standard.waitForExistence(timeout: 5))
+        if !standard.isSelected { standard.tap() }
+        app.segmentedControls.buttons["Compact"].tap()
+        app.buttons["Where"].tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("-release")
+        let branch = try XCTUnwrap(field.value as? String)
+        XCTAssertTrue(branch.contains("release"))
+        let release = url.appending(path: "/fixture/repos/release")
+        let (count, _) = try await URLSession.shared.data(from: release)
+        XCTAssertEqual(try JSONDecoder().decode(Int.self, from: count), 1)
+        let loaded = app.buttons.matching(NSPredicate(format: "value == %@", "demo/catalog")).firstMatch
+        XCTAssertTrue(loaded.waitForExistence(timeout: 5), "The original request should complete inside Where")
+        XCTAssertEqual(field.value as? String, branch, "A late default branch must not replace an edit")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertEqual(app.buttons["Where"].value as? String, "demo/catalog · \(branch)")
+        standard.tap()
+    }
+
     func testHubDestinationsRemainReachable() throws {
         let app = try launch(section: "work")
         XCTAssertTrue(app.buttons["New work"].firstMatch.waitForExistence(timeout: 15))

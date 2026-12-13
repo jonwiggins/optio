@@ -54,6 +54,28 @@ final class CompactWorkFormTests: XCTestCase {
     }
 
     @MainActor
+    func testLateRepoDefaultsOnlyFillUntouchedChoices() throws {
+        let repo = try XCTUnwrap(SessionFormRepo([
+            "id": .string("store"), "repoUrl": .string("https://github.com/acme/store"),
+            "defaultBranch": .string("develop"), "defaultAgentType": .string("codex"),
+        ]))
+        let fresh = WorkFormState(api: APIClient())
+        fresh.edit { $0.prompt = "Check the release" }
+        fresh.applyRepos([repo])
+        XCTAssertEqual(fresh.draft.runtime, "codex")
+        XCTAssertEqual(fresh.draft.repoBranch, "develop")
+        XCTAssertEqual(fresh.draft.prompt, "Check the release")
+
+        let edited = WorkFormState(api: APIClient())
+        edited.edit { $0.repoBranch = "release" }
+        edited.setRuntime("gemini")
+        edited.applyRepos([repo])
+        XCTAssertEqual(edited.draft.repoId, repo.id)
+        XCTAssertEqual(edited.draft.repoBranch, "release")
+        XCTAssertEqual(edited.draft.runtime, "gemini")
+    }
+
+    @MainActor
     func testCompactSummaryShowsEffectiveMergePolicyAndSelectedBranch() throws {
         let state = WorkFormState(api: APIClient())
         state.applyPreset("assign")

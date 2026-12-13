@@ -477,3 +477,9 @@ environment of `xcodebuild test`. The suite checks switching, per-session drafts
 messages, approvals, rename, guarded ending, and keyboard layout. It also saves
 screenshots in the result bundle. Restart the fixture between runs to restore
 its sample conversations. It never runs an agent or touches a real workspace.
+
+The same fixture supports
+`MobileDesignUITests/testRepoLoadSurvivesLayoutSwitchAndCompactNavigation`.
+It holds the repository list while the test switches to Compact and edits
+the branch in Where. Releasing the response should populate the picker and
+preserve that edit.
