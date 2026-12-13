@@ -47,6 +47,8 @@ import type {
   PersistentAgentRunStatus,
   RunExecution,
 } from "@optio/shared";
+import { classifyGitHubFailure, GitHubApiError } from "./git-platform/github.js";
+import { classifyGitLabFailure, GitLabApiError } from "./git-platform/gitlab.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 import { determineCheckStatus, determineReviewStatus } from "../workers/pr-watcher-worker.js";
 import { checkBlockingSubtasks } from "./subtask-service.js";
@@ -113,7 +115,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     row.taskType !== "coding" && row.taskType !== null
       ? Promise.resolve(null)
       : loadPrStatus(run, row.createdBy ?? null).catch((err) => {
-          readErrors.push({ source: "pr", message: String(err) });
+          readErrors.push(prReadError(err));
           return null;
         }),
     loadPodStatus(row.lastPodId ?? null).catch((err) => {
@@ -333,6 +335,34 @@ async function loadPerRepoCapacity(repoUrl: string, workspaceId: string | null) 
   const repoRow = await loadRepoSettings(repoUrl, workspaceId);
   const max = repoRow?.maxConcurrentTasks ?? 2;
   return { running: Number(count), max };
+}
+
+/** Only verified provider metadata crosses into the API and task logs. */
+function prReadError(err: unknown): WorldReadError {
+  const error: WorldReadError = { source: "pr", message: String(err) };
+  if (!(err instanceof GitHubApiError || err instanceof GitLabApiError)) return error;
+
+  const provider = err instanceof GitHubApiError ? "GitHub" : "GitLab";
+  const failure = classifyGitHubFailure(err) ?? classifyGitLabFailure(err);
+  const status = `${provider} HTTP ${err.status}`;
+  switch (failure?.kind) {
+    case "auth":
+      error.summary = `${status}. Check the token.`;
+      break;
+    case "permission":
+      error.summary =
+        provider === "GitHub"
+          ? `${status}. Check repository permissions, including Actions read access for fine-grained tokens.`
+          : `${status}. Check the token scope and project role.`;
+      break;
+    case "primary_rate_limit":
+    case "secondary_rate_limit":
+      error.summary = `${status}. API rate limit reached.`;
+      break;
+    default:
+      error.summary = `${status}.`;
+  }
+  return error;
 }
 
 async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus | null> {
@@ -605,7 +635,7 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
 
   const [prResult, recentAutoRereviewCount, activeRun] = await Promise.all([
     loadPrStatusForReview(row).catch((err) => {
-      readErrors.push({ source: "pr", message: String(err) });
+      readErrors.push(prReadError(err));
       return null;
     }),
     countRecentAutoRereviews(row.id).catch(() => 0),

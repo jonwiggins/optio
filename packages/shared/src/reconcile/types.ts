@@ -254,7 +254,10 @@ export interface Capacity {
 
 export type WorldReadError = {
   source: "pr" | "pod" | "deps" | "capacity";
+  /** Internal only. The original error can contain secrets or a response body. */
   message: string;
+  /** A diagnostic safe to include in a task log. */
+  summary?: string;
 };
 
 export interface WorldSnapshot {

@@ -188,11 +188,22 @@ Decision logic is exhaustively tested in `packages/shared/src/reconcile/*.test.t
 
 ## Debugging a decision
 
-Each decision emits a `reconcile.decision` log line:
+Each decision emits a `reconcile.decision` log line. For example, a PR read
+failure can produce the following entry.
 
-```
-{ kind: "repo", id: "...", action: "transition", from: "running",
-  to: "pr_opened", reason: "pr-detected", outcome: "applied" }
+```json
+{
+  "ref": { "kind": "repo", "id": "..." },
+  "decision": "deferWithBackoff",
+  "decisionReason": "world_read_failed:pr",
+  "outcome": "applied",
+  "outcomeReason": "backoff_written"
+}
 ```
 
-`outcome` is one of `applied`, `shadow`, `stale` (CAS failed, re-enqueued), `deferred` (backoff), or `error`. To understand why the reconciler chose an action, find the matching `reconcile.snapshot` log immediately preceding it — it contains the inputs the decision function saw.
+Search for `reconcile.pr_read_failed` with the same `runId` to find the retry
+deadline and, for GitHub and GitLab HTTP errors, the status and any known
+cause. Raw responses may contain sensitive data and stay out of these logs.
+A task in `pr_opened` also gets a warning in its own log when the reconciler
+records the delay. Polls during the delay report `reconcile_backoff_active`
+without adding another warning. See [GitHub token permissions](pull-requests.md#fine-grained-github-tokens-for-pr-monitoring).

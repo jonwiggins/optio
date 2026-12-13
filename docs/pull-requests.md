@@ -69,6 +69,23 @@ and allowed failures. A warning also appears if a source failed or the
 five-page limit on check runs, statuses or GitLab jobs may have omitted
 checks. CodeCommit has no native checks.
 
+## Fine-grained GitHub tokens for PR monitoring
+
+Include the repository in the token's access list. To monitor private PRs, grant
+**Pull requests** read access for the PR and its reviews, and **Actions** read
+access for [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)
+when GitHub refuses the check-runs request. To see external
+[commit statuses](https://docs.github.com/en/rest/commits/statuses#list-commit-statuses-for-a-reference)
+in the checks panel, also grant **Commit statuses** read access. These are the
+permissions for monitoring. Agents that push changes and open PRs also need
+**Contents** and **Pull requests** write access.
+
+When a PR status read defers a task that's monitoring an open PR, look in the
+task log for **Could not refresh PR status**. Each warning shows when the
+reconciler can retry. A GitHub 403 can mean the token lacks a repository
+permission or that the API rate limit was reached. After correcting access,
+allow time for the next poll after the indicated deadline.
+
 ## Who "you" are
 
 Optio matches PRs to you by your handle on the platform: the GitHub / GitLab

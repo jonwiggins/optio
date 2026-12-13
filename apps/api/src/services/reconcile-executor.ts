@@ -41,7 +41,7 @@ import {
 } from "@optio/shared";
 import * as taskService from "./task-service.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
-import { resetRunAttempt, stopPreviousAttempt } from "./run-log-service.js";
+import { insertLog, resetRunAttempt, stopPreviousAttempt } from "./run-log-service.js";
 import { classifyGitHubFailure, type GitHubFailure } from "./git-platform/github.js";
 import { logger } from "../logger.js";
 
@@ -332,13 +332,39 @@ async function applyDeferWithBackoff(
 ): Promise<ExecuteOutcome> {
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
-  const casResult = await casUpdate(tableForKind(snapshot.run.kind), id, version, {
+  const patch = {
     reconcileBackoffUntil: new Date(untilMs),
     reconcileAttempts: snapshot.run.status.reconcileAttempts + 1,
-  });
-  if (casResult === "stale") {
-    return { status: "stale", reason: "cas_failed_defer_backoff" };
+  };
+  const prError = snapshot.readErrors.find((e) => e.source === "pr");
+  const message = prError
+    ? ["Could not refresh PR status.", prError.summary].filter(Boolean).join(" ")
+    : null;
+  const retryAfter = patch.reconcileBackoffUntil.toISOString();
+  if (
+    message &&
+    snapshot.run.kind === "repo" &&
+    snapshot.run.status.state === TaskState.PR_OPENED
+  ) {
+    // Write the warning in the same transaction as the cooldown. A stale
+    // pass must not leave a line on a newer attempt of the task.
+    const row = await db.transaction(async (tx) => {
+      if ((await casUpdate("tasks", id, version, patch, tx)) === "stale") return null;
+      return insertLog(
+        { taskId: id },
+        { stream: "stderr", logType: "error", content: `${message} Retrying after ${retryAfter}.` },
+        tx,
+      );
+    });
+    if (!row) return { status: "stale", reason: "cas_failed_defer_backoff" };
+    await taskService
+      .publishTaskLogRow(id, row)
+      .catch(() => logger.warn({ runId: id }, "Could not publish PR read warning"));
+  } else {
+    const casResult = await casUpdate(tableForKind(snapshot.run.kind), id, version, patch);
+    if (casResult === "stale") return { status: "stale", reason: "cas_failed_defer_backoff" };
   }
+  if (message) logger.warn({ runId: id, message, retryAfter }, "reconcile.pr_read_failed");
   return { status: "applied", reason: "backoff_written" };
 }
 
@@ -874,10 +900,11 @@ async function casUpdate(
   id: string,
   version: Date,
   patch: Record<string, unknown>,
+  executor: Pick<typeof db, "update"> = db,
 ): Promise<"applied" | "stale"> {
   const payload = { ...patch, updatedAt: new Date() };
   if (table === "tasks") {
-    const rows = await db
+    const rows = await executor
       .update(tasks)
       .set(payload)
       .where(and(eq(tasks.id, id), updatedAtMatches(tasks.updatedAt, version)))
@@ -885,7 +912,7 @@ async function casUpdate(
     return rows.length > 0 ? "applied" : "stale";
   }
   if (table === "pr_reviews") {
-    const rows = await db
+    const rows = await executor
       .update(prReviews)
       .set(payload)
       .where(and(eq(prReviews.id, id), updatedAtMatches(prReviews.updatedAt, version)))
@@ -893,7 +920,7 @@ async function casUpdate(
     return rows.length > 0 ? "applied" : "stale";
   }
   if (table === "persistent_agents") {
-    const rows = await db
+    const rows = await executor
       .update(persistentAgents)
       .set(payload)
       .where(
@@ -902,7 +929,7 @@ async function casUpdate(
       .returning({ id: persistentAgents.id });
     return rows.length > 0 ? "applied" : "stale";
   }
-  const rows = await db
+  const rows = await executor
     .update(workflowRuns)
     .set(payload)
     .where(and(eq(workflowRuns.id, id), updatedAtMatches(workflowRuns.updatedAt, version)))
