@@ -7,8 +7,9 @@ independently, so clients work across API replicas without sticky sessions.
 
 ## Connect an external agent
 
-Settings → Access → API keys shows the endpoint and creates a personal
-access token. Add a remote MCP server to your client with:
+With authentication enabled, sign in and open **Settings → Access → API keys**
+to find the endpoint and create a personal access token. Add the server to
+your MCP client using this configuration.
 
 ```json
 {
@@ -31,9 +32,39 @@ or the stdio adapter below.
 
 For this repository's local deployment, the endpoint is
 `http://localhost:30310/api/mcp` through the web proxy, or
-`http://localhost:30400/api/mcp` directly. When authentication is disabled,
-omit Authorization. An invalid supplied credential is still rejected.
-Cookies do not authenticate MCP requests. Browser origins are checked.
+`http://localhost:30400/api/mcp` directly. Cookies do not authenticate MCP
+requests. Browser origins are checked.
+
+### Local development with authentication disabled
+
+Omit both `Authorization` and `X-Workspace-Id`. An invalid credential still
+returns HTTP 401. Listing or creating API keys requires a signed-in user, so
+`GET` and `POST /api/auth/api-keys` also return HTTP 401 in this mode.
+
+Without credentials, the hostname in the HTTP `Host` header must be
+`localhost` or a literal IP address (including `[::1]` for IPv6 loopback).
+Other names, even private DNS names, return HTTP 403 `Host not allowed`
+to prevent DNS rebinding. Restrict access to trusted computers. The anonymous
+controller can manage work without signing in.
+
+To connect from a trusted computer, forward a loopback port over SSH.
+Run this on the client, replacing `user@optio-host` with the SSH destination
+where the API is available on port 30400.
+
+```sh
+ssh -N -L 127.0.0.1:40400:127.0.0.1:30400 user@optio-host
+```
+
+Keep the tunnel open and point the client at the forwarded port.
+
+```json
+{ "url": "http://127.0.0.1:40400/api/mcp" }
+```
+
+For the stdio adapter, set `OPTIO_MCP_URL` to that same URL and leave
+`OPTIO_MCP_TOKEN` and `OPTIO_WORKSPACE_ID` unset.
+
+### Stdio adapter
 
 For clients that support only stdio, build the bundled adapter:
 
