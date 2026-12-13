@@ -378,21 +378,45 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
     ? await db.transaction(async (tx) => {
         const key = `local-resume:${input.host.id}:${sessionId}`;
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+        const sameSession = and(
+          eq(localTerminals.hostId, input.host.id),
+          or(
+            sql`lower(${localTerminals.spec}->>'resumeSessionId') = ${sessionId}`,
+            sql`lower(${localTerminals.agentSessionId}) = ${sessionId}`,
+          ),
+        );
         const [open] = await tx
           .select()
           .from(localTerminals)
           .where(
-            and(
-              eq(localTerminals.hostId, input.host.id),
-              inArray(localTerminals.state, ["pending", "launching", "running"]),
-              or(
-                sql`lower(${localTerminals.spec}->>'resumeSessionId') = ${sessionId}`,
-                sql`lower(${localTerminals.agentSessionId}) = ${sessionId}`,
-              ),
-            ),
+            and(sameSession, inArray(localTerminals.state, ["pending", "launching", "running"])),
           )
           .limit(1);
-        if (open) return open;
+        if (open) {
+          if (open.userId !== input.userId) throw new Error("Session already open");
+          return open;
+        }
+        // The latest choice belongs to the conversation, even if its directory
+        // changed or the last spawn failed before reporting an agent session ID.
+        // Read it under the reservation lock: another claim can finish while
+        // the caller is waiting for the daemon's lookup.
+        if (spec.kind === "agent" && spec.claimSession && !spec.permissionMode) {
+          const [previous] = await tx
+            .select({
+              mode: sql<LocalAgentPermissionMode | null>`${localTerminals.spec}->>'permissionMode'`,
+            })
+            .from(localTerminals)
+            .where(
+              and(
+                sameSession,
+                ownedBy(input.userId),
+                sql`${localTerminals.spec}->>'agent' = ${spec.agent}`,
+              ),
+            )
+            .orderBy(desc(localTerminals.createdAt))
+            .limit(1);
+          if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
+        }
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
@@ -817,29 +841,27 @@ export async function deleteTerminal(row: LocalTerminalRow): Promise<void> {
 // channel). All transitions are CAS-guarded so concurrent daemon frames, the
 // sweeper, and REST control can't clobber each other.
 
+/** A started frame and a reconnect reporting a live terminal both confirm a spawn. */
+function startedFields(row: LocalTerminalRow): Partial<LocalTerminalRow> {
+  const spec = row.spec as unknown as LocalTerminalSpec;
+  return {
+    state: "running",
+    pendingReason: null,
+    startedAt: row.startedAt ?? new Date(),
+    // Never enable backfill of a claim that failed its spawn-time checks.
+    ...(spec.kind === "agent" && spec.claimSession ? { agentSessionId: spec.resumeSessionId } : {}),
+    attentionState: spec.kind === "shell" ? "idle" : "working",
+    attentionReason: null,
+    errorMessage: null,
+  };
+}
+
 export async function handleStarted(hostId: string, terminalId: string): Promise<void> {
   const row = await getTerminal(terminalId);
   if (!row || row.hostId !== hostId) return;
-  const spec = row.spec as unknown as LocalTerminalSpec;
   // `pending` too: the daemon's word that it runs settles a row whose spawn
   // was judged undelivered (it got there after all).
-  await transitionTerminal(
-    terminalId,
-    ["launching", "pending"],
-    {
-      state: "running",
-      pendingReason: null,
-      startedAt: new Date(),
-      // Never enable backfill of a claim that failed its spawn-time checks.
-      ...(spec.kind === "agent" && spec.claimSession
-        ? { agentSessionId: spec.resumeSessionId }
-        : {}),
-      attentionState: spec.kind === "shell" ? "idle" : "working",
-      attentionReason: null,
-      errorMessage: null,
-    },
-    { hostId },
-  );
+  await transitionTerminal(terminalId, ["launching", "pending"], startedFields(row), { hostId });
 }
 
 export async function handleSpawnError(
@@ -1015,7 +1037,8 @@ export async function resumeTerminal(
   const host = await getHost(row.hostId);
   if (!host) throw new Error("Host not found");
   const id = randomUUID();
-  const permissionMode = claim?.permissionMode ?? spec.permissionMode;
+  // A claim without an explicit choice inherits the latest mode at reservation.
+  const permissionMode = claim || spec.claimSession ? claim?.permissionMode : spec.permissionMode;
   const terminal = await createTerminal({
     id,
     host,
@@ -1687,19 +1710,7 @@ export async function reconcileHello(
       // daemon reports running must be promoted — otherwise the sweeper
       // would later error a genuinely live PTY.
       if (row.state === "launching") {
-        const spec = row.spec as unknown as LocalTerminalSpec;
-        await transitionTerminal(
-          row.id,
-          ["launching"],
-          {
-            state: "running",
-            startedAt: row.startedAt ?? new Date(),
-            attentionState: spec.kind === "shell" ? "idle" : "working",
-            attentionReason: null,
-            errorMessage: null,
-          },
-          { hostId },
-        );
+        await transitionTerminal(row.id, ["launching"], startedFields(row), { hostId });
       }
     } else {
       await transitionTerminal(

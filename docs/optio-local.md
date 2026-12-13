@@ -135,12 +135,14 @@ How it works (`POST /api/local/hosts/:id/claim`, `services/local-claim-service.t
    Work when reclaimed in the same folder. An explicit permission mode wins on a new
    launch. An incompatible open terminal must be closed first. A new terminal uses
    `spec.resumeSessionId`, and Optio records `agentSessionId` when the daemon reports
-   success. Codex tracking follows the exact validated rollout, even for old threads.
+   success, including when a reconnect confirms the terminal is running. Codex tracking
+   follows the exact validated rollout, even for old threads.
 
 The id reaches the agent CLI only as one shell-quoted argv element (`buildAgentCommand`);
 the API and daemon accept only a UUID. A first claim uses Optio Local's default
 permission mode (checks skipped) unless the caller supplies `permissionMode`.
-A reclaim defaults to the earlier terminal's mode.
+A reclaim keeps the latest mode for that agent and session on the machine, even
+after a failed start or a move to another shared directory.
 
 What the CLIs need, as found with Claude Code 2.1.341 and Codex 0.177: both find a session
 by id from any directory and append to the same transcript (no fork). Claude Code works in

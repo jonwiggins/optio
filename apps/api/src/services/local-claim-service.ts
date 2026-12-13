@@ -140,6 +140,7 @@ function locationOnly({ sessionId, agent, cwd }: LocalClaimableSession) {
 function checkReuse(row: LocalTerminalRow, input: ClaimInput) {
   const spec = row.spec as { permissionMode?: LocalAgentPermissionMode; agent?: string };
   if (
+    row.userId !== input.userId ||
     (input.permissionMode &&
       input.permissionMode !== (spec.permissionMode ?? "bypassPermissions")) ||
     (input.agent && input.agent !== spec.agent)
@@ -197,6 +198,7 @@ export async function claimSession(
   // Optio ran this session before (and it has ended): pick it up from there.
   const previous = known.find(
     (t) =>
+      t.userId === input.userId &&
       t.agentSessionId?.toLowerCase() === sessionId &&
       t.dir === dir &&
       (t.spec as { agent?: string }).agent === session.agent,

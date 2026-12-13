@@ -15,6 +15,7 @@ import {
   handleExit,
   handleSession,
   handleStarted,
+  reconcileHello,
   resumeTerminal,
   handleSpawnError,
 } from "./local-terminal-service.js";
@@ -28,6 +29,7 @@ type Answer = { session?: LocalClaimableSession; error?: string; code?: LocalSes
 /** A daemon that answers every `session-lookup` with `answer` and records what it was sent. */
 class FakeDaemonSocket implements relay.RelaySocket {
   readyState = 1;
+  holdLookup?: (requestId: string) => void;
   sent: Array<Record<string, any>> = [];
   constructor(
     private readonly hostId: () => string,
@@ -37,6 +39,7 @@ class FakeDaemonSocket implements relay.RelaySocket {
     const msg = JSON.parse(String(data)) as Record<string, any>;
     this.sent.push(msg);
     if (msg.type === "session-lookup") {
+      if (this.holdLookup) return this.holdLookup(msg.requestId);
       queueMicrotask(() =>
         deliverSessionLookupResult(this.hostId(), {
           type: "session-lookup-result",
@@ -215,6 +218,93 @@ describe("claimSession", () => {
     const { terminal } = await claim(host);
     await handleSpawnError(host.id, terminal.id, "session live");
     expect(await getTerminal(terminal.id)).toMatchObject({ state: "error", agentSessionId: null });
+  });
+
+  it("recovers the claimed ID if hello confirms a start that lost its started frame", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host, { permissionMode: "default" });
+    await reconcileHello(host.id, [{ terminalId: terminal.id, running: true }]);
+    expect(await getTerminal(terminal.id)).toMatchObject({
+      state: "running",
+      agentSessionId: SESSION,
+    });
+    await handleExit(host.id, terminal.id, 0);
+    const resumed = await resumeTerminal((await getTerminal(terminal.id))!);
+    expect(resumed.terminal.spec).toMatchObject({
+      resumeSessionId: SESSION,
+      permissionMode: "default",
+    });
+  });
+
+  it("does not record an unconfirmed claim after a reconnect", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host);
+    await reconcileHello(host.id, [{ terminalId: terminal.id, running: false }]);
+    expect(await getTerminal(terminal.id)).toMatchObject({ state: "exited", agentSessionId: null });
+  });
+
+  it("retains permissions after the daemon refuses to spawn a resumed claim", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host, { permissionMode: "default" });
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    const second = await claim(host);
+    await handleSpawnError(host.id, second.terminal.id, "session reopened");
+    const third = await claim(host);
+    expect(third.terminal.spec).toMatchObject({ permissionMode: "default" });
+    expect(host.daemon.of("spawn")[2].spec.permissionMode).toBe("default");
+  });
+
+  it("keeps an explicit permission choice on a retry even if the first claim failed", async () => {
+    const host = await makeHost(found({ agent: "codex" }));
+    const { terminal } = await claim(host, { permissionMode: "auto" });
+    await handleSpawnError(host.id, terminal.id, "session reopened");
+    await claim(host);
+    expect(host.daemon.of("spawn")[1].spec.permissionMode).toBe("auto");
+  });
+
+  it("retains permissions when a session changes directories without linking the two rows", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host, { permissionMode: "default" });
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    host.daemon.answer = found({ dir: DIR, cwd: DIR });
+    const next = await claim(host);
+    expect(next.terminal).toMatchObject({ dir: DIR, resumedFromTerminalId: null });
+    expect(host.daemon.of("spawn")[1].spec.permissionMode).toBe("default");
+  });
+
+  it("does not inherit a permission mode from another agent with the same UUID", async () => {
+    const host = await makeHost(found());
+    const { terminal } = await claim(host, { permissionMode: "default" });
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    host.daemon.answer = found({ agent: "codex" });
+    const next = await claim(host);
+    expect(next.terminal.spec).not.toHaveProperty("permissionMode");
+  });
+
+  it("uses the latest permission choice even when the lookup started before it", async () => {
+    const host = await makeHost(found());
+    const firstLookup = new Promise<string>((resolve) => {
+      host.daemon.holdLookup = resolve;
+    });
+    const delayed = claim(host);
+    const requestId = await firstLookup;
+    host.daemon.holdLookup = undefined;
+    const { terminal } = await claim(host, { permissionMode: "default" });
+    await handleStarted(host.id, terminal.id);
+    await handleExit(host.id, terminal.id, 0);
+    deliverSessionLookupResult(host.id, { type: "session-lookup-result", requestId, ...found() });
+    expect((await delayed).terminal.spec).toMatchObject({ permissionMode: "default" });
+  });
+
+  it("never reuses an open session for a different user", async () => {
+    const host = await makeHost(found());
+    await claim(host);
+    const err = await refusal(claim(host, { userId: "8ddb31a6-a949-4b2b-b70c-60c769c1f581" }));
+    expect(err.status).toBe(409);
+    expect(host.daemon.of("spawn")).toHaveLength(1);
   });
 
   it("honors explicit permission checks for a reclaim", async () => {
