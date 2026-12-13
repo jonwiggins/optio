@@ -44,9 +44,13 @@ function cleanLine(line: LogLine): LogLine {
 }
 
 /** Store one line and return the stored row (its id and timestamp are what live frames carry). */
-export async function insertLog(owner: LogOwner, line: LogLine): Promise<LogRow> {
+export async function insertLog(
+  owner: LogOwner,
+  line: LogLine,
+  executor: Pick<typeof db, "insert"> = db,
+): Promise<LogRow> {
   const clean = cleanLine(line);
-  const [row] = await db
+  const [row] = await executor
     .insert(taskLogs)
     .values({
       ...owner,

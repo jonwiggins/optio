@@ -3,6 +3,9 @@ import { eq } from "drizzle-orm";
 import { reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
+import { logger } from "../logger.js";
+import { GitHubApiError, GitHubPlatform } from "./git-platform/github.js";
+import { listLogs } from "./run-log-service.js";
 import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
 import { executeAction } from "./reconcile-executor.js";
@@ -150,6 +153,84 @@ describe("automatic merge safety without changing no-CI policy", () => {
     const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
     expect(row.state).toBe("pr_opened");
     expect(row.reconcileBackoffUntil).not.toBeNull();
+  });
+
+  it("reports a refused Actions fallback once per deferral without exposing the response", async () => {
+    const task = await candidate();
+    const github = new GitHubPlatform("dummy");
+    git.getCIChecks.mockImplementation(github.getCIChecks.bind(github));
+    // Use the real Checks → Actions fallback and the platform's actual HTTP error.
+    const http = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        Response.json(
+          { message: "Resource not accessible by personal access token. private-response" },
+          { status: 403 },
+        ),
+      );
+    const warn = vi.spyOn(logger, "warn");
+    const { snapshot, action } = await pass(task.id);
+    expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/repos/it-org/merge/commits/head-a/check-runs",
+      "/repos/it-org/merge/actions/runs",
+    ]);
+    if (action.kind !== "deferWithBackoff") throw new Error("expected PR read deferral");
+
+    // A stale worker and a new poll within the cooldown must not add more lines.
+    expect((await executeAction(action, snapshot)).status).toBe("stale");
+    expect((await pass(task.id)).action.reason).toBe("reconcile_backoff_active");
+    const lines = await listLogs({ taskId: task.id });
+    expect(lines).toHaveLength(1);
+    expect(lines[0].content).toContain("GitHub");
+    expect(lines[0].content).toContain("403");
+    expect(lines[0].content).toContain("Actions");
+    expect(lines[0].content).toContain(new Date(action.untilMs).toISOString());
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: task.id, message: expect.stringContaining("403") }),
+      "reconcile.pr_read_failed",
+    );
+    expect(
+      warn.mock.calls.filter(([, label]) => label === "reconcile.pr_read_failed"),
+    ).toHaveLength(1);
+    expect(JSON.stringify([lines, warn.mock.calls])).not.toContain("private-response");
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+
+    // Another denial after backoff generates a new warning with the new retry time.
+    await db
+      .update(tasks)
+      .set({ reconcileBackoffUntil: new Date(0) })
+      .where(eq(tasks.id, task.id));
+    const second = await pass(task.id);
+    if (second.action.kind !== "deferWithBackoff") throw new Error("expected a second deferral");
+    const repeated = await listLogs({ taskId: task.id });
+    expect(repeated).toHaveLength(2);
+    expect(repeated[1].content).toContain(new Date(second.action.untilMs).toISOString());
+
+    // Once access is restored, normal polling resumes without leaving a task error.
+    await db
+      .update(tasks)
+      .set({ reconcileBackoffUntil: new Date(0) })
+      .where(eq(tasks.id, task.id));
+    git.getCIChecks.mockResolvedValue([{ name: "build", status: "in_progress", conclusion: null }]);
+    await pass(task.id);
+    const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row).toMatchObject({
+      state: "pr_opened",
+      errorMessage: null,
+      prChecksStatus: "pending",
+    });
+    expect(await listLogs({ taskId: task.id })).toHaveLength(2);
+  });
+
+  it("distinguishes a rate-limited 403 from a permission problem", async () => {
+    const task = await candidate();
+    git.getCIChecks.mockRejectedValue(
+      new GitHubApiError(403, "private-response", { rateLimitRemaining: 0 }),
+    );
+    await pass(task.id);
+    const [line] = await listLogs({ taskId: task.id });
+    expect(line.content).toContain("rate limit");
+    expect(line.content).not.toMatch(/Actions|private-response/);
   });
 
   it("still completes an already merged PR when CI is unavailable", async () => {
