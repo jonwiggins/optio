@@ -14,6 +14,48 @@ async function open(page: Page, defaults = {}) {
   await expect(layoutButton(page, "Standard")).toHaveAttribute("aria-pressed", "true");
 }
 
+async function expectLaptopFit(page: Page) {
+  for (const [width, height] of [
+    [1280, 720],
+    [1366, 768],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const main = page.getByRole("main");
+    await expect.poll(() => main.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+    await expect(page.locator("#session-who")).toBeInViewport({ ratio: 1 });
+    await expect(submit(page)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("form section")).toHaveCount(6);
+  }
+}
+
+test("a Local run fits on one laptop screen with auth, offline and model warnings", async ({
+  page,
+}) => {
+  await page.route("**/api/auth/status", (route) =>
+    route.fulfill({
+      json: {
+        subscription: { available: true, expired: true, lastValidated: new Date().toISOString() },
+      },
+    }),
+  );
+  await page.route("**/api/agents/anthropic/options*", (route) =>
+    route.fulfill({ status: 503, json: { error: "Anthropic /v1/models returned 401" } }),
+  );
+  await open(page, { agentOptions: { "claude-code": { claudeEffort: "high" } } });
+  await layoutButton(page, "Compact").click();
+  await page.getByRole("button", { name: "My machine" }).click();
+  await page.getByLabel("Directory", { exact: true }).selectOption("/Users/e2e/repos/e2e-repo");
+  await prompt(page).fill("Look for duplicate checkout receipts.");
+  await page.getByLabel("Work name").fill("Check receipts");
+  await expect(page.getByText("Claude OAuth token expired")).toBeVisible();
+  await expect(page.getByText(/Offline — runs wait/)).toBeVisible();
+  await expect(page.getByText(/Live model list unavailable/)).toBeVisible();
+  await expect(page.getByTestId("work-last-settings")).toBeVisible();
+  await expect(submit(page)).toBeEnabled();
+  await expectLaptopFit(page);
+});
+
 test("a repo run fits on one laptop screen even when model lookup fails", async ({ page }) => {
   await page.route("**/api/agents/anthropic/options*", (route) =>
     route.fulfill({ status: 503, json: { error: "Unavailable" } }),
@@ -27,17 +69,7 @@ test("a repo run fits on one laptop screen even when model lookup fails", async 
   await prompt(page).fill("Add a test for the checkout retry.");
   await page.getByLabel("Work name").fill("Retry check");
   await expect(submit(page)).toBeEnabled();
-  for (const [width, height] of [
-    [1280, 720],
-    [1366, 768],
-    [1440, 900],
-  ]) {
-    await page.setViewportSize({ width, height });
-    const main = page.getByRole("main");
-    await expect.poll(() => main.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
-    await expect(submit(page)).toBeInViewport({ ratio: 1 });
-    await expect(page.locator("form section")).toHaveCount(6);
-  }
+  await expectLaptopFit(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect
     .poll(() => page.getByRole("main").evaluate((el) => el.scrollWidth - el.clientWidth))

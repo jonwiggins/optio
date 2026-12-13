@@ -862,7 +862,9 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     <div
       className={cn(
         "page-column",
-        compact ? "grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 py-3" : "py-6 sm:py-8",
+        compact
+          ? "compact-work grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-(--work-panel-gap) py-(--work-panel-gap)"
+          : "py-6 sm:py-8",
       )}
     >
       {addCredential && !isTerminal && (
@@ -1031,12 +1033,16 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
             className={cn(
               "grid min-w-0 items-start",
               compact
-                ? "gap-3 lg:grid-cols-2 lg:grid-rows-[auto_1fr]"
+                ? "gap-x-3 gap-y-(--work-panel-gap) lg:grid-cols-2 lg:grid-rows-[auto_1fr]"
                 : "gap-y-5 gap-x-6 xl:grid-cols-[minmax(0,1fr)_17rem]",
             )}
           >
             {/* Compact reads down each column. In Standard both groups stack beside the review panel. */}
-            <div className={compact ? "min-w-0 space-y-3 lg:row-span-2" : "min-w-0 space-y-5"}>
+            <div
+              className={
+                compact ? "min-w-0 space-y-(--work-panel-gap) lg:row-span-2" : "min-w-0 space-y-5"
+              }
+            >
               {/* ── When ────────────────────────────────────────────────────── */}
               <Section
                 compact={compact && draft.when === "manual" ? "inline" : compact}
@@ -1110,7 +1116,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 hint="A pod, or your machine?"
                 id="session-where"
               >
-                <div className={compact ? "space-y-2" : "space-y-3"}>
+                <div className={compact ? "space-y-(--work-field-gap)" : "space-y-3"}>
                   <RunLocationPicker
                     compact={compact}
                     value={draft.location}
@@ -1129,7 +1135,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     remoteWorkspaceDisabled={remoteWhereDisabled}
                   />
 
-                  <div className={compact ? "space-y-2" : "pt-3 border-t border-border space-y-3"}>
+                  <div
+                    className={
+                      compact
+                        ? "space-y-(--work-field-gap)"
+                        : "pt-3 border-t border-border space-y-3"
+                    }
+                  >
                     {local ? (
                       <>
                         <Segmented
@@ -1250,7 +1262,11 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
 
                   {podWork && (
                     <div
-                      className={compact ? "space-y-2" : "pt-3 border-t border-border space-y-3"}
+                      className={
+                        compact
+                          ? "space-y-(--work-field-gap)"
+                          : "pt-3 border-t border-border space-y-3"
+                      }
                     >
                       {/* Owner first: it decides which private secrets, connections,
                       MCP servers and skills the environment below can offer. */}
@@ -1358,7 +1374,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 </div>
               </Section>
             </div>
-            <div className={compact ? "min-w-0 space-y-3" : "min-w-0 space-y-5"}>
+            <div className={compact ? "min-w-0 space-y-(--work-panel-gap)" : "min-w-0 space-y-5"}>
               {/* ── What ────────────────────────────────────────────────────── */}
               {asksForPrompt(draft) && (
                 <Section
@@ -1860,7 +1876,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
               aria-label="Work summary"
               className={
                 compact
-                  ? "min-w-0 space-y-3"
+                  ? "min-w-0 space-y-(--work-panel-gap)"
                   : "min-w-0 rounded-xl border border-border bg-bg-card/60 p-4 xl:sticky xl:top-6 xl:col-start-2 xl:row-start-1 xl:row-span-2 xl:max-h-[calc(100dvh-3rem)] xl:overflow-y-auto"
               }
             >
