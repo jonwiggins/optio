@@ -84,9 +84,11 @@ function CheckList({
   prUrl,
   repo,
   sessionId,
+  taskId,
 }: {
   prUrl: string;
   sessionId?: string;
+  taskId?: string;
   repo: RepoIdentifier & { prNumber: number };
 }) {
   const [data, setData] = useState<Snapshot>();
@@ -102,7 +104,7 @@ function CheckList({
       setLoading(true);
       setError(undefined);
       try {
-        const snapshot = await api.getPrChecks(prUrl, signal, sessionId);
+        const snapshot = await api.getPrChecks(prUrl, signal, { sessionId, taskId });
         if (signal.aborted) return;
         poll = true;
         setData(snapshot);
@@ -134,7 +136,7 @@ function CheckList({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [prUrl, refresh, sessionId]);
+  }, [prUrl, refresh, sessionId, taskId]);
 
   const provider = (error || data?.sessionSnapshot) && providerChecks(repo);
   const rows = data?.checks
@@ -260,6 +262,7 @@ export function PrChecks({
   prUrl,
   headSha,
   sessionId,
+  taskId,
   children,
   label,
   className,
@@ -267,6 +270,7 @@ export function PrChecks({
   prUrl?: string | null;
   headSha?: string | null;
   sessionId?: string;
+  taskId?: string;
   children?: ReactNode;
   label?: string;
   className?: string;
@@ -335,10 +339,11 @@ export function PrChecks({
       >
         {open && (
           <CheckList
-            key={`${sessionId ?? ""}:${prUrl}:${headSha ?? ""}`}
+            key={`${sessionId ?? ""}:${taskId ?? ""}:${prUrl}:${headSha ?? ""}`}
             prUrl={prUrl}
             repo={repo}
             sessionId={sessionId}
+            taskId={taskId}
           />
         )}
       </span>
