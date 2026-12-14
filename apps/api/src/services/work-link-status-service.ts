@@ -20,6 +20,7 @@ import { logger } from "../logger.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { getRedisClient } from "./event-bus.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
+import type { CheckSource } from "./session-check-link.js";
 import { publicPrChecks } from "./pr-checks.js";
 import { retrieveSecret } from "./secret-service.js";
 
@@ -245,9 +246,9 @@ export async function getWorkLinkStatuses(
 }
 
 /** On expansion, read individual jobs with the same access as the verified badge. */
-export async function getSessionLinkChecks(sessionId: string, prUrl: string) {
+export async function getSessionLinkChecks(source: CheckSource) {
   const { sessionCheckLink } = await import("./session-check-link.js");
-  const link = await sessionCheckLink(sessionId, prUrl);
+  const link = await sessionCheckLink(source);
   if (!link) return null;
   const target = repoOf(link);
   if (!target) return null;

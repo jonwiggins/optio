@@ -1092,6 +1092,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     runDir,
     hold,
     consumedBytes: input.claim.consumedBytes,
+    watchClaudeExit: task.agentType === "claude-code" && !isPlanningRun,
     log,
     parse: (line) => parseEvent(line, taskId),
     derive(line) {

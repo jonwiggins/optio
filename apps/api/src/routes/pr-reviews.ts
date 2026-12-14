@@ -511,6 +511,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         querystring: z.object({
           prUrl: z.string().max(2048).url(),
           sessionId: z.string().uuid().optional(),
+          taskId: z.string().uuid().optional(),
         }),
         response: {
           200: z.object({
@@ -541,8 +542,8 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
             : await prReviewService.getPrChecks(req.query.prUrl, req.user?.workspaceId ?? null);
         const result =
           registered ??
-          (!req.user && req.query.sessionId
-            ? await getSessionLinkChecks(req.query.sessionId, req.query.prUrl)
+          (!req.user && (req.query.sessionId || req.query.taskId)
+            ? await getSessionLinkChecks(req.query)
             : null);
         if (!result) return reply.status(404).send({ error: "PR unavailable in this workspace" });
         return reply.send(result);

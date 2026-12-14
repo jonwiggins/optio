@@ -752,6 +752,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     runDir,
     hold,
     consumedBytes: input.claim.consumedBytes,
+    watchClaudeExit: agentType === "claude-code" && run.kind !== "chat",
     log,
     parse: (line) => parseEvent(line, runId),
     derive: (line) => digest.push(line),
