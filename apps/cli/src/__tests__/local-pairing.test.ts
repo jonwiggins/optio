@@ -2,7 +2,6 @@ import { afterEach, beforeEach, vi, describe, it, expect } from "vitest";
 import { createProgram } from "../program.js";
 import { ApiClient } from "../api/client.js";
 import { createServer } from "node:http";
-import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer as createSecureServer } from "node:https";
@@ -467,27 +466,11 @@ it("rejects remote plaintext, embedded credentials, disabled TLS validation and 
     "https://example.org/?key=1",
   ])
     expect(() => localServer(url)).toThrow();
-  const key = join(home, "key.pem");
-  const cert = join(home, "cert.pem");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-subj",
-      "/CN=localhost",
-      "-keyout",
-      key,
-      "-out",
-      cert,
-      "-days",
-      "1",
-    ],
-    { stdio: "ignore" },
-  );
+  // Reuse the repo's self-signed test IdP keypair. There is no dependency
+  // on OpenSSL or a developer's trust store for this negative handshake.
+  const fixtures = new URL("../../../api/src/test-utils/saml/", import.meta.url);
+  const key = new URL("idp-key.pem", fixtures);
+  const cert = new URL("idp-cert.pem", fixtures);
   const seen = vi.fn();
   const server = createSecureServer({ key: readFileSync(key), cert: readFileSync(cert) }, seen);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
