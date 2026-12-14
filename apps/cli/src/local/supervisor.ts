@@ -8,7 +8,13 @@ import {
   SessionOwners,
   type Pairing,
 } from "../config/pairings.js";
-import { localServer, pairServer, verifiedClient, type PairOptions } from "./pairing.js";
+import {
+  checkTarget,
+  hasExplicitTarget,
+  pairServer,
+  verifiedClient,
+  type PairOptions,
+} from "./pairing.js";
 import { servePairing } from "./daemon.js";
 
 interface DaemonOptions {
@@ -103,7 +109,7 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
     const owners = new SessionOwners();
     let provisioned: Pairing | undefined;
     if (managed) {
-      if (pairingsExist() || opts.connection.server || opts.connection.apiKey)
+      if (pairingsExist() || opts.pairing || hasExplicitTarget(opts.connection))
         throw new Error("Use a separate configuration for a provisioned workspace");
       provisioned = await pairServer(
         "workspace",
@@ -121,18 +127,19 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
         "first",
       );
     }
+    // Validate temporary directory/name overrides and all explicit global
+    // selectors before attempting any migration or starting a connection.
+    const scoped =
+      provisioned ??
+      (opts.pairing || opts.dirs?.length || opts.name || hasExplicitTarget(opts.connection)
+        ? selectPairing(opts.pairing)
+        : undefined);
+    checkTarget(scoped, opts.connection);
     if (!provisioned) {
       for (const pair of loadPairings()) {
         if (pair.pendingImport) await importSessions(pair, owners);
       }
     }
-    const scoped =
-      provisioned ??
-      (opts.pairing || opts.dirs?.length || opts.name || opts.connection.server
-        ? selectPairing(opts.pairing)
-        : undefined);
-    if (opts.connection.server && scoped?.server !== localServer(opts.connection.server))
-      throw new Error("This server isn't paired here. Use optio local pair.");
     const read = () => (provisioned ? [provisioned] : loadPairings());
     const reconcile = () => {
       let pairs: Pairing[];

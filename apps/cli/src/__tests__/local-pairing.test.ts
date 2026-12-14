@@ -11,6 +11,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import type { LocalDaemonMessage } from "@optio/shared";
 import { pairServer, verifiedClient, localServer } from "../local/pairing.js";
 import { loadPairings, selectPairing, SessionOwners, pairingStatus } from "../config/pairings.js";
+import { saveConfig } from "../config/config-store.js";
 import { saveLocalConfig, loadLocalConfig } from "../config/local-store.js";
 import { runDaemon } from "../local/supervisor.js";
 import { addAllowedDir } from "../local/dir-allowlist.js";
@@ -644,4 +645,98 @@ it("resolves a provisioned host's workspace from its row and requires membership
   a.behavior.role = "viewer";
   await expect(runDaemon({ connection: {}, signal: controller.signal })).rejects.toThrow(/member/);
   expect(a.registrationWorkspaces).toHaveLength(1);
+});
+
+// Preserve the CLI error instead of exiting the test process.
+vi.mock("../utils/errors.js", () => ({
+  friendlyError: (err: unknown) => {
+    throw err;
+  },
+}));
+
+function targetCli(...args: string[]) {
+  return createProgram().parseAsync(["node", "optio", ...args]);
+}
+
+it("rejects an explicit foreign server even when there is only one pairing", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  await pairServer("a", a.opts, refresh);
+  await expect(targetCli("--server", b.opts.server, "local", "add", home)).rejects.toThrow(
+    /selected pairing/,
+  );
+  expect(selectPairing("a")?.dirs).toEqual([]);
+});
+
+it("checks explicit selectors for every Local operation while leaving offline controls offline", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  await pairServer("a", a.opts, refresh);
+  await pairServer("b", b.opts, execute);
+  const keyB = new URL(b.opts.server).host;
+  saveConfig({
+    currentHost: keyB,
+    hosts: { [keyB]: { server: b.opts.server, workspaceId: b.account.workspaceId } },
+  });
+  vi.stubEnv("OPTIO_SERVER", b.opts.server);
+  vi.stubEnv("OPTIO_TOKEN", b.opts.apiKey);
+  const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+  try {
+    const before = loadPairings();
+    for (const [key, value] of [
+      ["--server", b.opts.server],
+      ["--workspace", b.account.workspaceId],
+      ["--api-key", b.opts.apiKey],
+    ]) {
+      for (const args of [
+        ["add", home, "--pairing", "a"],
+        ["remove", home, "--pairing", "a"],
+        ["dirs", "--pairing", "a"],
+        ["grants", "a", "--approve", "--execute"],
+        ["pause", "a"],
+        ["reconnect", "a"],
+        ["unpair", "a"],
+        ["status", "--pairing", "a"],
+        ["claim", randomUUID(), "--pairing", "a"],
+      ]) {
+        await expect(targetCli(key, value, "local", ...args)).rejects.toThrow(/selected pairing/);
+      }
+    }
+    for (const connection of [
+      { server: b.opts.server },
+      { workspace: b.account.workspaceId },
+      { apiKey: b.opts.apiKey },
+    ]) {
+      await expect(
+        runDaemon({ pairing: "a", connection, signal: AbortSignal.abort() }),
+      ).rejects.toThrow(/selected pairing/);
+    }
+    await expect(
+      targetCli("--server", a.opts.server, "--workspace", b.account.workspaceId, "local", "list"),
+    ).rejects.toThrow(/selected pairing/);
+    expect(loadPairings()).toEqual(before);
+    const matching = [
+      "--server",
+      a.opts.server + "/",
+      "--workspace",
+      a.account.workspaceId,
+      "--api-key",
+      a.opts.apiKey,
+      "local",
+    ];
+    await targetCli(...matching, "add", home, "--pairing", "a");
+    expect(selectPairing("a")?.dirs).toEqual([{ path: home }]);
+    await cli("remove", home, "--pairing", "a");
+    await targetCli(...matching, "grants", "a", "--approve", "--execute");
+    expect(selectPairing("a")?.grants).toEqual(execute);
+    await targetCli(...matching, "pause", "a");
+    expect(selectPairing("a")?.paused).toBe(true);
+    await cli("reconnect", "a");
+    expect(selectPairing("a")?.paused).toBe(false);
+    await targetCli(...matching, "unpair", "a");
+    expect(loadPairings()).toEqual([before[1]]);
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    network.mockRestore();
+  }
 });

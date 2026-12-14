@@ -78,6 +78,8 @@ optio local unpair home
 - The daemon identifies each terminal and refresh request by pairing name.
   Use `--pairing` with `add`, `remove`, `dirs`, `status`, `claim` and temporary
   `up --dir` or `up --name` options when multiple deployments are paired.
+  Explicit `--server`, `--workspace` and `--api-key` flags must agree with the
+  selected pairing. The current login and environment can point elsewhere.
   Run `local reconnect <name>` to advertise a manual directory change.
 - Session and transcript ownership is recorded on this computer. Server-assigned
   terminal IDs may collide. Only the pairing that owns a session can request its

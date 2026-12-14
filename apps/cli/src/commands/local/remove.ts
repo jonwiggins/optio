@@ -1,4 +1,4 @@
-import { selectPairing } from "../../config/pairings.js";
+import { directoryPairing } from "../../local/pairing.js";
 import { Command } from "commander";
 import { red, green } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
@@ -11,7 +11,7 @@ export const localRemoveCommand = new Command("remove")
   .option("--pairing <name>", "Use this Local deployment")
   .action(async (dir: string, _opts, cmd) => {
     try {
-      const pairing = selectPairing(cmd.opts().pairing);
+      const pairing = directoryPairing(cmd.optsWithGlobals());
       let removed;
       try {
         removed = removeAllowedDir(dir, { pairing });

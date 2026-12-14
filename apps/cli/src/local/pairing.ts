@@ -219,15 +219,36 @@ async function onboardingClient(opts: PairOptions, discoverHost = false) {
   return { client, identity, account, server, target, token };
 }
 
+// Only CLI flags constrain a previously approved destination. Ambient
+// credentials or a later login for another server must never redirect it.
+// No network calls here: pausing and revoking must also work while offline.
+export function hasExplicitTarget(opts: PairOptions) {
+  return opts.server !== undefined || opts.workspace !== undefined || opts.apiKey !== undefined;
+}
+
+export function matchesTarget(pair: Pairing, opts: PairOptions) {
+  return (
+    (opts.server === undefined || localServer(opts.server) === pair.server) &&
+    (opts.workspace === undefined || opts.workspace === pair.workspaceId) &&
+    (opts.apiKey === undefined || opts.apiKey === pair.token)
+  );
+}
+
+export function checkTarget(pair: Pairing | undefined, opts: PairOptions) {
+  if (pair ? !matchesTarget(pair, opts) : hasExplicitTarget(opts))
+    throw new Error("Explicit server, workspace or API key does not match the selected pairing");
+}
+
+export function directoryPairing(opts: PairOptions & { pairing?: string }) {
+  const pair = selectPairing(opts.pairing);
+  checkTarget(pair, opts);
+  return pair;
+}
+
 export async function commandPairing(opts: PairOptions & { pairing?: string }) {
   const pair = selectPairing(opts.pairing);
   if (!pair) return { client: (await onboardingClient(opts)).client, pair };
-  if (
-    (opts.server && localServer(opts.server) !== pair.server) ||
-    (opts.workspace && opts.workspace !== pair.workspaceId) ||
-    (opts.apiKey && opts.apiKey !== pair.token)
-  )
-    throw new Error("Use the selected pairing's server and account");
+  checkTarget(pair, opts);
   return { pair, client: await verifiedClient(pair) };
 }
 
@@ -315,6 +336,7 @@ export async function pairServer(
       .digest("hex");
     return pair;
   }
+  checkTarget(pair, opts);
   await confirmGrants(pair, opts.approve);
   editPairings((pairs) => {
     if (

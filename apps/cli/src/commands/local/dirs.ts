@@ -1,4 +1,4 @@
-import { selectPairing } from "../../config/pairings.js";
+import { directoryPairing } from "../../local/pairing.js";
 import { Command } from "commander";
 import { dim } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
@@ -11,7 +11,7 @@ export const localDirsCommand = new Command("dirs")
   .option("--pairing <name>", "Use this Local deployment")
   .action(async (_opts, cmd) => {
     try {
-      const pairing = selectPairing(cmd.opts().pairing);
+      const pairing = directoryPairing(cmd.optsWithGlobals());
       const config = pairing ?? loadLocalConfig();
 
       if (isJsonMode()) {

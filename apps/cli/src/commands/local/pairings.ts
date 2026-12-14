@@ -9,7 +9,13 @@ import {
   selectPairing,
   type Grants,
 } from "../../config/pairings.js";
-import { confirmGrants, pairServer, publicPairing } from "../../local/pairing.js";
+import {
+  checkTarget,
+  confirmGrants,
+  matchesTarget,
+  pairServer,
+  publicPairing,
+} from "../../local/pairing.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
 import { friendlyError } from "../../utils/errors.js";
 
@@ -49,9 +55,13 @@ export const pairCommand = approval(
 
 export const listCommand = new Command("list")
   .description("List verified deployments and their effective permissions")
-  .action(() => {
+  .action((_opts, cmd) => {
     try {
-      const list = loadPairings().map((p) => ({ ...publicPairing(p), ...pairingStatus(p) }));
+      const target = cmd.optsWithGlobals();
+      const list = loadPairings()
+        .filter((p) => matchesTarget(p, target))
+        .map((p) => ({ ...publicPairing(p), ...pairingStatus(p) }));
+      if (!list.length) checkTarget(undefined, target);
       if (isJsonMode()) outputJson(list);
       else if (!list.length)
         process.stdout.write("No deployments paired. Run optio local pair <name>.\n");
@@ -83,9 +93,10 @@ export const grantsCommand = approval(
   new Command("grants").description(
     "Replace all grants for a deployment. Omitted permissions are revoked.",
   ),
-).action(async (name, opts) => {
+).action(async (name, opts, cmd) => {
   try {
     const pair = selectPairing(name)!;
+    checkTarget(pair, cmd.optsWithGlobals());
     const updated = { ...pair, grants: grants(opts) };
     await confirmGrants(updated, opts.approve);
     editPairing(pair, (current) => {
@@ -102,12 +113,13 @@ export function controlCommand(action: "pause" | "reconnect" | "unpair", descrip
   return new Command(action)
     .description(description)
     .argument("<name>")
-    .action((name) => {
+    .action((name, _opts, cmd) => {
       try {
         const pair = editPairings((pairs) => {
           const index = pairs.findIndex((p) => p.name === name);
           if (index === -1) throw new Error("Unknown Local pairing");
           const p = pairs[index];
+          checkTarget(p, cmd.optsWithGlobals());
           if (action === "unpair") pairs.splice(index, 1);
           else {
             p.paused = action === "pause";
