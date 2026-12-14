@@ -8,7 +8,7 @@ vi.mock("sonner", () => ({
 }));
 
 vi.mock("@/hooks/use-current-user", () => ({
-  useCurrentUser: () => ({ isAdmin: true, isDeploymentAdmin: true }),
+  useCurrentUser: () => ({ isAdmin: true, canManageDeploymentSecrets: true }),
 }));
 
 vi.mock("@/lib/api-client", () => ({
