@@ -12,6 +12,7 @@ import { browserOriginAllowed } from "../utils/browser-origin.js";
 declare module "fastify" {
   interface FastifyRequest {
     user?: SessionUser;
+    authenticatedByApiKey?: boolean;
   }
 }
 
@@ -293,7 +294,8 @@ async function authPlugin(app: FastifyInstance) {
     }
 
     // PAT tokens (optio_pat_*) validated via api_keys table; session tokens via sessions table
-    const user = token.startsWith("optio_pat_")
+    req.authenticatedByApiKey = token.startsWith("optio_pat_");
+    const user = req.authenticatedByApiKey
       ? await validateApiKey(token)
       : await validateSession(token);
     if (!user) {

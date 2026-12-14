@@ -21,7 +21,7 @@ export interface ControllerPrincipal {
   actor: Actor;
   access: "read" | "manage";
   name: string;
-  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[] };
+  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
   run?: {
     kind: "work-run" | "turn" | "session-turn";
     sessionId?: string;
@@ -91,6 +91,7 @@ export async function validateControllerToken(
   let workspace: string | null;
   let settings: { controllerAccess?: string } | null;
   let name: string;
+  let assistant = false;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
   let run: NonNullable<ControllerPrincipal["run"]> = { kind: g.kind, id: g.id };
   if (g.kind === "session-turn") {
@@ -107,6 +108,7 @@ export async function validateControllerToken(
     settings = session.settings;
     name = session.title ?? "Interactive session";
     const { getSettings } = await import("./optio-settings-service.js");
+    assistant = session.assistant;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
       confirmWrites: policy?.confirmWrites ?? true,
@@ -168,6 +170,13 @@ export async function validateControllerToken(
   if (owner && workspace) {
     const role = await getUserRole(workspace, owner);
     if (!role || role === "viewer") return null;
+    if (assistant && sessionPolicy && role === "admin" && !isAuthDisabled()) {
+      const { isDeploymentAdmin } = await import("./sign-in-config-service.js");
+      sessionPolicy.instancePreview = await isDeploymentAdmin({ id: owner });
+    }
+  } else if (assistant && sessionPolicy && !owner && !workspace && isAuthDisabled()) {
+    // A local preview has no user identity and cannot authorize a deployment change.
+    sessionPolicy.instancePreview = true;
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },

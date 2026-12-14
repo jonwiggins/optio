@@ -7,6 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { db } from "../db/client.js";
 import {
   users,
+  workspaceMembers,
   interactiveSessions,
   localHosts,
   localTerminals,
@@ -16,7 +17,11 @@ import {
   sessionChatTurns,
 } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
-import { createSession, appendSessionChatEvent } from "./interactive-session-service.js";
+import {
+  createSession,
+  appendSessionChatEvent,
+  listSessionChatEvents,
+} from "./interactive-session-service.js";
 import {
   claimSessionTurn,
   finishSessionTurn,
@@ -29,7 +34,11 @@ import {
 } from "./controller-sessions.js";
 import { listControllerSessions } from "./controller-service.js";
 import { createControllerMcp } from "./controller-mcp.js";
-import type { ControllerPrincipal } from "./controller-auth.js";
+import {
+  issueControllerToken,
+  validateControllerToken,
+  type ControllerPrincipal,
+} from "./controller-auth.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
 import { sendToHost } from "./local-relay.js";
 
@@ -319,7 +328,9 @@ describe("Controller interactive session tools", () => {
     await client.connect(b);
     try {
       expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(
-        ALL_CONTROLLER_TOOL_NAMES.map((n) => `optio_${n}`).sort(),
+        ALL_CONTROLLER_TOOL_NAMES.filter((n) => !n.endsWith("_instance_update"))
+          .map((n) => `optio_${n}`)
+          .sort(),
       );
       const result = client.callTool({
         name: "optio_send_session_message",
@@ -537,6 +548,143 @@ describe("Controller session pagination and controls", () => {
       });
     } finally {
       await s.close();
+    }
+  });
+});
+
+describe("Optio Agent instance preview", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function caller(assistant: boolean, local = false) {
+    vi.stubEnv("OPTIO_UPDATE_CHECK", "false");
+    vi.stubEnv("OPTIO_AUTH_DISABLED", String(local));
+    const workspaceId = local ? null : (await insertWorkspace()).id;
+    let ownerUserId: string | null = null;
+    if (workspaceId) {
+      const [user] = await db
+        .insert(users)
+        .values({
+          provider: "github",
+          externalId: randomUUID(),
+          displayName: "Owner",
+          email: randomUUID() + "@example.invalid",
+          deploymentAdmin: true,
+        })
+        .returning();
+      ownerUserId = user.id;
+      await db.insert(workspaceMembers).values({ userId: user.id, workspaceId, role: "admin" });
+    }
+    const session = await createSession({
+      title: "Preview",
+      assistant,
+      agentRuntime: "codex",
+      workspaceId,
+      userId: ownerUserId ?? undefined,
+      settings: { controllerAccess: "manage" },
+    });
+    const turn = await claimSessionTurn(session.id, randomUUID(), "Check for updates");
+    if (!turn.accepted) throw new Error(turn.reason);
+    const token = await issueControllerToken({
+      kind: "session-turn",
+      id: turn.turn.id,
+      access: "manage",
+      ownerUserId,
+      workspaceId,
+    });
+    const principal = await validateControllerToken(token);
+    if (!principal) throw new Error("Expected live session credential");
+    return { principal, sessionId: session.id, token, turnId: turn.turn.id };
+  }
+
+  async function tools(p: ControllerPrincipal, authorize?: () => Promise<boolean>) {
+    const server = createControllerMcp(p, authorize);
+    const client = new Client({ name: "preview", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+    return {
+      client,
+      names: (await client.listTools()).tools
+        .map((t) => t.name)
+        .filter((name) => name.endsWith("_instance_update"))
+        .sort(),
+      close: async () => {
+        await client.close();
+        await server.close();
+      },
+    };
+  }
+  it.each([true, false])(
+    "exposes the same read-only preview from an authorized assistant (local=%s)",
+    async (local) => {
+      const { principal, sessionId, turnId, token } = await caller(true, local);
+      const mcp = await tools(principal);
+      try {
+        expect(mcp.names).toEqual(["optio_get_instance_update", "optio_plan_instance_update"]);
+        const result = await mcp.client.callTool({
+          name: "optio_plan_instance_update",
+          arguments: {},
+        });
+        expect(result.isError).not.toBe(true);
+        const frame = (await listSessionChatEvents(sessionId)).at(-1)?.metadata?.frame;
+        expect(frame).toMatchObject({
+          type: "action_result",
+          instanceUpdate: { canApply: false, status: "disabled" },
+        });
+        expect(JSON.stringify(frame).includes("auth_disabled")).toBe(local);
+        const approvals = await db
+          .select()
+          .from(sessionToolApprovals)
+          .where(eq(sessionToolApprovals.turnId, turnId));
+        expect(approvals).toHaveLength(0);
+        if (!local) {
+          await db
+            .update(users)
+            .set({ deploymentAdmin: false })
+            .where(eq(users.id, principal.actor.userId!));
+          const revoked = await validateControllerToken(token);
+          expect(revoked?.sessionPolicy?.instancePreview).toBeFalsy();
+        }
+      } finally {
+        await mcp.close();
+        await finishSessionTurn(turnId, true);
+      }
+      expect(await validateControllerToken(token)).toBeNull();
+    },
+  );
+
+  it("rejects ordinary sessions, PATs and tasks, honors the allowlist, and rechecks live access before saving", async () => {
+    const other = await caller(false);
+    const assistant = await caller(true);
+    const { principal: p, sessionId } = assistant;
+    try {
+      for (const q of [
+        other.principal,
+        { ...p, run: undefined },
+        { ...p, run: { kind: "work-run" as const, id: randomUUID() } },
+        { ...p, sessionPolicy: { ...p.sessionPolicy!, enabledTools: ["list_work"] } },
+      ]) {
+        const mcp = await tools(q);
+        try {
+          expect(mcp.names).toEqual([]);
+        } finally {
+          await mcp.close();
+        }
+      }
+      const revoked = await tools(p, async () => false);
+      try {
+        const result = await revoked.client.callTool({
+          name: "optio_get_instance_update",
+          arguments: {},
+        });
+        expect(result.isError).toBe(true);
+        expect(await listSessionChatEvents(sessionId)).toHaveLength(0);
+      } finally {
+        await revoked.close();
+      }
+    } finally {
+      await finishSessionTurn(assistant.turnId, true);
+      await finishSessionTurn(other.turnId, true);
     }
   });
 });

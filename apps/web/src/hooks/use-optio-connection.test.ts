@@ -73,6 +73,23 @@ describe("Optio connection", () => {
     act(() => state().close());
     expect(socket.close).not.toHaveBeenCalled();
   });
+  it("restores read-only update cards from history without replaying an action", () => {
+    const { socket } = connect();
+    const instanceUpdate = { current: "0.28.0", latest: null, canApply: false, status: "unknown" };
+    const result = {
+      type: "action_result",
+      success: true,
+      summary: "Release unavailable",
+      instanceUpdate,
+    };
+    act(() => socket.receive(result));
+    expect(state().messages.at(-1)?.instanceUpdate).toEqual(instanceUpdate);
+    act(() => socket.receive({ type: "history", frames: [result] }));
+    expect(state().messages).toHaveLength(1);
+    expect(state().messages[0].instanceUpdate).toEqual(instanceUpdate);
+    expect(state().messages[0].action).toBeUndefined();
+    expect(socket.send).not.toHaveBeenCalled();
+  });
   it("waits for approval, sends a decision once and leaves conversation context on the server", () => {
     const { result, socket } = connect();
     act(() =>

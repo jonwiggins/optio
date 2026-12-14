@@ -133,3 +133,43 @@ Claude Code and Cursor. Browser tests cover dictation, approval cards, real save
 history, concurrent sessions, draft and approval isolation, resizing, docking and narrow layouts in Chromium and Firefox. Other harnesses use
 the command, environment and parser tests shared with other pod work. These tests
 do not establish live provider availability or microphone quality.
+
+## Preview an Optio update
+
+Ask **“Can you update this Optio instance?”** or **“What version is available?”**
+The agent can show the running version, latest published release, check time
+and upgrade requirements. A card in conversation history is a snapshot.
+Ask again for a new check. The Overview also shows a preview for an available
+update, a local build or an unavailable release service.
+
+**Updates are read-only.** No deployment changes start from the card or a
+reply in chat. The old `POST /api/cluster/update` returns 409 for eligible
+callers. It previously changed two image tags outside Helm. Use your
+deployment’s upgrade process and the release notes. Enrollment and backup
+status are unverified until a trusted updater can check them. Before converting
+a local installation, reconcile chart values with the live images, keep the
+existing encryption key and [database major version](postgres-18.md), and
+[verify a fresh backup](backup.md). This check leaves Optio Local alone.
+
+With sign-in enabled, the preview requires a signed-in deployment admin who
+is also an admin in the current workspace. A founding workspace admin with
+no deployment admin assignment cannot preview updates. With sign-in disabled,
+a local user gets the same redacted, read-only information. The preview never
+returns namespaces, pod names, arbitrary image references or credentials.
+It can detect local image overrides on the API pod, but a matching version
+number does not prove the whole Helm release matches.
+
+The `optio_plan_instance_update` and `optio_get_instance_update` tools are
+available only in Optio Agent conversations under this policy and the
+configured tool allowlist. Both take no arguments. Neither can install
+anything, even if routine write confirmations are off. Other work and personal
+access tokens cannot use the tools. The web uses `GET /api/cluster/update-plan`.
+Existing version clients can continue to use `GET /api/cluster/version`.
+
+The API checks the [latest published GitHub release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+of `jonwiggins/optio` instead of looking at API image tags. Only published stable
+`vX.Y.Z` tags qualify. Checks are cached per replica for 15 minutes. If discovery
+fails, the latest release becomes unknown and a new check is possible after
+one minute. A release listing alone cannot verify chart or image provenance.
+[Disable release checks](air-gapped.md#update-check) to prevent outbound
+release requests.

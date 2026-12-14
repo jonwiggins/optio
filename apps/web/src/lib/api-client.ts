@@ -1,5 +1,6 @@
 import type {
   AnySignInSettings,
+  InstanceUpdatePlan,
   PrCheckDetails,
   SignInProviderTestResult,
   PublicSignInProvider,
@@ -721,11 +722,7 @@ export const api = {
       updateCheck?: boolean;
     }>("/api/cluster/version"),
 
-  triggerClusterUpdate: (targetVersion: string) =>
-    request<{ ok: boolean; targetVersion: string; message: string }>("/api/cluster/update", {
-      method: "POST",
-      body: JSON.stringify({ targetVersion }),
-    }),
+  getInstanceUpdatePlan: () => request<InstanceUpdatePlan>("/api/cluster/update-plan"),
 
   // GitHub Token Management
   getGithubTokenStatus: () =>

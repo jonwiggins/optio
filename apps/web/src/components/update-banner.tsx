@@ -1,198 +1,50 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
-import { ArrowUpCircle, X, Loader2, ExternalLink, CheckCircle2 } from "lucide-react";
+import { useState, useEffect } from "react";
+import { X } from "lucide-react";
+import type { InstanceUpdatePlan } from "@optio/shared";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api-client";
-import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { isOfflineUi } from "@/lib/offline-ui";
-
-interface VersionInfo {
-  current: string;
-  latest: string | null;
-  updateAvailable: boolean;
-  /** False when the deployment manages upgrades itself (OPTIO_UPDATE_CHECK=false). */
-  updateCheck?: boolean;
-}
+import { InstanceUpdateCard } from "./instance-update-card";
 
 export function UpdateBanner() {
-  const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
+  const { isAdmin, isDeploymentAdmin, authDisabled, user } = useCurrentUser();
+  const allowed = authDisabled || (isAdmin && isDeploymentAdmin);
+  const [plan, setPlan] = useState<InstanceUpdatePlan | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  const [updating, setUpdating] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
-  const [updateInitiated, setUpdateInitiated] = useState(false);
-  const previousVersion = useRef<string | null>(null);
-
-  const fetchVersion = useCallback(async () => {
-    try {
-      const info = await api.getClusterVersion();
-      // Detect post-update reconnection: version changed after we triggered an update
-      if (updateInitiated && previousVersion.current && info.current !== previousVersion.current) {
-        setUpdateInitiated(false);
-        setUpdating(false);
-        toast.success(`Updated to v${info.current}`);
-      }
-      previousVersion.current = info.current;
-      setVersionInfo(info);
-    } catch {
-      // Silently fail — version check is not critical
-    }
-  }, [updateInitiated]);
 
   useEffect(() => {
-    fetchVersion();
-  }, [fetchVersion]);
-
-  // Poll more frequently while an update is in progress
-  useEffect(() => {
-    if (!updateInitiated) return;
-    const interval = setInterval(fetchVersion, 10_000);
-    // Stop polling after 3 minutes — if still not updated, show failure
-    const timeout = setTimeout(() => {
-      if (updateInitiated) {
-        setUpdating(false);
-        setUpdateInitiated(false);
-        toast.error("Update may have failed — version has not changed. Check cluster status.", {
-          duration: 10_000,
+    let active = true;
+    setPlan(null);
+    if (allowed) {
+      api
+        .getInstanceUpdatePlan()
+        .then((snapshot) => {
+          if (active) setPlan(snapshot);
+        })
+        .catch(() => {
+          // A missing preview (including a server still on the old version)
+          // must not block Overview or fall back to patching images.
         });
-      }
-    }, 180_000);
-    return () => {
-      clearInterval(interval);
-      clearTimeout(timeout);
-    };
-  }, [updateInitiated, fetchVersion]);
-
-  const handleUpdate = async () => {
-    if (!versionInfo?.latest) return;
-    setShowConfirm(false);
-    setUpdating(true);
-    setUpdateInitiated(true);
-    previousVersion.current = versionInfo.current;
-    try {
-      await api.triggerClusterUpdate(versionInfo.latest);
-      toast.info("Rolling update initiated. The page will reconnect automatically.");
-    } catch (err: any) {
-      setUpdating(false);
-      setUpdateInitiated(false);
-      toast.error(`Update failed: ${err.message}`);
     }
-  };
+    return () => {
+      active = false;
+    };
+  }, [allowed, user?.id, user?.workspaceId]);
 
-  // Don't show if: no data, updates turned off, no update, dev mode, or dismissed
-  if (
-    !versionInfo ||
-    versionInfo.updateCheck === false ||
-    !versionInfo.updateAvailable ||
-    versionInfo.current === "dev" ||
-    dismissed
-  ) {
-    return null;
-  }
-
-  const rollbackCommand = `kubectl rollout undo deployment/optio-api -n optio`;
-
+  if (!allowed || !plan?.updateCheck || plan.status === "disabled" || dismissed) return null;
+  if (!plan.updateAvailable && plan.status !== "unknown" && plan.status !== "local") return null;
   return (
-    <>
-      <div className="relative flex items-center gap-3 px-4 py-3 rounded-lg border border-primary/20 bg-primary/5">
-        <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-          {updating ? (
-            <Loader2 className="w-4 h-4 text-primary animate-spin" />
-          ) : (
-            <ArrowUpCircle className="w-4 h-4 text-primary" />
-          )}
-        </div>
-        <div className="flex-1 min-w-0">
-          {updating ? (
-            <>
-              <p className="text-sm text-text">Updating to v{versionInfo.latest}...</p>
-              <p className="text-xs text-text-muted mt-0.5">
-                The page will reconnect automatically when the update completes.
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="text-sm text-text">
-                Update available:{" "}
-                <span className="font-medium text-primary">v{versionInfo.latest}</span>
-                <span className="text-text-muted ml-1">(current: v{versionInfo.current})</span>
-              </p>
-              {!isOfflineUi() && (
-                <p className="text-xs text-text-muted mt-0.5">
-                  <a
-                    href="https://github.com/jonwiggins/optio/releases"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-                  >
-                    View changelog <ExternalLink className="w-3 h-3" />
-                  </a>
-                </p>
-              )}
-            </>
-          )}
-        </div>
-        {!updating && (
-          <div className="flex items-center gap-2 shrink-0">
-            <Button size="sm" onClick={() => setShowConfirm(true)}>
-              Update
-            </Button>
-            <button
-              onClick={() => setDismissed(true)}
-              className="p-1 rounded hover:bg-bg-hover text-text-muted transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Confirmation dialog */}
-      {showConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="bg-bg-card border border-border rounded-xl shadow-xl max-w-md w-full mx-4 p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                <ArrowUpCircle className="w-5 h-5 text-primary" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-text">Confirm Update</h3>
-                <p className="text-sm text-text-muted">
-                  v{versionInfo.current} &rarr; v{versionInfo.latest}
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <p className="text-sm text-text">This will update the following deployments:</p>
-                <ul className="text-sm text-text-muted space-y-1 ml-4">
-                  <li className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-primary" /> optio-api
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-primary" /> optio-web
-                  </li>
-                </ul>
-              </div>
-
-              <div className="p-3 rounded-lg bg-bg/50 border border-border">
-                <p className="text-xs text-text-muted mb-1.5">
-                  If something goes wrong, roll back with:
-                </p>
-                <code className="text-xs text-text font-mono break-all">{rollbackCommand}</code>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" onClick={() => setShowConfirm(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleUpdate}>Update to v{versionInfo.latest}</Button>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
+    <div className="relative mb-4">
+      <InstanceUpdateCard plan={plan} compact />
+      <button
+        type="button"
+        aria-label="Dismiss update preview"
+        className="absolute right-2 top-2 rounded-md p-1 text-text-muted hover:text-text"
+        onClick={() => setDismissed(true)}
+      >
+        <X className="size-4" aria-hidden />
+      </button>
+    </div>
   );
 }

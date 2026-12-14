@@ -2,6 +2,7 @@ import { CreateTriggerBodySchema, UpdateTriggerBodySchema } from "../schemas/tri
 import { AgentTypeSchema } from "../schemas/task.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { updatePlanGuidance, updatePlanTitle } from "@optio/shared";
 import type { AgentProviderId } from "@optio/shared";
 import { providerAllowed } from "./feature-guard.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
@@ -62,7 +63,7 @@ const CONTROLLER_INSTRUCTIONS = [
 /** New server per HTTP request: no process-local sessions or shared caller state. */
 export function createControllerMcp(
   principal: ControllerPrincipal,
-  authorize?: () => Promise<boolean>,
+  authorize?: (previewTool?: string) => Promise<boolean>,
 ): McpServer {
   const server = new McpServer(
     { name: "optio-controller", version: "1.0.0" },
@@ -200,6 +201,49 @@ export function createControllerMcp(
         }
       },
     );
+  }
+
+  const sessionId = principal.run?.sessionId;
+  if (
+    principal.run?.kind === "session-turn" &&
+    sessionId &&
+    principal.sessionPolicy?.instancePreview
+  ) {
+    for (const [name, description] of [
+      [
+        "plan_instance_update",
+        "Preview a stable Optio release for this installation and explain upgrade requirements.",
+      ],
+      [
+        "get_instance_update",
+        "Read the current version, last release check and installation blockers for this Optio instance.",
+      ],
+    ] as const) {
+      tool(
+        name,
+        description + " Read-only. No deployment change can be started.",
+        {},
+        false,
+        async () => {
+          const { getInstanceUpdatePlan } = await import("./instance-update-service.js");
+          const plan = await getInstanceUpdatePlan();
+          // Release discovery can outlive a turn or an admin grant. Recheck
+          // before appending even a read-only result to the saved conversation.
+          if (authorize && !(await authorize(name))) {
+            throw new controller.ControllerError(403, "Update preview access expired");
+          }
+          const title = updatePlanTitle(plan);
+          const nextSteps = updatePlanGuidance(plan);
+          await sessionFrame(sessionId, {
+            type: "action_result",
+            success: true,
+            summary: [title, ...nextSteps, "No update was started."].join(" "),
+            instanceUpdate: plan,
+          });
+          return { ...plan, title, nextSteps };
+        },
+      );
+    }
   }
 
   tool(
