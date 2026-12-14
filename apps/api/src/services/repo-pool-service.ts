@@ -172,6 +172,7 @@ export async function getOrCreateRepoPod(
   imageConfig?: RepoImageConfig,
   opts?: {
     preferredPodId?: string;
+    requirePreferredPod?: boolean;
     maxAgentsPerPod?: number;
     maxPodInstances?: number;
     networkPolicy?: string;
@@ -239,6 +240,7 @@ export async function getOrCreateRepoPod(
     return podPool.pickPod("repo", repoUrl, {
       isolationKey: runPodIsolationKey(isolation),
       preferredPodId: opts?.preferredPodId,
+      requirePreferredPod: opts?.requirePreferredPod,
       maxAgentsPerPod: opts?.maxAgentsPerPod ?? 2,
       maxPodInstances: opts?.maxPodInstances ?? 1,
       reserveSlot: opts?.reserveSlot,
@@ -853,7 +855,6 @@ async function createRepoPodViaStatefulSet(
     }
 
     const ready = await podPool.markPodReady(record.id, { podName, podId });
-    if (existing && !ready) throw new Error(`Pod record ${record.id} disappeared`);
 
     logger.info(
       {
@@ -1088,7 +1089,8 @@ export async function startTaskInRepoPod(
       const handle: ContainerHandle = { id: pod.podId ?? pod.podName!, name: pod.podName! };
 
       // Take a slot on the pod; given back if the start fails.
-      if (!opts.slotReserved) await podPool.acquireSlot(pod.id);
+      if (!opts.slotReserved && !(await podPool.acquireSlot(pod.id)))
+        throw new Error("Pod no longer available to start a run");
       try {
         // Mark pod as non-disruptable while tasks are running (Karpenter)
         if (isStatefulSetEnabled() && pod.podName) {
@@ -1232,29 +1234,32 @@ export async function cleanupIdleRepoPods(): Promise<number> {
           const removable = cleanable.filter((p) => p.instanceIndex >= targetReplicas);
           if (!removable.length) continue;
 
-          if (targetReplicas === 0) {
-            // No more pods needed — delete StatefulSet entirely
-            await manager.deleteStatefulSet(stsName);
-          } else {
-            await manager.scale(stsName, targetReplicas);
-          }
-
-          // Clean up DB records and associated K8s resources
-          for (const pod of removable) {
-            if (pod.podName) {
-              await deleteNetworkPolicy(pod.podName).catch(() => {});
-            }
-            await podPool.deletePod(pod.id);
+          const retired = await podPool.retireIdleRepoPods(
+            removable,
+            cutoff,
+            async () => {
+              if (targetReplicas === 0) {
+                await manager.deleteStatefulSet(stsName);
+                // Foreground deletion may still be draining pods. Keep their
+                // ordinals fenced until a sweep observes a definitive 404.
+                if (!(await manager.statefulSetGone(stsName))) return false;
+                await deleteEnvoyConfigMap(`envoy-config-${stsName}`).catch(() => {});
+              } else {
+                await manager.scale(stsName, targetReplicas);
+              }
+              for (const pod of removable) {
+                if (pod.podName) await deleteNetworkPolicy(pod.podName).catch(() => {});
+              }
+              return true;
+            },
+            targetReplicas,
+          );
+          if (retired) {
             logger.info(
-              { repoUrl, podName: pod.podName, instanceIndex: pod.instanceIndex },
-              "Cleaned up idle repo pod (StatefulSet scale-down)",
+              { repoUrl, stsName, targetReplicas },
+              "Cleaned up idle repo pods (StatefulSet scale-down)",
             );
-            cleaned++;
-          }
-
-          // Clean up Envoy ConfigMap (one per StatefulSet)
-          if (targetReplicas === 0) {
-            await deleteEnvoyConfigMap(`envoy-config-${stsName}`).catch(() => {});
+            cleaned += removable.length;
           }
         } catch (err) {
           logger.warn(
@@ -1281,12 +1286,15 @@ export async function cleanupIdleRepoPods(): Promise<number> {
       }
 
       try {
-        if (pod.podName) {
-          await deleteNetworkPolicy(pod.podName).catch(() => {});
-          await deleteEnvoyConfigMap(pod.podName).catch(() => {});
-          await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
-        }
-        await podPool.deletePod(pod.id);
+        const retired = await podPool.retireIdleRepoPods([pod], cutoff, async () => {
+          if (pod.podName) {
+            await deleteNetworkPolicy(pod.podName).catch(() => {});
+            await deleteEnvoyConfigMap(pod.podName).catch(() => {});
+            await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
+          }
+          return true;
+        });
+        if (!retired) continue;
         logger.info(
           { repoUrl: pod.poolKey, podName: pod.podName, instanceIndex: pod.instanceIndex },
           "Cleaned up idle repo pod",

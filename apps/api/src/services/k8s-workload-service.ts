@@ -348,7 +348,11 @@ export class K8sWorkloadManager {
    */
   async deleteStatefulSet(name: string): Promise<void> {
     try {
-      await this.appsApi.deleteNamespacedStatefulSet({ name, namespace: this.namespace });
+      await this.appsApi.deleteNamespacedStatefulSet({
+        name,
+        namespace: this.namespace,
+        propagationPolicy: "Foreground",
+      });
       logger.info({ name }, "StatefulSet deleted");
     } catch (err: unknown) {
       if (!this.isNotFoundError(err)) throw err;

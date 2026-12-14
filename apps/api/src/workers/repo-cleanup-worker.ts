@@ -111,7 +111,7 @@ export async function sweepPods(): Promise<void> {
     // Skip pods without a K8s name. For bare pods, also skip "provisioning"
     // (still being created). For StatefulSet pods, "provisioning" means
     // recovering from a crash — we need to check if they've come back.
-    if (!pod.podName) continue;
+    if (!pod.podName || pod.state === "terminating") continue;
     if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
 
     try {
@@ -158,7 +158,7 @@ export async function sweepPods(): Promise<void> {
               errorMessage: message,
               updatedAt: new Date(),
             })
-            .where(eq(agentPods.id, pod.id));
+            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
 
           logger.warn(
             { repoUrl: pod.repoUrl, podName: pod.podName, eventType },
@@ -173,7 +173,7 @@ export async function sweepPods(): Promise<void> {
               errorMessage: message,
               updatedAt: new Date(),
             })
-            .where(eq(agentPods.id, pod.id));
+            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
 
           try {
             await deleteNetworkPolicy(pod.podName).catch(() => {});
@@ -195,7 +195,7 @@ export async function sweepPods(): Promise<void> {
         await db
           .update(agentPods)
           .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
-          .where(eq(agentPods.id, pod.id));
+          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
         await recordHealthEvent(pod, "healthy", "Pod recovered");
       }
     } catch (err) {
@@ -213,7 +213,7 @@ export async function sweepPods(): Promise<void> {
             errorMessage: `Pod not found, may be restarting: ${describeError(err)}`,
             updatedAt: new Date(),
           })
-          .where(eq(agentPods.id, pod.id));
+          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
       } else {
         // Bare pod not found — clean up the record
         if (pod.podName) {

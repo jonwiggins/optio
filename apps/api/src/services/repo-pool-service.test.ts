@@ -92,6 +92,7 @@ const podPool = vi.hoisted(() => ({
   acquireSlot: vi.fn(),
   releaseSlot: vi.fn(),
   idlePods: vi.fn(),
+  retireIdleRepoPods: vi.fn(),
   reconcileActiveCounts: vi.fn(),
 }));
 vi.mock("./agent-pod-pool.js", () => podPool);
@@ -222,6 +223,14 @@ function provisionNewPod(opts: { instanceIndex?: number; workspaceLookup?: unkno
 
 beforeEach(() => {
   for (const fn of Object.values(podPool)) fn.mockReset();
+  podPool.acquireSlot.mockResolvedValue(repoPod());
+  podPool.retireIdleRepoPods.mockImplementation(
+    async (pods: RepoPod[], _cutoff: Date, destroy: () => Promise<boolean>) => {
+      if (!(await destroy())) return false;
+      for (const pod of pods) await podPool.deletePod(pod.id);
+      return true;
+    },
+  );
 });
 
 // ── resolveImage ────────────────────────────────────────────────────

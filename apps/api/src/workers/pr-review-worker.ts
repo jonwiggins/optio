@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { runBudgetHold } from "../services/usage-budget-service.js";
@@ -77,6 +78,22 @@ import { buildAgentEnvironment } from "../services/agent-environment-service.js"
 import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
 import { buildInitialClaudeStreamMessage } from "../services/pooled-agent-command.js";
 import { buildAgentCommand } from "./task-worker.js";
+
+// Credential rotation must also change the execution boundary. Only a
+// keyed digest reaches the pool, never the underlying secrets.
+function reviewCredentials(profile: unknown, ...envs: Record<string, string>[]) {
+  const root = process.env.OPTIO_ENCRYPTION_KEY;
+  if (!root) throw new Error("OPTIO_ENCRYPTION_KEY required for review pods");
+  const ordered = envs.map((env) =>
+    Object.keys(env)
+      .sort()
+      .map((key) => [key, env[key]]),
+  );
+  return createHmac("sha256", root)
+    .update("optio-review-credentials:v1:")
+    .update(JSON.stringify([profile, ordered]))
+    .digest("hex");
+}
 
 const bullmqOpts = getBullMQOptions();
 
@@ -244,6 +261,8 @@ export function startPrReviewWorker() {
       let slotHeld = false;
       let ended: RunEnd | null = null;
       try {
+        const context =
+          run.kind === "chat" ? await prReviewService.reviewChatContext(review, run) : null;
         const { getRepoByUrl } = await import("../services/repo-service.js");
         const repoConfig = await getRepoByUrl(review.repoUrl, review.workspaceId ?? undefined);
         if (!repoConfig) throw new Error(`Repo ${review.repoUrl} is not configured in Optio`);
@@ -471,7 +490,8 @@ export function startPrReviewWorker() {
           podEnv,
           imageConfig,
           {
-            preferredPodId: run.lastPodId ?? undefined,
+            preferredPodId: context?.podId ?? run.lastPodId ?? undefined,
+            requirePreferredPod: !!context,
             maxAgentsPerPod,
             maxPodInstances,
             networkPolicy: repoConfig.networkPolicy ?? "unrestricted",
@@ -482,9 +502,29 @@ export function startPrReviewWorker() {
             dockerInDocker: repoConfig.dockerInDocker ?? false,
             secretProxy: repoConfig.secretProxy ?? false,
             workspaceId,
+            // Team chat keeps the original review creator's identity. A changed
+            // actor or credential set cannot resume in a previous home.
+            ownerUserId: userId,
             isolationPurpose: "review",
+            credentialProfile: reviewCredentials(
+              [
+                repoConfig.id,
+                agentType,
+                repoConfig.networkPolicy,
+                repoConfig.dockerInDocker,
+                repoConfig.imagePreset,
+                claudeAuthMode,
+                codexAuthMode,
+                codexAppServerUrl,
+                geminiAuthMode,
+                repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+                allEnv.CLAUDE_CODE_OAUTH_TOKEN,
+              ],
+              resolvedSecrets,
+              podEnv,
+            ),
             reserveSlot: true,
-            run: { id: run.id, podScope: repoConfig.podScope },
+            run: { id: context?.id ?? run.id, podScope: repoConfig.podScope },
           },
         );
         repoPodId = pod.id;
@@ -504,7 +544,7 @@ export function startPrReviewWorker() {
 
         // ── Build command + start ────────────────────────────────
         const agentCommand = buildAgentCommand(agentType, allEnv, {
-          resumeSessionId: run.resumeSessionId ?? undefined,
+          resumeSessionId: context?.sessionId,
           isReview: true,
           maxTurnsReview: repoConfig.maxTurnsReview ?? undefined,
         });
@@ -514,7 +554,7 @@ export function startPrReviewWorker() {
         await db
           .update(prReviewRuns)
           .set({
-            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType })}::jsonb`,
+            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType, reviewPodBinding: prReviewService.reviewPodBinding(review, run.id, pod) })}::jsonb`,
           })
           .where(eq(prReviewRuns.id, runId));
 
@@ -672,6 +712,14 @@ async function transitionRunFromActive(
     .where(and(eq(prReviewRuns.id, runId), inArray(prReviewRuns.state, ACTIVE_RUN_STATES)))
     .returning();
   if (!updated) return null;
+  if (updated.kind === "chat" && to === PrReviewRunState.FAILED) {
+    // The web UI renders assistant replies from the log stream and uses
+    // chat history to tell when the turn has finished.
+    const notice =
+      "This chat turn failed. Retry or start a new review with Re-review if the original session is unavailable.";
+    await prReviewService.finishReviewChat(updated, notice);
+    await appendRunLog(updated, notice, "stderr").catch(() => {});
+  }
   await publishEvent({
     type: "pr_review_run:state_changed",
     prReviewId: updated.prReviewId,
@@ -856,6 +904,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
       try {
         if (run.kind === "chat") {
           await prReviewService.appendChatReplyFromRun(runId);
+          await prReviewService.finishReviewChat(completed);
         } else {
           await prReviewService.parseReviewOutput(
             runId,

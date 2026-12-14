@@ -35,6 +35,13 @@ run’s pod, even after a scope change. If its workspace, ownership, purpose
 or credentials change, the previous pod no longer matches. Once the pod
 has been reaped, a new attempt starts from a fresh clone and the pushed branch.
 
+A review chat turn uses the original review’s pod and creator, including
+when a teammate asks a question or the repository’s scope has changed.
+Each turn keeps its own logs and worktree. A re-review starts a new session.
+If the original pod has been removed, credentials have changed, or Optio
+cannot verify an older review’s owner and credentials, choose **Re-review**
+to start a fresh session. The existing draft remains available if a chat fails.
+
 The idle timeout (`OPTIO_REPO_POD_IDLE_MS`, ten minutes by default) applies
 to pods that are free to remove. Unmerged work, preserved worktrees and
 runs awaiting recovery can keep their pods longer. Cancelled and failed
