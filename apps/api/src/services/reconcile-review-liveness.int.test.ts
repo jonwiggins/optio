@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
+import { parseRepoUrl, reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
 import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
@@ -18,15 +18,9 @@ const git = vi.hoisted(() => ({
   mergePullRequest: vi.fn(),
 }));
 vi.mock("./git-token-service.js", () => ({
-  getGitPlatformForRepo: async () => ({
+  getGitPlatformForRepo: async (repoUrl: string) => ({
     platform: { type: "github", ...git },
-    ri: {
-      platform: "github",
-      host: "github.com",
-      owner: "it-org",
-      repo: "merge",
-      apiBaseUrl: "https://api.github.com",
-    },
+    ri: parseRepoUrl(repoUrl),
   }),
 }));
 
@@ -68,6 +62,7 @@ afterAll(async () => {
 
 async function candidate(autoResume = false) {
   const repo = await insertRepo({ autoMerge: true, autoResume, reviewEnabled: false });
+  pr.url = `${repo.repoUrl}/pull/42`;
   return insertTask({
     repoUrl: repo.repoUrl,
     state: "pr_opened",

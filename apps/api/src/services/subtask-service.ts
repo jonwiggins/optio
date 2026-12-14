@@ -143,7 +143,7 @@ export async function checkBlockingSubtasks(parentTaskId: string) {
 /**
  * Called when a subtask completes. Handles:
  * 1. Pipeline step auto-chaining — queue next step when current completes
- * 2. Review subtask handling — auto-merge if approved
+ * 2. Wake the parent's reconciler to evaluate the current PR and merge policy
  * 3. Parent advancement — when all blocking subtasks are done
  */
 export async function onSubtaskComplete(subtaskId: string) {
@@ -183,53 +183,15 @@ export async function onSubtaskComplete(subtaskId: string) {
   const parent = await taskService.getTask(subtask.parentTaskId);
   if (!parent) return;
 
-  // All blocking subtasks are done — check if parent should auto-advance
-  if (parent.state === "pr_opened") {
-    // Check if review approved
-    const reviewSubtasks = await db
-      .select()
-      .from(tasks)
-      .where(and(eq(tasks.parentTaskId, parent.id), eq(tasks.taskType, "review")));
-
-    const anyApproved = reviewSubtasks.some((r) => r.state === "completed");
-
-    if (anyApproved && parent.prUrl) {
-      logger.info({ taskId: parent.id }, "All blocking subtasks complete, review approved");
-
-      // Auto-merge if enabled on the repo
-      const { getRepoByUrl } = await import("./repo-service.js");
-      const repoConfig = await getRepoByUrl(parent.repoUrl, parent.workspaceId);
-
-      if (repoConfig?.autoMerge) {
-        try {
-          const { parsePrUrl } = await import("@optio/shared");
-          const { getGitPlatformForRepo } = await import("./git-token-service.js");
-
-          const parsed = parsePrUrl(parent.prUrl);
-          if (parsed) {
-            const { platform, ri } = await getGitPlatformForRepo(parent.repoUrl, {
-              workspaceId: parent.workspaceId,
-              userId: parent.ownerUserId ?? undefined,
-              server: !parent.ownerUserId,
-            });
-            await platform.mergePullRequest(ri, parsed.prNumber, "squash");
-
-            await taskService.transitionTask(
-              parent.id,
-              TaskState.COMPLETED,
-              "auto_merged",
-              `PR #${parsed.prNumber} merged automatically after review approval`,
-            );
-            logger.info(
-              { taskId: parent.id, prNumber: parsed.prNumber },
-              "PR auto-merged after review approval",
-            );
-          }
-        } catch (err) {
-          logger.warn({ err, taskId: parent.id }, "Failed to auto-merge");
-        }
-      }
-    }
+  // Process completion says nothing about the provider's review verdict.
+  // The reconciler is the only automatic writer and rechecks CI and policy.
+  if (parent.state === "pr_opened" && parent.prUrl) {
+    const { enqueueReconcile } = await import("./reconcile-queue.js");
+    await enqueueReconcile(
+      { kind: "repo", id: parent.id },
+      { reason: "blocking_subtasks_complete" },
+    );
+    return;
   }
 
   // If the completed subtask is a step, check if all steps are done to advance parent

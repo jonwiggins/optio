@@ -6,7 +6,7 @@ import {
 } from "./git-platform/gitlab.js";
 import { loadResumeFacts, type ResumeFacts } from "./resume-facts.js";
 import { ciFailurePrompt, rebaseTarget } from "./resume-prompts.js";
-import { pullRequestBlocker } from "./auto-merge-guard.js";
+import { hasHeadApproval, matchesGitHubTarget, pullRequestBlocker } from "./auto-merge-guard.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { db } from "../db/client.js";
@@ -529,7 +529,10 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   await recordObservedChecks(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
-  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {}).catch(() => null);
+  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
+    workspaceId: spec.workspaceId,
+    server: true,
+  }).catch(() => null);
   if (!platformResult) {
     return { status: "error", reason: "no_platform", error: new Error("git platform unavailable") };
   }
@@ -539,19 +542,30 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     // since the decision. Never turn an API error into permission to merge.
     const pr = await platform.getPullRequest(ri, parsed.prNumber);
     if (pr.headSha !== headSha) return { status: "stale", reason: "pr_head_changed" };
+    if (
+      platform.type === "github" &&
+      (snapshot.pr?.targetMismatch ||
+        snapshot.pr?.baseRepoId !== pr.baseRepoId ||
+        !matchesGitHubTarget(ri, spec.repoUrl, status.prUrl, parsed.prNumber, pr))
+    ) {
+      return { status: "stale", reason: "pr_target_mismatch" };
+    }
     if (pr.merged || pr.state !== "open") {
       return { status: "stale", reason: "pr_state_changed" };
     }
     if (mergeStatusPending(pr.mergeStatus)) {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
     }
-    const blocker = pullRequestBlocker(pr, await platform.getReviews(ri, parsed.prNumber));
+    const reviews = await platform.getReviews(ri, parsed.prNumber);
+    const blocker = pullRequestBlocker(pr, reviews);
     if (blocker === "pr_not_mergeable" && platform.type === "gitlab") {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
     }
     if (blocker) return { status: "skipped", reason: blocker };
     const { determineCheckStatus } = await import("../workers/pr-watcher-worker.js");
-    const checksStatus = determineCheckStatus(await platform.getCIChecks(ri, headSha));
+    const checksStatus = determineCheckStatus(
+      await platform.getCIChecks(ri, headSha, { forMerge: true }),
+    );
     if (checksStatus === "pending" || checksStatus === "failing") {
       return { status: "stale", reason: `pr_checks_${checksStatus}` };
     }
@@ -576,6 +590,18 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
         return { status: "skipped", reason: "auto_merge_waiting_for_checks" };
       }
     }
+
+    const { currentMergePolicy } = await import("./reconcile-snapshot.js");
+    const policy = await currentMergePolicy(snapshot);
+    if (!policy || !snapshot.settings.autoMerge || snapshot.settings.cautiousMode)
+      return { status: "stale", reason: "merge_policy_changed" };
+    if (
+      (policy.reviewRequired ||
+        snapshot.settings.reviewEnabled ||
+        snapshot.settings.hasReviewSubtask) &&
+      !(await hasHeadApproval(platform, ri, reviews, headSha))
+    )
+      return { status: "skipped", reason: "current_approval_required" };
 
     // The platform enforces this SHA atomically if another push races the
     // final read. Manual merges omit it and retain their existing behavior.

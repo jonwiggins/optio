@@ -948,7 +948,7 @@ describe("reconcileRepo — non-coding task types", () => {
         prChecksStatus: "passing",
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({ checksStatus: "passing", headSha: "reviewed", headApproved: true }),
         settings: autoMergeReadySettings,
       },
     );
@@ -968,7 +968,7 @@ describe("reconcileRepo — non-coding task types", () => {
         prChecksStatus: "passing",
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({ checksStatus: "passing", headSha: "reviewed", headApproved: true }),
         settings: autoMergeReadySettings,
       },
     );
@@ -988,7 +988,7 @@ describe("reconcileRepo — non-coding task types", () => {
         prChecksStatus: null,
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({ checksStatus: "passing", headSha: "reviewed", headApproved: true }),
         settings: autoMergeReadySettings,
       },
     );
@@ -1024,7 +1024,7 @@ describe("reconcileRepo — non-coding task types", () => {
         prChecksStatus: "passing",
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({ checksStatus: "passing", headSha: "reviewed", headApproved: true }),
         settings: autoMergeReadySettings,
       },
     );
@@ -1043,7 +1043,7 @@ describe("reconcileRepo — non-coding task types", () => {
         prChecksStatus: "passing",
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({ checksStatus: "passing", headSha: "reviewed", headApproved: true }),
         settings: autoMergeReadySettings,
       },
     );

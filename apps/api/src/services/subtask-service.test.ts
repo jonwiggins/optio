@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+const wakeParent = vi.hoisted(() => vi.fn());
+vi.mock("./reconcile-queue.js", () => ({ enqueueReconcile: wakeParent }));
+
 // Mock dependencies before importing the service
 vi.mock("../db/client.js", () => ({
   db: {
@@ -487,179 +490,31 @@ describe("subtask-service", () => {
       expect(taskService.transitionTask).not.toHaveBeenCalled();
     });
 
-    it("attempts auto-merge when review approved and autoMerge enabled", async () => {
+    it("wakes the parent without merging or completing it directly", async () => {
       vi.mocked(taskService.getTask)
         .mockResolvedValueOnce({
           id: "review-1",
+          taskType: "review",
+          state: "completed",
           parentTaskId: "parent-1",
         } as any)
         .mockResolvedValueOnce({
           id: "parent-1",
           state: "pr_opened",
           prUrl: "https://github.com/owner/repo/pull/42",
-          repoUrl: "https://github.com/owner/repo",
         } as any);
-
-      // checkBlockingSubtasks: all complete
-      let selectCallCount = 0;
-      (db.select as any) = vi.fn().mockImplementation(() => ({
+      (db.select as any) = vi.fn().mockReturnValue({
         from: vi.fn().mockReturnValue({
-          where: vi.fn().mockImplementation(() => {
-            selectCallCount++;
-            if (selectCallCount === 1) {
-              // checkBlockingSubtasks
-              return Promise.resolve([{ id: "review-1", state: "completed", blocksParent: true }]);
-            }
-            if (selectCallCount === 2) {
-              // review subtasks query
-              return Promise.resolve([{ id: "review-1", state: "completed", taskType: "review" }]);
-            }
-            if (selectCallCount === 3) {
-              // getDefaultWorkspaceId — no default workspace in test
-              return Promise.resolve([]);
-            }
-            if (selectCallCount === 4) {
-              // getRepoByUrl isNull fallback — repo config query
-              return Promise.resolve([{ autoMerge: true }]);
-            }
-            return Promise.resolve([]);
-          }),
+          where: vi
+            .fn()
+            .mockResolvedValue([{ id: "review-1", state: "completed", blocksParent: true }]),
         }),
-      }));
-
-      // Mock github-token-service for token retrieval
-      vi.doMock("./github-token-service.js", () => ({
-        getGitHubToken: vi.fn().mockResolvedValue("gh-token-123"),
-      }));
-
-      // Mock fetch for merge API call
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve({}),
       });
-      globalThis.fetch = mockFetch;
-
       await onSubtaskComplete("review-1");
-
-      // Should have called GitHub merge API
-      expect(mockFetch).toHaveBeenCalledWith(
-        "https://api.github.com/repos/owner/repo/pulls/42/merge",
-        expect.objectContaining({
-          method: "PUT",
-          headers: expect.objectContaining({
-            Authorization: "Bearer gh-token-123",
-          }),
-          body: JSON.stringify({ merge_method: "squash" }),
-        }),
+      expect(wakeParent).toHaveBeenCalledExactlyOnceWith(
+        { kind: "repo", id: "parent-1" },
+        { reason: "blocking_subtasks_complete" },
       );
-
-      // Should transition parent to completed
-      expect(taskService.transitionTask).toHaveBeenCalledWith(
-        "parent-1",
-        "completed",
-        "auto_merged",
-        expect.stringContaining("PR #42"),
-      );
-    });
-
-    it("logs warning when auto-merge fails", async () => {
-      vi.mocked(taskService.getTask)
-        .mockResolvedValueOnce({
-          id: "review-1",
-          parentTaskId: "parent-1",
-        } as any)
-        .mockResolvedValueOnce({
-          id: "parent-1",
-          state: "pr_opened",
-          prUrl: "https://github.com/owner/repo/pull/10",
-          repoUrl: "https://github.com/owner/repo",
-        } as any);
-
-      let selectCallCount = 0;
-      (db.select as any) = vi.fn().mockImplementation(() => ({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockImplementation(() => {
-            selectCallCount++;
-            if (selectCallCount === 1) {
-              return Promise.resolve([{ id: "review-1", state: "completed", blocksParent: true }]);
-            }
-            if (selectCallCount === 2) {
-              return Promise.resolve([{ id: "review-1", state: "completed", taskType: "review" }]);
-            }
-            if (selectCallCount === 3) {
-              // getDefaultWorkspaceId — no default workspace in test
-              return Promise.resolve([]);
-            }
-            if (selectCallCount === 4) {
-              // getRepoByUrl isNull fallback — repo config query
-              return Promise.resolve([{ autoMerge: true }]);
-            }
-            return Promise.resolve([]);
-          }),
-        }),
-      }));
-
-      vi.doMock("./secret-service.js", () => ({
-        retrieveSecret: vi.fn().mockResolvedValue("gh-token"),
-      }));
-
-      // Mock fetch returning failure
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        ok: false,
-        status: 405,
-        json: () => Promise.resolve({ message: "merge not allowed" }),
-      });
-
-      // Should not throw
-      await onSubtaskComplete("review-1");
-
-      // Should NOT transition parent (merge failed)
-      expect(taskService.transitionTask).not.toHaveBeenCalled();
-    });
-
-    it("skips auto-merge when autoMerge is disabled on repo", async () => {
-      vi.mocked(taskService.getTask)
-        .mockResolvedValueOnce({
-          id: "review-1",
-          parentTaskId: "parent-1",
-        } as any)
-        .mockResolvedValueOnce({
-          id: "parent-1",
-          state: "pr_opened",
-          prUrl: "https://github.com/owner/repo/pull/5",
-          repoUrl: "https://github.com/owner/repo",
-        } as any);
-
-      let selectCallCount = 0;
-      (db.select as any) = vi.fn().mockImplementation(() => ({
-        from: vi.fn().mockReturnValue({
-          where: vi.fn().mockImplementation(() => {
-            selectCallCount++;
-            if (selectCallCount === 1) {
-              return Promise.resolve([{ id: "review-1", state: "completed", blocksParent: true }]);
-            }
-            if (selectCallCount === 2) {
-              return Promise.resolve([{ id: "review-1", state: "completed", taskType: "review" }]);
-            }
-            if (selectCallCount === 3) {
-              // getDefaultWorkspaceId — no default workspace in test
-              return Promise.resolve([]);
-            }
-            if (selectCallCount === 4) {
-              // getRepoByUrl isNull fallback — autoMerge is false
-              return Promise.resolve([{ autoMerge: false }]);
-            }
-            return Promise.resolve([]);
-          }),
-        }),
-      }));
-
-      globalThis.fetch = vi.fn();
-
-      await onSubtaskComplete("review-1");
-
-      // Should not call fetch (no merge attempt)
-      expect(globalThis.fetch).not.toHaveBeenCalled();
       expect(taskService.transitionTask).not.toHaveBeenCalled();
     });
 

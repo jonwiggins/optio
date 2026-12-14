@@ -229,6 +229,27 @@ describe("repo-task e2e", () => {
     },
   );
 
+  it("completes a manual review without expecting it to post to the parent's PR", async () => {
+    const repoUrl = await planningRepo("manual-private-review");
+    const parentId = await createTask("Task [[mock:pr]]", repoUrl);
+    await waitForTaskState(parentId, ["pr_opened"]);
+    const manual = await api<{ subtask: TaskRow }>(`/api/tasks/${parentId}/subtasks`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Review the schema",
+        taskType: "review",
+        prompt: "Check this migration for data loss. Report your findings to me privately.",
+        blocksParent: true,
+      }),
+    });
+    expect(manual.status).toBe(201);
+    const id = manual.body.subtask.id;
+    const task = await waitForTaskState(id, ["completed", "failed", "needs_attention"]);
+    expect(task.state).toBe("completed");
+    expect(task.resultSummary).toBeNull();
+    await waitForEventTrigger(id, "agent_success");
+  });
+
   it("keeps the review prompt when a planning repo requeues a review by ID", async () => {
     const repoUrl = await planningRepo("review-requeue");
     const parentId = await createTask("Review this [[mock:pr]]", repoUrl);
@@ -245,6 +266,8 @@ describe("repo-task e2e", () => {
       const task = await waitForTaskState(id, ["completed", "failed", "needs_attention"]);
       expect(task.state).toBe("completed");
       expect(task.metadata?.reviewPrUrl).toBe(parent.prUrl);
+      expect(task.resultSummary).toContain("could not confirm that a review was posted");
+      await waitForEventTrigger(id, "review_delivery_unconfirmed");
       expect(task.metadata?.run).toMatchObject({ isPlanningRun: false, isReviewTask: true });
       const logs = await api<{ logs: LogRow[] }>(`/api/tasks/${id}/logs`);
       expect(logs.body.logs.map((l) => l.content).join("\n")).toContain(

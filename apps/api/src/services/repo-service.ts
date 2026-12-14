@@ -114,7 +114,7 @@ export async function getRepo(id: string): Promise<RepoRecord | null> {
   return decryptRepoRow(repo);
 }
 
-async function getDefaultWorkspaceId(): Promise<string | null> {
+export async function getDefaultWorkspaceId(): Promise<string | null> {
   const [ws] = await db
     .select({ id: workspaces.id })
     .from(workspaces)
