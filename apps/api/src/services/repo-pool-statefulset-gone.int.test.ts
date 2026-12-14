@@ -13,13 +13,16 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods } from "../db/schema.js";
+import { agentPods, tasks } from "../db/schema.js";
 
 const cluster = vi.hoisted(() => ({
   /** StatefulSet name → replicas. */
   sets: new Map<string, number>(),
   /** Names of the pods that are running. */
   running: new Set<string>(),
+  /** Run-only PVC retention policies reaching the API server. */
+  policies: new Map<string, unknown>(),
+  dropPolicy: false,
   /** Every ensureStatefulSet call that reached the cluster. */
   ensured: [] as string[],
   /** How many times the StatefulSet's existence was asked about. */
@@ -55,11 +58,21 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
   const real = Object.assign(Object.create(original.K8sWorkloadManager.prototype), {
     namespace: "optio",
     appsApi: {
+      deleteNamespacedStatefulSet: async ({ name }: { name: string }) => {
+        cluster.sets.delete(name);
+      },
       readNamespacedStatefulSet: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
         return { spec: { replicas: cluster.sets.get(name), template: undefined } };
       },
-      createNamespacedStatefulSet: async ({ body }: { body: { metadata: { name: string } } }) => {
+      createNamespacedStatefulSet: async ({
+        body,
+      }: {
+        body: {
+          metadata: { name: string };
+          spec: { replicas: number; persistentVolumeClaimRetentionPolicy?: unknown };
+        };
+      }) => {
         if (cluster.atCreate) await cluster.atCreate();
         if (cluster.sets.has(body.metadata.name)) {
           cluster.conflicts++;
@@ -67,7 +80,10 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         }
         cluster.creates++;
         cluster.ensured.push(body.metadata.name);
-        cluster.sets.set(body.metadata.name, 1);
+        cluster.sets.set(body.metadata.name, body.spec.replicas);
+        if (cluster.dropPolicy) delete body.spec.persistentVolumeClaimRetentionPolicy;
+        cluster.policies.set(body.metadata.name, body.spec.persistentVolumeClaimRetentionPolicy);
+        return body;
       },
       replaceNamespacedStatefulSet: async () => {},
       readNamespacedStatefulSetScale: async ({ name }: { name: string }) => {
@@ -85,6 +101,7 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       },
     },
     coreApi: {
+      deleteNamespacedService: async () => ({}),
       readNamespacedService: async () => ({}),
       // The controller starts every replica the StatefulSet asks for.
       readNamespacedPodStatus: async ({ name }: { name: string }) => {
@@ -290,6 +307,7 @@ function betweenPoolReads(between: () => Promise<void>) {
 
 beforeEach(() => {
   cluster.ensured.length = 0;
+  cluster.dropPolicy = false;
   cluster.asked = 0;
   cluster.apiDown = false;
   cluster.beforeEnsure = null;
@@ -303,6 +321,67 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
   await repoCleanupQueue.close();
+});
+
+describe("run-scoped StatefulSets", () => {
+  it("isolates tasks and reviews, keeps a retry in its boundary, and releases only idle runs", async () => {
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const first = await pick(repo, { run: { id: "a", podScope: "run" } });
+    const second = await pick(repo, {
+      run: { id: "b", podScope: "run" },
+      preferredPodId: first.id,
+    });
+    const review = await pick(repo, {
+      run: { id: "a", podScope: "run" },
+      isolationPurpose: "review",
+    });
+    const shared = await pick(repo, { run: { id: "c", podScope: "repo" } });
+    expect(new Set([first, second, review, shared].map((p) => p.statefulSetName)).size).toBe(4);
+    for (const pod of [first, second, review]) {
+      expect(cluster.policies.get(pod.statefulSetName!)).toEqual({
+        whenDeleted: "Delete",
+        whenScaled: "Delete",
+      });
+    }
+    expect(cluster.policies.get(shared.statefulSetName!)).toBeUndefined();
+
+    // An admin changes the repo setting between attempts. The old worktree
+    // still belongs to this run, only while its permission boundary matches.
+    const retry = { run: { id: "a", podScope: "repo" as const }, preferredPodId: first.id };
+    expect((await pick(repo, retry)).id).toBe(first.id);
+    expect((await pick(repo, { ...retry, credentialProfile: ["changed"] })).id).not.toBe(first.id);
+    expect(
+      (await pick(repo, { run: { id: "c", podScope: "run" }, preferredPodId: shared.id })).id,
+    ).toBe(shared.id);
+
+    await db.insert(tasks).values({
+      title: "unmerged",
+      prompt: "work",
+      repoUrl: repo,
+      agentType: "claude-code",
+      lastPodId: first.id,
+      state: "pr_opened",
+      worktreeState: "preserved",
+    });
+    const idle = async () =>
+      (await podPool.idlePods("repo", new Date(Date.now() + 60000))).map((p) => p.id);
+    expect(await idle()).toContain(second.id);
+    expect(await idle()).not.toContain(first.id);
+    await db.update(tasks).set({ state: "completed" }).where(eq(tasks.lastPodId, first.id));
+    expect(await idle()).toContain(first.id);
+  });
+
+  it("starts no replicas if the cluster silently drops the retention policy", async () => {
+    cluster.realManager = true;
+    cluster.dropPolicy = true;
+    await expect(pick(nextRepo(), { run: { id: "a", podScope: "run" } })).rejects.toThrow(
+      "PVC retention policy",
+    );
+    expect(cluster.ensured).toHaveLength(1);
+    expect(cluster.sets.has(cluster.ensured[0])).toBe(false);
+    expect(cluster.running.has(`${cluster.ensured[0]}-0`)).toBe(false);
+  });
 });
 
 describe("a repo pod whose StatefulSet no longer exists is provisioned again under its row", () => {

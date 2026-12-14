@@ -184,7 +184,10 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         setSecretProxy(r.secretProxy ?? false);
         // Sub-groups someone has set start open.
         setShowScaling(
-          (r.maxPodInstances ?? 1) > 1 || (r.maxAgentsPerPod ?? 2) !== 2 || !!r.podScope,
+          (r.maxPodInstances ?? 1) > 1 ||
+            (r.maxAgentsPerPod ?? 2) !== 2 ||
+            !!r.podScope ||
+            r.defaultPodScope === "run",
         );
         setShowResources(!!(r.cpuRequest || r.cpuLimit || r.memoryRequest || r.memoryLimit));
         setShowEgress(r.networkPolicy === "restricted" || !!r.secretProxy);
@@ -358,11 +361,16 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
   };
 
   const agentLine = agentSummary(defaultAgentType, agentValues);
+  const perRun = (podScope ?? repo.defaultPodScope) === "run";
+  const invalidScope = podScope === null && repo.defaultPodScope === null;
+  const capacity = Math.min(maxConcurrentTasks, maxPodInstances * maxAgentsPerPod);
   const podsLine = [
-    podScope === "run"
-      ? `a pod per run, ${maxPodInstances * maxAgentsPerPod} at once`
-      : `${maxPodInstances} ${maxPodInstances === 1 ? "pod" : "pods"}`,
-    podScope === "run" ? null : `${maxAgentsPerPod} agents each`,
+    invalidScope
+      ? "Invalid deployment pod scope"
+      : perRun
+        ? `One pod per run · up to ${capacity} concurrent tasks`
+        : `${maxPodInstances} ${maxPodInstances === 1 ? "pod" : "pods"}`,
+    perRun || invalidScope ? null : `${maxAgentsPerPod} agents each`,
     cpuLimit || cpuRequest ? `${cpuLimit || cpuRequest} CPU` : null,
     memoryLimit || memoryRequest ? `${memoryLimit || memoryRequest} memory` : null,
   ]
@@ -533,26 +541,26 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
               onToggle={() => setShowScaling(!showScaling)}
               label="Pod scaling"
             >
-              <p className="text-[10px] text-text-muted/60 mb-3">
-                Control how many pod replicas are created for this repo and how many agents run per
-                pod.
-              </p>
               <div className="mb-4">
-                <label className="block text-xs text-text-muted mb-1">Pods are shared by</label>
+                <label className="block text-xs text-text-muted mb-1">Pod scope</label>
                 <Segmented
                   aria-label="Pod scope"
+                  wrap
                   value={podScope ?? "default"}
                   onChange={(v) => setPodScope(v === "default" ? null : v)}
                   options={[
                     { value: "default", label: "Deployment default", testId: "pod-scope-default" },
-                    { value: "repo", label: "The repo", testId: "pod-scope-repo" },
-                    { value: "run", label: "Nothing: a pod per run", testId: "pod-scope-run" },
+                    { value: "repo", label: "Shared", testId: "pod-scope-repo" },
+                    { value: "run", label: "One per run", testId: "pod-scope-run" },
                   ]}
                 />
                 <p className="text-[10px] text-text-muted/60 mt-1">
-                  {podScope === "run"
-                    ? "Every task and PR review gets a pod of its own with a fresh clone, removed with its volumes once idle. Slower to start; shared cache directories are not mounted. The two limits below multiply into how many run at once."
-                    : "The repo: one long-lived pod with the clone, a worktree per run — fast, and runs of the same owner share the pod. A pod per run isolates each run from the others."}
+                  {invalidScope
+                    ? "New work is blocked. Set OPTIO_POD_SCOPE to repo or run, or choose a scope for this repository."
+                    : perRun
+                      ? "Each new task and PR review gets a fresh clone in its own pod. Startup takes longer and shared caches are unavailable. Preserved work keeps its pod."
+                      : "Runs with the same owner, purpose and access settings share a clone in separate worktrees."}{" "}
+                  Retries keep the previous pod when available and access allows.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -566,8 +574,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                     fallback={1}
                   />
                   <p className="text-[10px] text-text-muted/60 mt-1">
-                    Pod replicas for this repo. Extra pods are created when demand exceeds
-                    single-pod capacity.
+                    {perRun
+                      ? "Multiplied by the adjacent limit to set task capacity. Preserved pods can exceed this count."
+                      : "Optio adds replicas as demand grows."}
                   </p>
                 </div>
                 <div>
@@ -580,7 +589,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                     fallback={2}
                   />
                   <p className="text-[10px] text-text-muted/60 mt-1">
-                    Max concurrent agents (worktrees) in a single pod.
+                    {perRun
+                      ? "This scales task capacity. Each pod still handles one run."
+                      : "Maximum simultaneous worktrees in one pod."}
                   </p>
                 </div>
               </div>

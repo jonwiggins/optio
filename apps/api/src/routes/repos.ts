@@ -10,6 +10,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as repoService from "../services/repo-service.js";
+import { defaultPodScope } from "../services/pod-isolation.js";
 import {
   validateCpuQuantity,
   validateMemoryQuantity,
@@ -494,6 +495,7 @@ export async function repoRoutes(rawApp: FastifyInstance) {
       reply.send({
         repo: {
           ...repo,
+          defaultPodScope: defaultPodScope(),
           effectiveReviewAgentType: resolved.agentType,
           effectiveReviewModel: resolved.model,
         },

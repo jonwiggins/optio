@@ -7,7 +7,13 @@ import { eq, and, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentPods, tasks, interactiveSessions, prReviewRuns, workspaces } from "../db/schema.js";
 import * as podPool from "./agent-pod-pool.js";
-import { runPodIsolationKey, isolatedPodResource, type PodIsolation } from "./pod-isolation.js";
+import {
+  podRunId,
+  runPodIsolationKey,
+  isolatedPodResource,
+  type PodIsolation,
+  type PodScope,
+} from "./pod-isolation.js";
 import { getRuntime } from "./container-service.js";
 import type { ContainerHandle, ContainerSpec, RepoImageConfig } from "@optio/shared";
 import type { RunStartResult } from "@optio/container-runtime";
@@ -184,8 +190,8 @@ export async function getOrCreateRepoPod(
      * the caller starts its run with `slotReserved` and gives the slot back.
      */
     reserveSlot?: boolean;
-    /** Pod scope `run`: this run's own pod (pod-isolation.ts). */
-    runId?: string | null;
+    /** Tasks and reviews only. Interactive sessions have their own boundary. */
+    run?: { id: string; podScope?: PodScope | null };
   },
 ): Promise<RepoPod> {
   // The legacy CONNECT sidecar does not terminate client TLS or keep per-run
@@ -199,6 +205,16 @@ export async function getOrCreateRepoPod(
   }
   return withSpan("k8s.pod.get_or_create", { "k8s.repo_url": rawRepoUrl }, async () => {
     const repoUrl = normalizeRepoUrl(rawRepoUrl);
+    const isolation: PodIsolation = { ...opts };
+    if (opts?.run) {
+      const prior = opts.preferredPodId ? await podPool.getPod(opts.preferredPodId) : null;
+      isolation.runId = podRunId(
+        opts.run.podScope,
+        opts.run.id,
+        isolation,
+        prior?.pool === "repo" && prior.poolKey === repoUrl ? prior.isolationKey : null,
+      );
+    }
     const statefulSets = isStatefulSetEnabled();
     const createFn = statefulSets ? createRepoPodViaStatefulSet : createRepoPod;
     const createArgs = (instanceIndex: number) =>
@@ -218,10 +234,10 @@ export async function getOrCreateRepoPod(
         opts?.dockerInDocker,
         opts?.secretProxy,
         opts?.workspaceId,
-        opts,
+        isolation,
       ] as const;
     return podPool.pickPod("repo", repoUrl, {
-      isolationKey: runPodIsolationKey(opts ?? {}),
+      isolationKey: runPodIsolationKey(isolation),
       preferredPodId: opts?.preferredPodId,
       maxAgentsPerPod: opts?.maxAgentsPerPod ?? 2,
       maxPodInstances: opts?.maxPodInstances ?? 1,
@@ -383,7 +399,11 @@ spec:
 
   let podNameForCleanup: string | undefined;
   try {
-    const podName = generateRepoPodName(repoUrl);
+    // A busy repo may keep many preserved runs. Give each bare pod a name
+    // tied to its unique row, so a failed create cannot clean up another run.
+    const podName = isolation.runId
+      ? isolatedPodResource("optio-repo", record.id, isolationKey)
+      : generateRepoPodName(repoUrl);
     podNameForCleanup = podName;
     const volumes = pvcReady
       ? [{ persistentVolumeClaim: pvcName, mountPath: "/home/agent" }]
@@ -790,7 +810,7 @@ async function createRepoPodViaStatefulSet(
       deleteVolumesWithPods: !!isolation.runId,
     });
 
-    // Scale up if needed. A StatefulSet made again starts at one replica:
+    // Scale up if needed. A recreated StatefulSet starts at zero or one replica.
     // bring it back to cover every row it still has (the highest index held),
     // or the pods above this one would never return.
     let replicas = instanceIndex + 1;

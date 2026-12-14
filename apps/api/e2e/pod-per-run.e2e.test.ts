@@ -5,9 +5,6 @@
  *
  * Real API server, fake runtime. The pod a task ran in is its `containerId`.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startApiServer, waitFor, type ApiServerHandle } from "../src/test-utils/e2e/api-server.js";
 
@@ -15,7 +12,6 @@ const SHARED_REPO = "https://github.com/e2e-org/pod-shared";
 const PER_RUN_REPO = "https://github.com/e2e-org/pod-per-run";
 
 let server: ApiServerHandle;
-let shimDir: string;
 
 async function api<T>(path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
   const res = await fetch(`${server.baseUrl}${path}`, {
@@ -33,6 +29,7 @@ interface TaskRow {
   id: string;
   state: string;
   containerId: string | null;
+  costUsd: string | null;
 }
 
 async function addRepo(repoUrl: string): Promise<RepoRow> {
@@ -83,12 +80,7 @@ async function podOfTask(repoUrl: string, title: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  // Keep the bare-pod path's kubectl calls away from any live cluster.
-  shimDir = mkdtempSync(join(tmpdir(), "optio-e2e-kubectl-"));
-  writeFileSync(join(shimDir, "kubectl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  server = await startApiServer({
-    env: { PATH: `${shimDir}:${process.env.PATH ?? ""}`, OPTIO_PR_WATCH_INTERVAL: "600000" },
-  });
+  server = await startApiServer();
   for (const name of ["ANTHROPIC_API_KEY", "GITHUB_TOKEN"]) {
     const res = await api("/api/secrets", {
       method: "POST",
@@ -100,7 +92,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.stop();
-  if (shimDir) rmSync(shimDir, { recursive: true, force: true });
 });
 
 describe("pod scope", () => {
@@ -108,6 +99,8 @@ describe("pod scope", () => {
     const repo = await addRepo(SHARED_REPO);
     expect(repo.podScope).toBeNull();
 
+    const detail = await api<{ repo: { defaultPodScope: string } }>(`/api/repos/${repo.id}`);
+    expect(detail.body.repo.defaultPodScope).toBe("repo");
     const first = await podOfTask(SHARED_REPO, "shared one");
     const second = await podOfTask(SHARED_REPO, "shared two");
     expect(second).toBe(first);
@@ -126,6 +119,30 @@ describe("pod scope", () => {
     const second = await podOfTask(PER_RUN_REPO, "own pod two");
     expect(second).not.toBe(first);
 
+    const failed = await api<{ task: TaskRow }>("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        title: "Preserved [[mock:fail]] [[mock:cost:0.05]]",
+        prompt: "preserve",
+        repoUrl: PER_RUN_REPO,
+        agentType: "claude-code",
+      }),
+    });
+    expect(failed.status).toBe(201);
+    const id = failed.body.task.id;
+    const attempt = (cost: string) =>
+      waitFor(
+        async () => {
+          const {
+            body: { task },
+          } = await api<{ task: TaskRow }>(`/api/tasks/${id}`);
+          return task.state === "failed" && task.costUsd === cost ? task : null;
+        },
+        { timeoutMs: 90000, label: `failed run with cost ${cost}` },
+      );
+    const previous = await attempt("0.05");
+    expect(previous.containerId).toBeTruthy();
+
     // Back to the deployment's default (shared): the next run reuses a pod of the repo's own.
     const cleared = await api<{ repo: RepoRow }>(`/api/repos/${repo.id}`, {
       method: "PATCH",
@@ -135,6 +152,11 @@ describe("pod scope", () => {
     const third = await podOfTask(PER_RUN_REPO, "shared again");
     const fourth = await podOfTask(PER_RUN_REPO, "shared again two");
     expect(fourth).toBe(third);
-    expect([first, second]).not.toContain(third);
+    expect([first, second, previous.containerId]).not.toContain(third);
+
+    // Scope changes apply to new work. This retry must reach its own preserved pod.
+    const retried = await api(`/api/tasks/${id}/retry`, { method: "POST", body: "{}" });
+    expect(retried.status).toBe(200);
+    expect((await attempt("0.1")).containerId).toBe(previous.containerId);
   }, 360_000);
 });

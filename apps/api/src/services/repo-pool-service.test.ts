@@ -1092,6 +1092,27 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(mockRuntimeCreate).not.toHaveBeenCalled();
   });
 
+  it("isolates a bare run without creating a home PVC or requesting shared caches", async () => {
+    const { getSharedDirectoriesForRepo } = await import("./shared-directory-service.js");
+    vi.stubEnv("OPTIO_RUNTIME", "kubernetes");
+    try {
+      provisionNewPod();
+      mockRuntimeCreate.mockResolvedValue({ id: "k8s-id", name: "run-pod" });
+      for (const id of ["one", "two"]) {
+        await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, { run: { id, podScope: "run" } });
+      }
+      const [a, b] = mockRuntimeCreate.mock.calls.map(([spec]) => spec);
+      expect(a.name).not.toBe(b.name);
+      expect(a.labels["optio.isolation"]).not.toBe(b.labels["optio.isolation"]);
+      expect(a.volumes).toBeUndefined();
+      expect(a.extraVolumes).toBeUndefined();
+      expect(getSharedDirectoriesForRepo).not.toHaveBeenCalled();
+      expect(b.volumes).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("defaults to 2 agents per pod and a single pod instance", async () => {
     podPool.pickPod.mockResolvedValueOnce(repoPod());
 

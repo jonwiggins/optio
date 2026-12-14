@@ -37,14 +37,16 @@ export function podIsolationKey(scope: PodIsolation): string {
 /**
  * The isolation key of a repo pod. Without `runId` it is `podIsolationKey`,
  * so a shared pod's key is what it always was. With one (pod scope `run`) it
- * keeps the boundary's key — a change of credentials still means a new pod —
- * and adds the run's own digest, so no other run is ever given the pod.
+ * hashes the full boundary and run id together. Changing the credentials
+ * still requires a new pod, even on a retry of the same run.
  */
 export function runPodIsolationKey(scope: PodIsolation): string {
   const shared = podIsolationKey(scope);
   if (!scope.runId) return shared;
-  const run = createHash("sha256").update(`run:${scope.runId}`).digest("hex");
-  return `${shared.slice(0, 16)}${run.slice(0, 16)}`;
+  return createHash("sha256")
+    .update(JSON.stringify(["run", shared, scope.runId]))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 /** DNS-safe names with a collision-resistant digest of the complete resource. */
@@ -74,6 +76,13 @@ export type PodScope = "repo" | "run";
 
 const isPodScope = (v: unknown): v is PodScope => v === "repo" || v === "run";
 
+/** Keep the settings page available if the deployment has a typo. */
+export function defaultPodScope(): PodScope | null {
+  const configured = process.env.OPTIO_POD_SCOPE?.trim().toLowerCase();
+  if (!configured) return "repo";
+  return isPodScope(configured) ? configured : null;
+}
+
 /**
  * The pod scope a repo's runs use: the repo's own setting (`repos.pod_scope`),
  * else the deployment's (`OPTIO_POD_SCOPE`, Helm `agent.podScope`), else
@@ -81,15 +90,27 @@ const isPodScope = (v: unknown): v is PodScope => v === "repo" || v === "run";
  * run. `run` gives every task and PR review a pod of its own.
  */
 export function resolvePodScope(repoSetting?: string | null): PodScope {
-  if (isPodScope(repoSetting)) return repoSetting;
-  const deployment = process.env.OPTIO_POD_SCOPE?.trim().toLowerCase();
-  return isPodScope(deployment) ? deployment : "repo";
+  if (repoSetting != null && !isPodScope(repoSetting))
+    throw new Error("Invalid repository pod scope");
+  const scope = repoSetting ?? defaultPodScope();
+  if (!scope) throw new Error("OPTIO_POD_SCOPE must be repo or run");
+  return scope;
 }
 
-/** The `runId` to isolate a run's pod by, or undefined when the repo's pods are shared. */
+/**
+ * Changing the repo or deployment default affects new runs. A retry with
+ * a preserved pod keeps its original scope only if the current boundary
+ * and run identity still match. Never trust a stored key by itself.
+ */
 export function podRunId(
-  repoSetting: string | null | undefined,
+  repoSetting: PodScope | null | undefined,
   runId: string,
+  boundary: PodIsolation,
+  previousKey?: string | null,
 ): string | undefined {
+  if (previousKey) {
+    if (previousKey === runPodIsolationKey({ ...boundary, runId })) return runId;
+    if (previousKey === podIsolationKey(boundary)) return undefined;
+  }
   return resolvePodScope(repoSetting) === "run" ? runId : undefined;
 }

@@ -48,8 +48,10 @@ describe("resolvePodScope", () => {
   it("follows the deployment's OPTIO_POD_SCOPE when the repo says nothing", () => {
     vi.stubEnv("OPTIO_POD_SCOPE", " Run ");
     expect(resolvePodScope(null)).toBe("run");
+    // A typo in an attempted opt-in must never silently share a pod.
     vi.stubEnv("OPTIO_POD_SCOPE", "per-task");
-    expect(resolvePodScope(null)).toBe("repo");
+    expect(() => resolvePodScope(null)).toThrow("OPTIO_POD_SCOPE");
+    expect(resolvePodScope("run")).toBe("run");
   });
 
   it("lets the repo's own setting win either way", () => {
@@ -57,12 +59,12 @@ describe("resolvePodScope", () => {
     expect(resolvePodScope("repo")).toBe("repo");
     vi.stubEnv("OPTIO_POD_SCOPE", "repo");
     expect(resolvePodScope("run")).toBe("run");
-    expect(resolvePodScope("bogus")).toBe("repo");
+    expect(() => resolvePodScope("bogus")).toThrow("Invalid repository pod scope");
   });
 
   it("names the run to isolate by only under the run scope", () => {
     vi.stubEnv("OPTIO_POD_SCOPE", "");
-    expect(podRunId(null, "task-a")).toBeUndefined();
-    expect(podRunId("run", "task-a")).toBe("task-a");
+    expect(podRunId(null, "task-a", {})).toBeUndefined();
+    expect(podRunId("run", "task-a", {})).toBe("task-a");
   });
 });
