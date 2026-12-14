@@ -14,6 +14,7 @@ import { MODEL_PROVIDER_OPTION_KEY } from "@optio/shared";
 import { providerLaunch, resolveProviderForWork } from "./model-provider-service.js";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  CLAIM_SESSION_ID_RE,
   LOCAL_DEFAULT_COLS,
   LOCAL_DEFAULT_ROWS,
   LOCAL_LAUNCH_TIMEOUT_MS,
@@ -797,6 +798,41 @@ async function getTerminalRecord(id: string): Promise<LocalTerminalRow | null> {
 export async function getTerminal(id: string): Promise<LocalTerminalRow | null> {
   const row = await getTerminalRecord(id);
   return row ? (await withQuestionAttention([row]))[0] : null;
+}
+
+/**
+ * The first multi-deployment CLI imports an approved legacy host's
+ * terminal/session associations. Unlike the work list, this includes old
+ * finished runs. Return only identifiers, with a bounded keyset page.
+ */
+export async function sessionOwners(host: LocalHostRow, after?: string) {
+  const size = 500;
+  const rows = await db
+    .select({
+      terminalId: localTerminals.id,
+      agentSessionId: sql<string>`${localTerminals.agentSessionId}`,
+    })
+    .from(localTerminals)
+    .where(
+      and(
+        eq(localTerminals.hostId, host.id),
+        ownedBy(host.userId),
+        host.workspaceId
+          ? eq(localTerminals.workspaceId, host.workspaceId)
+          : isNull(localTerminals.workspaceId),
+        sql`${localTerminals.agentSessionId} ~ ${CLAIM_SESSION_ID_RE.source}`,
+        after ? gt(localTerminals.id, after) : undefined,
+      ),
+    )
+    .orderBy(asc(localTerminals.id))
+    .limit(size + 1);
+  return {
+    hostId: host.id,
+    userId: host.userId,
+    workspaceId: host.workspaceId,
+    sessions: rows.slice(0, size),
+    nextCursor: rows.length > size ? rows[size - 1].terminalId : null,
+  };
 }
 
 export async function listTerminals(

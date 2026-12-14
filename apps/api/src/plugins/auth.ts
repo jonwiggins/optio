@@ -134,6 +134,7 @@ const PUBLIC_ROUTES = new Set([
   // MCP authenticates PATs / scoped run credentials itself, including read-only POSTs.
   "/api/mcp",
   "/api/health",
+  "/api/local/identity",
   "/api/config/schema.json",
   "/api/setup/status",
   "/api/notifications/vapid-public-key",

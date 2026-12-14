@@ -35,6 +35,8 @@ import {
   LocalTranscriptEntrySchema,
   LocalTriggerSchema,
 } from "../schemas/local.js";
+import { localProof, localChallenge } from "../services/local-identity.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import * as hostService from "../services/local-host-service.js";
 import * as relay from "../services/local-relay.js";
 import * as terminalService from "../services/local-terminal-service.js";
@@ -226,6 +228,29 @@ export async function localRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
   const member = { preHandler: [requireRole("member")] };
 
+  app.get(
+    "/api/local/identity",
+    {
+      schema: {
+        operationId: "getLocalIdentity",
+        summary: "Prove deployment identity before a Local daemon sends credentials",
+        tags: ["Local"],
+        querystring: z.object({ challenge: z.string().regex(localChallenge) }),
+        response: {
+          200: z.object({
+            publicKey: z.string(),
+            signature: z.string(),
+            authDisabled: z.boolean(),
+          }),
+        },
+      },
+    },
+    async (req) => {
+      const authDisabled = isAuthDisabled();
+      return { ...(await localProof(req.query.challenge, [authDisabled])), authDisabled };
+    },
+  );
+
   // ── Hosts ────────────────────────────────────────────────────────────────
 
   app.get(
@@ -241,6 +266,44 @@ export async function localRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const hosts = await hostService.listHosts(req.user?.id ?? null);
       reply.send({ hosts: hosts.map(withLiveCapabilities) });
+    },
+  );
+
+  app.get(
+    "/api/local/hosts/:id/session-owners",
+    {
+      ...member,
+      schema: {
+        operationId: "listLocalSessionOwners",
+        summary: "Page through this machine's session identifiers for Local migration",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        querystring: z.object({ after: z.string().uuid().optional() }),
+        response: {
+          200: z.object({
+            hostId: z.string().uuid(),
+            userId: z.string().uuid().nullable(),
+            workspaceId: z.string().uuid().nullable(),
+            sessions: z.array(
+              z.object({ terminalId: z.string().uuid(), agentSessionId: z.string().uuid() }),
+            ),
+            nextCursor: z.string().uuid().nullable(),
+          }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const host = await hostService.getHost(req.params.id);
+      if (
+        !host ||
+        !hostService.canAccessHost(host, req.user?.id) ||
+        host.userId !== (req.user?.id ?? null) ||
+        host.workspaceId !== (req.user?.workspaceId ?? null)
+      ) {
+        return reply.status(404).send({ error: "Host not found" });
+      }
+      return reply.send(await terminalService.sessionOwners(host, req.query.after));
     },
   );
 

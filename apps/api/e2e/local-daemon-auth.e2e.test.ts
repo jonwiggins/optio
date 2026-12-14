@@ -10,7 +10,8 @@
  * forever. The same applied to a viewer's first keystrokes. The server now
  * holds early frames until the handler is ready (ws/ws-connection.ts).
  */
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { WebSocket as ClientSocket } from "undici";
+import { createHash, createPublicKey, verify, randomBytes, randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startApiServer, waitFor, type ApiServerHandle } from "../src/test-utils/e2e/api-server.js";
@@ -143,6 +144,90 @@ describe("Optio Local with auth enabled", () => {
     );
     expect(status, JSON.stringify(body)).toBe(200);
     hostId = body.host.id;
+  });
+
+  it("imports every finished session for just the approved host, account and workspace", async () => {
+    const {
+      body: { user },
+    } = await api("GET", "/api/auth/me");
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => {} });
+    const old = randomUUID();
+    const foreign = randomUUID();
+    const path = "/api/local/hosts/" + hostId + "/session-owners";
+    try {
+      await sql`INSERT INTO local_terminals (host_id,user_id,workspace_id,title,dir,spec,state,agent_session_id)
+        SELECT ${hostId},${user.id},${user.workspaceId},'migration', '/tmp/e2e-auth','{}','exited',gen_random_uuid()::text
+        FROM generate_series(1,500)`;
+      await sql`INSERT INTO local_terminals (id,host_id,user_id,workspace_id,title,dir,spec,state,agent_session_id)
+        VALUES ('ffffffff-ffff-4fff-bfff-ffffffffffff',${hostId},${user.id},${user.workspaceId},'migration','/tmp/e2e-auth','{}','exited',${old}),
+        (gen_random_uuid(),${hostId},${user.id},${randomUUID()},'migration','/tmp/e2e-auth','{}','exited',${foreign}),
+        (gen_random_uuid(),${hostId},null,${user.workspaceId},'migration','/tmp/e2e-auth','{}','exited',${foreign})`;
+      const first = await api("GET", path);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ hostId, userId: user.id, workspaceId: user.workspaceId });
+      expect(first.body.sessions).toHaveLength(500);
+      expect(first.body.nextCursor).toBe(first.body.sessions.at(-1).terminalId);
+      const last = await api("GET", path + "?after=" + first.body.nextCursor);
+      expect(last.body.sessions).toEqual([
+        { terminalId: "ffffffff-ffff-4fff-bfff-ffffffffffff", agentSessionId: old },
+      ]);
+      expect(last.body.nextCursor).toBeNull();
+      expect(JSON.stringify(first.body)).not.toContain(foreign);
+      expect(
+        (await api("GET", "/api/local/hosts/" + randomUUID() + "/session-owners")).status,
+      ).toBe(404);
+    } finally {
+      await sql`DELETE FROM local_terminals WHERE host_id=${hostId} AND title='migration'`;
+      await sql.end();
+    }
+  });
+
+  it("proves the same identity without credentials and on the specific authenticated host socket", async () => {
+    const nonce = randomBytes(32).toString("base64url");
+    const endpoint = server.baseUrl + "/api/local/identity?challenge=";
+    const res = await fetch(endpoint + nonce);
+    expect(res.status).toBe(200);
+    const proof = (await res.json()) as {
+      publicKey: string;
+      signature: string;
+      authDisabled: boolean;
+    };
+    expect(proof.authDisabled).toBe(false);
+    const key = createPublicKey({
+      key: Buffer.from(proof.publicKey, "base64url"),
+      type: "spki",
+      format: "der",
+    });
+    function valid(scope: unknown[], signature: string) {
+      return verify(
+        null,
+        Buffer.from(JSON.stringify(["optio-local:v1", ...scope])),
+        key,
+        Buffer.from(signature, "base64url"),
+      );
+    }
+    expect(valid([nonce, false], proof.signature)).toBe(true);
+    expect(valid([nonce, true], proof.signature)).toBe(false);
+    expect((await fetch(endpoint + "invalid")).status).toBe(400);
+    const {
+      body: { user },
+    } = await api("GET", "/api/auth/me");
+    const challenge = randomBytes(32).toString("base64url");
+    const ws = new ClientSocket(wsBase + "/ws/local/daemon", {
+      protocols: ["optio-ws-v1", "optio-auth-" + PAT],
+      headers: { "x-optio-local-host": hostId, "x-optio-local-challenge": challenge },
+    });
+    try {
+      const msg = await new Promise<Json>((resolve, reject) => {
+        ws.onmessage = (event) => resolve(JSON.parse(String(event.data)));
+        ws.onclose = () => reject(new Error("Missing signed proof"));
+      });
+      expect(msg).toMatchObject({ type: "identity", publicKey: proof.publicKey });
+      expect(valid([challenge, hostId, user.id, user.workspaceId], msg.signature)).toBe(true);
+      expect(valid([challenge, hostId, user.id, randomUUID()], msg.signature)).toBe(false);
+    } finally {
+      ws.close();
+    }
   });
 
   it("accepts the hello a daemon sends on open, every time", async () => {

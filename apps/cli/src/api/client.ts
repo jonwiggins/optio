@@ -3,6 +3,8 @@ import { loadCredentials } from "../config/credentials-store.js";
 import { ApiError, NetworkError } from "./errors.js";
 
 export interface ClientOptions {
+  /** Local clients must never pick up an ambient token when reconnecting. */
+  isolated?: boolean;
   server?: string;
   apiKey?: string;
   workspaceId?: string;
@@ -13,6 +15,8 @@ export class ApiClient {
   private token: string | undefined;
   private workspaceId: string | undefined;
 
+  private readonly isolated: boolean;
+
   constructor(opts: ClientOptions = {}) {
     const config = loadConfig();
     const server = getServerUrl(config, opts.server);
@@ -22,6 +26,12 @@ export class ApiClient {
       );
     }
     this.serverUrl = server;
+    this.isolated = !!opts.isolated;
+    if (opts.isolated) {
+      this.token = opts.apiKey;
+      this.workspaceId = opts.workspaceId;
+      return;
+    }
 
     // Token priority: flag → env → credentials file. A stored token and
     // workspace are used only for the server they were saved for, so a
@@ -34,6 +44,10 @@ export class ApiClient {
 
     this.workspaceId =
       opts.workspaceId ?? (hostKey ? config.hosts[hostKey]?.workspaceId : undefined);
+  }
+
+  getWorkspaceId(): string | undefined {
+    return this.workspaceId;
   }
 
   private headers(): Record<string, string> {
@@ -55,6 +69,8 @@ export class ApiClient {
     try {
       res = await fetch(url, {
         method,
+        redirect: "error",
+        ...(this.isolated ? { signal: AbortSignal.timeout(15000) } : {}),
         headers: this.headers(),
         body: body ? JSON.stringify(body) : undefined,
       });
@@ -69,7 +85,7 @@ export class ApiClient {
       } catch {
         responseBody = { error: res.statusText };
       }
-      throw new ApiError(res.status, responseBody);
+      throw new ApiError(res.status, this.isolated ? {} : responseBody);
     }
 
     const text = await res.text();
@@ -117,7 +133,7 @@ function serverIdentity(server: string): string | null {
  * The config / credentials key saved for exactly this server (same scheme,
  * host, port and path), or undefined when none was.
  */
-function storedHostFor(config: Config, server: string): string | undefined {
+export function storedHostFor(config: Config, server: string): string | undefined {
   const wanted = serverIdentity(server);
   if (!wanted) return undefined;
   const key = new URL(server).host;
