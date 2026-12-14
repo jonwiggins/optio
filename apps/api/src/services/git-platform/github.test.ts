@@ -304,6 +304,27 @@ describe("GitHubPlatform", () => {
       ]);
     });
 
+    it("includes failures after the first page and rejects incomplete reads", async () => {
+      const first = {
+        total_count: 31,
+        check_runs: Array(30).fill({ name: "build", status: "completed", conclusion: "success" }),
+      };
+      mockJsonResponse(first);
+      mockJsonResponse({
+        total_count: 31,
+        check_runs: [{ name: "test", status: "completed", conclusion: "failure" }],
+      });
+      const checks = await platform.getCIChecks(ri, "abc123");
+      expect(checks.at(-1)?.conclusion).toBe("failure");
+      expect(mockFetch).toHaveBeenLastCalledWith(
+        expect.stringContaining("check-runs?page=2"),
+        expect.any(Object),
+      );
+      mockJsonResponse(first);
+      mockJsonResponse({ total_count: 31, check_runs: [] });
+      await expect(platform.getCIChecks(ri, "abc123")).rejects.toThrow("pagination incomplete");
+    });
+
     it("falls back to workflow runs when the token cannot read check runs", async () => {
       mockJsonResponse({ message: "Resource not accessible by personal access token" }, false, 403);
       mockJsonResponse({
@@ -328,6 +349,28 @@ describe("GitHubPlatform", () => {
   });
 
   describe("getReviews", () => {
+    it("reads later pages including changes requested after approval", async () => {
+      const reviewer = { id: 123, login: "bob" };
+      mockJsonResponse(Array(100).fill({ user: reviewer, commit_id: "head", state: "APPROVED" }));
+      mockJsonResponse([
+        { user: reviewer, commit_id: "head", state: "CHANGES_REQUESTED", body: "Please fix" },
+      ]);
+      const reviews = await platform.getReviews(ri, 42);
+      expect(reviews).toHaveLength(101);
+      expect(reviews.at(-1)).toMatchObject({
+        authorId: "123",
+        commitId: "head",
+        state: "CHANGES_REQUESTED",
+      });
+      expect(mockFetch.mock.calls[1][0]).toContain("page=2");
+    });
+    it("never returns partial approvals after a later page fails", async () => {
+      mockJsonResponse(
+        Array(100).fill({ user: { login: "alice" }, commit_id: "head", state: "APPROVED" }),
+      );
+      mockJsonResponse({ message: "outage" }, false, 503);
+      await expect(platform.getReviews(ri, 42)).rejects.toThrow();
+    });
     it("fetches reviews and maps response", async () => {
       mockJsonResponse([
         { user: { login: "bob" }, state: "APPROVED", body: "LGTM" },

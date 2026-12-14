@@ -14,8 +14,8 @@ export default function ReviewAgentsPage() {
       <h1 className="text-3xl font-bold text-text-heading">Review Agents</h1>
       <p className="mt-4 text-text-muted leading-relaxed">
         Optio can automatically launch a code review agent as a subtask of any coding task. The
-        review agent examines the PR, checks for issues, and posts a GitHub review. This provides an
-        automated first pass before human reviewers look at the code.
+        review agent examines the PR, checks for issues, and attempts to post a GitHub review. This
+        provides an automated first pass before human reviewers look at the code.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">How It Works</h2>
@@ -37,10 +37,25 @@ export default function ReviewAgentsPage() {
             blocksParent: true
           </code>
         </li>
-        <li>The review agent runs in the same repo pod, scoped to the PR branch</li>
-        <li>The review agent posts its findings as a GitHub PR review</li>
-        <li>The parent coding task waits for the review subtask to complete before advancing</li>
+        <li>The review agent examines the PR in a review pod.</li>
+        <li>The review subtask records its result when the agent finishes.</li>
+        <li>Optio checks CI, reviews and repository settings again before any automatic merge.</li>
       </ol>
+
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">Did the review reach the PR?</h2>
+      <p className="mt-3 text-text-muted leading-relaxed">
+        Completed means the agent finished successfully. Open the review subtask and check{" "}
+        <strong>Result</strong> for delivery confirmation. On GitHub.com, Optio checks the posting
+        account, a hidden marker unique to the attempt and the current commit. A comment can confirm
+        delivery. If Optio cannot verify the account or find the matching review, check the PR
+        before retrying. A custom Code review subtask may provide private feedback without posting.
+      </p>
+      <p className="mt-3 text-text-muted leading-relaxed">
+        If your repository or task requires review, or a blocking review subtask exists, auto-merge
+        also requires an explicit approval for the current commit. GitHub and CodeCommit supply that
+        evidence. GitLab does not identify the commit for each approval, so merge those reviewed
+        requests manually. Projects without a review requirement can still auto-merge.
+      </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Enabling Reviews</h2>
       <p className="mt-3 text-text-muted leading-relaxed">

@@ -2,9 +2,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { eq } from "drizzle-orm";
 import { reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
-import { tasks } from "../db/schema.js";
+import { repos, tasks } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { GitHubApiError, GitHubPlatform } from "./git-platform/github.js";
+import { onSubtaskComplete } from "./subtask-service.js";
 import { listLogs } from "./run-log-service.js";
 import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
@@ -241,6 +242,105 @@ describe("automatic merge safety without changing no-CI policy", () => {
     const { action } = await pass(task.id);
     expect(action).toMatchObject({ kind: "transition", to: "completed" });
     expect(git.getCIChecks).toHaveBeenCalledOnce();
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("automatic merge with review requirements", () => {
+  const approval = { author: "alice", state: "APPROVED", body: "OK", commitId: "head-a" };
+  async function reviewCandidate(reviewEnabled = true) {
+    checks = [{ name: "test", status: "completed", conclusion: "success" }];
+    const repo = await insertRepo({ autoMerge: true, reviewEnabled, reviewTrigger: "manual" });
+    const task = await insertTask({
+      repoUrl: repo.repoUrl,
+      state: "pr_opened",
+      prUrl: pr.url,
+      prChecksStatus: "passing",
+    });
+    return { task, repo };
+  }
+
+  it("a completed blocking review only wakes the reconciler, even on a repo that auto-merges", async () => {
+    const { task } = await reviewCandidate(false);
+    const child = await insertTask({
+      repoUrl: task.repoUrl,
+      parentTaskId: task.id,
+      taskType: "review",
+      blocksParent: true,
+      state: "completed",
+    });
+    checks = [{ name: "test", status: "completed", conclusion: "failure" }];
+    await onSubtaskComplete(child.id);
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+    const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row.state).toBe("pr_opened");
+    checks = [{ name: "test", status: "completed", conclusion: "success" }];
+    await pass(task.id);
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    [
+      [],
+      [{ ...approval, state: "COMMENTED" }],
+      [{ ...approval, commitId: "old" }],
+      [{ ...approval, commitId: undefined }],
+      [approval, { ...approval, state: "DISMISSED" }],
+      [approval, { ...approval, author: "bob", state: "CHANGES_REQUESTED" }],
+    ].map((reviews) => ({ reviews })),
+  )("requires explicit current approval for $reviews", async ({ reviews }) => {
+    const { task } = await reviewCandidate();
+    git.getReviews.mockResolvedValue(reviews);
+    await pass(task.id);
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+  });
+
+  it("honours per-work review requirements, then merges exactly the approved SHA", async () => {
+    const { task } = await reviewCandidate(false);
+    await db
+      .update(tasks)
+      .set({ settings: { review: { enabled: true } } })
+      .where(eq(tasks.id, task.id));
+    await pass(task.id);
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+    git.getReviews.mockResolvedValue([approval]);
+    await pass(task.id);
+    expect(git.mergePullRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      42,
+      "squash",
+      "head-a",
+    );
+  });
+
+  it("applies the registered review policy to a .git URL with task auto-merge enabled", async () => {
+    const { task, repo } = await reviewCandidate();
+    await db
+      .update(tasks)
+      .set({ repoUrl: repo.repoUrl + ".git", autoMerge: true })
+      .where(eq(tasks.id, task.id));
+    const { snapshot } = await pass(task.id);
+    expect(snapshot.settings.reviewEnabled).toBe(true);
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the approval after the decision", async () => {
+    const { task } = await reviewCandidate();
+    git.getReviews
+      .mockResolvedValueOnce([approval])
+      .mockResolvedValue([{ ...approval, state: "COMMENTED" }]);
+    const { action } = await pass(task.id);
+    expect(action.kind).toBe("autoMergePr");
+    expect(git.mergePullRequest).not.toHaveBeenCalled();
+  });
+
+  it("respects a stricter repo policy introduced between decision and write", async () => {
+    const { task, repo } = await reviewCandidate(false);
+    const snapshot = (await buildWorldSnapshot({ kind: "repo", id: task.id }))!;
+    const action = reconcileRepo(snapshot);
+    expect(action.kind).toBe("autoMergePr");
+    await db.update(repos).set({ reviewEnabled: true }).where(eq(repos.id, repo.id));
+    await executeAction(action, snapshot);
     expect(git.mergePullRequest).not.toHaveBeenCalled();
   });
 });

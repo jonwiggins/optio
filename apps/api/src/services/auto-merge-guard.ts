@@ -7,13 +7,17 @@ export type AutoMergeBlocker = "pr_draft" | "pr_not_mergeable" | "pr_changes_req
  * later approval by someone else doesn't clear it, only that reviewer's own
  * approval (or the review being dismissed) does.
  */
-export function hasChangesRequested(reviews: readonly Review[]): boolean {
-  const latest = new Map<string, Review["state"]>();
+function latestVerdicts(reviews: readonly Review[]): Review[] {
+  const latest = new Map<string, Review>();
   for (const r of reviews) {
     if (r.state === "COMMENTED") continue;
-    latest.set(r.author, r.state);
+    latest.set(r.authorId ? `id:${r.authorId}` : `name:${r.author}`, r);
   }
-  return [...latest.values()].includes("CHANGES_REQUESTED");
+  return [...latest.values()];
+}
+
+export function hasChangesRequested(reviews: readonly Review[]): boolean {
+  return latestVerdicts(reviews).some((r) => r.state === "CHANGES_REQUESTED");
 }
 
 /** The PR as the platform has it now, and its reviews. */
@@ -25,4 +29,15 @@ export function pullRequestBlocker(
   if (pr.mergeable === false) return "pr_not_mergeable";
   if (hasChangesRequested(reviews)) return "pr_changes_requested";
   return null;
+}
+
+/** A comment has no verdict. A stale or dismissed approval cannot authorize a new head. */
+export function hasHeadApproval(reviews: readonly Review[], headSha: string): boolean {
+  return (
+    !!headSha &&
+    latestVerdicts(reviews).some(
+      (r) =>
+        r.state === "APPROVED" && !!r.author && r.author !== "unknown" && r.commitId === headSha,
+    )
+  );
 }

@@ -559,6 +559,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     !pr.draft &&
     pr.mergeable !== false &&
     pr.reviewStatus !== "changes_requested" &&
+    (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
+      (!!pr.headSha && pr.headApproved === true)) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {

@@ -104,6 +104,11 @@ import {
   runHome,
 } from "../utils/harness-config.js";
 import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
+import {
+  beginReviewProof,
+  reviewDelivered,
+  type ReviewProof,
+} from "../services/review-delivery.js";
 import { activityFlusher } from "../services/activity-flush.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 
@@ -798,6 +803,9 @@ export function startTaskWorker() {
         // Build the agent command based on type. `pr_review` no longer
         // exists as a tasks.taskType — external PR reviews run under
         // pr_review_runs via pr-review-worker.ts.
+        // Only generated PR reviews are expected to publish. A manually
+        // requested review may have no PR or may only be for the submitter.
+        const reviewProof = reviewOverride ? await beginReviewProof(task, allEnv) : undefined;
         const agentCommand = buildAgentCommand(task.agentType, allEnv, {
           resumeSessionId,
           resumePrompt,
@@ -831,7 +839,12 @@ export function startTaskWorker() {
         if (started.output.trim()) {
           log.debug({ setup: started.output.slice(-2000) }, "Run setup output");
         }
-        await rememberRunContext(taskId, { isReviewTask, isPlanningRun, runStartedAt });
+        await rememberRunContext(taskId, {
+          isReviewTask,
+          isPlanningRun,
+          runStartedAt,
+          reviewProof,
+        });
         if (!(await recordRunStarted(hold, { podId: pod.id, pid: started.pid }))) {
           // Queued again while it was set up (a force-redo): the agent is
           // nobody's, and `endRunJob` stops it.
@@ -851,6 +864,7 @@ export function startTaskWorker() {
           isReviewTask,
           isPlanningRun,
           runStartedAt,
+          reviewProof,
           hold,
           claim: { consumedBytes: 0, execState: "started", pid: started.pid },
         });
@@ -995,6 +1009,7 @@ export function taskRef(taskId: string): AttachRef {
  * run the same way.
  */
 interface TaskRunContext {
+  reviewProof?: ReviewProof | null;
   isReviewTask: boolean;
   isPlanningRun: boolean;
   runStartedAt: Date;
@@ -1003,6 +1018,7 @@ interface TaskRunContext {
 async function rememberRunContext(taskId: string, ctx: TaskRunContext): Promise<void> {
   const patch = JSON.stringify({
     run: {
+      reviewProof: ctx.reviewProof,
       isReviewTask: ctx.isReviewTask,
       isPlanningRun: ctx.isPlanningRun,
       runStartedAt: ctx.runStartedAt.toISOString(),
@@ -1016,11 +1032,13 @@ async function rememberRunContext(taskId: string, ctx: TaskRunContext): Promise<
 
 function recallRunContext(task: typeof tasks.$inferSelect): TaskRunContext {
   const run = (task.metadata?.run ?? {}) as {
+    reviewProof?: ReviewProof | null;
     isReviewTask?: boolean;
     isPlanningRun?: boolean;
     runStartedAt?: string;
   };
   return {
+    reviewProof: run.reviewProof,
     isReviewTask: run.isReviewTask ?? task.taskType === "review",
     isPlanningRun: run.isPlanningRun ?? false,
     runStartedAt: run.runStartedAt
@@ -1160,6 +1178,16 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     result.error = withStderr(result.error ?? "Agent failed", stderrTail);
   }
 
+  let successTrigger = "agent_success";
+  let successMessage = result.summary;
+  if (isReviewTask && result.success && input.reviewProof !== undefined) {
+    const delivered = await reviewDelivered(task, input.reviewProof);
+    successTrigger = delivered ? "review_posted" : "review_delivery_unconfirmed";
+    successMessage = delivered
+      ? "Review delivery confirmed on GitHub for this commit."
+      : "The review run finished. Optio could not confirm that a review was posted for this commit.";
+  }
+
   // Record the exit with this run's cost, token usage, and model, ADDED to
   // what the task already recorded — once, whichever instance gets here
   // (`settleRun` is a CAS on the exit). Each launch — a first run, a retry
@@ -1276,8 +1304,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     // their result lands in the parent coding task's comments.
     // Failed review runs (e.g. terminal API errors, issue #552) take the
     // failure branch below like any other run — they must not be marked
-    // completed, which would both show a false green state and count as
-    // an approval for auto-merge in subtask-service.
+    // completed. Only the provider can confirm delivery or approval.
 
     // Planning mode: agent finished planning — wait for human approval
     if (isPlanningRun && !isReviewTask) {
@@ -1336,12 +1363,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       }
     } else {
       await repoPool.updateWorktreeState(taskId, "removed");
-      await taskService.transitionTask(
-        taskId,
-        TaskState.COMPLETED,
-        "agent_success",
-        result.summary,
-      );
+      await taskService.transitionTask(taskId, TaskState.COMPLETED, successTrigger, successMessage);
       log.info("Task completed");
     }
   } else {

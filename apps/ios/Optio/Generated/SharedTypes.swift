@@ -3511,17 +3511,30 @@ public struct Review: Codable, Hashable, Sendable {
     }
 
     public let author: String
+    /// Provider identifiers for the reviewer and the commit they actually reviewed.
+    public let authorId: String?
+    public let commitId: String?
     public let state: State
     public let body: String
 
     private enum CodingKeys: String, CodingKey {
         case author = "author"
+        case authorId = "authorId"
+        case commitId = "commitId"
         case state = "state"
         case body = "body"
     }
 
-    public init(author: String, state: State, body: String) {
+    public init(
+        author: String,
+        authorId: String? = nil,
+        commitId: String? = nil,
+        state: State,
+        body: String
+    ) {
         self.author = author
+        self.authorId = authorId
+        self.commitId = commitId
         self.state = state
         self.body = body
     }

@@ -394,35 +394,64 @@ export class GitHubPlatform implements GitPlatform {
   }
 
   async getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]> {
-    const runs = await this.fetchJson<any>(this.url(ri, `/commits/${commitSha}/check-runs`), {
-      headers: this.headers(),
-    })
-      .then((data) => data.check_runs)
-      .catch(async (err) => {
-        // Fine-grained tokens have no Checks permission; workflow runs only need Actions: read.
-        if (!(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body))) throw err;
-        const data = await this.fetchJson<any>(
-          this.url(ri, `/actions/runs?head_sha=${commitSha}&per_page=100`),
+    // The default first page only contains 30 checks. A later failure
+    // matters as much as the first one, and a partial read cannot pass.
+    const checks: CICheck[] = [];
+    let path = `/commits/${commitSha}/check-runs`;
+    type RunsKey = "check_runs" | "workflow_runs";
+    let key: RunsKey = "check_runs";
+    for (let page = 1; page <= 20; page++) {
+      const suffix = page === 1 ? "" : `${path.includes("?") ? "&" : "?"}page=${page}`;
+      const read = () =>
+        this.fetchJson<{ total_count?: number } & Partial<Record<RunsKey, CICheck[]>>>(
+          this.url(ri, path + suffix),
           { headers: this.headers() },
         );
-        return data.workflow_runs;
+      const data = await read().catch((err) => {
+        // Fine-grained tokens can require the Actions read fallback.
+        if (page !== 1 || !(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body)))
+          throw err;
+        path = `/actions/runs?head_sha=${commitSha}&per_page=100`;
+        key = "workflow_runs";
+        return read();
       });
-    return (runs ?? []).map((r: any) => ({
-      name: r.name ?? "",
-      status: r.status ?? "queued",
-      conclusion: r.conclusion ?? null,
-    }));
+      const runs = data[key];
+      if (!Array.isArray(runs)) throw new Error("GitHub CI checks missing");
+      for (const r of runs)
+        checks.push({
+          name: r.name ?? "",
+          status: r.status ?? "queued",
+          conclusion: r.conclusion ?? null,
+        });
+      if (data.total_count === undefined || checks.length >= data.total_count) return checks;
+      if (!runs.length) break;
+    }
+    throw new Error("GitHub CI pagination incomplete");
   }
 
   async getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]> {
-    const data = await this.fetchJson<any[]>(this.url(ri, `/pulls/${prNumber}/reviews`), {
-      headers: this.headers(),
-    });
-    return data.map((r: any) => ({
-      author: r.user?.login ?? "unknown",
-      state: r.state,
-      body: r.body ?? "",
-    }));
+    // A later page can revoke an earlier approval. Never return a partial list.
+    const reviews: Review[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const data = await this.fetchJson<any[]>(
+        this.url(ri, `/pulls/${prNumber}/reviews?per_page=100&page=${page}`),
+        {
+          headers: this.headers(),
+        },
+      );
+      for (const r of data) {
+        if (r.state === "PENDING") continue;
+        reviews.push({
+          author: r.user?.login ?? "unknown",
+          authorId: Number.isSafeInteger(r.user?.id) ? String(r.user.id) : undefined,
+          commitId: typeof r.commit_id === "string" ? r.commit_id : undefined,
+          state: r.state,
+          body: r.body ?? "",
+        });
+      }
+      if (data.length < 100) return reviews;
+    }
+    throw new Error("GitHub review pagination incomplete");
   }
 
   async getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]> {

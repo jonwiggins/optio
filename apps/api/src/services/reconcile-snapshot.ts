@@ -1,3 +1,4 @@
+import { getRepoByUrl } from "./repo-service.js";
 import { readPrReviews } from "./pr-review-state.js";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -51,7 +52,7 @@ import { classifyGitHubFailure, GitHubApiError } from "./git-platform/github.js"
 import { classifyGitLabFailure, GitLabApiError } from "./git-platform/gitlab.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 import { determineCheckStatus, determineReviewStatus } from "../workers/pr-watcher-worker.js";
-import { checkBlockingSubtasks } from "./subtask-service.js";
+import { hasHeadApproval } from "./auto-merge-guard.js";
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
 import { logger } from "../logger.js";
@@ -145,7 +146,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     parseIntEnv("OPTIO_MAX_AUTO_RESUMES", 10),
   );
   const hasReviewSubtask = subtaskCounts.some(
-    (s) => s.state !== TaskState.FAILED && s.blocksParent,
+    (s) => s.isReview && s.state !== TaskState.FAILED && s.blocksParent,
   );
 
   const snapshot: WorldSnapshot = {
@@ -295,15 +296,12 @@ async function loadDependencies(taskId: string): Promise<DependencyObservation[]
 }
 
 async function loadBlockingSubtasks(parentTaskId: string): Promise<DependencyObservation[]> {
-  const status = await checkBlockingSubtasks(parentTaskId);
-  if (status.total === 0) return [];
-  // checkBlockingSubtasks returns counts only; for accurate decisions we need
-  // per-subtask state. Fetch them directly.
   const rows = await db
     .select({
       id: tasks.id,
       state: tasks.state,
       blocksParent: tasks.blocksParent,
+      taskType: tasks.taskType,
     })
     .from(tasks)
     .where(and(eq(tasks.parentTaskId, parentTaskId), eq(tasks.blocksParent, true)));
@@ -311,6 +309,7 @@ async function loadBlockingSubtasks(parentTaskId: string): Promise<DependencyObs
     taskId: r.id,
     state: r.state as TaskState,
     blocksParent: r.blocksParent,
+    isReview: r.taskType === "review",
   }));
 }
 
@@ -373,6 +372,7 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
   if (!parsed) return null;
 
   const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
+    workspaceId: spec.workspaceId,
     userId: userId ?? undefined,
   }).catch(() => null);
   if (!platformResult) return null;
@@ -401,6 +401,7 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
     mergeable: prData.mergeable ?? null,
     draft: !!prData.draft,
     checksStatus,
+    headApproved: hasHeadApproval(reviews, prData.headSha),
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
     headSha: prData.headSha ?? null,
@@ -434,14 +435,42 @@ function mapPodPhase(state: string): PodStatus["phase"] {
   }
 }
 
+/** Re-read policy after the remote CI/review calls. A stale action never loosens it. */
+export async function currentMergePolicy(snapshot: WorldSnapshot) {
+  if (snapshot.run.kind !== "repo") return null;
+  const { ref, spec, status } = snapshot.run;
+  const [task] = await db.select().from(tasks).where(eq(tasks.id, ref.id));
+  if (
+    !task ||
+    task.state !== status.state ||
+    task.prUrl !== status.prUrl ||
+    task.taskType !== "coding" ||
+    task.repoUrl !== spec.repoUrl ||
+    task.workspaceId !== spec.workspaceId ||
+    task.controlIntent
+  )
+    return null;
+  const [repo, children] = await Promise.all([
+    loadRepoSettings(task.repoUrl, task.workspaceId),
+    loadBlockingSubtasks(task.id),
+  ]);
+  const settings = effectivePrSettings(
+    task.settings,
+    repo,
+    parseIntEnv("OPTIO_MAX_AUTO_RESUMES", 10),
+  );
+  if (
+    !(task.autoMerge ?? repo?.autoMerge) ||
+    settings.cautiousMode ||
+    children.some((child) => child.state !== TaskState.COMPLETED)
+  )
+    return null;
+  return { reviewRequired: settings.reviewEnabled || children.some((child) => child.isReview) };
+}
+
 async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
-  const conditions = [eq(repos.repoUrl, repoUrl)];
-  if (workspaceId) conditions.push(eq(repos.workspaceId, workspaceId));
-  const [row] = await db
-    .select()
-    .from(repos)
-    .where(and(...conditions))
-    .limit(1);
+  // Use the same normalized URL and workspace scope as review launch.
+  const row = await getRepoByUrl(repoUrl, workspaceId);
   if (!row) return null;
   return {
     autoMerge: row.autoMerge ?? false,

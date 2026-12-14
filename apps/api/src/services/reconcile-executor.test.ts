@@ -3,6 +3,9 @@ import { TaskState, WorkflowRunState } from "@optio/shared";
 import type { Action, RepoAction, StandaloneAction, WorldSnapshot, Run } from "@optio/shared";
 
 // ─── Mocks ───
+vi.mock("./reconcile-snapshot.js", () => ({
+  currentMergePolicy: async () => ({ reviewRequired: false }),
+}));
 
 const mockDbUpdate = vi.fn();
 const mockTransitionTask = vi.fn();
@@ -513,6 +516,7 @@ describe("reconcile-executor", () => {
         },
       });
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
+      snap.settings.autoMerge = true;
       snap.run.status.prUrl = snap.pr!.url;
       snap.run.status.state = TaskState.PR_OPENED;
       return snap;

@@ -235,6 +235,8 @@ export interface PrStatus {
   draft?: boolean;
   mergeable: boolean | null;
   checksStatus: "none" | "pending" | "passing" | "failing";
+  /** Explicit provider approval for this exact head. */
+  headApproved?: boolean;
   reviewStatus: "none" | "pending" | "approved" | "changes_requested";
   latestReviewComments: string | null;
   /** Head SHA of the PR. Used by pr-review reconciler for stale detection. */
@@ -242,6 +244,7 @@ export interface PrStatus {
 }
 
 export interface DependencyObservation {
+  isReview?: boolean;
   taskId: string;
   state: TaskState;
   blocksParent: boolean;

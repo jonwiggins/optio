@@ -1507,6 +1507,9 @@ data class PrCheckDetails(
 @Serializable
 data class Review(
     val author: String,
+    /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+    val authorId: String? = null,
+    val commitId: String? = null,
     val state: State,
     val body: String,
 ) {
