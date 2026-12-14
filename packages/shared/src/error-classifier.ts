@@ -12,10 +12,28 @@ export interface ClassifiedError {
   recovery?: "claude-token" | "github-token" | "github-permission" | "rate-limit";
 }
 
+// Job provisioning and reconciliation both recognize this permanent setup
+// error, without changing the retry policy for other kinds of failures.
+const DUPLICATE_MCP_NAME = /^Duplicate MCP name(?: "[^"]{1,24}")? from [^.\n]+\./;
+
+export function isDuplicateMcpNameError(message: string | null | undefined): boolean {
+  return !!message && DUPLICATE_MCP_NAME.test(message);
+}
+
 const ERROR_PATTERNS: Array<{
   pattern: RegExp;
   classify: (match: RegExpMatchArray) => ClassifiedError;
 }> = [
+  {
+    pattern: DUPLICATE_MCP_NAME,
+    classify: (match) => ({
+      category: "agent",
+      title: "Duplicate MCP name",
+      description: match[0],
+      remedy: "Rename one in Connections or turn one off for this work.",
+      retryable: false,
+    }),
+  },
   // ── GitHub write-path failures ──────────────────────────────────────────
   // Must precede the generic rate-limit rule and the LLM auth rule. Scoped to
   // the verified `GitHub API error <status>: <body>` wrapper that GitHubPlatform
