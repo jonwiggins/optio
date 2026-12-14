@@ -1,4 +1,6 @@
-import { podIsolationKey } from "./pod-isolation.js";
+import { createHmac, randomUUID } from "node:crypto";
+import { canUse } from "./ownership.js";
+import { isAuthDisabled } from "./oauth/index.js";
 import { publicPrChecks } from "./pr-checks.js";
 import { readPrConversation } from "./pr-conversation.js";
 /**
@@ -425,15 +427,20 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
   };
   checkScope(repoConfig);
 
-  // Fetch PR context up-front to pin head_sha and build prompt.
-  const prContext = await fetchPrContext(repoUrl, prNumber, input.createdBy);
+  const existing = await findReviewByUrl(input.prUrl);
+  checkScope(existing);
+  // A teammate restarting an existing review uses the organization's git
+  // access for the PR context, just as the pod uses its credentials.
+  const prContext = await fetchPrContext(
+    repoUrl,
+    prNumber,
+    existing && existing.createdBy !== input.createdBy ? undefined : input.createdBy,
+  );
   if (!prContext.headSha) throw new Error("Could not determine PR head SHA");
 
   const origin = input.origin ?? "manual";
 
   // Upsert pr_reviews row.
-  const existing = await findReviewByUrl(input.prUrl);
-  checkScope(existing);
   if (existing && input.seenVersion === null) {
     // The caller saw no review; someone launched one since.
     logger.info({ prUrl: input.prUrl, reviewId: existing.id }, "PR review launched elsewhere");
@@ -604,12 +611,13 @@ export async function enqueueReviewRun(
   let renderedPrompt: string;
   let taskFileContent: string;
   let headSha = review.headSha;
+  const launcher = opts.createdBy === review.createdBy ? opts.createdBy : undefined;
   if (kind === "chat") {
     renderedPrompt = opts.prompt ?? "";
     taskFileContent = "";
   } else {
     const prContext =
-      opts.prContext ?? (await fetchPrContext(review.repoUrl, review.prNumber, opts.createdBy));
+      opts.prContext ?? (await fetchPrContext(review.repoUrl, review.prNumber, launcher));
     headSha = prContext.headSha || headSha;
 
     const template =
@@ -647,9 +655,17 @@ export async function enqueueReviewRun(
     });
   }
 
-  const context = kind === "chat" ? await reviewChatContext(review) : null;
+  const runId = opts.id ?? randomUUID();
+  const context =
+    kind === "chat"
+      ? await reviewChatContext(review, {
+          actorId: opts.createdBy ?? null,
+          id: runId,
+          prompt: renderedPrompt,
+        })
+      : null;
   const values: typeof prReviewRuns.$inferInsert = {
-    ...(opts.id ? { id: opts.id } : {}),
+    id: runId,
     prReviewId,
     kind,
     state: PrReviewRunState.QUEUED,
@@ -660,8 +676,13 @@ export async function enqueueReviewRun(
       taskFilePath: REVIEW_TASK_FILE_PATH,
       claudeModel: repoConfig.reviewModel ?? "sonnet",
       ...(context
-        ? { rootRunId: context.id, rootPodId: context.podId, draftState: review.state }
-        : {}),
+        ? {
+            rootRunId: context.id,
+            rootPodId: context.podId,
+            draftState: review.state,
+            chatBinding: context.chatBinding,
+          }
+        : { creatorPermission: launcher ? creatorPermission(review, runId) : null }),
     },
   };
   let run: PrReviewRun;
@@ -1101,24 +1122,73 @@ export async function listReviewChat(prReviewId: string) {
 
 const CHAT_UNAVAILABLE = "The original review session is unavailable. Start a new review to chat.";
 
-/** Server-owned provenance. The session ID comes from agent output and
- * cannot identify an execution boundary, even inside one workspace. */
+function reviewBinding(domain: string, ...fields: unknown[]) {
+  const key = process.env.OPTIO_ENCRYPTION_KEY;
+  if (!key) throw new Error("OPTIO_ENCRYPTION_KEY required for review sessions");
+  return createHmac("sha256", key)
+    .update(JSON.stringify([domain, ...fields]))
+    .digest("hex");
+}
+
+function creatorPermission(review: PrReview, runId: string) {
+  return reviewBinding("review-creator:v1", review.workspaceId, review.id, runId, review.createdBy);
+}
+
+/** The parent's creator can authorize their own launches only. In particular
+ * a fresh review requested by a teammate or a trigger is organization-only. */
+export async function reviewCredentialOwner(review: PrReview, run: PrReviewRun) {
+  if (!review.createdBy) return null;
+  const permission = run.metadata?.creatorPermission;
+  if (permission === creatorPermission(review, run.id)) return review.createdBy;
+  // An older initial run can use the creator recorded on the parent only
+  // for the very first launch. Never infer the author of a relaunch.
+  if (run.kind === "initial" && permission === undefined) {
+    const [other] = await db
+      .select({ id: prReviewRuns.id })
+      .from(prReviewRuns)
+      .where(and(eq(prReviewRuns.prReviewId, review.id), sql`${prReviewRuns.id} <> ${run.id}`))
+      .limit(1);
+    if (!other) return review.createdBy;
+  }
+  return null;
+}
+
+/** The session ID comes from agent output. Bind a review to the server's
+ * execution identity and the credential scope used when it started. */
 export function reviewPodBinding(
   review: PrReview,
   runId: string,
   pod: Pick<typeof agentPods.$inferSelect, "id" | "isolationKey">,
+  credentialOwnerId: string | null,
 ) {
-  return podIsolationKey({
-    workspaceId: review.workspaceId,
-    ownerUserId: review.createdBy,
-    isolationPurpose: "review-session",
-    credentialProfile: [review.id, runId, pod.id, pod.isolationKey],
-  });
+  return reviewBinding(
+    "review-session:v1",
+    review.id,
+    review.workspaceId,
+    review.createdBy,
+    runId,
+    pod.id,
+    pod.isolationKey,
+    credentialOwnerId,
+  );
+}
+
+function refuseReviewChat(): never {
+  throw Object.assign(
+    new Error(
+      "You cannot continue this session. Start a new review with organization credentials to chat as a team.",
+    ),
+    { statusCode: 403 },
+  );
 }
 
 /** Pin the latest independent review at post time and verify it again
- * after queueing. Never locate a pod by a harness-supplied session ID. */
-export async function reviewChatContext(review: PrReview, chat?: PrReviewRun) {
+ * after queueing. The authenticated poster is recorded by the launch event. */
+export async function reviewChatContext(
+  review: PrReview,
+  input: { actorId: string | null; id: string; prompt: string } | { run: PrReviewRun },
+) {
+  const chat = "run" in input ? input.run : null;
   if (
     !chat &&
     review.state !== PrReviewState.READY &&
@@ -1156,11 +1226,52 @@ export async function reviewChatContext(review: PrReview, chat?: PrReviewRun) {
     pod.pool !== "repo" ||
     pod.poolKey !== normalizeRepoUrl(review.repoUrl) ||
     pod.workspaceId !== review.workspaceId ||
-    !pod.isolationKey ||
-    root.metadata?.reviewPodBinding !== reviewPodBinding(review, root.id, pod)
+    !pod.isolationKey
   )
     throw new Error(CHAT_UNAVAILABLE);
-  return { id: root.id, podId: pod.id, sessionId: root.sessionId };
+  // Only an explicitly bound organization session may be shared. Unknown
+  // or legacy provenance is never inferred from today's secret inventory.
+  const binding = root.metadata?.reviewPodBinding;
+  const credentialOwnerId =
+    binding === reviewPodBinding(review, root.id, pod, null) ? null : review.createdBy;
+  if (binding !== reviewPodBinding(review, root.id, pod, credentialOwnerId))
+    throw new Error(CHAT_UNAVAILABLE);
+
+  let actorId: string | null;
+  if ("run" in input) {
+    const events = await db
+      .select({ userId: prReviewEvents.userId })
+      .from(prReviewEvents)
+      .where(
+        and(
+          eq(prReviewEvents.prReviewId, review.id),
+          eq(prReviewEvents.runId, input.run.id),
+          eq(prReviewEvents.trigger, "launch_chat"),
+        ),
+      )
+      .limit(2);
+    if (events.length !== 1) refuseReviewChat();
+    actorId = events[0].userId;
+  } else actorId = input.actorId;
+  if ((!actorId && !isAuthDisabled()) || !canUse(credentialOwnerId, actorId)) refuseReviewChat();
+
+  const turn = "run" in input ? input.run : input;
+  const chatBinding = reviewBinding(
+    "review-chat:v1",
+    binding,
+    root.sessionId,
+    turn.id,
+    actorId,
+    turn.prompt,
+  );
+  if (chat && chat.metadata?.chatBinding !== chatBinding) refuseReviewChat();
+  return {
+    id: root.id,
+    podId: pod.id,
+    sessionId: root.sessionId,
+    credentialOwnerId,
+    chatBinding,
+  };
 }
 
 export async function postReviewChat(input: {

@@ -4,36 +4,38 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods, prReviewRuns, prReviews, repos, users } from "../db/schema.js";
+import {
+  agentPods,
+  prReviewRuns,
+  prReviews,
+  repos,
+  users,
+  prReviewEvents,
+  secrets,
+  workspaceMembers,
+} from "../db/schema.js";
 import { insertRepo, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { prReviewRunQueue, startPrReviewWorker } from "../workers/pr-review-worker.js";
+import { storeSecret } from "./secret-service.js";
+import * as gitTokens from "./git-token-service.js";
+import * as runSecrets from "./repo-run-secrets.js";
 import { listLogs } from "./run-log-service.js";
 import {
   getPrReview,
   listReviewChat,
   postReviewChat,
   reviewPodBinding,
+  reReview,
+  launchPrReview,
 } from "./pr-review-service.js";
 import { getPod } from "./agent-pod-pool.js";
 import type { PodScope } from "./pod-isolation.js";
 
 const fake = vi.hoisted(() => ({
   launches: [] as { pod: string; script: string; runId: string }[],
-  actors: [] as (string | null)[],
   key: "",
   running: true,
   created: 0,
-}));
-vi.mock("./repo-run-secrets.js", () => ({
-  repoRunSecrets: async ({ userId }: { userId: string | null }) => {
-    fake.actors.push(userId);
-    return { ANTHROPIC_API_KEY: fake.key, GITHUB_TOKEN: "synthetic" };
-  },
-}));
-vi.mock("./git-access-env.js", () => ({
-  applyGitAccess: async () => {},
-  restrictGitCredentialsToRepo: async () => true,
-  requiredGitTokenSecret: () => null,
 }));
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
@@ -53,11 +55,15 @@ let worker: ReturnType<typeof startPrReviewWorker>;
 beforeAll(() => {
   vi.stubEnv("OPTIO_STATEFULSET_ENABLED", "false");
   vi.stubEnv("OPTIO_RUNTIME", "fake");
+  vi.stubEnv("GITHUB_APP_ID", undefined);
   worker = startPrReviewWorker();
 });
-beforeEach(() => {
+beforeEach(async () => {
   fake.launches = [];
-  fake.actors = [];
+  vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
+  vi.spyOn(runSecrets, "repoRunSecrets");
+  // This file has a private test database. Each case selects its own sign-in.
+  await db.delete(secrets).where(eq(secrets.scope, "global"));
   fake.key = randomUUID();
   fake.running = true;
   fake.created = 0;
@@ -88,7 +94,11 @@ async function dispatch(runId: string) {
   return run;
 }
 
-async function draft(podScope: PodScope = "run") {
+async function draft(
+  podScope: PodScope = "run",
+  access:
+    "personal" | "personal-git" | "personal-oauth" | "organization" | "auth-off" = "organization",
+) {
   const { id: workspaceId } = await insertWorkspace();
   const repo = await insertRepo({ workspaceId, podScope, reviewAgentType: "claude-code" });
   const [owner, other] = await db
@@ -102,11 +112,25 @@ async function draft(podScope: PodScope = "run") {
       })),
     )
     .returning();
+  await db.insert(workspaceMembers).values([
+    { workspaceId, userId: owner.id, role: "member" },
+    { workspaceId, userId: other.id, role: "admin" },
+  ]);
+  if (access === "auth-off") vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+  await storeSecret("CLAUDE_AUTH_MODE", access === "personal-oauth" ? "oauth-token" : "api-key");
+  await storeSecret("GITHUB_TOKEN", randomUUID());
+  if (access === "personal-git")
+    await storeSecret("GITHUB_TOKEN", randomUUID(), "user", null, owner.id);
+  if (access === "personal")
+    await storeSecret("ANTHROPIC_API_KEY", fake.key, "user", null, owner.id);
+  else if (access === "personal-oauth")
+    await storeSecret("CLAUDE_CODE_OAUTH_TOKEN", fake.key, "user", null, owner.id);
+  else await storeSecret("ANTHROPIC_API_KEY", fake.key);
   const [review] = await db
     .insert(prReviews)
     .values({
       workspaceId,
-      createdBy: owner.id,
+      createdBy: access === "auth-off" ? null : owner.id,
       repoUrl: repo.repoUrl,
       repoOwner: "it-org",
       repoName: repo.fullName.split("/")[1],
@@ -131,12 +155,16 @@ async function draft(podScope: PodScope = "run") {
     .update(prReviews)
     .set({ state: "ready", errorMessage: null })
     .where(eq(prReviews.id, review.id));
-  const post = () =>
-    postReviewChat({ prReviewId: review.id, message: "Please explain.", userId: other.id });
+  const post = (actor: string | null = access === "auth-off" ? null : other.id) =>
+    postReviewChat({
+      prReviewId: review.id,
+      message: "Please explain.",
+      userId: actor ?? undefined,
+    });
   // Control the interval between a post and its worker claiming the job.
-  const queue = async () => {
+  const queue = async (actor?: string) => {
     vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
-    const { runId } = await post();
+    const { runId } = await post(actor);
     return runId;
   };
   return { repo, review, owner, other, root, sessionId, post, queue };
@@ -148,20 +176,190 @@ it.each([
   ["run", "repo"],
   ["repo", "run"],
 ] as const)("resumes a teammate's review on the original pod from %s to %s", async (start, end) => {
-  const { repo, review, owner, root, sessionId, queue } = await draft(start);
+  const { repo, review, root, sessionId, queue } = await draft(start);
   await db.update(repos).set({ podScope: end }).where(eq(repos.id, repo.id));
   const chat = await dispatch(await queue());
   expect(chat.errorMessage).toContain("Stopped before execution");
   expect(chat.id).not.toBe(root.id);
   expect(chat.podId).toBe(root.podId);
   expect(chat.resumeSessionId).toBe(sessionId);
-  expect(fake.actors).toEqual([owner.id, owner.id]);
+  expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.map(([p]) => p.userId)).toEqual([
+    null,
+    null,
+  ]);
+  expect(fake.launches[1].script).toContain(fake.key);
   expect(fake.created).toBe(1);
   expect(fake.launches[1]).toMatchObject({ pod: fake.launches[0].pod, runId: chat.id });
   expect(fake.launches[1].script).toContain("--resume '" + sessionId + "'");
   expect((await getPrReview(review.id))?.state).toBe("ready");
   expect((await getPod(root.podId!))?.activeCount).toBe(0);
 });
+
+it.each(["repo", "run"] as const)(
+  "keeps personal %s review chat with its creator",
+  async (scope) => {
+    const { review, root, post, owner, queue } = await draft(scope, "personal");
+    expect(fake.launches[0].script).toContain(fake.key);
+    await expect(post()).rejects.toMatchObject({ statusCode: 403 });
+    expect(await listReviewChat(review.id)).toHaveLength(0);
+    expect((await getPrReview(review.id))?.state).toBe("ready");
+    const chat = await dispatch(await queue(owner.id));
+    expect(chat.podId).toBe(root.podId);
+    expect(fake.launches[1].script).toContain(fake.key);
+    expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.map(([p]) => p.userId)).toEqual([
+      owner.id,
+      owner.id,
+    ]);
+  },
+);
+
+it.each(["personal-oauth", "personal-git"] as const)(
+  "applies the same permissions for %s inputs",
+  async (access) => {
+    const { post } = await draft("run", access);
+    await expect(post()).rejects.toMatchObject({ statusCode: 403 });
+    expect(fake.launches).toHaveLength(1);
+  },
+);
+
+it("keeps an organization turn on organization credentials after new sign-ins", async () => {
+  const { owner, other, queue } = await draft();
+  const turn = await queue();
+  for (const user of [owner, other])
+    await storeSecret("ANTHROPIC_API_KEY", randomUUID(), "user", null, user.id);
+  await dispatch(turn);
+  expect(fake.launches[1].script).toContain(fake.key);
+  expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.map(([p]) => p.userId)).toEqual([
+    null,
+    null,
+  ]);
+});
+
+it("does not substitute a personal sign-in when the organization sign-in disappears", async () => {
+  const { owner, queue } = await draft();
+  const turn = await queue();
+  await db.delete(secrets).where(eq(secrets.name, "ANTHROPIC_API_KEY"));
+  await storeSecret("ANTHROPIC_API_KEY", fake.key, "user", null, owner.id);
+  const chat = await dispatch(turn);
+  expect(chat.state).toBe("failed");
+  expect(fake.launches).toHaveLength(1);
+  expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.at(-1)?.[0].userId).toBeNull();
+});
+
+it("retains the original permissions when the same value moves between scopes", async () => {
+  const { owner, other, post, queue } = await draft("repo", "personal");
+  const turn = await queue(owner.id);
+  await db.update(prReviewEvents).set({ userId: other.id }).where(eq(prReviewEvents.runId, turn));
+  expect((await dispatch(turn)).state).toBe("failed");
+  expect(runSecrets.repoRunSecrets).toHaveBeenCalledTimes(1);
+  await db.delete(secrets).where(eq(secrets.userId, owner.id));
+  await storeSecret("ANTHROPIC_API_KEY", fake.key);
+  await expect(post()).rejects.toMatchObject({ statusCode: 403 });
+  expect(fake.launches).toHaveLength(1);
+});
+
+it("keeps organization conversations available without sign-in", async () => {
+  const { root, queue } = await draft("run", "auth-off");
+  const chat = await dispatch(await queue());
+  expect(chat.podId).toBe(root.podId);
+  expect(fake.launches[1].script).toContain(fake.key);
+});
+
+it("requires a poster when sign-in is enabled", async () => {
+  const { post } = await draft();
+  await expect(post(null)).rejects.toMatchObject({ statusCode: 403 });
+});
+
+it.each(["missing", "changed", "other review", "duplicate", "prompt"])(
+  "requires an intact launch record at dispatch (%s)",
+  async (reason) => {
+    const { owner, other, review, queue } = await draft();
+    const runId = await queue();
+    const match = eq(prReviewEvents.runId, runId);
+    if (reason === "missing") await db.delete(prReviewEvents).where(match);
+    if (reason === "changed")
+      await db.update(prReviewEvents).set({ userId: owner.id }).where(match);
+    if (reason === "other review") {
+      const [another] = await db
+        .insert(prReviews)
+        .values({ ...review, id: randomUUID(), prUrl: review.repoUrl + "/pull/2", prNumber: 2 })
+        .returning();
+      await db.update(prReviewEvents).set({ prReviewId: another.id }).where(match);
+    }
+    if (reason === "duplicate")
+      await db.insert(prReviewEvents).values({
+        prReviewId: review.id,
+        runId,
+        userId: other.id,
+        toState: "reviewing",
+        trigger: "launch_chat",
+      });
+    if (reason === "prompt")
+      await db
+        .update(prReviewRuns)
+        .set({ prompt: "another turn" })
+        .where(eq(prReviewRuns.id, runId));
+    const chat = await dispatch(runId);
+    expect(chat.state).toBe("failed");
+    expect(fake.launches).toHaveLength(1);
+    expect(runSecrets.repoRunSecrets).toHaveBeenCalledTimes(1);
+    expect((await getPrReview(review.id))?.state).toBe("ready");
+  },
+);
+
+it.each(["creator", "teammate", "no organization key", "relaunch"])(
+  "checks the fresh review launcher (%s)",
+  async (reason) => {
+    const { review, repo, owner, other, root } = await draft("repo", "personal");
+    const actor = reason === "creator" ? owner.id : other.id;
+    const organizationKey = randomUUID();
+    if (reason !== "no organization key") await storeSecret("ANTHROPIC_API_KEY", organizationKey);
+    await storeSecret("ANTHROPIC_API_KEY", randomUUID(), "user", null, other.id);
+
+    // Only PR reads are simulated. The worker still resolves the selected
+    // scope against real encrypted secrets before attempting a launch.
+    const read = vi.spyOn(gitTokens, "getGitPlatformForRepo").mockResolvedValue({
+      platform: {
+        getPullRequest: async () => ({ title: "Synthetic", body: "", headSha: "abc" }),
+        getReviews: async () => [],
+        getIssueComments: async () => [],
+        getInlineComments: async () => [],
+      },
+      ri: {},
+      token: "synthetic",
+    } as never);
+    vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+    const { run } =
+      reason === "relaunch"
+        ? await launchPrReview({
+            prUrl: review.prUrl,
+            workspaceId: review.workspaceId!,
+            createdBy: actor,
+          })
+        : await reReview(review.id, actor);
+    expect(read).toHaveBeenCalledWith(
+      repo.repoUrl,
+      reason === "creator"
+        ? { userId: owner.id, server: false }
+        : { userId: undefined, server: true },
+    );
+    const next = await dispatch(run!.id);
+    expect(next.resumeSessionId).toBeNull();
+    expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.at(-1)?.[0].userId).toBe(
+      reason === "creator" ? owner.id : null,
+    );
+    if (reason === "no organization key") {
+      expect(next.state).toBe("failed");
+      expect(fake.launches).toHaveLength(1);
+    } else if (reason === "creator") {
+      expect(fake.launches[1].script).toContain(fake.key);
+    } else {
+      expect(next.podId).not.toBe(root.podId);
+      expect(fake.launches[1].script).toContain(organizationKey);
+      expect(fake.launches[1].script).not.toContain(fake.key);
+    }
+  },
+);
 
 it.each(["creator", "legacy", "gone"])(
   "rejects an unverifiable %s at post without leaving a turn",
@@ -186,7 +384,7 @@ it.each(["credentials", "workspace", "stopped", "new root with the same session"
   async (reason) => {
     const { review, root, queue, sessionId } = await draft("repo");
     const runId = await queue();
-    if (reason === "credentials") fake.key = randomUUID();
+    if (reason === "credentials") await storeSecret("ANTHROPIC_API_KEY", randomUUID());
     if (reason === "workspace")
       await db
         .update(agentPods)
@@ -199,7 +397,7 @@ it.each(["credentials", "workspace", "stopped", "new root with the same session"
       const pod = await getPod(root.podId!);
       await db.insert(prReviewRuns).values({
         id,
-        metadata: { reviewPodBinding: reviewPodBinding(review, id, pod!) },
+        metadata: { reviewPodBinding: reviewPodBinding(review, id, pod!, null) },
         prReviewId: review.id,
         kind: "rereview",
         state: "completed",

@@ -35,9 +35,11 @@ run’s pod, even after a scope change. If its workspace, ownership, purpose
 or credentials change, the previous pod no longer matches. Once the pod
 has been reaped, a new attempt starts from a fresh clone and the pushed branch.
 
-A review chat turn uses the original review’s pod and creator, including
-when a teammate asks a question or the repository’s scope has changed.
+Review chat continues on the original pod, even after a scope change.
+Teammates can participate when the review uses only organization credentials.
+If the review uses personal credentials, only its creator can continue it.
 Each turn keeps its own logs and worktree. A re-review starts a new session.
+When another member starts it, Optio requires organization credentials.
 If the original pod has been removed, credentials have changed, or Optio
 cannot verify an older review’s owner and credentials, choose **Re-review**
 to start a fresh session. The existing draft remains available if a chat fails.

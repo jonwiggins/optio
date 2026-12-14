@@ -33,9 +33,9 @@ import {
   sanitizeJson,
   stripNul,
 } from "@optio/shared";
-import { getAdapter } from "@optio/agent-adapters";
+import { getAdapter, OPENCODE_PROVIDER_KEYS, PI_PROVIDER_KEYS } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
-import { prReviews, prReviewRuns } from "../db/schema.js";
+import { prReviews, prReviewRuns, secrets } from "../db/schema.js";
 import { insertLog } from "../services/run-log-service.js";
 import { addUsage } from "../services/run-usage.js";
 import { getEventParser } from "../services/event-parsers.js";
@@ -266,7 +266,7 @@ export function startPrReviewWorker() {
       let ended: RunEnd | null = null;
       try {
         const context =
-          run.kind === "chat" ? await prReviewService.reviewChatContext(review, run) : null;
+          run.kind === "chat" ? await prReviewService.reviewChatContext(review, { run }) : null;
         const { getRepoByUrl } = await import("../services/repo-service.js");
         const repoConfig = await getRepoByUrl(review.repoUrl, review.workspaceId ?? undefined);
         if (!repoConfig) throw new Error(`Repo ${review.repoUrl} is not configured in Optio`);
@@ -285,7 +285,21 @@ export function startPrReviewWorker() {
 
         // ── Secret resolution ──────────────────────────────────────
         const workspaceId = review.workspaceId ?? null;
-        const userId = review.createdBy ?? null;
+        // A continuation can use only the credential scope established by
+        // the original review. Never re-enable owner fallback on a team turn.
+        const candidateOwner = context
+          ? context.credentialOwnerId
+          : await prReviewService.reviewCredentialOwner(review, run);
+        const privateNames = new Set(
+          candidateOwner
+            ? (
+                await db
+                  .select({ name: secrets.name })
+                  .from(secrets)
+                  .where(and(eq(secrets.scope, "user"), eq(secrets.userId, candidateOwner)))
+              ).map((s) => s.name)
+            : [],
+        );
 
         // Resolve agent + model via the shared resolver so the two review
         // entrypoints stay in sync. Metadata.model wins over repo defaults
@@ -305,7 +319,12 @@ export function startPrReviewWorker() {
         const resolvedModel = resolvedReview.model;
         const claudeAuthMode = await claudeDefaultAuthMode(agentType, workspaceId);
         const codexAuthMode =
-          agentType === "codex" ? await codexDefaultAuthMode(workspaceId, userId) : undefined;
+          agentType === "codex"
+            ? await codexDefaultAuthMode(
+                workspaceId,
+                privateNames.has("CODEX_AUTH_MODE") ? candidateOwner : null,
+              )
+            : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback("GEMINI_AUTH_MODE", "global", workspaceId).catch(
             () => null,
@@ -424,19 +443,35 @@ export function startPrReviewWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
+        // Decide before reading values. An organization launch always passes
+        // null to every resolver, even if a private row appears after the
+        // inventory was read. Include every optional provider and git lookup.
+        const opencodeBaseUrl = repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl;
+        const inputs = [
+          ...secretNames,
+          ...(agentType === "codex" ? ["CODEX_AUTH_MODE"] : []),
+          ...(claudeAuthMode === "oauth-token" ? ["CLAUDE_CODE_OAUTH_TOKEN"] : []),
+          ...(agentType === "pi" ? PI_PROVIDER_KEYS : []),
+          ...(agentType === "opencode" && !opencodeBaseUrl ? OPENCODE_PROVIDER_KEYS : []),
+        ];
+        const credentialOwnerId = inputs.some((name) => privateNames.has(name))
+          ? candidateOwner
+          : null;
+        if (context && context.credentialOwnerId !== credentialOwnerId)
+          throw new Error("Review credentials changed. Start a new review to chat.");
         const resolvedSecrets = await repoRunSecrets({
           agentType,
           secretNames,
           repoUrl: review.repoUrl,
           workspaceId,
-          userId,
-          opencodeBaseUrl: repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+          userId: credentialOwnerId,
+          opencodeBaseUrl,
         });
         if (agentType === "pi")
           Object.assign(
             resolvedSecrets,
             await piProviderSecrets((name) =>
-              resolveSecretsForTask([name], review.repoUrl, workspaceId, userId)
+              resolveSecretsForTask([name], review.repoUrl, workspaceId, credentialOwnerId)
                 .then((values) => values[name])
                 .catch(() => null),
             ),
@@ -454,7 +489,7 @@ export function startPrReviewWorker() {
             "CLAUDE_CODE_OAUTH_TOKEN",
             "global",
             workspaceId,
-            userId,
+            credentialOwnerId,
           ).catch(() => null);
           if (oauthToken) {
             allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
@@ -492,13 +527,14 @@ export function startPrReviewWorker() {
             dockerInDocker: repoConfig.dockerInDocker ?? false,
             secretProxy: repoConfig.secretProxy ?? false,
             workspaceId,
-            // Team chat keeps the original review creator's identity. A changed
-            // actor or credential set cannot resume in a previous home.
-            ownerUserId: userId,
+            // Even an organization session stays in the original review's
+            // execution boundary. Changing credential scope requires a new pod.
+            ownerUserId: review.createdBy,
             isolationPurpose: "review",
             credentialProfile: reviewCredentials(
               [
                 repoConfig.id,
+                credentialOwnerId,
                 agentType,
                 repoConfig.networkPolicy,
                 repoConfig.dockerInDocker,
@@ -543,7 +579,7 @@ export function startPrReviewWorker() {
         await db
           .update(prReviewRuns)
           .set({
-            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType, reviewPodBinding: prReviewService.reviewPodBinding(review, run.id, pod) })}::jsonb`,
+            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType, reviewPodBinding: prReviewService.reviewPodBinding(review, run.id, pod, credentialOwnerId) })}::jsonb`,
           })
           .where(eq(prReviewRuns.id, runId));
 
