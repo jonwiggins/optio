@@ -326,7 +326,12 @@ export function TerminalCard({
         )}
       </div>
 
-      <WorkLinkBadges links={collectWorkLinks(terminal)} size="xs" max={4} />
+      <WorkLinkBadges
+        sessionId={terminal.id}
+        links={collectWorkLinks(terminal)}
+        size="xs"
+        max={4}
+      />
 
       {terminal.preview && (
         <pre className="font-mono text-[10px] leading-4 max-h-24 overflow-hidden whitespace-pre-wrap break-all text-text-muted/70 bg-bg/60 rounded p-2 border border-border/50">

@@ -243,7 +243,7 @@ export function EmbeddedLocalSession({
         )}
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <span className="hidden md:inline-flex">
-            <WorkLinkBadges links={links} size="xs" max={3} />
+            <WorkLinkBadges sessionId={terminal.id} links={links} size="xs" max={3} />
           </span>
           <LocalSubagents key={terminal.id} terminalId={terminal.id} live={!isDead} />
           <SessionUsageChip usage={terminal.usage} collapsible className="hidden sm:inline-flex" />

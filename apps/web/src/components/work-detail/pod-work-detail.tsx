@@ -232,9 +232,9 @@ export function PodWorkDetail({ id }: { id: string }) {
           links.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               {prs.map((pr: any) => (
-                <PrBadge key={pr.id} pr={pr} />
+                <PrBadge key={pr.id} sessionId={id} pr={pr} />
               ))}
-              <WorkLinkBadges links={untrackedLinks} size="xs" max={6} />
+              <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={6} />
             </div>
           ) : undefined
         }
@@ -428,9 +428,9 @@ export function PodWorkDetail({ id }: { id: string }) {
                   {(prs.length > 0 || untrackedLinks.length > 0) && (
                     <div className="shrink-0 border-t border-border bg-bg px-3 py-2">
                       <div className="flex items-center gap-2 overflow-x-auto">
-                        <WorkLinkBadges links={untrackedLinks} size="xs" max={4} />
+                        <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={4} />
                         {prs.map((pr: any) => (
-                          <PrBadge key={pr.id} pr={pr} />
+                          <PrBadge key={pr.id} sessionId={id} pr={pr} />
                         ))}
                       </div>
                     </div>
@@ -460,7 +460,7 @@ export function PodWorkDetail({ id }: { id: string }) {
 }
 
 /** Compact inline PR badge for the terminal footer */
-function PrBadge({ pr }: { pr: any }) {
+function PrBadge({ pr, sessionId }: { pr: any; sessionId: string }) {
   const canExpand = !!prCheckTarget(pr.prUrl);
   const checksIcon =
     {
@@ -504,6 +504,7 @@ function PrBadge({ pr }: { pr: any }) {
       </a>
       {canExpand && (
         <PrChecks
+          sessionId={sessionId}
           prUrl={pr.prUrl}
           label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
           className="gap-1 rounded-l-none border-l border-border px-2"

@@ -11,6 +11,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { normalizeRepoUrl, parsePrUrl } from "@optio/shared";
 import { requireRole } from "../plugins/auth.js";
+import { getSessionLinkChecks } from "../services/work-link-status-service.js";
 import { getRepoByUrl } from "../services/repo-service.js";
 import { listLogs } from "../services/run-log-service.js";
 import * as prReviewService from "../services/pr-review-service.js";
@@ -507,11 +508,15 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         operationId: "getPullRequestChecks",
         summary: "List individual CI checks for the current PR head",
         tags: ["Reviews & PRs"],
-        querystring: z.object({ prUrl: z.string().max(2048).url() }),
+        querystring: z.object({
+          prUrl: z.string().max(2048).url(),
+          sessionId: z.string().uuid().optional(),
+        }),
         response: {
           200: z.object({
             headSha: z.string(),
             partial: z.boolean(),
+            sessionSnapshot: z.boolean().optional(),
             workflowsOnly: z.boolean().optional(),
             checks: z.array(
               z.object({
@@ -530,10 +535,15 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       reply.header("Cache-Control", "private, no-store");
       try {
-        const result =
+        const registered =
           req.user && !req.user.workspaceId
             ? null
             : await prReviewService.getPrChecks(req.query.prUrl, req.user?.workspaceId ?? null);
+        const result =
+          registered ??
+          (!req.user && req.query.sessionId
+            ? await getSessionLinkChecks(req.query.sessionId, req.query.prUrl)
+            : null);
         if (!result) return reply.status(404).send({ error: "PR unavailable in this workspace" });
         return reply.send(result);
       } catch {

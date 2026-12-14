@@ -61,13 +61,32 @@ function humanize(status: string) {
   return status ? status[0].toUpperCase() + status.slice(1).replaceAll("_", " ") : "Unknown";
 }
 
+/** Rebuild the provider link. Terminal text may include a query, fragment or credentials. */
+function providerChecks(repo: RepoIdentifier & { prNumber: number }) {
+  const parts = [...repo.owner.split("/"), repo.repo];
+  if (!parts.every((part) => /^[\w.-]+$/.test(part) && part !== "." && part !== "..")) return;
+  if (repo.host === "github.com" && parts.length === 2)
+    return {
+      label: "View checks on GitHub",
+      href: `https://github.com/${repo.owner}/${repo.repo}/pull/${repo.prNumber}/checks`,
+    };
+  if (repo.host === "gitlab.com")
+    return {
+      label: "View pipelines on GitLab",
+      href: `https://gitlab.com/${repo.owner}/${repo.repo}/-/merge_requests/${repo.prNumber}/pipelines`,
+    };
+  return undefined;
+}
+
 /** Mounted only while expanded. Poll after each read finishes, and never
  * overwrite a newer PR's snapshot with an older response. */
 function CheckList({
   prUrl,
   repo,
+  sessionId,
 }: {
   prUrl: string;
+  sessionId?: string;
   repo: RepoIdentifier & { prNumber: number };
 }) {
   const [data, setData] = useState<Snapshot>();
@@ -79,24 +98,33 @@ function CheckList({
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
     const read = async () => {
+      let poll = false;
       setLoading(true);
+      setError(undefined);
       try {
-        const snapshot = await api.getPrChecks(prUrl, signal);
+        const snapshot = await api.getPrChecks(prUrl, signal, sessionId);
         if (signal.aborted) return;
+        poll = true;
         setData(snapshot);
-        setError(undefined);
       } catch (err) {
         if (signal.aborted) return;
         setData(undefined);
-        setError(
-          (err as { status?: number }).status === 404
-            ? "Checks are available for repositories in this workspace."
-            : "Couldn’t load CI checks. Try refreshing.",
-        );
+        const { status, body } = err as { status?: number; body?: { error?: string } };
+        if (status === 404) {
+          setError(
+            body?.error === "PR unavailable in this workspace"
+              ? "Optio can’t read this PR here. Check the workspace or ask an admin to add the repository under Repos."
+              : "This server doesn’t offer CI details. Check that the Optio web and API versions match.",
+          );
+        } else if (status === 429) {
+          setError("Too many check requests. Wait a minute before refreshing.");
+        } else {
+          setError("Couldn’t load CI checks. Check repository permissions or try refreshing.");
+        }
       } finally {
         if (!signal.aborted) {
           setLoading(false);
-          timer = setTimeout(read, 30_000);
+          if (poll) timer = setTimeout(read, 30_000);
         }
       }
     };
@@ -106,8 +134,9 @@ function CheckList({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [prUrl, refresh]);
+  }, [prUrl, refresh, sessionId]);
 
+  const provider = (error || data?.sessionSnapshot) && providerChecks(repo);
   const rows = data?.checks
     .map((check) => ({ ...check, ...describe(check.status) }))
     .sort((a, b) => a.order - b.order);
@@ -144,10 +173,28 @@ function CheckList({
                 : "No checks reported for this commit.")}
         </span>
       )}
-      {data?.partial && (
-        <span role="status" className="block px-3 py-1 text-warning">
-          Some checks may be missing.
+      {provider && (
+        <a
+          href={provider.href}
+          className="block px-3 pb-3 text-primary hover:underline"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {provider.label}
+          <ExternalLink aria-hidden className="inline-block ml-1 size-3" />
+        </a>
+      )}
+      {data?.sessionSnapshot ? (
+        <span className="block px-3 py-1">
+          Showing the session badge’s results. These may summarize entire workflows or omit external
+          checks.
         </span>
+      ) : (
+        data?.partial && (
+          <span role="status" className="block px-3 py-1 text-warning">
+            Some checks may be missing.
+          </span>
+        )
       )}
       {data?.workflowsOnly && (
         <span className="block px-3 py-1">
@@ -212,12 +259,14 @@ export function prCheckTarget(prUrl?: string | null) {
 export function PrChecks({
   prUrl,
   headSha,
+  sessionId,
   children,
   label,
   className,
 }: {
   prUrl?: string | null;
   headSha?: string | null;
+  sessionId?: string;
   children?: ReactNode;
   label?: string;
   className?: string;
@@ -284,7 +333,14 @@ export function PrChecks({
         onKeyDown={(e) => e.stopPropagation()}
         className="fixed inset-auto m-0 w-96 max-w-[calc(100vw-1.5rem)] overflow-auto overscroll-contain rounded-xl border border-border bg-bg-card p-0 text-left font-sans text-xs leading-4 font-normal whitespace-normal text-text-muted shadow-xl shadow-black/20"
       >
-        {open && <CheckList key={`${prUrl}:${headSha ?? ""}`} prUrl={prUrl} repo={repo} />}
+        {open && (
+          <CheckList
+            key={`${sessionId ?? ""}:${prUrl}:${headSha ?? ""}`}
+            prUrl={prUrl}
+            repo={repo}
+            sessionId={sessionId}
+          />
+        )}
       </span>
     </>
   );

@@ -1741,9 +1741,9 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  getPrChecks: (prUrl: string, signal: AbortSignal) =>
-    request<PrCheckDetails & { headSha: string }>(
-      `/api/pull-requests/checks?prUrl=${encodeURIComponent(prUrl)}`,
+  getPrChecks: (prUrl: string, signal: AbortSignal, sessionId?: string) =>
+    request<PrCheckDetails & { headSha: string; sessionSnapshot?: boolean }>(
+      `/api/pull-requests/checks?prUrl=${encodeURIComponent(prUrl)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
       { signal },
     ),
 

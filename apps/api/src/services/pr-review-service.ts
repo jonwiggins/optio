@@ -1,3 +1,4 @@
+import { publicPrChecks } from "./pr-checks.js";
 import { readPrConversation } from "./pr-conversation.js";
 /**
  * PR Review service — operates on the `pr_reviews` primitive.
@@ -21,7 +22,6 @@ import {
   shellSafeTitle,
   normalizeRepoUrl,
   parsePrUrl,
-  prCheckLink,
   parseRepoUrl,
   type PrReviewRunKind,
   type PrReviewVerdict,
@@ -950,17 +950,7 @@ export async function getPrChecks(prUrl: string, workspaceId: string | null) {
   const { headSha } = await platform.getPullRequest(ri, parsed.prNumber);
   if (!headSha) throw new Error("No PR head");
   const details = await platform.getCheckDetails(ri, headSha);
-  return {
-    headSha,
-    partial: details.partial,
-    workflowsOnly: details.workflowsOnly,
-    checks: details.checks.map(({ name, status, url, optional }) => ({
-      name,
-      status,
-      optional,
-      url: prCheckLink(ri, url),
-    })),
-  };
+  return publicPrChecks(ri, headSha, details);
 }
 
 // ── Get PR status (used by /reviews detail + poller) ────────────────────────
