@@ -9,6 +9,7 @@ import type {
   ConnectionProvider,
   Connection,
   ConnectionAssignment,
+  CreateConnectionAssignmentInput,
   ConnectionHealthCheck,
   ConnectionPart,
   RepoConnection,
@@ -825,7 +826,40 @@ export async function listConnections(workspaceId?: string | null): Promise<Conn
   return rows.map((r) => mapConnectionRow(r.connection, r.provider));
 }
 
-export async function getConnection(id: string): Promise<Connection | null> {
+type AssignmentWorkspace = {
+  workspaceId: string | null;
+  inWorkspace: SQL;
+};
+
+async function assignmentWorkspace(workspaceId: string | null): Promise<AssignmentWorkspace> {
+  const scope = workspaceId ?? (await getDefaultWorkspaceId());
+  const inWorkspace = workspaceId
+    ? eq(repos.workspaceId, workspaceId)
+    : or(isNull(repos.workspaceId), scope ? eq(repos.workspaceId, scope) : undefined)!;
+  return { workspaceId: scope, inWorkspace };
+}
+
+// HTTP callers always supply their workspace (null for sign-in disabled).
+// Internal configuration reconciliation operates on the complete stored row.
+function requestScope(workspaceId?: string | null) {
+  return workspaceId === undefined ? undefined : assignmentWorkspace(workspaceId);
+}
+
+/** Global assignments and every repo visible here, including disabled assignments. */
+function visibleAssignments(scope?: AssignmentWorkspace) {
+  if (!scope) return undefined;
+  const visibleRepos = db.select({ id: repos.id }).from(repos).where(scope.inWorkspace);
+  return or(
+    isNull(connectionAssignments.repoId),
+    inArray(connectionAssignments.repoId, visibleRepos),
+  );
+}
+
+export async function getConnection(
+  id: string,
+  workspaceId?: string | null,
+): Promise<Connection | null> {
+  const scope = await requestScope(workspaceId);
   const [row] = await db
     .select({
       connection: connections,
@@ -833,20 +867,51 @@ export async function getConnection(id: string): Promise<Connection | null> {
     })
     .from(connections)
     .leftJoin(connectionProviders, eq(connections.providerId, connectionProviders.id))
-    .where(eq(connections.id, id));
+    .where(and(eq(connections.id, id), scope && connectionScope(scope.workspaceId)));
 
   if (!row) return null;
+  return {
+    ...mapConnectionRow(row.connection, row.provider),
+    assignments: await listAssignments(id, scope),
+  };
+}
 
-  const conn = mapConnectionRow(row.connection, row.provider);
+export class AssignmentRepoNotFoundError extends Error {
+  constructor() {
+    super("Repo not found");
+  }
+}
 
-  // Attach assignments
-  const assignmentRows = await db
-    .select()
-    .from(connectionAssignments)
-    .where(eq(connectionAssignments.connectionId, id));
-  conn.assignments = assignmentRows.map(mapAssignmentRow);
-
-  return conn;
+async function insertAssignments(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  connectionId: string,
+  assignments: CreateConnectionAssignmentInput[],
+  scope?: AssignmentWorkspace,
+) {
+  if (!assignments.length) return [];
+  const ids = [
+    ...new Set(assignments.flatMap((a) => (a.repoId == null ? [] : [a.repoId.toLowerCase()]))),
+  ];
+  if (scope && ids.length) {
+    // Hold the checked registrations in this workspace through the insert.
+    const found = await tx
+      .select({ id: repos.id })
+      .from(repos)
+      .where(and(scope.inWorkspace, inArray(repos.id, ids)))
+      .for("share");
+    if (found.length !== ids.length) throw new AssignmentRepoNotFoundError();
+  }
+  return tx
+    .insert(connectionAssignments)
+    .values(
+      assignments.map((a) => ({
+        connectionId,
+        repoId: a.repoId ?? null,
+        agentTypes: a.agentTypes ?? [],
+        permission: a.permission ?? "read",
+      })),
+    )
+    .returning();
 }
 
 export async function createConnection(
@@ -860,11 +925,7 @@ export async function createConnection(
     enabled?: boolean;
     /** Null = the organization's; set = one person's own. */
     ownerUserId?: string | null;
-    assignments?: Array<{
-      repoId?: string | null;
-      agentTypes?: string[];
-      permission?: string;
-    }>;
+    assignments?: CreateConnectionAssignmentInput[];
   },
   workspaceId?: string | null,
 ): Promise<Connection> {
@@ -884,40 +945,32 @@ export async function createConnection(
   // Secret fields are sealed on the row (AAD = the row's id), so insert
   // first and seal second — the same two steps as model providers.
   const { config, secrets } = splitConfig(provider, input.config ?? {});
-  const [row] = await db
-    .insert(connections)
-    .values({
-      name: input.name,
-      providerId,
-      config,
-      scope: input.repoUrl ?? input.scope ?? "global",
-      repoUrl: input.repoUrl ?? undefined,
-      workspaceId: workspaceId ?? undefined,
-      enabled: input.enabled ?? true,
-      ownerUserId: input.ownerUserId ?? null,
-    })
-    .returning();
-  if (Object.keys(secrets).length > 0) {
-    await db
-      .update(connections)
-      .set(sealSecretConfig(row.id, secrets))
-      .where(eq(connections.id, row.id));
-  }
-
-  // Create inline assignments
-  if (input.assignments && input.assignments.length > 0) {
-    for (const assignment of input.assignments) {
-      await db.insert(connectionAssignments).values({
-        connectionId: row.id,
-        repoId: assignment.repoId ?? undefined,
-        agentTypes: assignment.agentTypes ?? [],
-        permission: assignment.permission ?? "read",
-      });
+  const scope = await requestScope(workspaceId);
+  const id = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .insert(connections)
+      .values({
+        name: input.name,
+        providerId,
+        config,
+        scope: input.repoUrl ?? input.scope ?? "global",
+        repoUrl: input.repoUrl ?? undefined,
+        workspaceId: workspaceId ?? undefined,
+        enabled: input.enabled ?? true,
+        ownerUserId: input.ownerUserId ?? null,
+      })
+      .returning();
+    if (Object.keys(secrets).length > 0) {
+      await tx
+        .update(connections)
+        .set(sealSecretConfig(row.id, secrets))
+        .where(eq(connections.id, row.id));
     }
-  }
+    await insertAssignments(tx, row.id, input.assignments ?? [], scope);
+    return row.id;
+  });
 
-  // Return with provider and assignments joined
-  const full = await getConnection(row.id);
+  const full = await getConnection(id, workspaceId);
   return full!;
 }
 
@@ -925,7 +978,7 @@ export async function createConnection(
  * Changes a connection. `config` is merged into what is stored: a secret
  * field that is omitted or empty keeps its value, `null` clears it, a
  * `${{NAME}}` reference replaces a stored value. `assignments`, when given,
- * replaces every assignment.
+ * replaces only the assignments visible to the caller.
  */
 export async function updateConnection(
   id: string,
@@ -934,12 +987,9 @@ export async function updateConnection(
     config?: Record<string, unknown>;
     enabled?: boolean;
     exportShellEnv?: boolean;
-    assignments?: Array<{
-      repoId?: string | null;
-      agentTypes?: string[];
-      permission?: string;
-    }>;
+    assignments?: CreateConnectionAssignmentInput[];
   },
+  workspaceId?: string | null,
 ): Promise<Connection> {
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (input.name !== undefined) updates.name = input.name;
@@ -967,23 +1017,19 @@ export async function updateConnection(
 
   if (input.assignments) {
     const assignments = input.assignments;
+    const scope = await requestScope(workspaceId);
     await db.transaction(async (tx) => {
       await tx.update(connections).set(updates).where(eq(connections.id, id));
-      await tx.delete(connectionAssignments).where(eq(connectionAssignments.connectionId, id));
-      for (const assignment of assignments) {
-        await tx.insert(connectionAssignments).values({
-          connectionId: id,
-          repoId: assignment.repoId ?? undefined,
-          agentTypes: assignment.agentTypes ?? [],
-          permission: assignment.permission ?? "read",
-        });
-      }
+      await tx
+        .delete(connectionAssignments)
+        .where(and(eq(connectionAssignments.connectionId, id), visibleAssignments(scope)));
+      await insertAssignments(tx, id, assignments, scope);
     });
   } else {
     await db.update(connections).set(updates).where(eq(connections.id, id));
   }
 
-  const full = await getConnection(id);
+  const full = await getConnection(id, workspaceId);
   return full!;
 }
 
@@ -995,7 +1041,7 @@ export async function deleteConnection(id: string): Promise<void> {
  * Runs the provider's health check with the connection's own values and
  * records the outcome. A provider without one leaves the status `unknown`.
  */
-export async function testConnection(id: string): Promise<Connection> {
+export async function testConnection(id: string, workspaceId?: string | null): Promise<Connection> {
   const [found] = await db
     .select({ connection: connections, provider: connectionProviders })
     .from(connections)
@@ -1029,7 +1075,7 @@ export async function testConnection(id: string): Promise<Connection> {
         updatedAt: new Date(),
       };
   await db.update(connections).set(updates).where(eq(connections.id, id));
-  const full = await getConnection(id);
+  const full = await getConnection(id, workspaceId);
   return full!;
 }
 
@@ -1054,11 +1100,14 @@ function defaultOf(provider: ConnectionProvider | null, key: string): string | u
 
 // ── Assignment CRUD ───────────────────────────────────────────────────────
 
-export async function listAssignments(connectionId: string): Promise<ConnectionAssignment[]> {
+export async function listAssignments(
+  connectionId: string,
+  scope?: AssignmentWorkspace,
+): Promise<ConnectionAssignment[]> {
   const rows = await db
     .select()
     .from(connectionAssignments)
-    .where(eq(connectionAssignments.connectionId, connectionId));
+    .where(and(eq(connectionAssignments.connectionId, connectionId), visibleAssignments(scope)));
   return rows.map(mapAssignmentRow);
 }
 
@@ -1068,31 +1117,26 @@ export async function listAssignments(connectionId: string): Promise<ConnectionA
  * `/api/connection-assignments/:id` routes, which otherwise take only the
  * assignment id and would be an IDOR surface.
  */
-export async function getAssignment(id: string): Promise<ConnectionAssignment | null> {
+export async function getAssignment(
+  id: string,
+  workspaceId?: string | null,
+): Promise<ConnectionAssignment | null> {
   const [row] = await db
     .select()
     .from(connectionAssignments)
-    .where(eq(connectionAssignments.id, id));
+    .where(
+      and(eq(connectionAssignments.id, id), visibleAssignments(await requestScope(workspaceId))),
+    );
   return row ? mapAssignmentRow(row) : null;
 }
 
 export async function createAssignment(
   connectionId: string,
-  input: {
-    repoId?: string | null;
-    agentTypes?: string[];
-    permission?: string;
-  },
+  input: CreateConnectionAssignmentInput,
+  workspaceId?: string | null,
 ): Promise<ConnectionAssignment> {
-  const [row] = await db
-    .insert(connectionAssignments)
-    .values({
-      connectionId,
-      repoId: input.repoId ?? undefined,
-      agentTypes: input.agentTypes ?? [],
-      permission: input.permission ?? "read",
-    })
-    .returning();
+  const scope = await requestScope(workspaceId);
+  const [row] = await db.transaction((tx) => insertAssignments(tx, connectionId, [input], scope));
   return mapAssignmentRow(row);
 }
 
@@ -1103,7 +1147,8 @@ export async function updateAssignment(
     permission?: string;
     enabled?: boolean;
   },
-): Promise<ConnectionAssignment> {
+  workspaceId?: string | null,
+): Promise<ConnectionAssignment | null> {
   const updates: Record<string, unknown> = {};
   if (input.agentTypes !== undefined) updates.agentTypes = input.agentTypes;
   if (input.permission !== undefined) updates.permission = input.permission;
@@ -1112,13 +1157,19 @@ export async function updateAssignment(
   const [row] = await db
     .update(connectionAssignments)
     .set(updates)
-    .where(eq(connectionAssignments.id, id))
+    .where(
+      and(eq(connectionAssignments.id, id), visibleAssignments(await requestScope(workspaceId))),
+    )
     .returning();
-  return mapAssignmentRow(row);
+  return row ? mapAssignmentRow(row) : null;
 }
 
-export async function deleteAssignment(id: string): Promise<void> {
-  await db.delete(connectionAssignments).where(eq(connectionAssignments.id, id));
+export async function deleteAssignment(id: string, workspaceId?: string | null): Promise<void> {
+  await db
+    .delete(connectionAssignments)
+    .where(
+      and(eq(connectionAssignments.id, id), visibleAssignments(await requestScope(workspaceId))),
+    );
 }
 
 // ── Resolution (for task-worker) ──────────────────────────────────────────
@@ -1130,11 +1181,7 @@ function assignmentAgentTypes(a: AssignmentRow): string[] {
   return a.agentTypes ?? [];
 }
 
-type AssignmentScope = {
-  workspaceId: string | null;
-  repoId: string | null;
-  inWorkspace: SQL;
-};
+type AssignmentScope = AssignmentWorkspace & { repoId: string | null };
 
 /** The clone URL, keeping the whole path and any non-default HTTPS port. */
 const assignmentUrl = (url: string) =>
@@ -1149,11 +1196,8 @@ async function assignmentScope(
   repo: string | { id: string },
   workspaceId?: string | null,
 ): Promise<AssignmentScope> {
-  const scope = workspaceId ?? (await getDefaultWorkspaceId());
-  const inWorkspace = workspaceId
-    ? eq(repos.workspaceId, workspaceId)
-    : or(isNull(repos.workspaceId), scope ? eq(repos.workspaceId, scope) : undefined)!;
-  const result = { workspaceId: scope, inWorkspace };
+  const result = await assignmentWorkspace(workspaceId ?? null);
+  const { workspaceId: scope, inWorkspace } = result;
   if (!repo) return { ...result, repoId: null };
 
   // As in reconcile-snapshot, narrow large workspaces before transferring
@@ -1366,8 +1410,6 @@ export async function listConnectionsForRepo(
   const matches = await loadRepoConnections(scope);
   if (matches.length === 0) return [];
 
-  // A deployment-wide connection can also have assignments in other workspaces.
-  const visibleRepos = db.select({ id: repos.id }).from(repos).where(scope.inWorkspace);
   const allAssignments = await db
     .select()
     .from(connectionAssignments)
@@ -1377,10 +1419,7 @@ export async function listConnectionsForRepo(
           connectionAssignments.connectionId,
           matches.map((m) => m.connection.id),
         ),
-        or(
-          isNull(connectionAssignments.repoId),
-          inArray(connectionAssignments.repoId, visibleRepos),
-        ),
+        visibleAssignments(scope),
       ),
     );
 

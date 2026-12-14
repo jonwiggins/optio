@@ -648,7 +648,7 @@ data class UpdateConnectionInput(
     val config: Map<String, JsonElement>? = null,
     val enabled: Boolean? = null,
     val exportShellEnv: Boolean? = null,
-    /** When given, replaces every assignment. */
+    /** When given, replaces global assignments and repo assignments in the current workspace. */
     val assignments: List<Assignment>? = null,
 ) {
     @Serializable

@@ -164,7 +164,7 @@ export interface UpdateConnectionInput {
   config?: Record<string, unknown>;
   enabled?: boolean;
   exportShellEnv?: boolean;
-  /** When given, replaces every assignment. */
+  /** When given, replaces global assignments and repo assignments in the current workspace. */
   assignments?: Array<{
     repoId?: string | null;
     agentTypes?: string[];

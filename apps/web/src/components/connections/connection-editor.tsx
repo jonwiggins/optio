@@ -76,11 +76,9 @@ export function ConnectionEditor({
   const [name, setName] = useState("");
   const [config, setConfig] = useState<ConfigValue>({});
   const [exportShellEnv, setExportShellEnv] = useState(true);
-  const [assignments, setAssignments] = useState<DefaultAssignments>({
-    allRepos: true,
-    repoIds: [],
-    agentTypes: [],
-  });
+  // Only replace assignments when the user edits them. The picker represents
+  // one set of agents, while saved rows may each have different permissions.
+  const [assignments, setAssignments] = useState<DefaultAssignments | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -98,7 +96,7 @@ export function ConnectionEditor({
         setName(connection.name);
         setConfig({ ...(connection.config ?? {}) });
         setExportShellEnv(connection.exportShellEnv);
-        setAssignments(assignmentsFromRows(connection.assignments));
+        setAssignments(null);
       })
       .catch((err) => {
         if (live) setLoadError(err instanceof Error ? err.message : String(err));
@@ -135,7 +133,7 @@ export function ConnectionEditor({
         name: name.trim(),
         config: changedConfig(conn.config ?? {}, config, schema),
         exportShellEnv,
-        assignments: assignmentRows(assignments),
+        ...(assignments && { assignments: assignmentRows(assignments) }),
       });
       toast.success(`Saved ${connection.name}`);
       onSaved(connection);
@@ -292,7 +290,10 @@ export function ConnectionEditor({
                 </div>
               )}
 
-              <DefaultAssignmentsField value={assignments} onChange={setAssignments} />
+              <DefaultAssignmentsField
+                value={assignments ?? assignmentsFromRows(conn.assignments)}
+                onChange={setAssignments}
+              />
 
               {conn.statusMessage && (
                 <p

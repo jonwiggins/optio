@@ -86,7 +86,7 @@ const createConnectionSchema = z
     assignments: z
       .array(
         z.object({
-          repoId: z.string().nullable().optional().describe("Repo ID or null for all repos"),
+          repoId: z.string().uuid().nullable().optional().describe("Repo ID or null for all repos"),
           agentTypes: z.array(z.string()).optional().describe("Agent types or empty for all"),
           permission: z.string().optional().describe("Permission: read | write | full"),
         }),
@@ -113,19 +113,19 @@ const updateConnectionSchema = z
     assignments: z
       .array(
         z.object({
-          repoId: z.string().nullable().optional(),
+          repoId: z.string().uuid().nullable().optional(),
           agentTypes: z.array(z.string()).optional(),
           permission: z.string().optional(),
         }),
       )
       .optional()
-      .describe("When given, replaces every assignment"),
+      .describe("When given, replaces global assignments and assignments in this workspace"),
   })
   .describe("Partial update to a connection");
 
 const createAssignmentSchema = z
   .object({
-    repoId: z.string().nullable().optional().describe("Repo ID or null for all repos"),
+    repoId: z.string().uuid().nullable().optional().describe("Repo ID or null for all repos"),
     agentTypes: z.array(z.string()).optional().describe("Agent types or empty for all"),
     permission: z.string().optional().describe("Permission: read | write | full"),
   })
@@ -167,7 +167,7 @@ async function requireOwnedConnection(
   connectionId: string,
   access: "see" | "change" = "see",
 ): Promise<Awaited<ReturnType<typeof connectionService.getConnection>>> {
-  const conn = await connectionService.getConnection(connectionId);
+  const conn = await connectionService.getConnection(connectionId, req.user?.workspaceId ?? null);
   if (!conn) {
     reply.status(404).send({ error: "Connection not found" });
     return null;
@@ -330,7 +330,12 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
         description: "Create a new connection instance. Optionally provide inline assignments.",
         tags: ["Repos & Integrations"],
         body: createConnectionSchema,
-        response: { 201: ConnectionResponse, 400: ErrorResponseSchema, 403: ErrorResponseSchema },
+        response: {
+          201: ConnectionResponse,
+          400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+        },
       },
     },
     async (req, reply) => {
@@ -347,6 +352,9 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       try {
         conn = await connectionService.createConnection({ ...input, ownerUserId }, workspaceId);
       } catch (err) {
+        if (err instanceof connectionService.AssignmentRepoNotFoundError) {
+          return reply.status(404).send({ error: err.message });
+        }
         if (err instanceof FeatureUnavailableError) {
           return reply.status(400).send({ error: err.message });
         }
@@ -377,16 +385,8 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const conn = await connectionService.getConnection(req.params.id);
-      if (!conn) return reply.status(404).send({ error: "Connection not found" });
-      const wsId = req.user?.workspaceId;
-      if (wsId && conn.workspaceId && conn.workspaceId !== wsId) {
-        return reply.status(404).send({ error: "Connection not found" });
-      }
-      const actor = workActor(req);
-      if (conn.ownerUserId && conn.ownerUserId !== actor.userId && !actor.isAdmin) {
-        return reply.status(404).send({ error: "Connection not found" });
-      }
+      const conn = await requireOwnedConnection(req, reply, req.params.id);
+      if (!conn) return;
       reply.send({ connection: (await withManagedBy([conn], "connections"))[0] });
     },
   );
@@ -406,7 +406,10 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const existing = await connectionService.getConnection(req.params.id);
+      const existing = await connectionService.getConnection(
+        req.params.id,
+        req.user?.workspaceId ?? null,
+      );
       if (!existing) return reply.status(404).send({ error: "Connection not found" });
       const wsId = req.user?.workspaceId;
       if (wsId && existing.workspaceId && existing.workspaceId !== wsId) {
@@ -426,7 +429,15 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
           });
         }
       }
-      const conn = await connectionService.updateConnection(req.params.id, req.body);
+      let conn;
+      try {
+        conn = await connectionService.updateConnection(req.params.id, req.body, wsId ?? null);
+      } catch (err) {
+        if (err instanceof connectionService.AssignmentRepoNotFoundError) {
+          return reply.status(404).send({ error: err.message });
+        }
+        throw err;
+      }
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -504,7 +515,10 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       try {
-        const existing = await connectionService.getConnection(req.params.id);
+        const existing = await connectionService.getConnection(
+          req.params.id,
+          req.user?.workspaceId ?? null,
+        );
         if (!existing) return reply.status(404).send({ error: "Connection not found" });
         const wsId = req.user?.workspaceId;
         if (wsId && existing.workspaceId && existing.workspaceId !== wsId) {
@@ -517,7 +531,7 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
         if (!allowed) {
           return reply.status(403).send({ error: "You can't test this connection" });
         }
-        const conn = await connectionService.testConnection(req.params.id);
+        const conn = await connectionService.testConnection(req.params.id, wsId ?? null);
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -544,7 +558,7 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       schema: {
         operationId: "listConnectionAssignments",
         summary: "List connection assignments",
-        description: "List all repo/agent assignments for a connection.",
+        description: "List global and workspace repo assignments for a connection.",
         tags: ["Repos & Integrations"],
         params: IdParamsSchema,
         response: { 200: AssignmentsListResponse, 404: ErrorResponseSchema },
@@ -553,8 +567,7 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const conn = await requireOwnedConnection(req, reply, req.params.id);
       if (!conn) return;
-      const assignments = await connectionService.listAssignments(req.params.id);
-      reply.send({ assignments });
+      reply.send({ assignments: conn.assignments ?? [] });
     },
   );
 
@@ -575,7 +588,19 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const conn = await requireOwnedConnection(req, reply, req.params.id, "change");
       if (!conn) return;
-      const assignment = await connectionService.createAssignment(req.params.id, req.body);
+      let assignment;
+      try {
+        assignment = await connectionService.createAssignment(
+          req.params.id,
+          req.body,
+          req.user?.workspaceId ?? null,
+        );
+      } catch (err) {
+        if (err instanceof connectionService.AssignmentRepoNotFoundError) {
+          return reply.status(404).send({ error: err.message });
+        }
+        throw err;
+      }
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -603,11 +628,17 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const existing = await connectionService.getAssignment(req.params.id);
+      const workspaceId = req.user?.workspaceId ?? null;
+      const existing = await connectionService.getAssignment(req.params.id, workspaceId);
       if (!existing) return reply.status(404).send({ error: "Assignment not found" });
       const conn = await requireOwnedConnection(req, reply, existing.connectionId, "change");
       if (!conn) return;
-      const assignment = await connectionService.updateAssignment(req.params.id, req.body);
+      const assignment = await connectionService.updateAssignment(
+        req.params.id,
+        req.body,
+        workspaceId,
+      );
+      if (!assignment) return reply.status(404).send({ error: "Assignment not found" });
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -635,11 +666,12 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const existing = await connectionService.getAssignment(req.params.id);
+      const workspaceId = req.user?.workspaceId ?? null;
+      const existing = await connectionService.getAssignment(req.params.id, workspaceId);
       if (!existing) return reply.status(404).send({ error: "Assignment not found" });
       const conn = await requireOwnedConnection(req, reply, existing.connectionId, "change");
       if (!conn) return;
-      await connectionService.deleteAssignment(req.params.id);
+      await connectionService.deleteAssignment(req.params.id, workspaceId);
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,

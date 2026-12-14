@@ -1416,7 +1416,7 @@ public struct UpdateConnectionInput: Codable, Hashable, Sendable {
     public let config: [String: AnyCodable]?
     public let enabled: Bool?
     public let exportShellEnv: Bool?
-    /// When given, replaces every assignment.
+    /// When given, replaces global assignments and repo assignments in the current workspace.
     public let assignments: [Assignment]?
 
     private enum CodingKeys: String, CodingKey {

@@ -98,9 +98,36 @@ describe("ConnectionEditor", () => {
       name: "Pylon prod",
       config: {},
       exportShellEnv: false,
-      assignments: [{ repoId: null, agentTypes: ["codex"] }],
     });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("keeps an empty selection empty when saving other changes", async () => {
+    getConnection.mockResolvedValue({ connection: { ...CONN, assignments: [] } });
+    updateConnection.mockResolvedValue({ connection: CONN });
+    render(<ConnectionEditor connectionId="c1" open onClose={vi.fn()} onSaved={vi.fn()} />);
+    const name = await screen.findByLabelText("Connection name");
+    expect(screen.getByRole("button", { name: "Pick repos" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.change(name, { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateConnection).toHaveBeenCalled());
+    expect(updateConnection.mock.calls[0][1]).not.toHaveProperty("assignments");
+  });
+
+  it("saves an empty repo selection when the all-repos default is removed", async () => {
+    updateConnection.mockResolvedValue({ connection: CONN });
+    render(<ConnectionEditor connectionId="c1" open onClose={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Pick repos" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateConnection).toHaveBeenCalledWith(
+        "c1",
+        expect.objectContaining({ assignments: [] }),
+      ),
+    );
   });
 
   it("Test posts the health check and reports the outcome", async () => {

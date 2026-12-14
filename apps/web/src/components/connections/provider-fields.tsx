@@ -345,15 +345,15 @@ export const ALL_REPOS: DefaultAssignments = { allRepos: true, repoIds: [], agen
 export function assignmentRows(
   a: DefaultAssignments,
 ): Array<{ repoId: string | null; agentTypes: string[] }> {
-  if (a.allRepos || a.repoIds.length === 0) return [{ repoId: null, agentTypes: a.agentTypes }];
+  if (a.allRepos) return [{ repoId: null, agentTypes: a.agentTypes }];
   return a.repoIds.map((repoId) => ({ repoId, agentTypes: a.agentTypes }));
 }
 
-/** `DefaultAssignments` from a connection's saved assignment rows (none = all repos). */
+/** Only an explicit global assignment covers every repo. */
 export function assignmentsFromRows(
   rows: ReadonlyArray<{ repoId?: string | null; agentTypes?: string[] | null }> | null | undefined,
 ): DefaultAssignments {
-  if (!rows || rows.length === 0) return ALL_REPOS;
+  if (!rows?.length) return { allRepos: false, repoIds: [], agentTypes: [] };
   const agentTypes = rows[0].agentTypes ?? [];
   const repoIds = rows.map((r) => r.repoId).filter((id): id is string => !!id);
   if (rows.some((r) => !r.repoId)) return { allRepos: true, repoIds: [], agentTypes };
