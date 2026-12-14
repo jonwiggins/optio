@@ -433,6 +433,8 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       <div className="shrink-0 border-b border-border bg-bg-card py-2">
         <div className="page-column">
           <PrStatusBar
+            prUrl={review.prUrl}
+            headSha={prStatus?.headSha}
             checksStatus={prStatus?.checksStatus}
             reviewStatus={prStatus?.reviewStatus}
             prState={prStatus?.prState}

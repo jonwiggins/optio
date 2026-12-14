@@ -235,6 +235,11 @@ export interface PrStatus {
   draft?: boolean;
   mergeable: boolean | null;
   checksStatus: "none" | "pending" | "passing" | "failing";
+  /** Explicit provider approval for this exact head. */
+  headApproved?: boolean;
+  /** The provider identified a different PR or repository than the task. */
+  targetMismatch?: boolean;
+  baseRepoId?: string;
   reviewStatus: "none" | "pending" | "approved" | "changes_requested";
   latestReviewComments: string | null;
   /** Head SHA of the PR. Used by pr-review reconciler for stale detection. */
@@ -242,6 +247,7 @@ export interface PrStatus {
 }
 
 export interface DependencyObservation {
+  isReview?: boolean;
   taskId: string;
   state: TaskState;
   blocksParent: boolean;
@@ -254,7 +260,10 @@ export interface Capacity {
 
 export type WorldReadError = {
   source: "pr" | "pod" | "deps" | "capacity";
+  /** Internal only. The original error can contain secrets or a response body. */
   message: string;
+  /** A diagnostic safe to include in a task log. */
+  summary?: string;
 };
 
 export interface WorldSnapshot {

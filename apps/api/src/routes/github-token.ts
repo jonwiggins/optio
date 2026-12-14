@@ -37,6 +37,11 @@ const RATE_LIMIT = {
   timeWindow: "1 minute",
 };
 
+async function readTokenOwner(res: Response) {
+  const { login, name } = (await res.json()) as { login: string; name: string | null };
+  return { login, name: name ?? login };
+}
+
 export async function githubTokenRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -84,11 +89,10 @@ export async function githubTokenRoutes(rawApp: FastifyInstance) {
         });
 
         if (res.ok) {
-          const user = (await res.json()) as { login: string; name: string };
           return reply.send({
             status: "valid",
             source: "pat",
-            user: { login: user.login, name: user.name },
+            user: await readTokenOwner(res),
           });
         }
 
@@ -146,13 +150,13 @@ export async function githubTokenRoutes(rawApp: FastifyInstance) {
           });
         }
 
-        const user = (await res.json()) as { login: string; name: string };
+        const user = await readTokenOwner(res);
 
         await storeSecret("GITHUB_TOKEN", token.trim(), "global");
 
         return reply.send({
           success: true,
-          user: { login: user.login, name: user.name },
+          user,
           message: "GitHub token replaced successfully. PR watching and issue sync will resume.",
         });
       } catch (err) {

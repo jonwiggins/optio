@@ -158,6 +158,49 @@ describeLinux("the run protocol scripts under bash", () => {
     }
   }, 60_000);
 
+  it("rechecks EOF, quiet output, the supervisor and exit before a result stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-proto-"));
+    const runDir = join(dir, "run");
+    const pid = start(runDir, ["echo done", "sleep 300"], "prompt\n");
+    try {
+      const guard = { outputBytes: 5, quietMs: 120000 };
+      const script = killRunScript(runDir, "TERM", pid, guard);
+      const stale = () =>
+        execFileSync("touch", [
+          "-d",
+          "5 minutes ago",
+          join(runDir, RUN_FILES.output),
+          join(runDir, RUN_FILES.stderr),
+        ]);
+      await sleep(300);
+      stale();
+      expect(bash(script, "confirm\n")).toBe("ready\n");
+      deliver(runDir, STDIN_EOF_SENTINEL);
+      expect(bash(script)).toBe("ready\n");
+      writeFileSync(join(runDir, RUN_FILES.stdin), `prompt\nfollowup\n${STDIN_EOF_SENTINEL}\n`);
+      expect(bash(script, "confirm\n")).toBe("ready\n");
+      writeFileSync(join(runDir, RUN_FILES.stdin), `prompt\n${STDIN_EOF_SENTINEL}\n`);
+      expect(bash(killRunScript(runDir, "TERM", pid + 1, guard), "confirm\n").trim()).toBe(
+        "ready\nnone",
+      );
+      writeFileSync(join(runDir, RUN_FILES.stderr), "new diagnostic");
+      expect(bash(script, "confirm\n")).toBe("ready\n");
+      stale();
+      writeFileSync(join(runDir, RUN_FILES.exit), "0");
+      expect(bash(script, "confirm\n")).toBe("ready\n");
+      rmSync(join(runDir, RUN_FILES.exit));
+      expect(
+        bash(killRunScript(runDir, "TERM", pid, { ...guard, outputBytes: 4 }), "confirm\n"),
+      ).toBe("ready\n");
+      const attached = attach(attachRunScript(runDir, 0));
+      expect(bash(script, "confirm\n").trim()).toBe("ready\nkilled");
+      expect((await attached).stderr.trim()).toBe("__OPTIO_RUN_EXIT__:143");
+    } finally {
+      bash(killRunScript(runDir, "TERM", pid));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
+
   it("kills a hanging run's whole process group and records 143; a SIGKILLed supervisor is lost", async () => {
     const dir = mkdtempSync(join(tmpdir(), "optio-proto-"));
     const runDir = join(dir, "run");

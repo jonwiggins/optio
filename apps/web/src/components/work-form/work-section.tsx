@@ -7,13 +7,39 @@ export function WorkSection({
   hint,
   id,
   children,
+  compact = false,
 }: {
   step: number;
   label: string;
   hint?: ReactNode;
   id: string;
   children: ReactNode;
+  compact?: boolean | "inline";
 }) {
+  if (compact) {
+    return (
+      <section
+        id={id}
+        aria-labelledby={`${id}-heading`}
+        className={`min-w-0 scroll-mt-4 rounded-xl border border-border/80 bg-bg-card/50 px-3 py-(--work-panel-gap) ${compact === "inline" ? "flex items-start gap-3" : "space-y-(--work-field-gap)"}`}
+      >
+        <h2
+          id={`${id}-heading`}
+          className={`flex shrink-0 items-center gap-2 text-sm font-semibold text-text-heading ${compact === "inline" ? "min-h-8" : ""}`}
+        >
+          <span
+            aria-hidden
+            className="grid size-5 place-items-center rounded bg-bg-subtle text-xs font-medium tabular-nums text-text-muted"
+          >
+            {step}
+          </span>
+          {label}
+        </h2>
+        <div className="min-w-0 flex-1">{children}</div>
+      </section>
+    );
+  }
+
   return (
     <section
       id={id}

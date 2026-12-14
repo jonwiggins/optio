@@ -55,6 +55,51 @@ describe("GitLabPlatform", () => {
     expect(platform.type).toBe("gitlab");
   });
 
+  describe("getCheckDetails", () => {
+    it("reads the MR head pipeline and preserves real job and trigger states", async () => {
+      mockJsonResponse({ iid: 3, sha: "abc", head_pipeline: { id: 88, status: "running" } });
+      const pr = await platform.getPullRequest(ri, 3);
+      mockJsonResponse([
+        {
+          name: "lint",
+          status: "failed",
+          allow_failure: true,
+          web_url: "https://gitlab.com/acme/widgets/-/jobs/8",
+        },
+        { name: "publish", status: "manual" },
+      ]);
+      mockJsonResponse([{ name: "deployment", status: "canceled" }]);
+      const result = await platform.getCheckDetails(ri, pr.headSha);
+      expect(mockFetch.mock.calls[1][0]).toContain("/pipelines/88/jobs");
+      expect(mockFetch.mock.calls[2][0]).toContain("/pipelines/88/bridges");
+      expect(result).toEqual({
+        partial: false,
+        checks: [
+          {
+            name: "lint",
+            status: "failed",
+            optional: true,
+            url: "https://gitlab.com/acme/widgets/-/jobs/8",
+          },
+          { name: "publish", status: "manual", optional: false },
+          { name: "deployment", status: "canceled", optional: false },
+        ],
+      });
+    });
+
+    it("distinguishes a pipeline without visible jobs from a commit without a pipeline", async () => {
+      mockJsonResponse([{ id: 99, status: "created" }]);
+      mockJsonResponse([]);
+      mockJsonResponse({}, false, 403);
+      expect(await platform.getCheckDetails(ri, "abc")).toEqual({
+        checks: [{ name: "Pipeline #99", status: "created" }],
+        partial: true,
+      });
+      mockJsonResponse([]);
+      expect(await platform.getCheckDetails(ri, "other")).toEqual({ checks: [], partial: false });
+    });
+  });
+
   describe("change-request authority", () => {
     async function reviews(
       options: {

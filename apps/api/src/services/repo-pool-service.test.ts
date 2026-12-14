@@ -1328,6 +1328,23 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {
+    const script = buildTaskStartScript(
+      taskId,
+      { ...env, OPTIO_WORK_SETUP_COMMANDS: "./extra" },
+      agent,
+      {
+        worktreeSetup: { defaultBranch: "main", commands: "npm ci --ignore-scripts" },
+        runToken: "tok",
+      },
+    );
+    const at = script.indexOf("npm ci --ignore-scripts");
+    expect(at).toBeGreaterThan(script.indexOf(`cd /workspace/tasks/${taskId}`));
+    expect(at).toBeLessThan(script.indexOf('echo "tok" >'));
+    expect(at).toBeLessThan(script.indexOf("Running setup commands"));
+    expect(at).toBeLessThan(script.indexOf(agent[1]));
+  });
+
   it("hands the agent to the supervisor in the task's run home and marks the env warm on success", () => {
     const script = buildTaskStartScript(taskId, env, agent);
     expect(script).toContain(
@@ -1380,6 +1397,25 @@ describe("the task start script (the run protocol)", () => {
       expect(script.indexOf(removal)).toBeLessThan(script.indexOf(agent[1]));
     }
     expect(buildTaskStartScript(taskId, env, agent)).not.toContain("review-draft.json");
+  });
+
+  it("clears pod-level GITHUB_TOKEN and GITLAB_TOKEN unless supplied by the run", () => {
+    const withoutTokens = buildTaskStartScript(taskId, env, agent);
+    expect(withoutTokens).toContain("unset GITHUB_TOKEN GITLAB_TOKEN");
+    expect(withoutTokens).not.toContain("export GITHUB_TOKEN=");
+    expect(withoutTokens).not.toContain("export GITLAB_TOKEN=");
+
+    const withTokens = buildTaskStartScript(
+      taskId,
+      { ...env, GITHUB_TOKEN: "run-gh-tok", GITLAB_TOKEN: "run-gl-tok" },
+      agent,
+    );
+    const unsetIdx = withTokens.indexOf("unset GITHUB_TOKEN GITLAB_TOKEN");
+    const ghExportIdx = withTokens.indexOf("export GITHUB_TOKEN='run-gh-tok'");
+    const glExportIdx = withTokens.indexOf("export GITLAB_TOKEN='run-gl-tok'");
+    expect(unsetIdx).toBeGreaterThan(-1);
+    expect(ghExportIdx).toBeGreaterThan(unsetIdx);
+    expect(glExportIdx).toBeGreaterThan(unsetIdx);
   });
 });
 

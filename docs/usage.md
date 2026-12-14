@@ -72,6 +72,12 @@ run counts can add up to more than the total; tokens and costs do not. At most
 
 ## Budgets
 
+Managing monthly budgets requires sign-in. If sign-in is disabled, Usage still
+shows activity, and both saving and deleting budgets return HTTP 403. A budget
+applies only to its workspace. A limit in the default workspace cannot pause
+work that has no workspace. [Enable sign-in](sign-in.md), sign in as a
+workspace admin and open **Usage** in the workspace you want to manage.
+
 Workspace admins can set one monthly budget per organization, person or shared
 work. Select a leaderboard row to set its budget. Either a token or dollar limit
 can be used, or both. Limits reset at midnight UTC on the first of the month.

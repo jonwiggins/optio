@@ -1336,6 +1336,7 @@ function AuthenticationSettings() {
 }
 
 function OptioAgentSettings() {
+  const { authDisabled } = useCurrentUser();
   const [runtime, setRuntime] = useState("claude-code");
   const [agentOptions, setAgentOptions] = useState<Record<string, string | boolean>>({});
   const [model, setModel] = useState(DEFAULT_OPTIO_AGENT_MODEL);
@@ -1500,6 +1501,12 @@ function OptioAgentSettings() {
             {CONTROLLER_TOOL_CATEGORIES.map((category) => (
               <div key={category.name} className="p-3 rounded-lg bg-bg border border-border">
                 <h4 className="text-xs font-medium mb-2">{category.name}</h4>
+                {authDisabled && category.name === "Reviews" && (
+                  <p className="mb-2 text-xs text-text-muted">
+                    Review changes and PR merges require sign-in. Your choices for those tools take
+                    effect when sign-in is enabled. Read-only tools are still available.
+                  </p>
+                )}
                 <div className="space-y-1.5">
                   {category.tools.map((tool) => (
                     <label

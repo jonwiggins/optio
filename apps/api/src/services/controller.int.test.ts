@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -645,6 +646,87 @@ describe("controller MCP against Postgres and Redis", () => {
     }
   });
 
+  it("accepts the guide's forwarded MCP endpoint without credentials when auth is disabled", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    const guide = readFileSync(
+      new URL("../../../../docs/controller-mcp.md", import.meta.url),
+      "utf8",
+    );
+    const examples = Array.from(guide.matchAll(/```json\n([\s\S]*?)\n```/g), (m) =>
+      JSON.parse(m[1]),
+    );
+    const local = examples.find((example) => example.url && !example.headers);
+    expect(local).toBeDefined();
+    const url = new URL(local.url);
+    expect(url.protocol).toBe("http:");
+    expect(url.hostname).toBe("127.0.0.1");
+    expect(guide).toContain(`-L ${url.host}:127.0.0.1:30400`);
+    const app = Fastify();
+    await app.register(controllerMcpRoutes);
+    closes.push(() => app.close());
+    const list = (host: string) =>
+      app.inject({
+        method: "POST",
+        url: url.pathname,
+        headers: { host, accept: "application/json, text/event-stream" },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+      });
+    for (const host of [url.host, "localhost:40400", "[::1]:40400"]) {
+      const response = await list(host);
+      expect(response.statusCode).toBe(200);
+      expect(response.json().result.tools.length).toBeGreaterThan(0);
+    }
+    const rejected = await list("[2001:db8::1]:40400");
+    expect(rejected.statusCode).toBe(403);
+    expect(rejected.json()).toEqual({ error: "Host not allowed" });
+    expect(guide).toMatch(/`Host`[^.]*\bIPv4\b/);
+  });
+
+  it("keeps discovery and status reads available but offers no unscoped review actions", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    const { ws, other } = await world();
+    for (const workspaceId of [ws.id, other.id])
+      await insertRepo({ workspaceId, repoUrl: "https://github.com/acme/repeated" });
+    const app = Fastify();
+    await app.register(controllerMcpRoutes);
+    closes.push(() => app.close());
+    const rpc = async (method: string, params = {}) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/mcp",
+        headers: { host: "localhost", accept: "application/json, text/event-stream" },
+        payload: { jsonrpc: "2.0", id: 1, method, params },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    const names = (await rpc("tools/list")).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "optio_list_repos",
+        "optio_create_work",
+        "optio_get_pr_status",
+        "optio_get_review_chat",
+      ]),
+    );
+    for (const tool of [
+      "create_review",
+      "update_review",
+      "control_review",
+      "send_review_message",
+      "merge_pr",
+    ])
+      expect(names).not.toContain(`optio_${tool}`);
+    const context = await rpc("tools/call", { name: "optio_context", arguments: {} });
+    expect(JSON.parse(context.result.content[0].text).instructions).toMatch(/sign.in/i);
+    const refused = await rpc("tools/call", {
+      name: "optio_create_review",
+      arguments: { prUrl: "https://github.com/acme/repeated/pull/42" },
+    });
+    expect(refused.result?.isError ?? !!refused.error).toBe(true);
+    expect(JSON.stringify(refused)).not.toContain("Repository not found");
+  });
+
   it("HTTP MCP authenticates each request with PAT roles and rejects browser origins and malformed tokens", async () => {
     const { p, alice, ws, other } = await world();
     const pat = await createApiKey(alice.id, "controller test");
@@ -660,6 +742,9 @@ describe("controller MCP against Postgres and Redis", () => {
     const listed = await app.inject({ method: "POST", url: "/api/mcp", headers, payload });
     expect(listed.statusCode).toBe(200);
     expect(listed.json().result.tools.length).toBeGreaterThan(10);
+    expect(listed.json().result.tools).toContainEqual(
+      expect.objectContaining({ name: "optio_create_review" }),
+    );
     expect(
       (
         await app.inject({

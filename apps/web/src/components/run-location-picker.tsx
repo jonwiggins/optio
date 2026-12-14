@@ -263,6 +263,7 @@ export function RunLocationPicker({
   agentType,
   onRepoUrlChange,
   hideSessionMode = false,
+  compact = false,
   clusterDisabled,
   localDisabled,
   remoteWorkspaceDisabled,
@@ -282,6 +283,7 @@ export function RunLocationPicker({
   onRepoUrlChange?: (repoUrl: string | null) => void;
   /** The parent owns "what happens when a turn ends" (the session form's Then). */
   hideSessionMode?: boolean;
+  compact?: boolean;
   /** Why the pod can't be picked right now (e.g. an event trigger runs on your machine). */
   clusterDisabled?: string;
   /** Why your machine can't be picked right now (e.g. an edit that keeps the saved kind). */
@@ -389,9 +391,14 @@ export function RunLocationPicker({
   return (
     <div className={cn("space-y-3", className)}>
       <div
-        className={cn("grid grid-cols-1 gap-3", offerRemote ? "sm:grid-cols-3" : "sm:grid-cols-2")}
+        className={
+          compact
+            ? "flex flex-wrap gap-1.5"
+            : cn("grid grid-cols-1 gap-3", offerRemote ? "sm:grid-cols-3" : "sm:grid-cols-2")
+        }
       >
         <LocationCard
+          compact={compact}
           active={value.runTarget === "cluster"}
           onClick={() => onChange({ ...value, runTarget: "cluster", remoteWorkspace: null })}
           icon={<Server className="w-4 h-4" />}
@@ -405,6 +412,7 @@ export function RunLocationPicker({
           }
         />
         <LocationCard
+          compact={compact}
           active={isLocal}
           onClick={() => onChange({ ...value, runTarget: "local", remoteWorkspace: null })}
           icon={<Laptop className="w-4 h-4" />}
@@ -429,6 +437,7 @@ export function RunLocationPicker({
         />
         {offerRemote && (
           <LocationCard
+            compact={compact}
             active={isRemote}
             onClick={() =>
               onChange({
@@ -497,17 +506,18 @@ export function RunLocationPicker({
       {isLocal && hosts.length > 0 && (
         <div
           className={cn(
-            "p-4 rounded-lg border border-border space-y-3",
-            inset ? "bg-bg" : "bg-bg-card/60",
+            compact ? "space-y-2" : "p-4 rounded-lg border border-border space-y-3",
+            !compact && (inset ? "bg-bg" : "bg-bg-card/60"),
           )}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-sm text-text-muted mb-1.5">Machine</label>
               <select
+                aria-label="Machine"
                 value={value.localHostId}
                 onChange={(e) => onChange({ ...value, localHostId: e.target.value, localDir: "" })}
-                className={inputClass()}
+                className={inputClass({ size: compact ? "sm" : "md" })}
               >
                 {hosts.map((h) => (
                   <option key={h.id} value={h.id}>
@@ -527,13 +537,14 @@ export function RunLocationPicker({
                 {kind === "task" ? "Checkout" : "Directory"}
               </label>
               <select
+                aria-label={kind === "task" ? "Checkout" : "Directory"}
                 value={selectedDir?.path ?? value.localDir}
                 onChange={(e) => {
                   if (e.target.value === ADD_DIR) return setAddingDir(true);
                   setSubInput("");
                   onChange({ ...value, localDir: e.target.value });
                 }}
-                className={inputClass({ className: "font-mono" })}
+                className={inputClass({ size: compact ? "sm" : "md", className: "font-mono" })}
               >
                 {!value.localDir && (
                   <option value="">
@@ -612,9 +623,11 @@ export function RunLocationPicker({
               {subError ? (
                 <p className="text-[11px] text-error mt-1">{subError}</p>
               ) : (
-                <p className="text-[11px] text-text-muted/80 mt-1">
-                  Run in a folder inside it instead of the directory itself.
-                </p>
+                !compact && (
+                  <p className="text-[11px] text-text-muted/80 mt-1">
+                    Run in a folder inside it instead of the directory itself.
+                  </p>
+                )
               )}
             </div>
           )}
@@ -682,6 +695,7 @@ function LocationCard({
   onClick,
   icon,
   title,
+  compact,
   description,
   disabled,
   hint,
@@ -690,6 +704,7 @@ function LocationCard({
   onClick: () => void;
   icon: React.ReactNode;
   title: string;
+  compact: boolean;
   description: string;
   disabled?: boolean;
   hint?: React.ReactNode;
@@ -700,8 +715,10 @@ function LocationCard({
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       aria-pressed={active}
+      title={compact ? (typeof hint === "string" ? hint : description) : undefined}
       className={cn(
-        "p-3 rounded-lg border text-left transition-all",
+        "rounded-lg border text-left transition-all",
+        compact ? "flex-1 px-2 py-1.5" : "p-3",
         active
           ? "border-primary bg-primary/5"
           : disabled
@@ -709,12 +726,17 @@ function LocationCard({
             : "border-border bg-bg-card hover:border-primary/40 cursor-pointer",
       )}
     >
-      <div className="flex items-center gap-2 mb-1">
+      <div
+        className={cn(
+          "flex items-center gap-2",
+          compact ? "justify-center whitespace-nowrap text-xs" : "mb-1 text-sm",
+        )}
+      >
         <span className={cn(active ? "text-primary" : "text-text-muted")}>{icon}</span>
-        <span className="text-sm font-medium">{title}</span>
+        <span className="font-medium">{title}</span>
       </div>
-      <p className="text-xs text-text-muted leading-relaxed">{description}</p>
-      {hint && <p className="text-[11px] text-text-muted mt-2">{hint}</p>}
+      {!compact && <p className="text-xs text-text-muted leading-relaxed">{description}</p>}
+      {!compact && hint && <p className="text-[11px] text-text-muted mt-2">{hint}</p>}
     </button>
   );
 }

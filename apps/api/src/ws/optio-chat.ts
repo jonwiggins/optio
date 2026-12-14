@@ -1,6 +1,7 @@
 /** Ask Optio is a view of the user's ordinary interactive work session. */
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { loginSessionId } from "../services/session-service.js";
 import { authenticateWs } from "./ws-auth.js";
 import { requireWsRole } from "./ws-authz.js";
 import { acceptWs } from "./ws-connection.js";
@@ -15,6 +16,7 @@ export async function optioChatWs(app: FastifyInstance) {
     try {
       let user = await authenticateWs(socket, req);
       if (!user) return conn.discard();
+      const login = loginSessionId(user);
       const header = req.headers["x-workspace-id"];
       const cookie = req.headers.cookie?.match(/(?:^|;\s*)optio_workspace=([^;]*)/)?.[1];
       const workspace =
@@ -48,7 +50,11 @@ export async function optioChatWs(app: FastifyInstance) {
         conn,
         session.id,
         () => requireWsRole(socket, actor, "member"),
-        true,
+        {
+          owner: userId,
+          workspace: workspace ?? null,
+          origin: { loginSessionId: login ?? null, localPreview: userId === null },
+        },
       );
     } catch (err) {
       app.log.error({ err }, "Unable to open Optio session");

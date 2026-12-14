@@ -510,7 +510,7 @@ export async function sessionSubagentHistory(
  */
 export async function listSessionChatEvents(
   sessionId: string,
-  opts?: { limit?: number; beforeSeq?: number },
+  opts?: { limit?: number; beforeSeq?: number; includeInstanceUpdates?: boolean },
 ) {
   const limit = Math.min(opts?.limit ?? 1000, MAX_SESSION_CHAT_EVENTS);
   const newestFirst = await db
@@ -520,6 +520,11 @@ export async function listSessionChatEvents(
       and(
         eq(sessionChatEvents.sessionId, sessionId),
         opts?.beforeSeq !== undefined ? lt(sessionChatEvents.seq, opts.beforeSeq) : undefined,
+        // Keep both the structured card and its summary out of generic chat
+        // history, delegated reads and future harness prompts.
+        opts?.includeInstanceUpdates
+          ? undefined
+          : sql`${sessionChatEvents.metadata} #> '{frame,instanceUpdate}' IS NULL`,
       ),
     )
     // seq breaks ties: several events share one millisecond.

@@ -9,6 +9,8 @@ describe("normalizeRepoUrl", () => {
     ["https://github.com/foo/bar.git", "HTTPS with .git"],
     ["https://github.com/foo/bar/", "HTTPS with trailing slash"],
     ["https://github.com/foo/bar.git/", "HTTPS with .git and trailing slash"],
+    ["https://github.com/foo/bar.git///", "multiple trailing slashes after .git"],
+    ["https://github.com/foo/bar/.git/", "slash before .git"],
     ["http://github.com/foo/bar", "HTTP"],
     ["git@github.com:foo/bar.git", "SSH shorthand with .git"],
     ["git@github.com:foo/bar", "SSH shorthand without .git"],

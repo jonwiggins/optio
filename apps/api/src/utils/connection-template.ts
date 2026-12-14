@@ -60,11 +60,4 @@ export function parseArgLines(text: string | undefined | null): string[] {
     .filter((l) => l.length > 0);
 }
 
-/** A file-system-safe slug for a connection's skill directory. */
-export function connectionSlug(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return slug || "connection";
-}
+export { connectionSlug } from "@optio/shared";

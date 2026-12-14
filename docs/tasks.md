@@ -22,6 +22,8 @@ The New work form (`/work/new`, `apps/web/src/components/work-form/`) asks these
 
 > Started by GitHub events, a Claude Code run in an Optio pod with acme/app that opens a PR and exits when done.
 
+On **New work**, choose **Standard** (the default) or **Compact** at the top. Compact puts setup on the left and the prompt, completion settings, name and Start button on the right. On narrow screens these stack in the same order. Expand **Environment**, **What happens to the PR** or **More** for the details. Switching layouts keeps the current draft. Optio remembers the layout for your account in this browser. When sign-in is off, the browser has one local preference.
+
 Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled run**, **Persistent agent** — but any point in the space is reachable.
 
 ## From attributes to a storage kind
@@ -73,7 +75,9 @@ Pod work's **Where** also says what its pod has besides the code. The repo's and
 | `done`      | Completed, merged, or exited cleanly                                |
 | `failed`    | Failed, cancelled, closed without merge, or the pod / terminal died |
 
-Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). Rows sort needs-you first, then live, then by recency. The Overview's board and the iOS app's Work tab consume the same projection.
+Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). The Overview and the iOS app’s Work tab use the same projection.
+
+On **Work → Active**, switch from **List** to **Board** to see ongoing sessions and runs grouped by **Needs you**, **Running**, **Queued**, and **Waiting**. Each column keeps the list’s order and shows its filtered count. Cards move automatically as statuses change. Open a card to respond or control the session. Search, owner filters, and summary filters apply to either layout. Bookmark `/work?layout=board` to open the board directly. Other tabs keep their list layout.
 
 The server scopes each kind the way its own endpoint does — workspace rows by workspace, a person's machines and pod sessions by person — and `GET /api/work/:id` resolves an id of any kind. The iOS and Android apps still merge the per-kind endpoints client-side: they also talk to self-hosted servers older than `/api/work`, and every endpoint they read keeps its shape.
 
@@ -103,6 +107,18 @@ Sidebar (v0.6): **Overview** · **Work** · **Pull requests** · **Inbox** · **
 
 State machine (`packages/shared/src/utils/state-machine.ts`): `pending → queued → provisioning → running → pr_opened → completed`, with `needs_attention`, `failed`, `cancelled`, and retry edges. Always transition via `taskService.transitionTask()`.
 
+### Installing dependencies in a pod
+
+| Setting                                             | Working directory       | When it runs                                                                                                                                                                        |
+| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.optio/setup.sh`, then **Pod setup commands**      | `/workspace/repo`       | Once when Optio initializes the shared clone. Use this for tools and shared caches.                                                                                                 |
+| **Worktree setup commands**                         | `/workspace/tasks/<id>` | Before the agent starts in each newly created default-branch checkout, including a replacement worktree on retry. Reused worktrees, restored PRs and other branches skip this step. |
+| **New work → Where → Environment → Setup commands** | The work's directory    | On each attempt, after the repository setup. Use this for work-specific commands on trusted code.                                                                                   |
+
+Git leaves ignored files such as `.venv` and `node_modules` in the shared clone. To install in each eligible checkout, open **Repos → Container image → Setup commands and custom Dockerfile** as a workspace admin. Enter a trusted command such as `npm ci --ignore-scripts` in **Worktree setup commands**. Clear the field to disable it. The equivalent admin API is `PATCH /api/repos/:id` with `{"worktreeSetup":{"commands":"npm ci --ignore-scripts","reviews":false}}` or `{"worktreeSetup":null}`.
+
+**Also prepare new review worktrees** is a separate opt-in. This includes external reviews. Installation uses the configured default branch before the agent inspects PR code. Worktree setup runs in Bash with a temporary home, a system path and no inherited pod credentials in the environment. It has access to the pod filesystem. Only enable it for a trusted default branch and trusted package hooks. Keep secrets out of commands and avoid fetching PR code. An installation error stops the attempt. A retry replaces a clean, incomplete checkout and runs setup again. If the checkout contains a run token, new commits or local changes, including ignored files, Optio stops for inspection. In the reported directory, run `git status --ignored`. Save your work outside the checkout and move any partial installation there too. Retry once the checkout is clean. If the branch changed or a run token exists, keep the checkout for recovery and start a new task.
+
 ### How Optio finds a task's PRs
 
 A PR URL in an agent's output is not evidence: agents print PRs they looked at (`gh pr view 812`), PRs they were told about, and example URLs. A task adopts only:
@@ -116,7 +132,11 @@ Every PR is a `task_prs` row (`source`: `tool_call`, `branch` or `attached`). `t
 
 ### Auto-merge and CI
 
-Auto-merge keeps the existing repo/task settings and accepts passing checks or no CI. Before merging, Optio re-reads the PR and its checks, defers on API errors or pending/failing checks, and supplies the checked head SHA to the platform so a concurrent push cannot merge unchecked commits.
+When a blocking subtask finishes, Optio checks the parent PR again. Auto-merge requires passing checks or no CI. Optio re-reads the PR, reviews, checks and repo settings before merging. Pending or failing checks, requested changes, draft PRs and cautious mode block auto-merge. Optio sends the checked head SHA with the merge request so a concurrent push cannot merge unchecked commits.
+
+If the repo or work requires a review, or a blocking review subtask exists, the git provider must also report an explicit approval on the current head. For GitHub, Optio checks that the same account ID still holds [write or admin permission](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) on the target repository. Auto-merge also requires complete reads of native checks and [external commit statuses](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference). If the token only grants access to Actions summaries or the repository has moved, verify the PR manually. CodeCommit supplies approval states for a specific revision. [GitLab's approval state](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-state-for-a-merge-request) lacks a commit SHA for each approval. Merge review-required GitLab MRs manually. Repos without a review requirement can still auto-merge.
+
+**Completed** means the review process finished successfully. For generated GitHub.com reviews, look in **Result** for delivery confirmation. Optio checks the submitted review against the posting account, a hidden marker unique to this attempt and the current commit. A comment can confirm delivery. Only an explicit approval permits a required review to pass. If a token cannot identify a user, the provider is unsupported, or evidence is missing, Optio reports that it could not confirm delivery. Check the PR before retrying. Custom **Add subtask → Code review** instructions can ask for private feedback and carry no expectation of posting.
 
 On GitHub and GitLab, an empty check list starts a 60-second grace period for that task, PR and head SHA. A later empty read after the grace period allows the merge; checks that appear in the meantime must pass. The observation is shared in Redis across API replicas and restarts, and expires after an hour. CodeCommit has no native CI and keeps its immediate no-checks behavior. This is a registration buffer, not a requirement to configure CI: checks registered after the buffer can still arrive too late on a repo without required-check protection.
 

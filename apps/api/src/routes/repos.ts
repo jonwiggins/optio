@@ -53,6 +53,21 @@ const updateRepoSchema = z
     imagePreset: z.string().optional(),
     extraPackages: z.string().optional(),
     setupCommands: z.string().optional(),
+    worktreeSetup: z
+      .object({
+        commands: z
+          .string()
+          .max(20_000)
+          .regex(/\S/)
+          .refine((value) => !value.includes("\0")),
+        reviews: z.boolean().optional(),
+      })
+      .strict()
+      .nullable()
+      .optional()
+      .describe(
+        "Admin commands for fresh default-branch worktrees. Reviews require explicit opt-in. Null clears setup.",
+      ),
     customDockerfile: z.string().nullable().optional(),
     autoMerge: z.boolean().optional(),
     cautiousMode: z.boolean().optional(),
@@ -693,7 +708,13 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "repo.update",
-        params: { repoId: id, ...body },
+        params: {
+          repoId: id,
+          ...body,
+          worktreeSetup: body.worktreeSetup
+            ? { enabled: true, reviews: !!body.worktreeSetup.reviews }
+            : body.worktreeSetup,
+        },
         result: { id },
         success: true,
       }).catch(() => {});

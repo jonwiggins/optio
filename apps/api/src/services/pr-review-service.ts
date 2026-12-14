@@ -1,3 +1,4 @@
+import { publicPrChecks } from "./pr-checks.js";
 import { readPrConversation } from "./pr-conversation.js";
 /**
  * PR Review service — operates on the `pr_reviews` primitive.
@@ -928,6 +929,28 @@ export async function mergePr(input: {
 
   logger.info({ prNumber: parsed.prNumber, method: input.mergeMethod }, "PR merged via Optio");
   return { merged: true };
+}
+
+/**
+ * Resolve the current head via the workspace's registered repository. Never
+ * let a caller use the deployment token to look up an arbitrary commit.
+ */
+export async function getPrChecks(prUrl: string, workspaceId: string | null) {
+  const parsed = parsePrUrl(prUrl);
+  if (!parsed || parsed.platform === "codecommit" || !Number.isSafeInteger(parsed.prNumber))
+    return null;
+  const { getRepoByUrl } = await import("./repo-service.js");
+  const repo = await getRepoByUrl(
+    `https://${parsed.host}/${parsed.owner}/${parsed.repo}`,
+    workspaceId,
+  );
+  if (!repo) return null;
+  const { platform, ri } = await getGitPlatformForRepo(repo.repoUrl, { server: true, workspaceId });
+  if (!platform.getCheckDetails) return null;
+  const { headSha } = await platform.getPullRequest(ri, parsed.prNumber);
+  if (!headSha) throw new Error("No PR head");
+  const details = await platform.getCheckDetails(ri, headSha);
+  return publicPrChecks(ri, headSha, details);
 }
 
 // ── Get PR status (used by /reviews detail + poller) ────────────────────────

@@ -72,6 +72,7 @@ import * as podPool from "./agent-pod-pool.js";
 import { getRuntime } from "./container-service.js";
 import { RUN_HOMES_DIR, runHome } from "../utils/harness-config.js";
 import { logger } from "../logger.js";
+import { watchClaudeExit } from "./claude-exit-watch.js";
 
 export { AttachmentLostError };
 
@@ -747,6 +748,8 @@ export interface StreamRunInput {
   hold: AttachmentHold;
   /** Where the run's log rows reach: lines ending at or before it are replayed, not stored. */
   consumedBytes: number;
+  /** Only Claude Code task and review runs whose result decides their verdict. */
+  watchClaudeExit?: boolean;
   /** The kind's line parser (an agent's event parser, a command's line parser). */
   parse(line: string): ParsedRunLine;
   /**
@@ -839,6 +842,9 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
   let consumed = input.consumedBytes;
   let sessionId: string | undefined;
   let sawTerminal = false;
+  let resultEnd: number | undefined;
+  let received = 0;
+  let disarm: (() => void) | undefined;
   let taken = false;
   let progressed = false;
 
@@ -878,13 +884,23 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
         }
         if (parsed.isTerminal && !sawTerminal) {
           sawTerminal = true;
-          await runtime
+          const closed = await runtime
             .deliverStdin(handle, { runId: ref.id, runDir, line: STDIN_EOF_SENTINEL })
+            .then(() => true)
             .catch((err) => {
               // Already closed (a replay of a turn whose EOF went in): nothing to do.
-              if (err instanceof RunStdinClosedError) return;
+              if (err instanceof RunStdinClosedError) return true;
               log.warn({ err }, "Failed to close the agent's stdin after its turn");
+              return false;
             });
+          if (
+            closed &&
+            input.watchClaudeExit &&
+            parsed.sessionId &&
+            parsed.sessionId === sessionId &&
+            parsed.entries[0]?.metadata?.isError === false
+          )
+            resultEnd = line.end;
         }
         if (!replay) {
           input.onEntries?.(parsed.entries);
@@ -930,10 +946,16 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
   try {
     for await (const chunk of attachment.output as AsyncIterable<Buffer>) {
       if (taken || hold.lost) break;
+      disarm?.();
+      disarm = undefined;
+      received += chunk.length;
       const lines = splitter.push(chunk);
       if (lines.length > 0) await handleLines(lines);
       if (taken || hold.lost) break;
       await input.onChunk?.();
+      if (received === resultEnd && consumed === resultEnd) {
+        disarm = watchClaudeExit(input, consumed);
+      }
     }
   } catch (err) {
     if (!taken && !hold.lost) {
@@ -946,6 +968,8 @@ export async function streamRun(input: StreamRunInput): Promise<StreamRunResult>
       hold.attachment = null;
       throw err;
     }
+  } finally {
+    disarm?.();
   }
 
   const exit = await attachment.exit;

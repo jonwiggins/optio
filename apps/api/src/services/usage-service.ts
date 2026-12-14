@@ -247,7 +247,7 @@ export async function getUsage(query: UsageQuery, actor: Actor): Promise<UsageRe
       runs: Number(r.runs),
     })),
     budgets,
-    canManageBudgets: actor.isAdmin && !!actor.workspaceId,
+    canManageBudgets: actor.isAdmin && !!actor.userId && !!actor.workspaceId,
     canInspect,
     activity: activity.map((r) => ({
       id: r.id,

@@ -44,6 +44,7 @@ import { eq, sql, and } from "drizzle-orm";
 import * as taskService from "../services/task-service.js";
 import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import * as repoPool from "../services/repo-pool-service.js";
+import { trustedWorktreeSetup } from "../services/task-worktree-setup.js";
 import { publishEvent } from "../services/event-bus.js";
 import {
   resolveSecretsForTask,
@@ -104,6 +105,11 @@ import {
   runHome,
 } from "../utils/harness-config.js";
 import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
+import {
+  beginReviewProof,
+  reviewDelivered,
+  type ReviewProof,
+} from "../services/review-delivery.js";
 import { activityFlusher } from "../services/activity-flush.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 
@@ -126,7 +132,7 @@ export function startTaskWorker() {
         resumeSessionId,
         resumePrompt,
         restartFromBranch,
-        reviewOverride,
+        reviewOverride: queuedReview,
         provisioningRetryCount = 0,
       } = job.data as {
         taskId: string;
@@ -357,6 +363,16 @@ export function startTaskWorker() {
         const task = await taskService.getTask(taskId);
         if (!task) throw new Error(`Task not found: ${taskId}`);
 
+        // Recovery, retry and redo may enqueue just the task ID. A review
+        // must never fall through to the repo's coding or planning prompt.
+        let reviewOverride = queuedReview;
+        if (task.taskType === "review" && !reviewOverride) {
+          const { restoreReviewOverride } = await import("../services/review-service.js");
+          reviewOverride = await restoreReviewOverride(task);
+        }
+
+        const isReviewTask = !!reviewOverride || task.taskType === "review";
+
         // Get agent adapter and build config
         const adapter = getAdapter(task.agentType);
         // Personal work runs with its owner's secrets; organization work never
@@ -457,7 +473,7 @@ export function startTaskWorker() {
 
         // Enable planning mode for fresh runs (not resumed) when repo has it enabled
         const isPlanningRun =
-          !!repoConfig?.planningModeEnabled && !resumeSessionId && !reviewOverride;
+          !!repoConfig?.planningModeEnabled && !resumeSessionId && !isReviewTask;
 
         // Draft PRs when the repo or the task's own settings ask for them.
         const cautious = task.settings?.cautiousMode === true || !!promptConfig.cautiousMode;
@@ -490,7 +506,10 @@ export function startTaskWorker() {
         });
 
         // Apply review overrides if this is a review task
-        const finalRenderedPrompt = reviewOverride?.renderedPrompt ?? renderedPrompt;
+        // A manual review has its own instructions, with or without a parent PR.
+        const finalRenderedPrompt =
+          reviewOverride?.renderedPrompt ??
+          (isReviewTask ? `Review the following request.\n\n${task.prompt}` : renderedPrompt);
         const finalTaskFileContent = reviewOverride?.taskFileContent ?? taskFileContent;
         const finalTaskFilePath = reviewOverride?.taskFilePath ?? taskFilePath;
         // Per-run agent options (the New session form's Who parameters) win
@@ -748,7 +767,7 @@ export function startTaskWorker() {
             workspaceId: taskWorkspaceId,
             ownerUserId: runOwnerUserId,
             credentialProfile: workCredentialProfile(task),
-            isolationPurpose: reviewOverride || task.taskType === "review" ? "review" : "work",
+            isolationPurpose: isReviewTask ? "review" : "work",
             reserveSlot: true,
             // Pod scope `run`: this task's own pod, kept across its retries and resumes.
             runId: podRunId(repoConfig?.podScope, taskId),
@@ -764,8 +783,7 @@ export function startTaskWorker() {
         // If a previous run already opened a PR for this task's branch,
         // skip the agent entirely and transition straight to pr_opened.
         // This avoids wasting compute on tasks killed by restarts/reconcile.
-        const isReviewTask0 = !!reviewOverride || task.taskType === "review";
-        if (!restartFromBranch && !resumeSessionId && !isReviewTask0) {
+        if (!restartFromBranch && !resumeSessionId && !isReviewTask) {
           const existingPr = await checkExistingPr(task.repoUrl, taskId, taskWorkspaceId);
           if (existingPr) {
             log.info(
@@ -788,7 +806,9 @@ export function startTaskWorker() {
         // Build the agent command based on type. `pr_review` no longer
         // exists as a tasks.taskType — external PR reviews run under
         // pr_review_runs via pr-review-worker.ts.
-        const isReviewTask = !!reviewOverride || task.taskType === "review";
+        // Only generated PR reviews are expected to publish. A manually
+        // requested review may have no PR or may only be for the submitter.
+        const reviewProof = reviewOverride ? await beginReviewProof(task, allEnv) : undefined;
         const agentCommand = buildAgentCommand(task.agentType, allEnv, {
           resumeSessionId,
           resumePrompt,
@@ -809,6 +829,7 @@ export function startTaskWorker() {
         log.info("Starting agent in worktree");
         startAttempted = true;
         const started = await repoPool.startTaskInRepoPod(pod, task.id, agentCommand, allEnv, {
+          worktreeSetup: trustedWorktreeSetup(repoConfig, isReviewTask),
           resetWorktree: shouldResetWorktree,
           slotReserved: true,
           // Claude runs with `--input-format stream-json`: the first user
@@ -822,7 +843,12 @@ export function startTaskWorker() {
         if (started.output.trim()) {
           log.debug({ setup: started.output.slice(-2000) }, "Run setup output");
         }
-        await rememberRunContext(taskId, { isReviewTask, isPlanningRun, runStartedAt });
+        await rememberRunContext(taskId, {
+          isReviewTask,
+          isPlanningRun,
+          runStartedAt,
+          reviewProof,
+        });
         if (!(await recordRunStarted(hold, { podId: pod.id, pid: started.pid }))) {
           // Queued again while it was set up (a force-redo): the agent is
           // nobody's, and `endRunJob` stops it.
@@ -842,6 +868,7 @@ export function startTaskWorker() {
           isReviewTask,
           isPlanningRun,
           runStartedAt,
+          reviewProof,
           hold,
           claim: { consumedBytes: 0, execState: "started", pid: started.pid },
         });
@@ -986,6 +1013,7 @@ export function taskRef(taskId: string): AttachRef {
  * run the same way.
  */
 interface TaskRunContext {
+  reviewProof?: ReviewProof | null;
   isReviewTask: boolean;
   isPlanningRun: boolean;
   runStartedAt: Date;
@@ -994,6 +1022,7 @@ interface TaskRunContext {
 async function rememberRunContext(taskId: string, ctx: TaskRunContext): Promise<void> {
   const patch = JSON.stringify({
     run: {
+      reviewProof: ctx.reviewProof,
       isReviewTask: ctx.isReviewTask,
       isPlanningRun: ctx.isPlanningRun,
       runStartedAt: ctx.runStartedAt.toISOString(),
@@ -1007,11 +1036,13 @@ async function rememberRunContext(taskId: string, ctx: TaskRunContext): Promise<
 
 function recallRunContext(task: typeof tasks.$inferSelect): TaskRunContext {
   const run = (task.metadata?.run ?? {}) as {
+    reviewProof?: ReviewProof | null;
     isReviewTask?: boolean;
     isPlanningRun?: boolean;
     runStartedAt?: string;
   };
   return {
+    reviewProof: run.reviewProof,
     isReviewTask: run.isReviewTask ?? task.taskType === "review",
     isPlanningRun: run.isPlanningRun ?? false,
     runStartedAt: run.runStartedAt
@@ -1063,6 +1094,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     runDir,
     hold,
     consumedBytes: input.claim.consumedBytes,
+    watchClaudeExit: task.agentType === "claude-code" && !isPlanningRun,
     log,
     parse: (line) => parseEvent(line, taskId),
     derive(line) {
@@ -1149,6 +1181,16 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     !result.success || noOutput ? await readRunStderr(runtime, pod.handle, runDir) : "";
   if (!result.success && stderrTail) {
     result.error = withStderr(result.error ?? "Agent failed", stderrTail);
+  }
+
+  let successTrigger = "agent_success";
+  let successMessage = result.summary;
+  if (isReviewTask && result.success && input.reviewProof !== undefined) {
+    const delivered = await reviewDelivered(task, input.reviewProof);
+    successTrigger = delivered ? "review_posted" : "review_delivery_unconfirmed";
+    successMessage = delivered
+      ? "Review delivery confirmed on GitHub for this commit."
+      : "The review run finished. Optio could not confirm that a review was posted for this commit.";
   }
 
   // Record the exit with this run's cost, token usage, and model, ADDED to
@@ -1267,8 +1309,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     // their result lands in the parent coding task's comments.
     // Failed review runs (e.g. terminal API errors, issue #552) take the
     // failure branch below like any other run — they must not be marked
-    // completed, which would both show a false green state and count as
-    // an approval for auto-merge in subtask-service.
+    // completed. Only the provider can confirm delivery or approval.
 
     // Planning mode: agent finished planning — wait for human approval
     if (isPlanningRun && !isReviewTask) {
@@ -1327,12 +1368,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       }
     } else {
       await repoPool.updateWorktreeState(taskId, "removed");
-      await taskService.transitionTask(
-        taskId,
-        TaskState.COMPLETED,
-        "agent_success",
-        result.summary,
-      );
+      await taskService.transitionTask(taskId, TaskState.COMPLETED, successTrigger, successMessage);
       log.info("Task completed");
     }
   } else {

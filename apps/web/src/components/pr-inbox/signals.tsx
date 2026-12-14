@@ -1,3 +1,4 @@
+import { PrChecks } from "@/components/pr-checks";
 import type { ComponentType } from "react";
 import { Bot, Sparkles } from "lucide-react";
 import {
@@ -133,19 +134,21 @@ export function Signals({ facts, className }: { facts: PrFacts; className?: stri
   const failing = facts.failingChecks;
   return (
     <div className={cn("flex-wrap items-center gap-1.5", className)} data-testid="pr-signals">
-      {facts.checks === "passing" && (
-        <Chip icon={OctCheckCircleFill} tone="good" text="CI passing" />
-      )}
-      {facts.checks === "failing" && (
-        <Chip
-          icon={OctXCircleFill}
-          tone="bad"
-          text={failing.length > 1 ? `CI: ${failing.length} failing` : "CI failing"}
-          title={failing.length ? `Failing: ${failing.join(", ")}` : "CI failing"}
-        />
-      )}
-      {facts.checks === "pending" && <Chip icon={OctDotFill} tone="warn" text="CI running" />}
-      {facts.checks === "none" && <Chip icon={OctSkip} tone="neutral" text="No CI" />}
+      <PrChecks prUrl={facts.url} headSha={facts.headSha}>
+        {facts.checks === "passing" && (
+          <Chip icon={OctCheckCircleFill} tone="good" text="CI passing" />
+        )}
+        {facts.checks === "failing" && (
+          <Chip
+            icon={OctXCircleFill}
+            tone="bad"
+            text={failing.length > 1 ? `CI: ${failing.length} failing` : "CI failing"}
+            title={failing.length ? `Failing: ${failing.join(", ")}` : "CI failing"}
+          />
+        )}
+        {facts.checks === "pending" && <Chip icon={OctDotFill} tone="warn" text="CI running" />}
+        {facts.checks === "none" && <Chip icon={OctSkip} tone="neutral" text="No CI" />}
+      </PrChecks>
 
       {facts.reviewDecision === "changes_requested" || requesters.length > 0 ? (
         <Chip

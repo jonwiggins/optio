@@ -21,6 +21,9 @@ import {
   interruptSessionChat,
 } from "../services/session-turn-service.js";
 import { approvalFrame, decideSessionApproval } from "../services/session-tool-approval.js";
+import { mayPreviewInstance, type PreviewOrigin } from "../services/instance-preview-access.js";
+import { getUserRole } from "../services/workspace-service.js";
+import { getSettings } from "../services/optio-settings-service.js";
 import { isMessageWithinSizeLimit } from "./ws-limits.js";
 
 /** Two presentations of the same saved interactive session. */
@@ -29,8 +32,20 @@ export async function attachHarnessChat(
   conn: WsConnection,
   sessionId: string,
   mayInput: () => Promise<boolean>,
-  panel = false,
+  panel?: { owner: string | null; workspace: string | null; origin: PreviewOrigin },
 ) {
+  // The conversation belongs to a user, but any number of their sessions,
+  // PATs and delegated clients can share it. Authorize each recipient.
+  async function previewAccess() {
+    if (!panel || !(panel.origin.loginSessionId || panel.origin.localPreview)) return null;
+    const { owner, workspace, origin } = panel;
+    const role = owner && workspace ? await getUserRole(workspace, owner) : null;
+    if (!(await mayPreviewInstance(origin, owner, workspace, role))) return null;
+    return (await getSettings(workspace)).enabledTools;
+  }
+  function cardVisible(frame: Record<string, unknown>, enabled: string[] | null) {
+    return enabled !== null && (!enabled.length || enabled.includes(String(frame.previewTool)));
+  }
   const send = (frame: Record<string, unknown>) => {
     if (conn.closed || socket.readyState !== 1) return;
     if (!panel && frame.type === "subagent") {
@@ -62,7 +77,15 @@ export async function attachHarnessChat(
       );
     } else socket.send(JSON.stringify(frame));
   };
-  const history = await listSessionChatEvents(sessionId, { limit: 1000 });
+  const history = await listSessionChatEvents(sessionId, {
+    limit: 1000,
+    includeInstanceUpdates: !!panel,
+  });
+  const allowed = history.some(
+    (e) => (e.metadata?.frame as Record<string, unknown> | undefined)?.instanceUpdate,
+  )
+    ? await previewAccess()
+    : null;
   if (panel) {
     send({
       type: "history",
@@ -70,6 +93,7 @@ export async function attachHarnessChat(
       href: `/work/${sessionId}`,
       frames: history.flatMap((e) => {
         const frame = e.metadata?.frame as Record<string, unknown> | undefined;
+        if (frame?.instanceUpdate && !cardVisible(frame, allowed)) return [];
         return frame &&
           ["text", "user_message", "error", "action_result"].includes(String(frame.type))
           ? [frame]
@@ -91,7 +115,16 @@ export async function attachHarnessChat(
       });
     send({ type: "history_done", count: history.length });
   }
-  conn.onClose(subscribeSessionChat(sessionId, send));
+  conn.onClose(
+    subscribeSessionChat(sessionId, (frame) => {
+      if (!frame.instanceUpdate) return send(frame);
+      void previewAccess()
+        .then((enabled) => {
+          if (cardVisible(frame, enabled)) send(frame);
+        })
+        .catch(() => {}); // Fail closed for a card without disrupting ordinary chat.
+    }),
+  );
   const pending = await db
     .select()
     .from(sessionToolApprovals)
@@ -133,7 +166,12 @@ export async function attachHarnessChat(
             throw new Error("Empty message");
           const requestId =
             msg.requestId === undefined ? randomUUID() : z.string().uuid().parse(msg.requestId);
-          await enqueueSessionMessage(sessionId, requestId, msg.content.trim());
+          await enqueueSessionMessage(
+            sessionId,
+            requestId,
+            msg.content.trim(),
+            panel && (await previewAccess()) ? panel.origin : undefined,
+          );
         } else if (msg.type === "cancel_queued") {
           const requestId = z.string().uuid().parse(msg.requestId);
           if (!(await cancelQueuedSessionMessage(sessionId, requestId)))

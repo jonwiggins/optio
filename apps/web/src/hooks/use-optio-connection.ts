@@ -71,6 +71,7 @@ export function useOptioConnection(
                 ...message(content),
                 role: f.type === "user_message" ? ("user" as const) : ("assistant" as const),
                 isError: f.type === "error",
+                instanceUpdate: f.type === "action_result" ? f.instanceUpdate : undefined,
               };
               s.addMessage(next);
               streamId.current = f.type === "text" ? next.id : null;
@@ -138,7 +139,11 @@ export function useOptioConnection(
           break;
         case "action_result":
           streamId.current = null;
-          s.addMessage({ ...message(frame.summary), isError: !frame.success });
+          s.addMessage({
+            ...message(frame.summary),
+            isError: !frame.success,
+            instanceUpdate: frame.instanceUpdate,
+          });
           break;
         case "error":
           streamId.current = null;

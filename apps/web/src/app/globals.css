@@ -32,6 +32,18 @@
   padding-inline: 1.5rem;
 }
 
+/* Keep room for auth and model warnings on short, two-column New work screens.
+   Only vertical whitespace changes. Controls retain their usual size. */
+@utility compact-work {
+  --work-panel-gap: 0.75rem;
+  --work-field-gap: 0.5rem;
+
+  @media (width >= 64rem) and (height <= 50rem) {
+    --work-panel-gap: 0.375rem;
+    --work-field-gap: 0.25rem;
+  }
+}
+
 /* Light theme overrides */
 html.light {
   --color-bg: #f6f4f0;

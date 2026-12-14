@@ -40,6 +40,7 @@ import { insertLog } from "../services/run-log-service.js";
 import { addUsage } from "../services/run-usage.js";
 import { getEventParser } from "../services/event-parsers.js";
 import * as repoPool from "../services/repo-pool-service.js";
+import { trustedWorktreeSetup } from "../services/task-worktree-setup.js";
 import * as podPool from "../services/agent-pod-pool.js";
 import { getRuntime } from "../services/container-service.js";
 import {
@@ -526,6 +527,7 @@ export function startPrReviewWorker() {
         // run's output from here on, and this one does so right away. The
         // run is `running` once its start is recorded.
         const started = await repoPool.startTaskInRepoPod(pod, run.id, agentCommand, allEnv, {
+          worktreeSetup: trustedWorktreeSetup(repoConfig, true),
           // The draft is read back from the worktree (`readReviewDraft`):
           // whatever is at its path before the agent runs — a file the repo
           // commits there, a previous attempt's — is not the agent's.
@@ -752,6 +754,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     runDir,
     hold,
     consumedBytes: input.claim.consumedBytes,
+    watchClaudeExit: agentType === "claude-code" && run.kind !== "chat",
     log,
     parse: (line) => parseEvent(line, runId),
     derive: (line) => digest.push(line),

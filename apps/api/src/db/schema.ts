@@ -405,6 +405,7 @@ export const repos = pgTable(
     imagePreset: text("image_preset").default("base"),
     extraPackages: text("extra_packages"), // comma-separated
     setupCommands: text("setup_commands"), // shell commands run at pod startup after clone
+    worktreeSetup: jsonb("worktree_setup").$type<{ commands: string; reviews?: boolean }>(),
     customDockerfile: text("custom_dockerfile"), // full Dockerfile override (advanced)
     autoMerge: boolean("auto_merge").notNull().default(false),
     cautiousMode: boolean("cautious_mode").notNull().default(false),
@@ -722,6 +723,10 @@ export const sessionChatTurns = pgTable(
       .notNull()
       .references(() => interactiveSessions.id, { onDelete: "cascade" }),
     requestId: uuid("request_id").notNull(),
+    // Only an authenticated Ask panel can supply a preview origin. A null
+    // login alone must never imply an auth-disabled local turn.
+    loginSessionId: uuid("login_session_id"),
+    localPreview: boolean("local_preview").notNull().default(false),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -1517,6 +1522,7 @@ export const wsUpgradeTokens = pgTable(
   {
     tokenHash: text("token_hash").primaryKey(),
     userId: uuid("user_id").notNull(),
+    loginSessionId: uuid("login_session_id"),
     workspaceId: uuid("workspace_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },

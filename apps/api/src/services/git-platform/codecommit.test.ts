@@ -157,7 +157,7 @@ describe("CodeCommitPlatform", () => {
   describe("getReviews", () => {
     it("returns APPROVED reviews from approval states", async () => {
       ccMock.on(GetPullRequestCommand).resolves({
-        pullRequest: { revisionId: "rev1" },
+        pullRequest: { revisionId: "rev1", pullRequestTargets: [{ sourceCommit: "head" }] },
       });
       ccMock.on(GetPullRequestApprovalStatesCommand).resolves({
         approvals: [
@@ -172,7 +172,21 @@ describe("CodeCommitPlatform", () => {
       const reviews = await platform.getReviews(ri, 42);
       const approvals = reviews.filter((r) => r.state === "APPROVED");
       expect(approvals).toHaveLength(1);
-      expect(approvals[0].author).toBe("alice");
+      expect(approvals[0]).toMatchObject({ author: "alice", commitId: "head" });
+      expect(
+        ccMock.commandCalls(GetPullRequestApprovalStatesCommand)[0].args[0].input.revisionId,
+      ).toBe("rev1");
+    });
+
+    it("does not return an approval if it cannot check for change requests", async () => {
+      ccMock.on(GetPullRequestCommand).resolves({
+        pullRequest: { revisionId: "rev1", pullRequestTargets: [{ sourceCommit: "head" }] },
+      });
+      ccMock.on(GetPullRequestApprovalStatesCommand).resolves({
+        approvals: [{ userArn: "arn:aws:iam::1:user/alice", approvalState: "APPROVE" }],
+      });
+      ccMock.on(GetCommentsForPullRequestCommand).rejects(new Error("denied"));
+      await expect(platform.getReviews(ri, 42)).rejects.toThrow("denied");
     });
 
     it("synthesizes COMMENTED reviews from non-inline comments", async () => {

@@ -489,7 +489,13 @@ async function writeTransition(
   // A task with an open PR is not completed, but it must not look failed.
   if (toState === TaskState.COMPLETED || toState === TaskState.PR_OPENED) {
     updateFields.errorMessage = null;
-    updateFields.resultSummary = null;
+    // Retain only the system's delivery outcome on a successful review.
+    // The agent's own summary cannot establish whether it posted.
+    updateFields.resultSummary =
+      toState === TaskState.COMPLETED &&
+      (trigger === "review_posted" || trigger === "review_delivery_unconfirmed")
+        ? (message ?? null)
+        : null;
   }
   // Store the reason when a task needs attention so the UI can display it
   if (toState === TaskState.NEEDS_ATTENTION) {

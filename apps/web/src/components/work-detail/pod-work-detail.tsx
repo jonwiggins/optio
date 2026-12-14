@@ -1,5 +1,6 @@
 "use client";
 
+import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { OpenTerminalButton } from "@/components/open-terminal-button";
@@ -231,9 +232,9 @@ export function PodWorkDetail({ id }: { id: string }) {
           links.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               {prs.map((pr: any) => (
-                <PrBadge key={pr.id} pr={pr} />
+                <PrBadge key={pr.id} sessionId={id} pr={pr} />
               ))}
-              <WorkLinkBadges links={untrackedLinks} size="xs" max={6} />
+              <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={6} />
             </div>
           ) : undefined
         }
@@ -427,9 +428,9 @@ export function PodWorkDetail({ id }: { id: string }) {
                   {(prs.length > 0 || untrackedLinks.length > 0) && (
                     <div className="shrink-0 border-t border-border bg-bg px-3 py-2">
                       <div className="flex items-center gap-2 overflow-x-auto">
-                        <WorkLinkBadges links={untrackedLinks} size="xs" max={4} />
+                        <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={4} />
                         {prs.map((pr: any) => (
-                          <PrBadge key={pr.id} pr={pr} />
+                          <PrBadge key={pr.id} sessionId={id} pr={pr} />
                         ))}
                       </div>
                     </div>
@@ -459,7 +460,8 @@ export function PodWorkDetail({ id }: { id: string }) {
 }
 
 /** Compact inline PR badge for the terminal footer */
-function PrBadge({ pr }: { pr: any }) {
+function PrBadge({ pr, sessionId }: { pr: any; sessionId: string }) {
+  const canExpand = !!prCheckTarget(pr.prUrl);
   const checksIcon =
     {
       passing: <CheckCircle2 className="w-3 h-3 text-success" />,
@@ -475,29 +477,41 @@ function PrBadge({ pr }: { pr: any }) {
     }[pr.prReviewStatus as string] ?? null;
 
   return (
-    <a
-      href={pr.prUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors"
-    >
-      <PrIcon state={pr.prState} className="w-3 h-3" />
-      <span className="font-medium">#{pr.prNumber}</span>
-      <span
-        className={cn(
-          "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
-          pr.prState === "merged"
-            ? "bg-purple-500/10 text-purple-400"
-            : pr.prState === "closed"
-              ? "bg-error/10 text-error"
-              : "bg-success/10 text-success",
-        )}
+    <span className="shrink-0 flex items-stretch rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors">
+      <a
+        href={pr.prUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex items-center gap-2 px-2.5 py-1.5"
       >
-        {pr.prState ?? "open"}
-      </span>
-      {checksIcon}
-      {reviewIcon}
-      <ExternalLink className="w-3 h-3 text-text-muted" />
-    </a>
+        <PrIcon state={pr.prState} className="w-3 h-3" />
+        <span className="font-medium">#{pr.prNumber}</span>
+        <span
+          className={cn(
+            "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
+            pr.prState === "merged"
+              ? "bg-purple-500/10 text-purple-400"
+              : pr.prState === "closed"
+                ? "bg-error/10 text-error"
+                : "bg-success/10 text-success",
+          )}
+        >
+          {pr.prState ?? "open"}
+        </span>
+        {!canExpand && checksIcon}
+        {reviewIcon}
+        <ExternalLink className="w-3 h-3 text-text-muted" />
+      </a>
+      {canExpand && (
+        <PrChecks
+          sessionId={sessionId}
+          prUrl={pr.prUrl}
+          label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
+          className="gap-1 rounded-l-none border-l border-border px-2"
+        >
+          {checksIcon} CI
+        </PrChecks>
+      )}
+    </span>
   );
 }

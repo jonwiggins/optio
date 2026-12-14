@@ -302,3 +302,104 @@ test("PR follow-up is presented as attention, while an unavailable task still le
     await run.done();
   }
 });
+
+test("a task awaiting plan approval shows the review controls without failure notices", async ({
+  page,
+  request,
+}) => {
+  const fullName = `e2e-org/plan-review-${Date.now()}`;
+  const repoUrl = `https://github.com/${fullName}`;
+  const created = await request.post(`${API}/api/repos`, { data: { repoUrl, fullName } });
+  expect(created.ok()).toBe(true);
+  const { repo } = await created.json();
+  let taskId: string | undefined;
+  try {
+    const updated = await request.patch(`${API}/api/repos/${repo.id}`, {
+      data: { planningModeEnabled: true },
+    });
+    expect(updated.ok()).toBe(true);
+    const started = await request.post(`${API}/api/tasks`, {
+      data: {
+        title: "Review a plan",
+        prompt: "Plan a test for checkout retries.",
+        repoUrl,
+        agentType: "claude-code",
+      },
+    });
+    expect(started.ok()).toBe(true);
+    taskId = (await started.json()).task.id;
+    await expect
+      .poll(async () => (await (await request.get(`${API}/api/tasks/${taskId}`)).json()).task.state)
+      .toBe("needs_attention");
+
+    await page.goto(`/work/${taskId}`);
+    const workspace = page.getByTestId("task-workspace");
+    await expect(workspace.getByRole("button", { name: "Approve & Execute" })).toBeVisible();
+    await expect(workspace.getByText("Task failed", { exact: false })).toHaveCount(0);
+    await expect(workspace.getByText("Suggested fix", { exact: true })).toHaveCount(0);
+  } finally {
+    if (taskId) await request.post(`${API}/api/tasks/${taskId}/cancel`);
+    await request.delete(`${API}/api/repos/${repo.id}`);
+  }
+});
+
+test("Local task Overview requests CI for the task's primary PR across terminal and task URLs", async ({
+  page,
+  request,
+}) => {
+  const run = await localTask(request);
+  const repoUrl = "https://github.com/acme/checkout";
+  const prUrl = repoUrl + "/pull/42";
+  const reads: URLSearchParams[] = [];
+  try {
+    await page.route(`**/api/tasks/${run.task.id}`, async (route) => {
+      const data = await (await route.fetch()).json();
+      await route.fulfill({
+        json: {
+          ...data,
+          task: {
+            ...data.task,
+            repoUrl,
+            prUrl,
+            prNumber: 42,
+            prState: "open",
+            prChecksStatus: "passing",
+          },
+        },
+      });
+    });
+    await page.route("**/api/pull-requests/checks?*", (route) => {
+      reads.push(new URL(route.request().url()).searchParams);
+      return route.fulfill({
+        json: {
+          headSha: reads.length % 2 ? "abc1234" : "def4567",
+          partial: false,
+          checks: [
+            { name: "CI / Build", status: "success" },
+            { name: "CI / Test", status: "in_progress" },
+          ],
+        },
+      });
+    });
+    for (const path of [`/work/${run.task.id}`, `/local/${run.terminalId}`]) {
+      await page.goto(path);
+      const workspace = page.getByTestId("task-workspace");
+      await workspace.getByRole("button", { name: "Overview", exact: true }).click();
+      await workspace.getByRole("button", { name: "CI: passing", exact: true }).click();
+      const panel = page.getByRole("dialog", { name: "CI checks" });
+      await expect(panel.getByRole("listitem")).toHaveCount(2);
+      await expect(panel.getByText("CI / Test")).toBeVisible();
+      await expect(panel).toContainText("abc1234");
+      await panel.getByRole("button", { name: "Refresh checks" }).click();
+      await expect(panel).toContainText("def4567");
+    }
+    expect(reads).toHaveLength(4);
+    for (const query of reads) {
+      expect(query.get("taskId")).toBe(run.task.id);
+      expect(query.get("prUrl")).toBe(prUrl);
+      expect(query.has("sessionId")).toBe(false);
+    }
+  } finally {
+    await run.done();
+  }
+});

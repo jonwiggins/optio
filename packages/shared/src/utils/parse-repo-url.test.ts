@@ -2,11 +2,19 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   knownHostPlatform,
   parsePrUrl,
+  prCheckLink,
   parseRepoUrl,
   resolveRepoPlatform,
 } from "./parse-repo-url.js";
 
 describe("parseRepoUrl", () => {
+  it("retains the parser's .git suffix rules and handles long runs of internal slashes", () => {
+    expect(parseRepoUrl("https://github.com/o/r.git/")?.repo).toBe("r");
+    expect(parseRepoUrl("https://github.com/o/r.git//")?.repo).toBe("r.git");
+    const slashes = "/".repeat(30_000);
+    expect(parsePrUrl(`https://github.com/o/r/pull/42${slashes}files///`)?.prNumber).toBe(42);
+  });
+
   it("parses GitHub HTTPS URL", () => {
     const result = parseRepoUrl("https://github.com/owner/repo");
     expect(result).toEqual({
@@ -383,5 +391,28 @@ describe("resolveRepoPlatform", () => {
     expect(resolveRepoPlatform("https://git.example.com/acme/app", null)).toBe("github");
     expect(resolveRepoPlatform("https://git.example.com/acme/app", "bogus")).toBe("github");
     expect(resolveRepoPlatform("not a url", null)).toBeNull();
+  });
+});
+
+describe("prCheckLink", () => {
+  it("accepts only same-repo job paths on HTTPS, without credentials, fragments or query strings", () => {
+    const repo = parsePrUrl("https://github.com/Owner/App/pull/4")!;
+    const job = "https://github.com/owner/app/actions/runs/3/job/4";
+    expect(prCheckLink(repo, job + "?token=sensitive#details")).toBe(job);
+    const actionsJob = "https://github.com/owner/app/runs/3/jobs/4";
+    expect(prCheckLink(repo, actionsJob)).toBe(actionsJob);
+    for (const target of [
+      null,
+      "javascript:alert(1)",
+      "http://github.com/Owner/App/runs/4",
+      "https://user:password@github.com/Owner/App/runs/4",
+      "https://github.com.evil.invalid/Owner/App/runs/4",
+      "https://github.com/Owner/Other/runs/4",
+      "https://github.com/owner/app/settings",
+    ])
+      expect(prCheckLink(repo, target)).toBeUndefined();
+    const mr = parsePrUrl("https://gitlab.com/team/subgroup/app/-/merge_requests/1")!;
+    const gitlabJob = "https://gitlab.com/team/subgroup/app/-/jobs/42";
+    expect(prCheckLink(mr, gitlabJob)).toBe(gitlabJob);
   });
 });

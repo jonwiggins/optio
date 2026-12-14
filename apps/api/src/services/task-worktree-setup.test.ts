@@ -1,9 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskWorktreeSetupLines } from "./task-worktree-setup.js";
+import {
+  taskWorktreeSetupLines,
+  trustedWorktreeSetup,
+  worktreeInstallLines,
+} from "./task-worktree-setup.js";
 
 /**
  * Runs the real setup lines with bash against a real repository laid out
@@ -144,5 +156,187 @@ describe("task worktree setup", () => {
       expect(git(worktree, "rev-parse", "HEAD")).toBe(mainSha);
       sweepRemovesWorktree();
     }
+  });
+});
+
+describe("repository worktree commands", () => {
+  const setup = {
+    defaultBranch: "main",
+    worktreeSetup: {
+      commands: [
+        'test -z "${GITHUB_TOKEN:-}${OPTIO_PROMPT:-}${OPTIO_WORK_SETUP_COMMANDS:-}"',
+        "mkdir -p .venv",
+        "printf '%s\\n' \"$PWD\" >> .venv/installed",
+      ].join("\n"),
+      reviews: true,
+    },
+  };
+  function install(
+    resetWorktree: boolean,
+    opts: {
+      review?: boolean;
+      restart?: boolean;
+      commands?: string;
+      branch?: string;
+      reviews?: boolean;
+    } = {},
+  ) {
+    const branch = opts.branch ?? "main";
+    const configured = trustedWorktreeSetup(
+      {
+        ...setup,
+        worktreeSetup: {
+          reviews: opts.reviews ?? true,
+          commands: opts.commands ?? setup.worktreeSetup.commands,
+        },
+      },
+      opts.review ?? false,
+    );
+    return inPod(
+      [
+        ...taskWorktreeSetupLines(taskId, branch, { resetWorktree }),
+        `cd /workspace/tasks/${taskId}`,
+        ...worktreeInstallLines(branch, configured),
+        "touch /workspace/agent-started",
+        "echo agent-started",
+      ],
+      {
+        GITHUB_TOKEN: "fake",
+        OPTIO_PROMPT: "fake",
+        OPTIO_WORK_SETUP_COMMANDS: "fake",
+        OPTIO_RESTART_FROM_BRANCH: String(!!opts.restart),
+      },
+    );
+  }
+
+  it("installs in a new checkout, keeps ignored files on a retry and reinstalls on a replacement", () => {
+    const installed = join(worktree, ".venv/installed");
+    // A normal dependency directory the repo ignores.
+    writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n");
+    expect(install(false)).toContain("agent-started");
+    expect(readFileSync(installed, "utf8")).toBe(worktree + "\n");
+    expect(existsSync(join(repo, ".venv"))).toBe(false);
+    install(true);
+    expect(readFileSync(installed, "utf8")).toBe(worktree + "\n");
+    sweepRemovesWorktree();
+    install(true);
+    expect(readFileSync(installed, "utf8")).toBe(worktree + "\n");
+  });
+
+  it("automatically retries a clean failed checkout and never launches on repeat failure", () => {
+    const failed = { commands: "false" };
+    expect(() => install(false, failed)).toThrow(/worktree setup failed/);
+    expect(() => install(true, failed)).toThrow(/worktree setup failed/);
+    expect(install(true)).toContain("agent-started");
+    expect(readFileSync(join(worktree, ".venv/installed"), "utf8")).toBe(worktree + "\n");
+  });
+
+  it("keeps partial dependencies until inspected, even after correcting the command", () => {
+    writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n");
+    const failed = { commands: "mkdir .venv && touch .venv/partial && false" };
+    // A same-pod retry whose previous worktree was released creates a new checkout.
+    sweepRemovesWorktree();
+    expect(() => install(true, failed)).toThrow(/worktree setup failed/);
+    expect(() => install(true, failed)).toThrow(/Inspect it before retrying/);
+    expect(() => install(true)).toThrow(/git status --ignored/);
+    expect(existsSync(join(root, "workspace/agent-started"))).toBe(false);
+    expect(existsSync(join(worktree, ".venv/partial"))).toBe(true);
+    expect(existsSync(join(worktree, ".venv/installed"))).toBe(false);
+    // After inspecting and clearing the leftovers, retry gets a fresh checkout.
+    rmSync(join(worktree, ".venv"), { recursive: true });
+    expect(install(true)).toContain("agent-started");
+    expect(existsSync(join(root, "workspace/agent-started"))).toBe(true);
+    expect(readFileSync(join(worktree, ".venv/installed"), "utf8")).toBe(worktree + "\n");
+  });
+
+  it.each([".env.local", ".venv/partial", "README.md"])(
+    "retains user edits to %s after a failed install",
+    (file) => {
+      writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n.env.local\n");
+      const commands =
+        file === ".venv/partial" ? "mkdir .venv && touch .venv/partial && false" : "false";
+      expect(() => install(false, { commands })).toThrow(/worktree setup failed/);
+      const saved = join(worktree, file);
+      writeFileSync(saved, "private work");
+      // Neither a same-pod reset nor a fresh start on the same volume may discard the files.
+      for (const reset of [true, false]) {
+        expect(() => install(reset)).toThrow(/Inspect it before retrying/);
+        expect(readFileSync(saved, "utf8")).toBe("private work");
+        expect(existsSync(join(root, "workspace/agent-started"))).toBe(false);
+      }
+    },
+  );
+
+  it("keeps ignored author files in a launched checkout, even with a spurious pending marker", () => {
+    writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n.optio-run-token\n");
+    install(false);
+    writeFileSync(join(worktree, ".optio-run-token"), "test-token");
+    const saved = join(worktree, ".venv/author");
+    writeFileSync(saved, "private work");
+    expect(install(true, { commands: "false" })).toContain("agent-started");
+    expect(readFileSync(saved, "utf8")).toBe("private work");
+
+    const meta = git(worktree, "rev-parse", "--absolute-git-dir");
+    writeFileSync(join(meta, "optio-worktree-setup-pending"), mainSha);
+    expect(() => install(true)).toThrow(/already launched/);
+    expect(readFileSync(saved, "utf8")).toBe("private work");
+  });
+
+  it("keeps untracked user files when an incomplete checkout needs inspection", () => {
+    expect(() => install(false, { commands: "false" })).toThrow(/worktree setup failed/);
+    writeFileSync(join(worktree, "keep"), "unsaved");
+    expect(() => install(true)).toThrow(/Inspect it before retrying/);
+    expect(readFileSync(join(worktree, "keep"), "utf8")).toBe("unsaved");
+  });
+
+  it("refuses to replace an incomplete checkout with later commits", () => {
+    expect(() => install(false, { commands: "false" })).toThrow(/worktree setup failed/);
+    writeFileSync(join(worktree, "keep"), "unpublished");
+    git(worktree, "add", "keep");
+    git(worktree, "commit", "-q", "-m", "saved work");
+    expect(() => install(true)).toThrow(/checkout changed/);
+    expect(readFileSync(join(worktree, "keep"), "utf8")).toBe("unpublished");
+  });
+
+  it("never installs into a restored PR after a failed install", () => {
+    expect(() => install(false, { commands: "false" })).toThrow(/worktree setup failed/);
+    expect(install(true, { restart: true, commands: "false" })).toContain("agent-started");
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(prSha);
+  });
+
+  it("requires review opt-in and only prepares a fresh default branch", () => {
+    const installed = join(worktree, ".venv/installed");
+    expect(
+      trustedWorktreeSetup({ defaultBranch: "main", worktreeSetup: null }, false),
+    ).toBeUndefined();
+    expect(
+      trustedWorktreeSetup({ defaultBranch: "main", worktreeSetup: { commands: "true" } }, true),
+    ).toBeUndefined();
+    install(false, { review: true, reviews: false });
+    expect(existsSync(installed)).toBe(false);
+    install(false, { review: true });
+    expect(readFileSync(installed, "utf8")).toBe(worktree + "\n");
+    install(false, { review: true, restart: true });
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(prSha);
+    expect(existsSync(installed)).toBe(false);
+    git(repo, "push", "-q", "origin", prSha + ":refs/heads/feature");
+    install(false, { branch: "feature", review: true });
+    expect(existsSync(installed)).toBe(false);
+    install(false, { branch: "feature" });
+    expect(existsSync(installed)).toBe(false);
+  });
+
+  it("stops before agent launch on a failing install or a checkout that changed", () => {
+    expect(() => install(false, { commands: "false | true\necho should-not-run" })).toThrow(
+      /worktree setup failed/,
+    );
+    expect(() =>
+      inPod([
+        ...taskWorktreeSetupLines(taskId, "main"),
+        `cd /workspace/tasks/${taskId}`,
+        `git checkout -q --detach ${prSha}`,
+        ...worktreeInstallLines("main", trustedWorktreeSetup(setup, false)),
+      ]),
+    ).toThrow(/Unexpected checkout/);
   });
 });

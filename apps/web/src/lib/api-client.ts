@@ -1,5 +1,7 @@
 import type {
   AnySignInSettings,
+  InstanceUpdatePlan,
+  PrCheckDetails,
   SignInProviderTestResult,
   PublicSignInProvider,
 } from "@optio/shared";
@@ -720,11 +722,7 @@ export const api = {
       updateCheck?: boolean;
     }>("/api/cluster/version"),
 
-  triggerClusterUpdate: (targetVersion: string) =>
-    request<{ ok: boolean; targetVersion: string; message: string }>("/api/cluster/update", {
-      method: "POST",
-      body: JSON.stringify({ targetVersion }),
-    }),
+  getInstanceUpdatePlan: () => request<InstanceUpdatePlan>("/api/cluster/update-plan"),
 
   // GitHub Token Management
   getGithubTokenStatus: () =>
@@ -1743,6 +1741,20 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  getPrChecks: (
+    prUrl: string,
+    signal: AbortSignal,
+    source: { sessionId?: string; taskId?: string } = {},
+  ) => {
+    const query = new URLSearchParams({ prUrl });
+    if (source.sessionId) query.set("sessionId", source.sessionId);
+    if (source.taskId) query.set("taskId", source.taskId);
+    return request<PrCheckDetails & { headSha: string; sessionSnapshot?: boolean }>(
+      `/api/pull-requests/checks?${query}`,
+      { signal },
+    );
+  },
+
   getPrStatus: (prUrl: string) =>
     request<{
       checksStatus: string;
@@ -2461,6 +2473,27 @@ export const api = {
       `/api/local/hosts/${hostId}/dirs?path=${encodeURIComponent(path)}`,
       { method: "DELETE" },
     ),
+
+  /**
+   * Claim a Claude Code or Codex session started outside Optio on a machine:
+   * its daemon finds the session (`key` is the id, or the resume command
+   * holding it) and Optio opens it as a terminal resuming it. Errors carry
+   * `details` (`not_found`, `outside_allowlist`, `session_live`, …) and the
+   * session as the machine found it in `body.session`.
+   */
+  claimLocalSession: (
+    hostId: string,
+    body: {
+      key: string;
+      agent?: "claude-code" | "codex";
+      title?: string;
+      permissionMode?: "auto" | "bypassPermissions" | "default";
+    },
+  ) =>
+    request<{ terminal: any; reused: boolean; session?: any }>(`/api/local/hosts/${hostId}/claim`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** One computer registered twice (its hostname changed): fold `id` (offline) into `intoHostId`. */
   mergeLocalHost: (id: string, intoHostId: string) =>

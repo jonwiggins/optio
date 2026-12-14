@@ -27,6 +27,7 @@ interface Props {
   onChange: (values: AgentOptionsValues) => void;
   /** Optional class applied to all select/input controls. */
   inputClass?: string;
+  compact?: boolean;
   /** Hide the Refresh button (e.g. in wizards). */
   hideRefresh?: boolean;
   /** Render only the model control (e.g. the Optio agent, which takes just a model). */
@@ -93,6 +94,7 @@ export function AgentOptionsPicker({
   values,
   onChange,
   inputClass = DEFAULT_INPUT_CLASS,
+  compact = false,
   hideRefresh = false,
   modelOnly = false,
   latestAliases = false,
@@ -167,7 +169,9 @@ export function AgentOptionsPicker({
   const unlisted =
     !!modelValue && !(latestAliases && isAlias) && !catalog.models.some((m) => m.id === modelValue);
 
-  const selectedModel = catalog.models.find((m) => m.id === modelValue);
+  const selectedModel = providerModels
+    ? undefined
+    : catalog.models.find((m) => m.id === modelValue);
   // Fields this run takes: all of them in a pod; on a machine, only what the
   // daemon hands the agent CLI.
   const fields = modelOnly ? [] : catalog.options.filter((f) => optionRunsOn(f, runsOn));
@@ -177,11 +181,12 @@ export function AgentOptionsPicker({
     if (key === catalog.modelField) {
       // A reasoning effort the newly picked model doesn't take goes back to
       // its default rather than riding along into a run it would fail.
-      const model = catalog.models.find((m) => m.id === value);
+      const model = providerModels ? undefined : catalog.models.find((m) => m.id === value);
       for (const f of catalog.options) {
         const v = next[f.key];
-        if (f.modelEfforts && model?.efforts && typeof v === "string" && v) {
-          if (!model.efforts.includes(v)) next[f.key] = "";
+        if (f.modelEfforts && typeof v === "string" && v) {
+          if ((model?.efforts || v === "persistent") && !model?.efforts?.includes(v))
+            next[f.key] = "";
         }
       }
     }
@@ -194,7 +199,13 @@ export function AgentOptionsPicker({
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div
+        className={
+          compact
+            ? "grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2"
+            : "grid grid-cols-1 sm:grid-cols-2 gap-4"
+        }
+      >
         <div>
           <div className="flex items-center justify-between mb-1">
             <label htmlFor={controlId("model")} className="block text-xs text-text-muted">
@@ -329,32 +340,49 @@ export function AgentOptionsPicker({
                   ? `Default (${choices.find((c) => c.value === modelDefault)?.label ?? modelDefault})`
                   : "Default"
                 : null;
-            const help = choices.find((c) => c.value === val)?.description ?? field.helpText;
+            const help =
+              provider === "openai" && field.modelEfforts && val === "persistent"
+                ? "Persistent mode can spend hours on a single request and use more tokens. The run's time limit still applies."
+                : (choices.find((c) => c.value === val)?.description ?? field.helpText);
             return (
-              <div key={field.key}>
-                <label
-                  htmlFor={controlId(field.key)}
-                  className="block text-xs text-text-muted mb-1"
-                >
-                  {field.label}
-                </label>
-                <select
-                  id={controlId(field.key)}
-                  value={val}
-                  onChange={(e) => setField(field.key, e.target.value)}
-                  className={inputClass}
-                >
-                  {defaultLabel && <option value="">{defaultLabel}</option>}
-                  {val && !choices.some((c) => c.value === val) && (
-                    <option value={val}>{val}</option>
-                  )}
-                  {choices.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                {help && <p className="text-xs text-text-muted mt-1">{help}</p>}
+              <div key={field.key} className={compact ? "contents" : undefined}>
+                <div>
+                  <label
+                    htmlFor={controlId(field.key)}
+                    className="block text-xs text-text-muted mb-1"
+                  >
+                    {field.label}
+                  </label>
+                  <select
+                    id={controlId(field.key)}
+                    aria-describedby={help ? controlId(field.key + "-help") : undefined}
+                    value={val}
+                    onChange={(e) => setField(field.key, e.target.value)}
+                    className={inputClass}
+                  >
+                    {defaultLabel && <option value="">{defaultLabel}</option>}
+                    {val && !choices.some((c) => c.value === val) && (
+                      <option value={val}>{val}</option>
+                    )}
+                    {choices.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {help && (
+                  <p
+                    id={controlId(field.key + "-help")}
+                    className={
+                      compact
+                        ? "order-last col-span-full text-xs text-text-muted"
+                        : "text-xs text-text-muted mt-1"
+                    }
+                  >
+                    {help}
+                  </p>
+                )}
               </div>
             );
           })}

@@ -38,6 +38,7 @@ import { TranscriptTracker } from "./transcript-tracker.js";
 import { CodexSessionFinder } from "./codex-sessions.js";
 import { codexThreadIdFromPath } from "./codex-transcript.js";
 import { readSessionTranscript } from "./transcript-backfill.js";
+import { lookupSession } from "./session-lookup.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
 import {
@@ -204,7 +205,7 @@ export async function runDaemon(opts: {
   const flushTranscript = (terminalId: string): void => {
     const known = transcript.paths().find(([id]) => id === terminalId);
     if (!known) return;
-    if (ws?.readyState === WebSocket.OPEN) {
+    if (ws?.readyState === WebSocket.OPEN && manager.canReadSubagents(terminalId)) {
       let reader = subagents.get(terminalId);
       if (!reader || reader.path !== known[1]) {
         reader = { path: known[1], tracker: new SubagentTracker(known[1], known[2]) };
@@ -347,7 +348,7 @@ export async function runDaemon(opts: {
           msg.terminalId,
           msg.spec.kind === "agent" ? msg.spec.prompt : undefined,
         );
-        manager.spawn(msg);
+        void manager.spawn(msg);
         return;
       case "input":
         manager.input(msg.terminalId, msg.dataB64);
@@ -368,7 +369,7 @@ export async function runDaemon(opts: {
         void answerCredentials(msg.requestId);
         return;
       case "transcript-request":
-        answerTranscriptRequest(msg);
+        void answerTranscriptRequest(msg);
         return;
       case "dirs":
         void answerDirsRequest(msg);
@@ -376,8 +377,48 @@ export async function runDaemon(opts: {
       case "limits-refresh":
         void answerLimitsRefresh(msg.requestId);
         return;
+      case "session-lookup":
+        void answerSessionLookup(msg);
+        return;
       case "pong":
         return;
+    }
+  }
+
+  /**
+   * Optio asked whether this machine has a Claude Code or Codex session
+   * started outside Optio, to claim it (see session-lookup.ts): read-only,
+   * and only a session that ran in an allowlisted dir comes back with a dir.
+   */
+  async function answerSessionLookup(
+    msg: Extract<LocalServerMessage, { type: "session-lookup" }>,
+  ): Promise<void> {
+    try {
+      const result = await lookupSession({
+        sessionId: msg.sessionId,
+        agent: msg.agent,
+        allowedDirs: allowedDirs().map((d) => d.path),
+      });
+      // The local transcript path is only for the daemon's tracker.
+      sendRaw({
+        type: "session-lookup-result",
+        requestId: msg.requestId,
+        session: result.session,
+        error: result.error,
+        code: result.code,
+      });
+      status(
+        result.error !== undefined
+          ? dim(`session ${msg.sessionId.slice(0, 8)} can't be claimed: ${result.error}`)
+          : `found session ${msg.sessionId.slice(0, 8)} to claim in ${result.session.dir}`,
+      );
+    } catch (err) {
+      sendRaw({
+        type: "session-lookup-result",
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : String(err),
+        code: "not_found",
+      });
     }
   }
 
@@ -450,9 +491,37 @@ export async function runDaemon(opts: {
    * was never streamed): read it off disk and send it in batches, the last
    * one marked `done` — with the reason when there is nothing to send.
    */
-  function answerTranscriptRequest(
+  async function answerTranscriptRequest(
     msg: Extract<LocalServerMessage, { type: "transcript-request" }>,
-  ): void {
+  ): Promise<void> {
+    if (msg.claimSession) {
+      // An external CLI may have continued this conversation elsewhere
+      // after our PTY exited. Do not import that history automatically.
+      const dirs = allowedDirs().map((d) => d.path);
+      const verified =
+        (msg.agent === "claude-code" || msg.agent === "codex") &&
+        (await lookupSession({
+          agent: msg.agent,
+          sessionId: msg.agentSessionId,
+          allowedDirs: dirs,
+        }).catch(() => null));
+      if (
+        !verified ||
+        verified.error !== undefined ||
+        verified.session.live ||
+        JSON.stringify(dirs) !== JSON.stringify(allowedDirs().map((d) => d.path))
+      ) {
+        sendRaw({
+          type: "transcript-backfill",
+          requestId: msg.requestId,
+          terminalId: msg.terminalId,
+          entries: [],
+          done: true,
+          error: "Could not verify claimed session history",
+        });
+        return;
+      }
+    }
     const {
       entries,
       error,
@@ -462,6 +531,7 @@ export async function runDaemon(opts: {
       agent: msg.agent,
       sessionId: msg.agentSessionId,
       subagentsOnly: msg.subagentsOnly,
+      claimSession: msg.claimSession,
       allowedDirs: allowedDirs().map((d) => d.path),
       launchPrompt: msg.prompt,
     });
@@ -604,6 +674,7 @@ export async function runDaemon(opts: {
           manageDirs: remoteDirs,
           modelProviders: true,
           refreshLimits: true,
+          claimSessions: true,
           answersQueries: true,
           awsProfiles: listAwsProfiles(),
         };
@@ -659,7 +730,10 @@ export async function runDaemon(opts: {
           clearInterval(pingTimer);
           pingTimer = null;
         }
-        if (ws === socket) ws = null;
+        if (ws === socket) {
+          manager.cancelPendingClaims();
+          ws = null;
+        }
         if (!shuttingDown) {
           const why = reason.toString() || `code ${code}`;
           status(yellow(`disconnected (${why})`));

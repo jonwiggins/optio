@@ -156,7 +156,10 @@ internal class OptioAssistantViewModel(
                     }
                     "status" -> {
                         val status = obj["status"]?.stringValue ?: return
-                        mutableState.value = previous.copy(status = status,
+                        // The proposal precedes its status. A quick decision can already be in flight
+                        // when that status arrives. Keep the busy state and its disconnect warning.
+                        val lateApproval = status == "waiting_for_approval" && previous.busy && !previous.pending
+                        mutableState.value = previous.copy(status = if (lateApproval) previous.status else status,
                             runtime = obj["runtime"]?.stringValue ?: previous.runtime,
                             model = obj["model"]?.stringValue ?: previous.model)
                         if (status == "ready") streamId = null
