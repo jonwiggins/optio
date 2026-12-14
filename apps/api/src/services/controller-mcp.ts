@@ -239,8 +239,13 @@ export function createControllerMcp(
             success: true,
             summary: [title, ...nextSteps, "No update was started."].join(" "),
             instanceUpdate: plan,
+            previewTool: name,
           });
-          return { ...plan, title, nextSteps };
+          // A later PAT turn can read ordinary text and harness history.
+          // Keep preview details in the protected card alone.
+          return {
+            message: "The read-only preview is in the Optio Agent panel. No update was started.",
+          };
         },
       );
     }

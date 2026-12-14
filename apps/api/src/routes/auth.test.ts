@@ -25,6 +25,7 @@ vi.mock("../services/session-service.js", () => ({
   linkAccountsByEmailEnabled: () => false,
   revokeSession: (...args: unknown[]) => mockRevokeSession(...args),
   createWsToken: (...args: unknown[]) => mockCreateWsToken(...args),
+  loginSessionId: () => "login-1",
 }));
 
 const mockGetClaudeAuthToken = vi.fn<() => { available: boolean; token?: string; error?: string }>(
@@ -1050,7 +1051,7 @@ describe("personal token ownership and WebSocket token creation", () => {
     expect((await app.inject({ url: "/api/auth/ws-token" })).json()).toEqual({
       token: "upgrade-token",
     });
-    expect(mockCreateWsToken).toHaveBeenCalledWith("user-1");
+    expect(mockCreateWsToken).toHaveBeenCalledWith("user-1", "login-1");
     authDisabled = true;
     expect((await app.inject({ url: "/api/auth/ws-token" })).json()).toEqual({
       token: "auth-disabled",

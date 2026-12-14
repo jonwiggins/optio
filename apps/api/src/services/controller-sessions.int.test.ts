@@ -24,6 +24,8 @@ import {
 } from "./interactive-session-service.js";
 import {
   claimSessionTurn,
+  enqueueSessionMessage,
+  claimQueuedSessionTurn,
   finishSessionTurn,
   queuedSessionMessages,
 } from "./session-turn-service.js";
@@ -560,6 +562,7 @@ describe("Optio Agent instance preview", () => {
     vi.stubEnv("OPTIO_AUTH_DISABLED", String(local));
     const workspaceId = local ? null : (await insertWorkspace()).id;
     let ownerUserId: string | null = null;
+    let loginSessionId: string | null = null;
     if (workspaceId) {
       const [user] = await db
         .insert(users)
@@ -572,6 +575,13 @@ describe("Optio Agent instance preview", () => {
         })
         .returning();
       ownerUserId = user.id;
+      const auth = await import("./session-service.js");
+      const login = await auth.createSession("github", {
+        externalId: user.externalId,
+        email: user.email,
+        displayName: user.displayName,
+      });
+      loginSessionId = auth.loginSessionId((await auth.validateSession(login.token))!)!;
       await db.insert(workspaceMembers).values({ userId: user.id, workspaceId, role: "admin" });
     }
     const session = await createSession({
@@ -582,18 +592,22 @@ describe("Optio Agent instance preview", () => {
       userId: ownerUserId ?? undefined,
       settings: { controllerAccess: "manage" },
     });
-    const turn = await claimSessionTurn(session.id, randomUUID(), "Check for updates");
-    if (!turn.accepted) throw new Error(turn.reason);
+    await enqueueSessionMessage(session.id, randomUUID(), "Check for updates", {
+      loginSessionId,
+      localPreview: local,
+    });
+    const turn = await claimQueuedSessionTurn(session.id);
+    if (!turn) throw new Error("Expected a queued turn");
     const token = await issueControllerToken({
       kind: "session-turn",
-      id: turn.turn.id,
+      id: turn.id,
       access: "manage",
       ownerUserId,
       workspaceId,
     });
     const principal = await validateControllerToken(token);
     if (!principal) throw new Error("Expected live session credential");
-    return { principal, sessionId: session.id, token, turnId: turn.turn.id };
+    return { principal, sessionId: session.id, token, turnId: turn.id };
   }
 
   async function tools(p: ControllerPrincipal, authorize?: () => Promise<boolean>) {
@@ -626,7 +640,10 @@ describe("Optio Agent instance preview", () => {
           arguments: {},
         });
         expect(result.isError).not.toBe(true);
-        const frame = (await listSessionChatEvents(sessionId)).at(-1)?.metadata?.frame;
+        expect(await listSessionChatEvents(sessionId)).toHaveLength(0);
+        const frame = (await listSessionChatEvents(sessionId, { includeInstanceUpdates: true })).at(
+          -1,
+        )?.metadata?.frame;
         expect(frame).toMatchObject({
           type: "action_result",
           instanceUpdate: { canApply: false, status: "disabled" },
@@ -678,7 +695,9 @@ describe("Optio Agent instance preview", () => {
           arguments: {},
         });
         expect(result.isError).toBe(true);
-        expect(await listSessionChatEvents(sessionId)).toHaveLength(0);
+        expect(
+          await listSessionChatEvents(sessionId, { includeInstanceUpdates: true }),
+        ).toHaveLength(0);
       } finally {
         await revoked.close();
       }

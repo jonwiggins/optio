@@ -163,7 +163,14 @@ The `optio_plan_instance_update` and `optio_get_instance_update` tools are
 available only in Optio Agent conversations under this policy and the
 configured tool allowlist. Both take no arguments. Neither can install
 anything, even if routine write confirmations are off. Other work and personal
-access tokens cannot use the tools. The web uses `GET /api/cluster/update-plan`.
+access tokens cannot use the tools. An upgrade token carries the original
+sign-in method. Each queued message keeps its own login reference, and a
+delegated message has no preview permission. Signing out or losing admin
+access stops the preview even during a release check.
+
+Only the authorized Ask Optio panel can show or replay the card. The plan
+stays out of ordinary chat history and the model's conversation context.
+The web also uses `GET /api/cluster/update-plan`.
 Existing version clients can continue to use `GET /api/cluster/version`.
 
 The API checks the [latest published GitHub release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
