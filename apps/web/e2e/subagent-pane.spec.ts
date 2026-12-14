@@ -50,7 +50,7 @@ test("opens a child from the session tree, keeps its parent visible, and restore
         agent: {
           id,
           name,
-          parentId: null,
+          parentId: id === "checker" ? "reader" : null,
           runtime: "codex",
           status: "completed",
           startedAt: null,
@@ -89,9 +89,27 @@ test("opens a child from the session tree, keeps its parent visible, and restore
     await pane.getByLabel("Usage details", { exact: true }).click();
     await expect(pane.getByText("Uncached input")).toBeVisible();
     await page.reload();
+    await page.getByRole("radio", { name: "Chat", exact: true }).click();
     await expect(pane).toContainText("Check the colors result");
     await page.getByRole("button", { name: /Read the palette/ }).click();
     await expect(pane).toContainText("Read the palette result");
+    const picker = pane.getByRole("combobox", { name: "Subagent session" });
+    await picker.click();
+    const checker = pane.getByRole("option", { name: /Check the colors/ });
+    await expect(checker).toContainText("From Read the palette");
+    await expect(checker).toContainText("1 tool call");
+    await expect(pane.getByRole("option", { selected: true })).toContainText("Read the palette");
+    await picker.press("Escape");
+    await expect(pane.getByRole("listbox")).toHaveCount(0);
+    await expect(picker).toBeFocused();
+    await picker.press("Enter");
+    await picker.press("ArrowUp");
+    await expect(page).toHaveURL(/subagents=reader/);
+    await picker.press("Enter");
+    await expect(pane).toContainText("Check the colors result");
+    await expect(page).toHaveURL(/subagents=checker/);
+    await expect(page).toHaveURL(new RegExp(`childOf=${session.id}`));
+    await expect(page.getByText("Parent conversation", { exact: true })).toBeVisible();
     await page.getByRole("separator", { name: "Resize subagent pane" }).focus();
     const initial = (await pane.boundingBox())!.width;
     await page.keyboard.press("ArrowLeft");
@@ -99,6 +117,15 @@ test("opens a child from the session tree, keeps its parent visible, and restore
     await page.keyboard.press("Escape");
     await expect(pane).toHaveCount(0);
     await expect(page).not.toHaveURL(/subagents=/);
+    await page.getByRole("main").getByRole("button", { name: "Subagents 2" }).click();
+    await page.setViewportSize({ width: 390, height: 744 });
+    await picker.click();
+    await pane.getByRole("option", { name: /Read the palette/, selected: false }).click();
+    await expect(pane).toContainText("Read the palette result");
+    await picker.click();
+    await pane.getByRole("option", { name: "Main session" }).click();
+    await expect(pane).toHaveCount(0);
+    await expect(page).not.toHaveURL(/subagents=|childOf=/);
   } finally {
     await session.done();
   }
