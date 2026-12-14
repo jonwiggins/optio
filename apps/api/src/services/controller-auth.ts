@@ -88,6 +88,74 @@ export async function validateControllerToken(
   const g = parseControllerToken(token);
   if (!g || (g.access === "messages") !== (purpose === "messages")) return null;
   if ((await getRedisClient().get(key(g))) !== g.nonce) return null;
+  const principal = await liveControllerPrincipal(g, purpose);
+  if (principal && g.access === "manage" && !g.ownerUserId && g.workspaceId)
+    organizationRuns.set(principal, g);
+  return principal;
+}
+
+// A workspace-scoped run may post to an organization review without acting as
+// a user. Only retain the authenticated attempt for the life of this principal.
+// Never put a bearer token or its Redis nonce into a review or queue payload.
+const organizationRuns = new WeakMap<ControllerPrincipal, Grant>();
+const ReviewControllerGrant = z
+  .object({
+    kind: z.literal("organization-run"),
+    runKind: Grant.shape.kind,
+    runId: Grant.shape.id,
+    workspaceId: z.string().uuid(),
+    exp: Grant.shape.exp,
+    proof: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+export type ReviewControllerGrant = z.infer<typeof ReviewControllerGrant>;
+
+function reviewProof(g: Grant) {
+  return signature(
+    "review-chat:v1:" + JSON.stringify([g.kind, g.id, g.workspaceId, g.exp, g.nonce]),
+  );
+}
+
+export function reviewControllerGrant(p: ControllerPrincipal): ReviewControllerGrant | undefined {
+  const g = organizationRuns.get(p);
+  if (
+    !g?.workspaceId ||
+    g.workspaceId !== p.actor.workspaceId ||
+    p.actor.userId !== null ||
+    p.run?.kind !== g.kind ||
+    p.run.id !== g.id ||
+    p.access !== "manage" ||
+    isAuthDisabled()
+  )
+    return undefined;
+  return {
+    kind: "organization-run",
+    runKind: g.kind,
+    runId: g.id,
+    workspaceId: g.workspaceId,
+    exp: g.exp,
+    proof: reviewProof(g).toString("hex"),
+  };
+}
+
+/** Recheck both the attempt and its live permission, including on dispatch. */
+export async function liveReviewControllerGrant(raw: unknown, workspaceId: string | null) {
+  const parsed = ReviewControllerGrant.safeParse(raw);
+  if (!parsed.success || isAuthDisabled()) return false;
+  const { runKind: kind, runId: id, workspaceId: scope, exp, proof } = parsed.data;
+  if (scope !== workspaceId || exp <= Math.floor(Date.now() / 1000)) return false;
+  const access = "manage";
+  const nonce = await getRedisClient().get(key({ kind, id, access }));
+  if (!nonce) return false;
+  const grant: Grant = { kind, id, workspaceId, exp, ownerUserId: null, access, nonce };
+  if (!timingSafeEqual(reviewProof(grant), Buffer.from(proof, "hex"))) return false;
+  return !!(await liveControllerPrincipal(grant, "mcp"));
+}
+
+async function liveControllerPrincipal(
+  g: Grant,
+  purpose: "mcp" | "messages",
+): Promise<ControllerPrincipal | null> {
   let owner: string | null;
   let workspace: string | null;
   let settings: { controllerAccess?: string } | null;

@@ -5,7 +5,7 @@ import {
   type PrReviewVerdict,
   type PrReviewFileComment,
 } from "@optio/shared";
-import type { ControllerPrincipal } from "./controller-auth.js";
+import { reviewControllerGrant, type ControllerPrincipal } from "./controller-auth.js";
 import {
   ControllerError,
   requireChange,
@@ -116,7 +116,18 @@ export async function sendControllerReviewMessage(
   const row = await reviewTarget(p, id, true);
   if (["reviewing", "waiting_ci", "queued"].includes(row.state))
     throw new ControllerError(409, "Wait for the review to finish before sending a message");
-  await reviews.postReviewChat({ prReviewId: id, message, userId: p.actor.userId ?? undefined });
+  const controllerGrant = p.actor.userId ? undefined : reviewControllerGrant(p);
+  if (!p.actor.userId && !controllerGrant)
+    throw new ControllerError(
+      403,
+      "Review chat requires an authenticated workspace member or active organization run.",
+    );
+  await reviews.postReviewChat({
+    prReviewId: id,
+    message,
+    userId: p.actor.userId ?? undefined,
+    controllerGrant,
+  });
   return { id, accepted: true, href: `/reviews/${id}` };
 }
 export async function controllerPrStatus(p: ControllerPrincipal, id: string) {

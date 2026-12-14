@@ -10,11 +10,14 @@ import {
   prReviews,
   repos,
   users,
+  workRuns,
   prReviewEvents,
   secrets,
   workspaceMembers,
 } from "../db/schema.js";
-import { insertRepo, insertWorkspace } from "../test-utils/integration/fixtures.js";
+import { authenticateController, issueControllerToken } from "./controller-auth.js";
+import { sendControllerReviewMessage } from "./controller-reviews.js";
+import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { prReviewRunQueue, startPrReviewWorker } from "../workers/pr-review-worker.js";
 import { storeSecret } from "./secret-service.js";
 import * as gitTokens from "./git-token-service.js";
@@ -270,13 +273,130 @@ it("requires a poster when sign-in is enabled", async () => {
   await expect(post(null)).rejects.toMatchObject({ statusCode: 403 });
 });
 
-it.each(["missing", "changed", "other review", "duplicate", "prompt"])(
+async function organizationRun(workspaceId: string) {
+  const task = await insertTask({
+    workspaceId,
+    ownerUserId: null,
+    state: "running",
+    settings: { controllerAccess: "manage" },
+  });
+  const issue = () =>
+    issueControllerToken({
+      kind: "work-run",
+      id: task.id,
+      workspaceId,
+      ownerUserId: null,
+      access: "manage",
+    });
+  const token = await issue();
+  const principal = await authenticateController("Bearer " + token);
+  if (!principal) throw new Error("Expected a signed organization grant");
+  expect(principal.actor).toMatchObject({ workspaceId, userId: null });
+  return { task, issue, principal, token };
+}
+
+it("lets a signed organization run continue its workspace's organization review", async () => {
+  const { review, root, sessionId } = await draft();
+  const { task, principal, token } = await organizationRun(review.workspaceId!);
+  const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+  await sendControllerReviewMessage(principal, review.id, "What tests were run?");
+  const chat = await dispatch(add.mock.calls[0][1].runId);
+  expect(chat.podId).toBe(root.podId);
+  expect(chat.resumeSessionId).toBe(sessionId);
+  expect(fake.launches).toHaveLength(2);
+  expect(vi.mocked(runSecrets.repoRunSecrets).mock.calls.at(-1)?.[0].userId).toBeNull();
+  expect(chat.metadata?.controllerGrant).toMatchObject({
+    kind: "organization-run",
+    runKind: "work-run",
+    runId: task.id,
+    workspaceId: review.workspaceId,
+  });
+  expect(JSON.stringify(chat.metadata)).not.toContain(token);
+  expect(chat.metadata?.controllerGrant).not.toHaveProperty("nonce");
+});
+
+it.each(["private", "unsigned", "wrong workspace", "sign-in disabled", "superseded", "wrong run"])(
+  "refuses controller review chat before enqueue (%s)",
+  async (reason) => {
+    const { review } = await draft("run", reason === "private" ? "personal" : "organization");
+    const { principal, issue } = await organizationRun(review.workspaceId!);
+    if (reason === "wrong workspace") principal.actor.workspaceId = (await insertWorkspace()).id;
+    if (reason === "wrong run") principal.run!.id = randomUUID();
+    if (reason === "sign-in disabled") vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    if (reason === "superseded") await issue();
+    const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+    const actor = reason === "unsigned" ? { ...principal } : principal;
+    const denial =
+      reason === "wrong workspace"
+        ? { status: 404 }
+        : reason === "private" || reason === "superseded"
+          ? { statusCode: 403 }
+          : { status: 403 };
+    await expect(sendControllerReviewMessage(actor, review.id, "Explain")).rejects.toMatchObject(
+      denial,
+    );
+    expect(add).not.toHaveBeenCalled();
+    expect(await listReviewChat(review.id)).toHaveLength(0);
+    expect((await getPrReview(review.id))?.state).toBe("ready");
+  },
+);
+
+it.each([
+  "stopped",
+  "revoked",
+  "superseded",
+  "sign-in disabled",
+  "scope",
+  "removed grant",
+  "new actor",
+])("rechecks the signed organization run at dispatch (%s)", async (reason) => {
+  const { review, other } = await draft();
+  const { task, principal, issue } = await organizationRun(review.workspaceId!);
+  const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+  await sendControllerReviewMessage(principal, review.id, "What tests were run?");
+  const { runId } = add.mock.calls[0][1];
+  const match = eq(workRuns.id, task.id);
+  if (reason === "stopped") await db.update(workRuns).set({ state: "completed" }).where(match);
+  if (reason === "revoked")
+    await db
+      .update(workRuns)
+      .set({ settings: { controllerAccess: "read" } })
+      .where(match);
+  if (reason === "superseded") await issue();
+  if (reason === "scope")
+    await db
+      .update(workRuns)
+      .set({ workspaceId: (await insertWorkspace()).id })
+      .where(match);
+  if (reason === "sign-in disabled") vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+  if (reason === "removed grant" || reason === "new actor") {
+    const [chat] = await db.select().from(prReviewRuns).where(eq(prReviewRuns.id, runId));
+    const metadata = { ...chat.metadata };
+    expect(metadata.controllerGrant).toBeDefined();
+    delete metadata.controllerGrant;
+    await db.update(prReviewRuns).set({ metadata }).where(eq(prReviewRuns.id, runId));
+    if (reason === "new actor")
+      await db
+        .update(prReviewEvents)
+        .set({ userId: other.id })
+        .where(eq(prReviewEvents.runId, runId));
+    else vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+  }
+  expect((await dispatch(runId)).state).toBe("failed");
+  expect(fake.launches).toHaveLength(1);
+  expect(runSecrets.repoRunSecrets).toHaveBeenCalledTimes(1);
+  expect((await getPrReview(review.id))?.state).toBe("ready");
+});
+
+it.each(["missing", "changed", "other review", "duplicate", "prompt", "replaced"])(
   "requires an intact launch record at dispatch (%s)",
   async (reason) => {
     const { owner, other, review, queue } = await draft();
     const runId = await queue();
     const match = eq(prReviewEvents.runId, runId);
     if (reason === "missing") await db.delete(prReviewEvents).where(match);
+    if (reason === "replaced")
+      await db.update(prReviewEvents).set({ id: randomUUID() }).where(match);
     if (reason === "changed")
       await db.update(prReviewEvents).set({ userId: owner.id }).where(match);
     if (reason === "other review") {

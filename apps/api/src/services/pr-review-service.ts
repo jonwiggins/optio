@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { canUse } from "./ownership.js";
+import { liveReviewControllerGrant, type ReviewControllerGrant } from "./controller-auth.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { publicPrChecks } from "./pr-checks.js";
 import { readPrConversation } from "./pr-conversation.js";
@@ -574,6 +575,7 @@ export async function enqueueReviewRun(
     prContext?: Awaited<ReturnType<typeof fetchPrContext>>;
     repoConfig?: RepoConfigLike;
     createdBy?: string;
+    controllerGrant?: ReviewControllerGrant;
   },
 ): Promise<PrReviewRun> {
   if (opts.id) {
@@ -658,11 +660,7 @@ export async function enqueueReviewRun(
   const runId = opts.id ?? randomUUID();
   const context =
     kind === "chat"
-      ? await reviewChatContext(review, {
-          actorId: opts.createdBy ?? null,
-          id: runId,
-          prompt: renderedPrompt,
-        })
+      ? await reviewChatContext(review, { controllerGrant: opts.controllerGrant })
       : null;
   const values: typeof prReviewRuns.$inferInsert = {
     id: runId,
@@ -680,7 +678,7 @@ export async function enqueueReviewRun(
             rootRunId: context.id,
             rootPodId: context.podId,
             draftState: review.state,
-            chatBinding: context.chatBinding,
+            controllerGrant: opts.controllerGrant,
           }
         : { creatorPermission: launcher ? creatorPermission(review, runId) : null }),
     },
@@ -706,15 +704,27 @@ export async function enqueueReviewRun(
       await tx
         .insert(prReviewChatMessages)
         .values({ prReviewId, runId: chat.id, role: "user", content: renderedPrompt });
-      await tx.insert(prReviewEvents).values({
-        prReviewId,
-        runId: chat.id,
-        fromState: review.state,
-        toState: PrReviewState.REVIEWING,
-        trigger: "launch_chat",
-        userId: opts.createdBy,
-      });
-      return chat;
+      const [launch] = await tx
+        .insert(prReviewEvents)
+        .values({
+          prReviewId,
+          runId: chat.id,
+          fromState: review.state,
+          toState: PrReviewState.REVIEWING,
+          trigger: "launch_chat",
+          userId: opts.createdBy,
+        })
+        .returning();
+      // Authorize and sign the saved launch before either the message or
+      // the job becomes visible. A refusal rolls the whole claim back.
+      if (launch.userId !== (opts.createdBy ?? null)) refuseReviewChat();
+      const chatBinding = reviewChatSignature(review, context, chat, launch);
+      const [signed] = await tx
+        .update(prReviewRuns)
+        .set({ metadata: { ...chat.metadata, chatBinding } })
+        .where(eq(prReviewRuns.id, chat.id))
+        .returning();
+      return signed;
     });
     await publishEvent({
       type: "pr_review:state_changed" as never,
@@ -1182,11 +1192,44 @@ function refuseReviewChat(): never {
   );
 }
 
+function reviewChatSignature(
+  review: PrReview,
+  context: { binding: string; sessionId: string; credentialOwnerId: string | null },
+  chat: PrReviewRun,
+  launch: typeof prReviewEvents.$inferSelect,
+) {
+  if (
+    launch.prReviewId !== review.id ||
+    launch.runId !== chat.id ||
+    launch.trigger !== "launch_chat" ||
+    launch.toState !== PrReviewState.REVIEWING ||
+    launch.fromState !== chat.metadata?.draftState ||
+    !canUse(context.credentialOwnerId, launch.userId)
+  )
+    refuseReviewChat();
+  // Both rows come from Postgres at enqueue and dispatch. Never infer who
+  // launched a turn from its text, session or the parent review's creator.
+  const grant = chat.metadata?.controllerGrant;
+  if (grant !== undefined ? launch.userId !== null : !launch.userId && !isAuthDisabled())
+    refuseReviewChat();
+  return reviewBinding(
+    "review-chat:v2",
+    context.binding,
+    context.sessionId,
+    chat.id,
+    launch.id,
+    launch.fromState,
+    launch.userId,
+    chat.prompt,
+    grant,
+  );
+}
+
 /** Pin the latest independent review at post time and verify it again
  * after queueing. The authenticated poster is recorded by the launch event. */
 export async function reviewChatContext(
   review: PrReview,
-  input: { actorId: string | null; id: string; prompt: string } | { run: PrReviewRun },
+  input: { controllerGrant?: ReviewControllerGrant } | { run: PrReviewRun },
 ) {
   const chat = "run" in input ? input.run : null;
   if (
@@ -1237,51 +1280,51 @@ export async function reviewChatContext(
   if (binding !== reviewPodBinding(review, root.id, pod, credentialOwnerId))
     throw new Error(CHAT_UNAVAILABLE);
 
-  let actorId: string | null;
-  if ("run" in input) {
+  // Check the live controller run outside the claim transaction, which
+  // already holds a database connection. The launch signature pins this grant.
+  const grant = "run" in input ? input.run.metadata?.controllerGrant : input.controllerGrant;
+  if (
+    grant !== undefined &&
+    (credentialOwnerId || !(await liveReviewControllerGrant(grant, review.workspaceId)))
+  )
+    refuseReviewChat();
+
+  const context = {
+    id: root.id,
+    podId: pod.id,
+    sessionId: root.sessionId,
+    credentialOwnerId,
+    binding,
+  };
+  if (chat) {
     const events = await db
-      .select({ userId: prReviewEvents.userId })
+      .select()
       .from(prReviewEvents)
       .where(
         and(
           eq(prReviewEvents.prReviewId, review.id),
-          eq(prReviewEvents.runId, input.run.id),
+          eq(prReviewEvents.runId, chat.id),
           eq(prReviewEvents.trigger, "launch_chat"),
         ),
       )
       .limit(2);
     if (events.length !== 1) refuseReviewChat();
-    actorId = events[0].userId;
-  } else actorId = input.actorId;
-  if ((!actorId && !isAuthDisabled()) || !canUse(credentialOwnerId, actorId)) refuseReviewChat();
-
-  const turn = "run" in input ? input.run : input;
-  const chatBinding = reviewBinding(
-    "review-chat:v1",
-    binding,
-    root.sessionId,
-    turn.id,
-    actorId,
-    turn.prompt,
-  );
-  if (chat && chat.metadata?.chatBinding !== chatBinding) refuseReviewChat();
-  return {
-    id: root.id,
-    podId: pod.id,
-    sessionId: root.sessionId,
-    credentialOwnerId,
-    chatBinding,
-  };
+    const signature = reviewChatSignature(review, context, chat, events[0]);
+    if (chat.metadata?.chatBinding !== signature) refuseReviewChat();
+  }
+  return context;
 }
 
 export async function postReviewChat(input: {
   prReviewId: string;
   message: string;
   userId?: string;
+  controllerGrant?: ReviewControllerGrant;
 }) {
   const run = await enqueueReviewRun(input.prReviewId, "chat", {
     prompt: input.message,
     createdBy: input.userId,
+    controllerGrant: input.controllerGrant,
   });
   return { runId: run.id, prReviewId: input.prReviewId };
 }
