@@ -94,6 +94,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     repoConfig,
     recentAutoResumeCount,
     reviewCoversPr,
+    activeReviewSubtask,
   ] = await Promise.all([
     loadDependencies(ref.id).catch((err) => {
       readErrors.push({ source: "deps", message: String(err) });
@@ -135,6 +136,9 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     // Only coding tasks own their PR; the review-repo catch-up needs this.
     row.taskType === "coding" && row.prUrl
       ? loadReviewCoversPr(row.prUrl)
+      : Promise.resolve(false),
+    row.taskType === "coding"
+      ? loadActiveReviewSubtask(ref.id).catch(() => false)
       : Promise.resolve(false),
   ]);
 
@@ -188,6 +192,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       offPeakActive: offPeak.isOffPeak,
       hasReviewSubtask,
       hasReviewForPr: reviewCoversPr,
+      hasActiveReviewSubtask: activeReviewSubtask,
       recentAutoResumeCount,
     },
     readErrors,
@@ -251,6 +256,27 @@ async function loadReviewCoversPr(prUrl: string): Promise<boolean> {
     .limit(1);
   if (!review) return false;
   return PR_REVIEW_COVERING_STATES.includes(review.state as PrReviewState);
+}
+
+/** Is a review subtask of this task currently executing? hasReviewSubtask
+ *  counts completed review subtasks forever; the catch-up needs liveness. */
+async function loadActiveReviewSubtask(parentTaskId: string): Promise<boolean> {
+  const [{ count }] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(tasks)
+    .where(
+      and(
+        eq(tasks.parentTaskId, parentTaskId),
+        eq(tasks.taskType, "review"),
+        inArray(tasks.state, [
+          TaskState.PENDING,
+          TaskState.QUEUED,
+          TaskState.PROVISIONING,
+          TaskState.RUNNING,
+        ]),
+      ),
+    );
+  return Number(count) > 0;
 }
 
 /**

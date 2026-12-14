@@ -550,7 +550,7 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     pr.state === "open" &&
     snapshot.settings.reviewEnabled &&
     snapshot.settings.reviewTrigger === "on_ci_pass" &&
-    !snapshot.settings.hasReviewSubtask &&
+    snapshot.settings.hasActiveReviewSubtask === false &&
     snapshot.settings.hasReviewForPr === false
   ) {
     return { kind: "launchReview", reason: "ci_passing_no_review_catchup" };
