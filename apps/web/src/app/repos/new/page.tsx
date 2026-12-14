@@ -25,6 +25,7 @@ import type { AgentType } from "@optio/shared";
 import { PageHeader } from "@/components/page-header";
 import { SectionCard } from "@/components/ui/section-card";
 import { Segmented } from "@/components/ui/segmented";
+import { RepoSetupFields, type WorktreeSetup } from "@/components/repo-setup-fields";
 import { Disclosure } from "@/components/ui/disclosure";
 import { AgentChoice, ReviewAgentChoice } from "@/components/agent-choice";
 import {
@@ -94,6 +95,7 @@ export default function NewRepoPage() {
   const [imagePreset, setImagePreset] = useState("base");
   const [extraPackages, setExtraPackages] = useState("");
   const [setupCommands, setSetupCommands] = useState("");
+  const [worktreeSetup, setWorktreeSetup] = useState<WorktreeSetup | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Step 3: Agent
@@ -167,6 +169,7 @@ export default function NewRepoPage() {
         imagePreset,
         extraPackages: extraPackages || undefined,
         setupCommands: setupCommands || undefined,
+        worktreeSetup: worktreeSetup?.commands.trim() ? worktreeSetup : null,
         ...repoAgentPatch(agentType, agentValues),
         maxTurnsCoding,
         maxConcurrentTasks,
@@ -301,6 +304,8 @@ export default function NewRepoPage() {
               setExtraPackages={setExtraPackages}
               setupCommands={setupCommands}
               setSetupCommands={setSetupCommands}
+              worktreeSetup={worktreeSetup}
+              setWorktreeSetup={setWorktreeSetup}
               showAdvanced={showAdvanced}
               setShowAdvanced={setShowAdvanced}
               inputClass={inputClass}
@@ -507,6 +512,8 @@ function ImageStep({
   setExtraPackages,
   setupCommands,
   setSetupCommands,
+  worktreeSetup,
+  setWorktreeSetup,
   showAdvanced,
   setShowAdvanced,
   inputClass,
@@ -517,6 +524,8 @@ function ImageStep({
   setExtraPackages: (v: string) => void;
   setupCommands: string;
   setSetupCommands: (v: string) => void;
+  worktreeSetup: WorktreeSetup | null;
+  setWorktreeSetup: (v: WorktreeSetup | null) => void;
   showAdvanced: boolean;
   setShowAdvanced: (v: boolean) => void;
   inputClass: string;
@@ -576,20 +585,12 @@ function ImageStep({
         onToggle={() => setShowAdvanced(!showAdvanced)}
         label="Setup commands"
       >
-        <div>
-          <label className="block text-xs text-text-muted mb-1">Setup commands</label>
-          <p className="text-[10px] text-text-muted/60 mb-1.5">
-            Shell commands run inside the pod after cloning. Use this to install dependencies, build
-            tools, or configure the environment.
-          </p>
-          <textarea
-            value={setupCommands}
-            onChange={(e) => setSetupCommands(e.target.value)}
-            rows={4}
-            placeholder={"npm install\nnpx playwright install --with-deps\ncargo build"}
-            className={fieldClass({ className: "text-xs font-mono resize-y leading-relaxed" })}
-          />
-        </div>
+        <RepoSetupFields
+          setupCommands={setupCommands}
+          setSetupCommands={setSetupCommands}
+          worktreeSetup={worktreeSetup}
+          setWorktreeSetup={setWorktreeSetup}
+        />
       </Disclosure>
     </SectionCard>
   );

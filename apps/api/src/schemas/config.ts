@@ -207,7 +207,7 @@ const PromptManifestSchema = z.object({ ...base("Prompt"), spec: PromptSpecSchem
 
 /**
  * The settings a Repo manifest may name — what `PATCH /api/repos/:id` takes,
- * minus the Slack webhook (a credential). Only the named ones are managed.
+ * minus the Slack webhook and worktree setup (explicit admin opt-in).
  */
 export const RepoSettingsSchema = z
   .object({

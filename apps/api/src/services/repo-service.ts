@@ -15,6 +15,7 @@ export interface RepoRecord {
   imagePreset: string | null;
   extraPackages: string | null;
   setupCommands: string | null;
+  worktreeSetup: typeof repos.$inferSelect.worktreeSetup;
   customDockerfile: string | null;
   autoMerge: boolean;
   cautiousMode: boolean;
@@ -210,6 +211,7 @@ export async function updateRepo(
     imagePreset?: string;
     extraPackages?: string;
     setupCommands?: string;
+    worktreeSetup?: RepoRecord["worktreeSetup"];
     customDockerfile?: string | null;
     autoMerge?: boolean;
     defaultAgentType?: string;

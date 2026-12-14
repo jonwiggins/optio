@@ -45,7 +45,11 @@ import {
   gitBotIdentity,
 } from "../utils/pod-env.js";
 import { runHome } from "../utils/harness-config.js";
-import { taskWorktreeSetupLines } from "./task-worktree-setup.js";
+import {
+  taskWorktreeSetupLines,
+  worktreeInstallLines,
+  type trustedWorktreeSetup,
+} from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
@@ -866,6 +870,7 @@ async function removeStatefulSetWithoutRows(
 }
 
 export interface TaskScriptOptions {
+  worktreeSetup?: ReturnType<typeof trustedWorktreeSetup>;
   /** On a same-pod retry: reset the existing worktree instead of recreating it. */
   resetWorktree?: boolean;
   /** The run token written to the worktree (a fresh one when omitted). */
@@ -975,6 +980,7 @@ function taskSetupLines(
     ...(opts.clearFiles ?? []).map(
       (file) => `rm -rf -- ${shellQuote(`/workspace/tasks/${taskId}/${file}`)}`,
     ),
+    ...worktreeInstallLines(branch, opts.worktreeSetup),
     // Configure git at worktree scope so concurrent tasks don't interfere
     `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
     `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
@@ -1037,6 +1043,7 @@ export async function startTaskInRepoPod(
   env: Record<string, string>,
   opts: {
     resetWorktree?: boolean;
+    worktreeSetup?: TaskScriptOptions["worktreeSetup"];
     clearFiles?: string[];
     initialStdin: string;
     slotReserved?: boolean;
@@ -1067,6 +1074,7 @@ export async function startTaskInRepoPod(
 
         const script = buildTaskStartScript(taskId, env, agentCommand, {
           resetWorktree: opts.resetWorktree,
+          worktreeSetup: opts.worktreeSetup,
           clearFiles: opts.clearFiles,
         });
         return await rt.startRun(handle, {

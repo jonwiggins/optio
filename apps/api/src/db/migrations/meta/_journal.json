@@ -1044,6 +1044,13 @@
       "when": 1797212640000,
       "tag": "1797212640_ask_preview_origin",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1797215954000,
+      "tag": "1797215954_repo_worktree_setup",
+      "breakpoints": true
     }
   ]
 }
