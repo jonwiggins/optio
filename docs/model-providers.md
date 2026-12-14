@@ -90,6 +90,10 @@ default, store `OPENAI_API_KEY` and set `CODEX_AUTH_MODE` to `api-key` under
 in its own scope. Optio leaves the old `CODEX_APP_SERVER_URL` secret in place
 until you remove it.
 
+Saving an OpenAI key in setup leaves your Claude settings unchanged. Codex
+runs independently of Claude's token validity, including on deployments
+where an older setup wizard saved a Claude mode alongside the OpenAI key.
+
 With no saved mode, Codex uses an API key by default. An unreadable or
 unrecognized mode stops the run before it can charge another account.
 Fix that setting or choose an explicit sign-in, then retry the failed Task

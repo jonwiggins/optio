@@ -4,7 +4,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { secretCredentialId, CODEX_AUTH_MODE_ERROR } from "@optio/shared";
 import { db } from "../db/client.js";
 import { users, secrets } from "../db/schema.js";
@@ -20,6 +20,11 @@ import type { Actor } from "./ownership.js";
 import { buildSecretAAD, encrypt, listSecrets, storeSecret } from "./secret-service.js";
 import { pooledAgentEnv } from "./pooled-agent-env.js";
 import { workResourcesError } from "./work-ownership.js";
+import { getClaudeAuthToken } from "./auth-service.js";
+
+vi.mock("./auth-service.js", () => ({
+  getClaudeAuthToken: vi.fn().mockReturnValue({ available: true, token: "synthetic-max" }),
+}));
 
 async function insertUser(name: string) {
   const [row] = await db
@@ -166,6 +171,56 @@ describe("agent credentials", () => {
       verify: false,
     });
     expect(again.id).toBe(mine.id);
+  });
+
+  it.each([false, true])(
+    "Codex runs without implicit Claude credentials (explicit key: %s)",
+    async (explicit) => {
+      await storeSecret("OPENAI_API_KEY", "synthetic-openai");
+      await storeSecret("CODEX_AUTH_MODE", "api-key");
+      const [key] = (await listAgentCredentials(alice, "codex", "workspace")).credentials;
+      const agentOptions = explicit ? { credential: key.id } : null;
+      async function check() {
+        const env = await pooledAgentEnv({ agentRuntime: "codex", agentOptions }, "test", ws, null);
+        expect(env.OPENAI_API_KEY).toBe("synthetic-openai");
+        expect(
+          Object.keys(env).filter((k) => /^(ANTHROPIC_|CLAUDE_|OPTIO_AUTH_MODE)/.test(k)),
+        ).toEqual([]);
+        expect(getClaudeAuthToken).not.toHaveBeenCalled();
+      }
+      await check();
+      // Older setup versions wrote this even when only an OpenAI key was entered.
+      await storeSecret("CLAUDE_AUTH_MODE", "oauth-token");
+      await check();
+      await storeSecret("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-token");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "api-key");
+      await storeSecret("ANTHROPIC_API_KEY", "synthetic-anthropic");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "max-subscription");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "vertex-ai");
+      await storeSecret("CLAUDE_VERTEX_PROJECT_ID", "synthetic-project");
+      await check();
+    },
+  );
+
+  it("continues to supply a private Claude mode and token to Claude Code", async () => {
+    await storeSecret("CLAUDE_AUTH_MODE", "api-key");
+    await storeSecret("CLAUDE_AUTH_MODE", "oauth-token", "user", undefined, alice.userId);
+    await storeSecret(
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "synthetic-private",
+      "user",
+      undefined,
+      alice.userId,
+    );
+    await expect(
+      pooledAgentEnv({ agentRuntime: "claude-code", agentOptions: null }, "test", ws, alice.userId),
+    ).resolves.toMatchObject({
+      OPTIO_AUTH_MODE: "oauth-token",
+      CLAUDE_CODE_OAUTH_TOKEN: "synthetic-private",
+    });
   });
 
   it("refuses old Codex defaults and saved picks without hiding explicit alternatives", async () => {

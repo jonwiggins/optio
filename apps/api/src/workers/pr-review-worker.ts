@@ -64,7 +64,10 @@ import {
 } from "../services/run-attachment.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
-import { codexDefaultAuthMode } from "../services/agent-credential-service.js";
+import {
+  codexDefaultAuthMode,
+  claudeDefaultAuthMode,
+} from "../services/agent-credential-service.js";
 import { resolveSecretsForTask, retrieveSecretWithFallback } from "../services/secret-service.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -281,10 +284,7 @@ export function startPrReviewWorker() {
         });
         const agentType = resolvedReview.agentType;
         const resolvedModel = resolvedReview.model;
-        const claudeAuthMode: "api-key" | "max-subscription" | "oauth-token" =
-          ((await retrieveSecretWithFallback("CLAUDE_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as any) ?? "api-key";
+        const claudeAuthMode = await claudeDefaultAuthMode(agentType, workspaceId);
         const codexAuthMode =
           agentType === "codex" ? await codexDefaultAuthMode(workspaceId, userId) : undefined;
         const geminiAuthMode =
@@ -355,7 +355,7 @@ export function startPrReviewWorker() {
           prompt: renderedPrompt,
           repoUrl: review.repoUrl,
           repoBranch: repoConfig.defaultBranch,
-          claudeAuthMode: claudeAuthMode as "api-key" | "max-subscription",
+          claudeAuthMode,
           codexAuthMode,
           optioApiUrl,
           renderedPrompt,
@@ -430,7 +430,7 @@ export function startPrReviewWorker() {
         if (repoConfig.extraPackages) allEnv.OPTIO_EXTRA_PACKAGES = repoConfig.extraPackages;
         if (repoConfig.setupCommands) allEnv.OPTIO_SETUP_COMMANDS = repoConfig.setupCommands;
 
-        if (agentType !== "pi" && claudeAuthMode === "oauth-token") {
+        if (claudeAuthMode === "oauth-token") {
           const oauthToken = await retrieveSecretWithFallback(
             "CLAUDE_CODE_OAUTH_TOKEN",
             "global",

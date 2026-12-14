@@ -7,6 +7,7 @@ import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service
 import { workCredentialProfile } from "../services/pod-isolation.js";
 import {
   credentialRuntime,
+  claudeDefaultAuthMode,
   resolveCredentialForWork,
 } from "../services/agent-credential-service.js";
 import { Worker, Queue } from "bullmq";
@@ -379,13 +380,11 @@ export function startTaskWorker() {
         // Personal work runs with its owner's secrets; organization work never
         // sees anyone's (see services/work-ownership.ts).
         const runOwnerUserId = task.ownerUserId ?? null;
-        const claudeAuthMode =
-          ((await retrieveSecretWithFallback(
-            "CLAUDE_AUTH_MODE",
-            "global",
-            taskWorkspaceId,
-            runOwnerUserId,
-          ).catch(() => null)) as any) ?? "api-key";
+        const claudeAuthMode = await claudeDefaultAuthMode(
+          task.agentType,
+          taskWorkspaceId,
+          runOwnerUserId,
+        );
         const geminiAuthMode =
           ((await retrieveSecretWithFallback(
             "GEMINI_AUTH_MODE",
@@ -690,7 +689,7 @@ export function startTaskWorker() {
         }
 
         // For max-subscription mode, fetch the OAuth token from the auth proxy
-        if (task.agentType !== "pi" && claudeAuthMode === "max-subscription") {
+        if (claudeAuthMode === "max-subscription") {
           const { getClaudeAuthToken } = await import("../services/auth-service.js");
           const authResult = getClaudeAuthToken();
           if (authResult.available && authResult.token) {
@@ -704,7 +703,7 @@ export function startTaskWorker() {
         }
 
         // For oauth-token mode, read the token from the secrets store
-        if (task.agentType !== "pi" && claudeAuthMode === "oauth-token") {
+        if (claudeAuthMode === "oauth-token") {
           // Pre-flight: check the cached validation from the background worker
           // to fail fast before wasting ~10s on pod provisioning + worktree setup
           try {

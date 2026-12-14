@@ -252,6 +252,25 @@ function secretCredential(
   };
 }
 
+/**
+ * Codex signs in independently. Pi resolves its chosen provider separately.
+ * Neither should depend on Claude's token validation or receive its secrets.
+ */
+export async function claudeDefaultAuthMode(
+  agentType: string,
+  workspaceId: string | null,
+  ownerUserId?: string | null,
+): Promise<ClaudeAuthMode | undefined> {
+  if (agentType === "codex" || agentType === "pi") return undefined;
+  const mode = await retrieveSecretWithFallback(
+    "CLAUDE_AUTH_MODE",
+    "global",
+    workspaceId,
+    ownerUserId,
+  ).catch(() => null);
+  return (mode ?? "api-key") as ClaudeAuthMode;
+}
+
 /** Only an absent mode implies API-key sign-in. Bedrock is an explicit provider. */
 export async function codexDefaultAuthMode(
   workspaceId?: string | null,

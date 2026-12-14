@@ -5,6 +5,7 @@ import { agentOptionsEnv } from "./agent-options-env.js";
 import { podProviderRuntime, resolveProviderForWork } from "./model-provider-service.js";
 import {
   credentialRuntime,
+  claudeDefaultAuthMode,
   resolveCredentialForWork,
   type CredentialRuntime,
 } from "./agent-credential-service.js";
@@ -63,7 +64,8 @@ export async function pooledAgentEnv(
       );
   const claudeAuthMode = providerRuntime
     ? "bedrock"
-    : (credential?.claudeAuthMode ?? (await secret("CLAUDE_AUTH_MODE")) ?? "api-key");
+    : (credential?.claudeAuthMode ??
+      (await claudeDefaultAuthMode(agent.agentRuntime, workspaceId, ownerUserId)));
 
   const env: Record<string, string> = {
     ...resolvedSecrets,
@@ -73,7 +75,7 @@ export async function pooledAgentEnv(
       : {}),
     OPTIO_PROMPT: prompt,
     OPTIO_AGENT_TYPE: agent.agentRuntime,
-    OPTIO_AUTH_MODE: claudeAuthMode,
+    ...(claudeAuthMode ? { OPTIO_AUTH_MODE: claudeAuthMode } : {}),
     // `model` is the legacy field.
     ...agentOptionsEnv(agent.agentRuntime, agent.agentOptions, agent.model),
   };
@@ -84,18 +86,18 @@ export async function pooledAgentEnv(
     env.OPENAI_BASE_URL = env.OPTIO_OPENCODE_BASE_URL;
     env.OPENAI_API_KEY ||= OPENCODE_PLACEHOLDER_KEY;
   }
-  if (agent.agentRuntime !== "pi" && claudeAuthMode === "api-key") {
+  if (claudeAuthMode === "api-key") {
     const apiKey = await secret("ANTHROPIC_API_KEY");
     if (apiKey) env.ANTHROPIC_API_KEY = apiKey;
   }
-  if (agent.agentRuntime !== "pi" && claudeAuthMode === "oauth-token") {
+  if (claudeAuthMode === "oauth-token") {
     const oauthToken = await secret("CLAUDE_CODE_OAUTH_TOKEN");
     if (!oauthToken) {
       throw new Error("OAuth token mode selected but no CLAUDE_CODE_OAUTH_TOKEN secret found");
     }
     env.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
   }
-  if (agent.agentRuntime !== "pi" && claudeAuthMode === "max-subscription") {
+  if (claudeAuthMode === "max-subscription") {
     const { getClaudeAuthToken } = await import("./auth-service.js");
     const authResult = getClaudeAuthToken();
     if (!authResult.available || !authResult.token) {

@@ -578,8 +578,14 @@ export default function SetupPage() {
   const saveAgentKeysStep = async () => {
     setLoading(true);
     try {
-      // Save Claude auth mode as a secret so the worker knows which mode to use
-      await api.createSecret({ name: "CLAUDE_AUTH_MODE", value: claudeAuthMode });
+      // An untouched selector (including a detected subscription) must never
+      // change the default. Save the mode only after its credential, in the same scope.
+      const saveClaudeMode = () =>
+        api.createSecret({
+          name: "CLAUDE_AUTH_MODE",
+          value: claudeAuthMode,
+          scope: agentSecretScope,
+        });
 
       if (claudeAuthMode === "api-key" && anthropicKey.trim() && anthropicValidated) {
         await api.createSecret({
@@ -587,6 +593,7 @@ export default function SetupPage() {
           value: anthropicKey,
           scope: agentSecretScope,
         });
+        await saveClaudeMode();
       }
       if (claudeAuthMode === "oauth-token" && oauthToken.trim()) {
         await api.createSecret({
@@ -594,16 +601,19 @@ export default function SetupPage() {
           value: oauthToken,
           scope: agentSecretScope,
         });
+        await saveClaudeMode();
       }
       if (claudeAuthMode === "vertex-ai" && claudeVertexProject.trim()) {
         await api.createSecret({
           name: "CLAUDE_VERTEX_PROJECT_ID",
           value: claudeVertexProject.trim(),
+          scope: agentSecretScope,
         });
         if (claudeVertexRegion.trim()) {
           await api.createSecret({
             name: "CLAUDE_VERTEX_REGION",
             value: claudeVertexRegion.trim(),
+            scope: agentSecretScope,
           });
         }
         if (claudeVertexServiceAccountKey.trim()) {
@@ -624,6 +634,7 @@ export default function SetupPage() {
             await api.createSecret({
               name: "CLAUDE_VERTEX_SERVICE_ACCOUNT_KEY",
               value: claudeVertexServiceAccountKey,
+              scope: agentSecretScope,
             });
           } catch (e) {
             if (e instanceof Error) {
@@ -632,6 +643,7 @@ export default function SetupPage() {
             throw new Error("Service account key must be valid JSON");
           }
         }
+        await saveClaudeMode();
       }
       if (openaiKey.trim() && openaiValidated) {
         await api.createSecret({
