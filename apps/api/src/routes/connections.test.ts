@@ -42,11 +42,6 @@ vi.mock("../services/connection-service.js", () => ({
   listConnectionsForRepo: (...args: unknown[]) => mockListConnectionsForRepo(...args),
 }));
 
-const mockGetRepo = vi.fn();
-vi.mock("../services/repo-service.js", () => ({
-  getRepo: (...args: unknown[]) => mockGetRepo(...args),
-}));
-
 import { connectionRoutes } from "./connections.js";
 
 // ─── Helpers ───
@@ -631,7 +626,6 @@ describe("GET /api/repos/:id/connections", () => {
   });
 
   it("returns every connection that applies to the repo, with its agent-type scope", async () => {
-    mockGetRepo.mockResolvedValue({ id: "repo-1", repoUrl: "https://github.com/org/repo" });
     mockListConnectionsForRepo.mockResolvedValue([
       { id: "conn-1", name: "Notion", agentTypes: [] },
       { id: "conn-2", name: "Status page API", agentTypes: ["claude-code"] },
@@ -644,14 +638,14 @@ describe("GET /api/repos/:id/connections", () => {
       { id: "conn-1", name: "Notion", agentTypes: [] },
       { id: "conn-2", name: "Status page API", agentTypes: ["claude-code"] },
     ]);
-    expect(mockListConnectionsForRepo).toHaveBeenCalledWith("https://github.com/org/repo", "ws-1");
+    expect(mockListConnectionsForRepo).toHaveBeenCalledWith({ id: "repo-1" }, "ws-1");
     // Not the per-agent task resolver: an empty agent type matched nothing
     // limited to specific agents.
     expect(mockGetConnectionsForTask).not.toHaveBeenCalled();
   });
 
   it("returns 404 for nonexistent repo", async () => {
-    mockGetRepo.mockResolvedValue(null);
+    mockListConnectionsForRepo.mockResolvedValue(null);
 
     const res = await app.inject({ method: "GET", url: "/api/repos/nonexistent/connections" });
 

@@ -672,16 +672,15 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const { getRepo } = await import("../services/repo-service.js");
-      const repo = await getRepo(req.params.id);
-      if (!repo) return reply.status(404).send({ error: "Repo not found" });
-      const workspaceId = req.user?.workspaceId ?? null;
       const actor = workActor(req);
+      const rows = await connectionService.listConnectionsForRepo(
+        { id: req.params.id },
+        actor.workspaceId,
+      );
+      if (!rows) return reply.status(404).send({ error: "Repo not found" });
       // Personal connections: their owner's (and, by name, admins') — as /api/connections.
       const conns = await withOwnerNames(
-        (await connectionService.listConnectionsForRepo(repo.repoUrl, workspaceId)).filter(
-          (c) => !c.ownerUserId || c.ownerUserId === actor.userId || actor.isAdmin,
-        ),
+        rows.filter((c) => !c.ownerUserId || c.ownerUserId === actor.userId || actor.isAdmin),
       );
       reply.send({ connections: await withManagedBy(conns, "connections") });
     },

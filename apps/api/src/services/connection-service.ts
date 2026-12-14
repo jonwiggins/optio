@@ -1,4 +1,4 @@
-import { eq, and, or, isNull, inArray } from "drizzle-orm";
+import { eq, and, or, isNull, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { connectionProviders, connections, connectionAssignments, repos } from "../db/schema.js";
 import { decrypt, encrypt } from "./secret-service.js";
@@ -16,7 +16,8 @@ import type {
   ConnectionProviderMcpConfig,
   IdOverrides,
 } from "@optio/shared";
-import { loadWithOverrides } from "@optio/shared";
+import { loadWithOverrides, normalizeRepoUrl } from "@optio/shared";
+import { getDefaultWorkspaceId } from "./repo-service.js";
 import { assertConnectionProviderAllowed, connectionProviderRefusal } from "./feature-guard.js";
 
 // ── Built-in provider definitions ─────────────────────────────────────────
@@ -789,10 +790,17 @@ export async function seedBuiltInProviders(): Promise<void> {
 
 // ── Connection CRUD ───────────────────────────────────────────────────────
 
+/** Workspace connections plus those defined for the whole installation. */
+function connectionScope(workspaceId: string | null) {
+  return workspaceId
+    ? or(eq(connections.workspaceId, workspaceId), isNull(connections.workspaceId))!
+    : isNull(connections.workspaceId);
+}
+
 export async function listConnections(workspaceId?: string | null): Promise<Connection[]> {
   const conditions = [];
-  if (workspaceId) {
-    conditions.push(or(eq(connections.workspaceId, workspaceId), isNull(connections.workspaceId))!);
+  if (workspaceId !== undefined) {
+    conditions.push(connectionScope(workspaceId ?? (await getDefaultWorkspaceId())));
   }
 
   const query =
@@ -1122,32 +1130,65 @@ function assignmentAgentTypes(a: AssignmentRow): string[] {
   return a.agentTypes ?? [];
 }
 
+type AssignmentScope = {
+  workspaceId: string | null;
+  repoId: string | null;
+  inWorkspace: SQL;
+};
+
+/** The clone URL, keeping the whole path and any non-default HTTPS port. */
+const assignmentUrl = (url: string) =>
+  normalizeRepoUrl(url).replace(/^(https:\/\/[^/:]+):443\//, "$1/");
+
+/**
+ * Work supplies a URL. The repo page already has an id. Resolve either
+ * within the workspace, using Default before a legacy NULL registration
+ * only when work has no workspace (as with sign-in disabled).
+ */
+async function assignmentScope(
+  repo: string | { id: string },
+  workspaceId?: string | null,
+): Promise<AssignmentScope> {
+  const scope = workspaceId ?? (await getDefaultWorkspaceId());
+  const inWorkspace = workspaceId
+    ? eq(repos.workspaceId, workspaceId)
+    : or(isNull(repos.workspaceId), scope ? eq(repos.workspaceId, scope) : undefined)!;
+  const result = { workspaceId: scope, inWorkspace };
+  if (!repo) return { ...result, repoId: null };
+
+  // As in reconcile-snapshot, narrow large workspaces before transferring
+  // rows. Only the full clone URL comparison can grant an assignment.
+  const url = typeof repo === "string" ? assignmentUrl(repo) : null;
+  const name = url?.split("/").at(-1);
+  const filter =
+    typeof repo !== "string"
+      ? eq(repos.id, repo.id)
+      : name && /^[a-z0-9_.-]+$/.test(name)
+        ? sql`strpos(lower(${repos.repoUrl}), ${name}) > 0`
+        : undefined;
+  const candidates = await db
+    .select({ id: repos.id, repoUrl: repos.repoUrl, workspaceId: repos.workspaceId })
+    .from(repos)
+    .where(and(inWorkspace, filter));
+  const matches = url ? candidates.filter((r) => assignmentUrl(r.repoUrl) === url) : candidates;
+  const preferred = matches.filter((r) => r.workspaceId === scope);
+  const rows = preferred.length ? preferred : matches;
+  // No repo, or ambiguous legacy spellings: only global assignments apply.
+  return { ...result, repoId: rows.length === 1 ? rows[0].id : null };
+}
+
 /**
  * Every enabled connection in the workspace that has an enabled assignment
  * covering the repo (a global assignment covers every repo), with those
  * assignments. One read path for task injection and the repo listing.
  */
-async function loadRepoConnections(
-  repoUrl: string,
-  workspaceId?: string | null,
-): Promise<
+async function loadRepoConnections({ repoId, workspaceId }: AssignmentScope): Promise<
   Array<{
     connection: typeof connections.$inferSelect;
     provider: typeof connectionProviders.$inferSelect;
     assignments: AssignmentRow[];
   }>
 > {
-  // 1. Find the repo by URL to get its ID
-  const [repo] = await db.select().from(repos).where(eq(repos.repoUrl, repoUrl));
-
-  // 2. Get all enabled connections for the workspace (with provider join)
-  const wsConditions = [eq(connections.enabled, true)];
-  if (workspaceId) {
-    wsConditions.push(
-      or(eq(connections.workspaceId, workspaceId), isNull(connections.workspaceId))!,
-    );
-  }
-
   const connRows = await db
     .select({
       connection: connections,
@@ -1155,11 +1196,11 @@ async function loadRepoConnections(
     })
     .from(connections)
     .innerJoin(connectionProviders, eq(connections.providerId, connectionProviders.id))
-    .where(and(...wsConditions));
+    .where(and(eq(connections.enabled, true), connectionScope(workspaceId)));
 
   if (connRows.length === 0) return [];
 
-  // 3. Get all enabled assignments for these connections
+  // Get all enabled assignments for these connections
   const connIds = connRows.map((r) => r.connection.id);
   const assignmentRows = await db
     .select()
@@ -1171,11 +1212,11 @@ async function loadRepoConnections(
       ),
     );
 
-  // 4. Keep the assignments that cover this repo: global ones (repoId=null)
+  // Keep the assignments that cover this repo: global ones (repoId=null)
   // and the repo's own.
   const byConn = new Map<string, AssignmentRow[]>();
   for (const a of assignmentRows) {
-    if (a.repoId && (!repo || a.repoId !== repo.id)) continue;
+    if (a.repoId && a.repoId !== repoId) continue;
     const list = byConn.get(a.connectionId) ?? [];
     list.push(a);
     byConn.set(a.connectionId, list);
@@ -1203,9 +1244,10 @@ export async function getConnectionsForTask(
   /** The work's own changes (`WorkSettings.connections`): ids added or left out. */
   overrides?: IdOverrides | null,
 ): Promise<TaskConnection[]> {
+  const scope = await assignmentScope(repoUrl, workspaceId);
   return loadWithOverrides(
-    assignedConnections(repoUrl, agentType, workspaceId, ownerUserId),
-    () => usableConnections(overrides?.add ?? [], workspaceId, ownerUserId),
+    assignedConnections(scope, agentType, ownerUserId),
+    () => usableConnections(overrides?.add ?? [], scope.workspaceId, ownerUserId),
     (c) => c.connectionId,
     overrides,
   );
@@ -1251,7 +1293,7 @@ function resolvedConnection(
  */
 async function usableConnections(
   ids: string[],
-  workspaceId?: string | null,
+  workspaceId: string | null,
   ownerUserId?: string | null,
 ): Promise<TaskConnection[]> {
   if (ids.length === 0) return [];
@@ -1263,9 +1305,7 @@ async function usableConnections(
       and(
         inArray(connections.id, ids),
         eq(connections.enabled, true),
-        workspaceId
-          ? or(eq(connections.workspaceId, workspaceId), isNull(connections.workspaceId))
-          : undefined,
+        connectionScope(workspaceId),
       ),
     );
   return rows
@@ -1275,19 +1315,15 @@ async function usableConnections(
 
 /** The connections the repo's (and global) assignments give this agent. */
 async function assignedConnections(
-  repoUrl: string,
+  scope: AssignmentScope,
   agentType: string,
-  workspaceId?: string | null,
   ownerUserId?: string | null,
 ): Promise<TaskConnection[]> {
   const results: TaskConnection[] = [];
 
-  for (const { connection: conn, provider, assignments } of await loadRepoConnections(
-    repoUrl,
-    workspaceId,
-  )) {
+  for (const { connection: conn, provider, assignments } of await loadRepoConnections(scope)) {
     if (conn.ownerUserId && conn.ownerUserId !== (ownerUserId ?? null)) continue;
-    // 5. An assignment that covers this repo AND this agent type (empty
+    // An assignment that covers this repo AND this agent type (empty
     // agentTypes = all agents). Every covering assignment counts — a global
     // one limited to another agent must not hide the repo's own. The repo's
     // own assignment wins over a global one (its permission applies).
@@ -1309,24 +1345,42 @@ async function assignedConnections(
 
 /**
  * Every connection that applies to a repo, for any agent — what
- * `GET /api/repos/:id/connections` lists. Each carries its full assignment
- * list plus `agentTypes`: the agent types it's injected for on this repo
+ * `GET /api/repos/:id/connections` lists. Each carries its assignments
+ * in this workspace plus `agentTypes`: the agent types it's injected for on this repo
  * (union of the covering assignments; empty = every agent).
  */
-export async function listConnectionsForRepo(
-  repoUrl: string,
+export function listConnectionsForRepo(
+  repo: string,
   workspaceId?: string | null,
-): Promise<RepoConnection[]> {
-  const matches = await loadRepoConnections(repoUrl, workspaceId);
+): Promise<RepoConnection[]>;
+export function listConnectionsForRepo(
+  repo: { id: string },
+  workspaceId?: string | null,
+): Promise<RepoConnection[] | null>;
+export async function listConnectionsForRepo(
+  repo: string | { id: string },
+  workspaceId?: string | null,
+): Promise<RepoConnection[] | null> {
+  const scope = await assignmentScope(repo, workspaceId);
+  if (typeof repo !== "string" && !scope.repoId) return null;
+  const matches = await loadRepoConnections(scope);
   if (matches.length === 0) return [];
 
+  // A deployment-wide connection can also have assignments in other workspaces.
+  const visibleRepos = db.select({ id: repos.id }).from(repos).where(scope.inWorkspace);
   const allAssignments = await db
     .select()
     .from(connectionAssignments)
     .where(
-      inArray(
-        connectionAssignments.connectionId,
-        matches.map((m) => m.connection.id),
+      and(
+        inArray(
+          connectionAssignments.connectionId,
+          matches.map((m) => m.connection.id),
+        ),
+        or(
+          isNull(connectionAssignments.repoId),
+          inArray(connectionAssignments.repoId, visibleRepos),
+        ),
       ),
     );
 
