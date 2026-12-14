@@ -6,7 +6,12 @@ import {
   type PrReviewFileComment,
 } from "@optio/shared";
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { ControllerError, requireChange, requireManage, tenant } from "./controller-access.js";
+import {
+  ControllerError,
+  requireChange,
+  requireReviewWorkspace,
+  tenant,
+} from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
@@ -15,11 +20,14 @@ import * as reviews from "./pr-review-service.js";
 async function reviewTarget(p: ControllerPrincipal, id: string, write = false) {
   const work = await getControllerWork(p, id);
   if (work.kind !== "review") throw new ControllerError(400, "Use a review id");
-  if (write) requireChange(p, work.data);
+  if (write) {
+    requireReviewWorkspace(p);
+    requireChange(p, work.data);
+  }
   return work.data;
 }
 export async function createControllerReview(p: ControllerPrincipal, prUrl: string) {
-  requireManage(p);
+  requireReviewWorkspace(p);
   const parsed = parsePrUrl(prUrl);
   if (!parsed) throw new ControllerError(400, "Invalid PR URL");
   const repoUrl = normalizeRepoUrl(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`);
@@ -121,9 +129,15 @@ export async function mergeControllerPr(
   id: string,
   mergeMethod: "merge" | "squash" | "rebase",
 ) {
+  requireReviewWorkspace(p);
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   const prUrl = work.kind === "review" || work.kind === "run" ? work.data.prUrl : null;
   if (!prUrl) throw new ControllerError(400, "This work has no pull request");
-  return reviews.mergePr({ prUrl, mergeMethod, userId: p.actor.userId ?? undefined });
+  return reviews.mergePr({
+    prUrl,
+    mergeMethod,
+    userId: p.actor.userId ?? undefined,
+    workspaceId: p.actor.workspaceId,
+  });
 }

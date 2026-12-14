@@ -41,6 +41,17 @@ Omit both `Authorization` and `X-Workspace-Id`. An invalid credential still
 returns HTTP 401. Listing or creating API keys requires a signed-in user, so
 `GET` and `POST /api/auth/api-keys` also return HTTP 401 in this mode.
 
+With sign-in disabled, you can still list repositories and inspect accessible
+review history and PR status. Listing a repository does not select its
+workspace. MCP tools to create, edit, submit, cancel or repeat reviews, message
+a review agent or merge a PR are unavailable. Review schedules and triggers
+also require sign-in. Other work and scheduling tools keep their usual access.
+
+To manage reviews, [enable sign-in](sign-in.md), sign in as a workspace member
+or admin and connect with a personal API key for that workspace. Run credentials
+with manage access can act within their assigned workspace when sign-in is
+enabled. `optio_context` reports the current workspace and access.
+
 Without credentials, the hostname in the HTTP `Host` header must be
 `localhost`, a literal IPv4 address or IPv6 loopback (`[::1]`). Other IPv6
 addresses and DNS names, including private names, return HTTP 403
