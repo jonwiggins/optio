@@ -1,6 +1,7 @@
 import {
   collectWorkLinks,
   normalizeRepoUrl,
+  parseRepoUrl,
   workLinkFromUrl,
   workLinkIdentity,
   type WorkLink,
@@ -77,11 +78,39 @@ async function taskCheckLink(
  * catalog. Check the exact PR on an unowned, unscoped session or task.
  * Never pass the caller's URL to a credential resolver on this path.
  */
-export async function sessionCheckLink({
-  sessionId,
-  taskId,
-  prUrl,
-}: CheckSource): Promise<WorkLink | null> {
+export async function sessionCheckLink(source: CheckSource): Promise<WorkLink | null> {
+  const link = await savedCheckLink(source);
+  if (!link) return null;
+  const target = parseRepoUrl(link.url);
+  if (target?.host !== "github.com" || target.platform !== "github") return null;
+
+  // The registered path has already tried Default and unscoped repositories.
+  // A raw URL comparison misses :443, /tree/main, and query strings that
+  // resolve to the same provider repository. Check all workspaces, only
+  // after verifying the saved link, and never fetch registration secrets.
+  const registrations = await db.select({ repoUrl: repos.repoUrl }).from(repos);
+  for (const { repoUrl } of registrations) {
+    const repo = parseRepoUrl(repoUrl);
+    if (repo?.host !== target.host) continue;
+    if (
+      githubName(repo.owner) === target.owner.toLowerCase() &&
+      githubName(repo.repo).replace(/\.git$/, "") === target.repo.toLowerCase()
+    )
+      return null;
+  }
+  return link;
+}
+
+// GitHub names are case-insensitive. A URL may spell a letter as a percent escape.
+function githubName(part: string): string {
+  try {
+    return decodeURIComponent(part).toLowerCase();
+  } catch {
+    return part.toLowerCase();
+  }
+}
+
+async function savedCheckLink({ sessionId, taskId, prUrl }: CheckSource): Promise<WorkLink | null> {
   if (!isAuthDisabled() || (taskId && sessionId)) return null;
   const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(prUrl);
   if (
@@ -111,14 +140,6 @@ export async function sessionCheckLink({
     return null;
   };
 
-  // The normal resolver already checked Default and unscoped registrations.
-  // A registration belonging only to another workspace stays unavailable.
-  const [registered] = await db
-    .select({ id: repos.id })
-    .from(repos)
-    .where(inArray(repos.repoUrl, [repoUrl, `${repoUrl}.git`]))
-    .limit(1);
-  if (registered) return null;
   if (taskId) return taskCheckLink(taskId, prUrl, repoUrl, Number(match[3]));
   if (!sessionId) return null;
 

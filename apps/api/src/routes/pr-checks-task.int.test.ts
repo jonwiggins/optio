@@ -1,12 +1,18 @@
+import { workLinkFromUrl } from "@optio/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
-import { localHosts, taskPrs, tasks, users } from "../db/schema.js";
+import { localHosts, localTerminals, repos, taskPrs, tasks, users } from "../db/schema.js";
 import { registerHost } from "../services/local-host-service.js";
+import { createRepo } from "../services/repo-service.js";
 import { updateTaskPr } from "../services/task-service.js";
 import { createWork } from "../services/work-write-service.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
-import { insertRepo, insertWorkspace } from "../test-utils/integration/fixtures.js";
+import {
+  insertRepo,
+  insertSessionWithChatEvents,
+  insertWorkspace,
+} from "../test-utils/integration/fixtures.js";
 import { prReviewRoutes } from "./pr-reviews.js";
 
 vi.mock("../services/github-token-service.js", async (orig) => ({
@@ -95,7 +101,9 @@ async function fixture(runTarget: "local" | "cluster") {
 it.each(["local", "cluster"] as const)(
   "expands a %s coding task's detected PR on an unregistered checkout",
   async (target) => {
-    const { taskId, prUrl, send } = await fixture(target);
+    const { taskId, repoUrl, prUrl, send } = await fixture(target);
+    // A different GitHub host with the same owner and name is unrelated.
+    await insertRepo({ repoUrl: repoUrl.replace("github.com", "github.example.org") });
     const app = await buildRouteTestApp(prReviewRoutes, { user: null });
     try {
       expect((await app.inject({ url: path, query: { prUrl } })).statusCode).toBe(404);
@@ -111,6 +119,53 @@ it.each(["local", "cluster"] as const)(
         ],
       });
       expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      await app.close();
+    }
+  },
+);
+
+it.each(["local", "cluster"] as const)(
+  "denies %s task and session checks when another workspace registered the same GitHub identity",
+  async (target) => {
+    const { taskId, hostId, repoUrl, prUrl, send } = await fixture(target);
+    const workspace = await insertWorkspace();
+    const links = [workLinkFromUrl(prUrl)!];
+    const session =
+      target === "local"
+        ? (
+            await db
+              .insert(localTerminals)
+              .values({ hostId, title: "CI", dir: "/checkout", spec: {}, links })
+              .returning()
+          )[0]
+        : await insertSessionWithChatEvents(0, { links });
+    const app = await buildRouteTestApp(prReviewRoutes, { user: null });
+    try {
+      for (const alias of [
+        repoUrl.replace("github.com", "github.com:443"),
+        repoUrl + "/tree/main",
+        repoUrl + "?tab=readme",
+        repoUrl.toUpperCase() + ".GIT",
+        repoUrl + ".git/tree/main",
+        repoUrl.replace("/acme/", "/%61cme/"),
+      ]) {
+        const registration = await createRepo({
+          repoUrl: alias,
+          fullName: new URL(repoUrl).pathname.slice(1),
+          workspaceId: workspace.id,
+        });
+        const queries: Record<string, string>[] = [
+          { prUrl, taskId },
+          { prUrl, sessionId: session.id },
+        ];
+        for (const query of queries) {
+          const result = await app.inject({ url: path, query });
+          expect(result.statusCode, alias).toBe(404);
+        }
+        expect(send).not.toHaveBeenCalled();
+        await db.delete(repos).where(eq(repos.id, registration.id));
+      }
     } finally {
       await app.close();
     }
