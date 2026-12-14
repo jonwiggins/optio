@@ -85,6 +85,12 @@ export interface RunKillInput {
    * attempt's agent in the same run directory is left alone.
    */
   pid?: number;
+  /** Optional TERM guard. Reconfirm ownership once the exec is open. */
+  afterResult?: {
+    outputBytes: number;
+    quietMs: number;
+    confirm(): Promise<boolean>;
+  };
 }
 
 export interface ContainerRuntime {
