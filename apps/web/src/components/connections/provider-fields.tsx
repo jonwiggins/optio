@@ -6,7 +6,7 @@ import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { inputClass } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
-import { featureAllows } from "@optio/shared";
+import { featureAllows, type ConnectionAssignment } from "@optio/shared";
 import { useFeatures } from "@/hooks/use-features";
 
 /**
@@ -337,11 +337,13 @@ export interface DefaultAssignments {
   allRepos: boolean;
   repoIds: string[];
   agentTypes: string[];
+  /** Existing repos may each have their own set of agents. */
+  repoAgents?: Record<string, string[]>;
 }
 
 export const ALL_REPOS: DefaultAssignments = { allRepos: true, repoIds: [], agentTypes: [] };
 
-/** The rows `POST`/`PATCH /api/connections` take for a `DefaultAssignments`. */
+/** The defaults to send when creating a connection. */
 export function assignmentRows(
   a: DefaultAssignments,
 ): Array<{ repoId: string | null; agentTypes: string[] }> {
@@ -349,15 +351,22 @@ export function assignmentRows(
   return a.repoIds.map((repoId) => ({ repoId, agentTypes: a.agentTypes }));
 }
 
-/** Only an explicit global assignment covers every repo. */
+/** Only enabled rows select a scope. Keep the agent restrictions of disabled
+ * rows in case the user explicitly chooses their scope again. */
 export function assignmentsFromRows(
-  rows: ReadonlyArray<{ repoId?: string | null; agentTypes?: string[] | null }> | null | undefined,
+  rows: readonly ConnectionAssignment[] | null | undefined,
 ): DefaultAssignments {
-  if (!rows?.length) return { allRepos: false, repoIds: [], agentTypes: [] };
-  const agentTypes = rows[0].agentTypes ?? [];
-  const repoIds = rows.map((r) => r.repoId).filter((id): id is string => !!id);
-  if (rows.some((r) => !r.repoId)) return { allRepos: true, repoIds: [], agentTypes };
-  return { allRepos: false, repoIds, agentTypes };
+  const active = (rows ?? []).filter((r) => r.enabled !== false);
+  const global = active.find((r) => !r.repoId) ?? rows?.find((r) => !r.repoId);
+  const repoIds = active.flatMap((r) => (r.repoId ? [r.repoId] : []));
+  return {
+    allRepos: !!global && global.enabled !== false,
+    repoIds,
+    agentTypes: (global ?? active[0])?.agentTypes ?? [],
+    repoAgents: Object.fromEntries(
+      (rows ?? []).flatMap((r) => (r.repoId ? [[r.repoId, r.agentTypes ?? []]] : [])),
+    ),
+  };
 }
 
 interface RepoRow {
@@ -400,13 +409,20 @@ export function DefaultAssignmentsField({
     };
   }, []);
 
-  const toggleAgent = (agent: string) =>
-    onChange({
-      ...value,
-      agentTypes: value.agentTypes.includes(agent)
-        ? value.agentTypes.filter((a) => a !== agent)
-        : [...value.agentTypes, agent],
-    });
+  const agentsFor = (repoId: string | null) =>
+    repoId ? (value.repoAgents?.[repoId] ?? value.agentTypes) : value.agentTypes;
+  const toggleAgent = (repoId: string | null, agent: string) => {
+    const initial = agentsFor(repoId);
+    const next = initial.includes(agent) ? initial.filter((a) => a !== agent) : [...initial, agent];
+    onChange(
+      repoId
+        ? { ...value, repoAgents: { ...value.repoAgents, [repoId]: next } }
+        : { ...value, agentTypes: next },
+    );
+  };
+  const groups =
+    !value.allRepos && value.repoAgents && value.repoIds.length ? value.repoIds : [null];
+
   const toggleRepo = (id: string) =>
     onChange({
       ...value,
@@ -429,8 +445,9 @@ export function DefaultAssignmentsField({
           ]}
         />
         <p className="text-[11px] text-text-muted/80 mt-1.5">
-          Work on these repos gets this connection unless it says otherwise. Jobs and agents pick it
-          on their own form.
+          {value.allRepos
+            ? "Work without a repo also gets this default. Existing repo settings stay in effect."
+            : "Only work on the selected repos gets this connection by default."}
         </p>
       </div>
       {!value.allRepos && (
@@ -459,32 +476,40 @@ export function DefaultAssignmentsField({
           )}
         </div>
       )}
-      <div>
-        <span className="block text-xs text-text-muted mb-1">
-          Agents <span className="text-text-muted/50">(none picked = every agent)</span>
-        </span>
-        <div className="flex flex-wrap gap-2">
-          {AGENT_TYPES.filter((a) => featureAllows("runtimes", a.value, features)).map((agent) => {
-            const on = value.agentTypes.includes(agent.value);
-            return (
-              <button
-                key={agent.value}
-                type="button"
-                aria-pressed={on}
-                onClick={() => toggleAgent(agent.value)}
-                className={cn(
-                  "px-2.5 py-1 rounded-md text-xs border transition-colors",
-                  on
-                    ? "border-primary/50 bg-primary/10 text-primary"
-                    : "border-border text-text-muted hover:bg-bg-hover",
-                )}
-              >
-                {agent.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {groups.map((repoId) => {
+        const repo = repos?.find((r) => r.id === repoId);
+        const label = repo && groups.length > 1 ? `Agents for ${repoLabel(repo)}` : "Agents";
+        return (
+          <div key={repoId ?? "all"} role="group" aria-label={label}>
+            <span className="block text-xs text-text-muted mb-1">
+              {label} <span className="text-text-muted/50">(none picked = every agent)</span>
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {AGENT_TYPES.filter((a) => featureAllows("runtimes", a.value, features)).map(
+                (agent) => {
+                  const on = agentsFor(repoId).includes(agent.value);
+                  return (
+                    <button
+                      key={agent.value}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => toggleAgent(repoId, agent.value)}
+                      className={cn(
+                        "px-2.5 py-1 rounded-md text-xs border transition-colors",
+                        on
+                          ? "border-primary/50 bg-primary/10 text-primary"
+                          : "border-border text-text-muted hover:bg-bg-hover",
+                      )}
+                    >
+                      {agent.label}
+                    </button>
+                  );
+                },
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

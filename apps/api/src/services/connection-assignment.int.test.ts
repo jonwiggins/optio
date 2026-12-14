@@ -7,7 +7,12 @@ import { connectionAssignments, connections, users } from "../db/schema.js";
 import { connectionRoutes } from "../routes/connections.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { insertRepo, insertWorkspace } from "../test-utils/integration/fixtures.js";
-import { createConnection, seedBuiltInProviders } from "./connection-service.js";
+import {
+  createConnection,
+  getConnection,
+  getConnectionsForTask,
+  seedBuiltInProviders,
+} from "./connection-service.js";
 import { getDefaultWorkspaceId } from "./repo-service.js";
 
 beforeAll(async () => {
@@ -121,6 +126,62 @@ describe("connection assignment views", () => {
     }
   });
 
+  it("retains disabled and agent-specific defaults on a read and save", async () => {
+    const ws = await insertWorkspace();
+    const { shared, here, url, stored, hidden } = await setup(ws.id);
+    const [global, local] = await db
+      .insert(connectionAssignments)
+      .values([
+        {
+          connectionId: shared.id,
+          repoId: null,
+          enabled: false,
+          agentTypes: ["codex"],
+          permission: "write",
+        },
+        {
+          connectionId: shared.id,
+          repoId: here.id,
+          agentTypes: ["claude-code"],
+          permission: "full",
+        },
+      ])
+      .returning();
+    const app = await api(ws.id);
+    const active = async (url: string, agent: string) =>
+      (await getConnectionsForTask(url, agent, ws.id)).find((c) => c.connectionId === shared.id);
+    try {
+      const read = (await app.inject({ method: "GET", url })).json().connection;
+      for (const assignments of [
+        read.assignments,
+        [{ repoId: null }, { repoId: here.id.toUpperCase() }],
+      ]) {
+        const saved = await app.inject({ method: "PATCH", url, payload: { assignments } });
+        expect(saved.statusCode).toBe(200);
+        expect(await stored()).toEqual(expect.arrayContaining([global, local, hidden]));
+        expect(await active("", "codex")).toBeUndefined();
+        expect(await active(here.repoUrl, "codex")).toBeUndefined();
+        expect((await active(here.repoUrl, "claude-code"))?.permission).toBe("full");
+      }
+      const edited = await app.inject({
+        method: "PATCH",
+        url,
+        payload: {
+          assignments: [
+            { repoId: null, enabled: true },
+            { repoId: here.id, agentTypes: ["claude-code", "codex"] },
+          ],
+        },
+      });
+      expect(edited.statusCode).toBe(200);
+      expect((await active("", "codex"))?.permission).toBe("write");
+      expect(await active("", "claude-code")).toBeUndefined();
+      expect((await active(here.repoUrl, "codex"))?.permission).toBe("full");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("refuses unavailable repos atomically and limits individual assignment edits", async () => {
     const ws = await insertWorkspace();
     const { shared, here, there, hidden, url, stored } = await setup(ws.id);
@@ -191,7 +252,7 @@ describe("connection assignment views", () => {
         displayName: "Owner",
       })
       .returning();
-    const { url, here, hidden, stored } = await setup(ws.id, owner.id);
+    const { url, here, hidden, stored, shared } = await setup(ws.id, owner.id);
     for (const [role, id, readStatus, editStatus] of [
       ["member", randomUUID(), 404, 403],
       ["admin", randomUUID(), 200, 403],
@@ -208,6 +269,9 @@ describe("connection assignment views", () => {
           payload: { assignments: [{ repoId: here.id }] },
         });
         expect(change.statusCode).toBe(editStatus);
+        const check = await app.inject({ method: "POST", url: url + "/test" });
+        expect(check.statusCode).toBe(editStatus);
+        expect(Boolean((await getConnection(shared.id))?.lastCheckedAt)).toBe(id === owner.id);
         expect(await stored()).toContainEqual(hidden);
       } finally {
         await app.close();
@@ -236,6 +300,12 @@ describe("connection assignment views", () => {
       expect(
         (await app.inject({ method: "GET", url: `/api/connections/${other.id}` })).statusCode,
       ).toBe(404);
+      expect(
+        (await app.inject({ method: "DELETE", url: `/api/connections/${other.id}` })).statusCode,
+      ).toBe(404);
+      expect(await getConnection(other.id)).not.toBeNull();
+      expect((await app.inject({ method: "DELETE", url })).statusCode).toBe(204);
+      expect(await stored()).toEqual([]);
     } finally {
       await app.close();
     }

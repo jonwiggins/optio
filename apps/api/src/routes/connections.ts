@@ -113,9 +113,11 @@ const updateConnectionSchema = z
     assignments: z
       .array(
         z.object({
+          id: z.string().uuid().optional(),
           repoId: z.string().uuid().nullable().optional(),
-          agentTypes: z.array(z.string()).optional(),
+          agentTypes: z.array(z.string()).nullable().optional(),
           permission: z.string().optional(),
+          enabled: z.boolean().optional(),
         }),
       )
       .optional()
@@ -464,7 +466,10 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const existing = await connectionService.getConnection(req.params.id);
+      const existing = await connectionService.getConnection(
+        req.params.id,
+        req.user?.workspaceId ?? null,
+      );
       if (!existing) return reply.status(404).send({ error: "Connection not found" });
       const wsId = req.user?.workspaceId;
       if (wsId && existing.workspaceId && existing.workspaceId !== wsId) {
@@ -526,7 +531,7 @@ export async function connectionRoutes(rawApp: FastifyInstance) {
         }
         const actor = workActor(req);
         const allowed = existing.ownerUserId
-          ? existing.ownerUserId === actor.userId || actor.isAdmin
+          ? existing.ownerUserId === actor.userId
           : actor.isAdmin;
         if (!allowed) {
           return reply.status(403).send({ error: "You can't test this connection" });

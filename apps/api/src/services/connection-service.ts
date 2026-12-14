@@ -10,6 +10,7 @@ import type {
   Connection,
   ConnectionAssignment,
   CreateConnectionAssignmentInput,
+  UpdateConnectionInput,
   ConnectionHealthCheck,
   ConnectionPart,
   RepoConnection,
@@ -882,10 +883,13 @@ export class AssignmentRepoNotFoundError extends Error {
   }
 }
 
+type ConnectionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type AssignmentEdits = NonNullable<UpdateConnectionInput["assignments"]>;
+
 async function insertAssignments(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: ConnectionTx,
   connectionId: string,
-  assignments: CreateConnectionAssignmentInput[],
+  assignments: AssignmentEdits,
   scope?: AssignmentWorkspace,
 ) {
   if (!assignments.length) return [];
@@ -909,6 +913,7 @@ async function insertAssignments(
         repoId: a.repoId ?? null,
         agentTypes: a.agentTypes ?? [],
         permission: a.permission ?? "read",
+        enabled: a.enabled ?? true,
       })),
     )
     .returning();
@@ -974,6 +979,62 @@ export async function createConnection(
   return full!;
 }
 
+/** Match existing rows within the visible set. A saved repo may keep its
+ * own permissions and agents, even alongside a global default. Older clients
+ * send just a repo ID, so omitted fields on a match retain their values. */
+async function replaceAssignments(
+  tx: ConnectionTx,
+  connectionId: string,
+  assignments: AssignmentEdits,
+  scope?: AssignmentWorkspace,
+) {
+  const visible = and(
+    eq(connectionAssignments.connectionId, connectionId),
+    visibleAssignments(scope),
+  );
+  const remaining = await tx.select().from(connectionAssignments).where(visible).for("update");
+  const added: AssignmentEdits = [];
+  for (const input of assignments) {
+    const repoId = input.repoId?.toLowerCase() ?? null;
+    const id = input.id?.toLowerCase();
+    const index = remaining.findIndex((row) =>
+      id
+        ? row.id === id && (input.repoId === undefined || row.repoId === repoId)
+        : row.repoId === repoId,
+    );
+    if (index < 0) {
+      if (id) throw new AssignmentRepoNotFoundError();
+      added.push(input);
+      continue;
+    }
+    const [row] = remaining.splice(index, 1);
+    const { enabled, agentTypes, permission } = input;
+    if (
+      (enabled === undefined || enabled === row.enabled) &&
+      (permission === undefined || permission === row.permission) &&
+      (agentTypes === undefined || JSON.stringify(agentTypes) === JSON.stringify(row.agentTypes))
+    ) {
+      continue;
+    }
+    await tx
+      .update(connectionAssignments)
+      .set({ enabled, agentTypes, permission })
+      .where(and(visible, eq(connectionAssignments.id, row.id)));
+  }
+  if (remaining.length) {
+    await tx.delete(connectionAssignments).where(
+      and(
+        visible,
+        inArray(
+          connectionAssignments.id,
+          remaining.map((row) => row.id),
+        ),
+      ),
+    );
+  }
+  await insertAssignments(tx, connectionId, added, scope);
+}
+
 /**
  * Changes a connection. `config` is merged into what is stored: a secret
  * field that is omitted or empty keeps its value, `null` clears it, a
@@ -982,13 +1043,7 @@ export async function createConnection(
  */
 export async function updateConnection(
   id: string,
-  input: {
-    name?: string;
-    config?: Record<string, unknown>;
-    enabled?: boolean;
-    exportShellEnv?: boolean;
-    assignments?: CreateConnectionAssignmentInput[];
-  },
+  input: UpdateConnectionInput,
   workspaceId?: string | null,
 ): Promise<Connection> {
   const updates: Record<string, unknown> = { updatedAt: new Date() };
@@ -1020,10 +1075,7 @@ export async function updateConnection(
     const scope = await requestScope(workspaceId);
     await db.transaction(async (tx) => {
       await tx.update(connections).set(updates).where(eq(connections.id, id));
-      await tx
-        .delete(connectionAssignments)
-        .where(and(eq(connectionAssignments.connectionId, id), visibleAssignments(scope)));
-      await insertAssignments(tx, id, assignments, scope);
+      await replaceAssignments(tx, id, assignments, scope);
     });
   } else {
     await db.update(connections).set(updates).where(eq(connections.id, id));

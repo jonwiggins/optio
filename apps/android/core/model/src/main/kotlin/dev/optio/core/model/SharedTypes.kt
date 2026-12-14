@@ -653,9 +653,11 @@ data class UpdateConnectionInput(
 ) {
     @Serializable
     data class Assignment(
+        val id: String? = null,
         val repoId: String? = null,
         val agentTypes: List<String>? = null,
         val permission: String? = null,
+        val enabled: Boolean? = null,
     )
 }
 

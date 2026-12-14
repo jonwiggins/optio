@@ -166,9 +166,11 @@ export interface UpdateConnectionInput {
   exportShellEnv?: boolean;
   /** When given, replaces global assignments and repo assignments in the current workspace. */
   assignments?: Array<{
+    id?: string;
     repoId?: string | null;
-    agentTypes?: string[];
+    agentTypes?: string[] | null;
     permission?: string;
+    enabled?: boolean;
   }>;
 }
 
