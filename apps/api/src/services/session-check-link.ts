@@ -16,6 +16,7 @@ import {
   sessionPrs,
   taskPrs,
   tasks,
+  workspaces,
 } from "../db/schema.js";
 import { isPromptPruned } from "./pruned-run.js";
 import { isAuthDisabled } from "./oauth/index.js";
@@ -84,21 +85,27 @@ export async function sessionCheckLink(source: CheckSource): Promise<WorkLink | 
   const target = parseRepoUrl(link.url);
   if (target?.host !== "github.com" || target.platform !== "github") return null;
 
-  // The registered path has already tried Default and unscoped repositories.
-  // A raw URL comparison misses :443, /tree/main, and query strings that
-  // resolve to the same provider repository. Check all workspaces, only
-  // after verifying the saved link, and never fetch registration secrets.
-  const registrations = await db.select({ repoUrl: repos.repoUrl }).from(repos);
-  for (const { repoUrl } of registrations) {
+  // The registered lookup uses normalized URLs and can miss :443, /tree/main
+  // or a query string. Match provider identities across all workspaces, using
+  // the same eligible scopes as getRepoByUrl(url, null). Only a saved link
+  // reaches this point, and no registration supplies credentials here.
+  const registrations = await db
+    .select({ repoUrl: repos.repoUrl, workspaceId: repos.workspaceId, slug: workspaces.slug })
+    .from(repos)
+    .leftJoin(workspaces, eq(repos.workspaceId, workspaces.id));
+  let foreignMatch = false;
+  for (const { repoUrl, workspaceId, slug } of registrations) {
     const repo = parseRepoUrl(repoUrl);
     if (repo?.host !== target.host) continue;
     if (
-      githubName(repo.owner) === target.owner.toLowerCase() &&
-      githubName(repo.repo).replace(/\.git$/, "") === target.repo.toLowerCase()
+      githubName(repo.owner) !== target.owner.toLowerCase() ||
+      githubName(repo.repo).replace(/\.git$/, "") !== target.repo.toLowerCase()
     )
-      return null;
+      continue;
+    if (workspaceId === null || slug === "default") return link;
+    foreignMatch = true;
   }
-  return link;
+  return foreignMatch ? null : link;
 }
 
 // GitHub names are case-insensitive. A URL may spell a letter as a percent escape.

@@ -2,7 +2,16 @@ import { workLinkFromUrl } from "@optio/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
-import { localHosts, localTerminals, repos, taskPrs, tasks, users } from "../db/schema.js";
+import {
+  localHosts,
+  localTerminals,
+  repos,
+  taskPrs,
+  tasks,
+  users,
+  workspaces,
+} from "../db/schema.js";
+import { getGitHubToken } from "../services/github-token-service.js";
 import { registerHost } from "../services/local-host-service.js";
 import { createRepo } from "../services/repo-service.js";
 import { updateTaskPr } from "../services/task-service.js";
@@ -17,7 +26,7 @@ import { prReviewRoutes } from "./pr-reviews.js";
 
 vi.mock("../services/github-token-service.js", async (orig) => ({
   ...(await orig<typeof import("../services/github-token-service.js")>()),
-  getGitHubToken: async () => "test-only",
+  getGitHubToken: vi.fn(async () => "test-only"),
 }));
 
 afterEach(() => {
@@ -126,10 +135,14 @@ it.each(["local", "cluster"] as const)(
 );
 
 it.each(["local", "cluster"] as const)(
-  "denies %s task and session checks when another workspace registered the same GitHub identity",
+  "allows saved %s task and session links for Default or unscoped aliases, denies foreign-only aliases",
   async (target) => {
     const { taskId, hostId, repoUrl, prUrl, send } = await fixture(target);
     const workspace = await insertWorkspace();
+    const [defaultWorkspace] = await db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.slug, "default"));
     const links = [workLinkFromUrl(prUrl)!];
     const session =
       target === "local"
@@ -141,6 +154,13 @@ it.each(["local", "cluster"] as const)(
           )[0]
         : await insertSessionWithChatEvents(0, { links });
     const app = await buildRouteTestApp(prReviewRoutes, { user: null });
+    const signedIn = await buildRouteTestApp(prReviewRoutes, {
+      user: { id: crypto.randomUUID(), workspaceId: crypto.randomUUID(), workspaceRole: "viewer" },
+    });
+    const queries: Record<string, string>[] = [
+      { prUrl, taskId },
+      { prUrl, sessionId: session.id },
+    ];
     try {
       for (const alias of [
         repoUrl.replace("github.com", "github.com:443"),
@@ -155,19 +175,36 @@ it.each(["local", "cluster"] as const)(
           fullName: new URL(repoUrl).pathname.slice(1),
           workspaceId: workspace.id,
         });
-        const queries: Record<string, string>[] = [
-          { prUrl, taskId },
-          { prUrl, sessionId: session.id },
-        ];
+        send.mockClear();
+        vi.mocked(getGitHubToken).mockClear();
         for (const query of queries) {
           const result = await app.inject({ url: path, query });
           expect(result.statusCode, alias).toBe(404);
         }
         expect(send).not.toHaveBeenCalled();
+        expect(getGitHubToken).not.toHaveBeenCalled();
+
+        // Keep the foreign registration. A matching eligible scope allows the saved
+        // link but must never choose another workspace's credential.
+        for (const workspaceId of [defaultWorkspace.id, null]) {
+          const eligible = await insertRepo({ repoUrl: registration.repoUrl, workspaceId });
+          vi.mocked(getGitHubToken).mockClear();
+          expect((await app.inject({ url: path, query: { prUrl } })).statusCode).toBe(404);
+          for (const query of queries) {
+            expect((await signedIn.inject({ url: path, query })).statusCode).toBe(404);
+            const result = await app.inject({ url: path, query });
+            expect(result.statusCode, alias).toBe(200);
+            expect(result.json().headSha).toBe("actualhead");
+          }
+          expect(vi.mocked(getGitHubToken).mock.calls).toEqual(
+            queries.map(() => [{ server: true, workspaceId: null }]),
+          );
+          await db.delete(repos).where(eq(repos.id, eligible.id));
+        }
         await db.delete(repos).where(eq(repos.id, registration.id));
       }
     } finally {
-      await app.close();
+      await Promise.all([app.close(), signedIn.close()]);
     }
   },
 );
