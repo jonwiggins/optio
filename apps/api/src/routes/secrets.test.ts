@@ -100,6 +100,17 @@ describe("POST /api/secrets", () => {
     app = await buildTestApp();
   });
 
+  it.each([
+    ["CODEX_AUTH_MODE", "app-server"],
+    ["CODEX_APP_SERVER_URL", "ws://never-show-this"],
+  ])("refuses obsolete setup writes for %s without echoing an endpoint", async (name, value) => {
+    const res = await app.inject({ method: "POST", url: "/api/secrets", payload: { name, value } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain("OPENAI_API_KEY");
+    expect(res.body).not.toContain("never-show-this");
+    expect(mockStoreSecret).not.toHaveBeenCalled();
+  });
+
   it("creates a secret with workspaceId stripped for global scope (#509)", async () => {
     mockStoreSecret.mockResolvedValue(undefined);
 

@@ -1,25 +1,46 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  type ReactNode,
+} from "react";
 import { AlertTriangle } from "lucide-react";
 import { api } from "@/lib/api-client";
 import { useIsTokenRefreshBannerMounted } from "@/components/token-refresh-banner";
+
+// Share the existing status poll. A failed run can trigger an immediate
+// warning but only the validation result identifies the deployment token.
+const DeploymentTokenExpired = createContext(false);
+
+export function useDeploymentTokenExpired() {
+  return useContext(DeploymentTokenExpired);
+}
 
 /**
  * Global banner shown on all pages when the Claude OAuth token is expired.
  * Listens for auth:failed WebSocket events and periodically checks auth status
  * so the banner appears proactively — before a task is launched and fails.
  */
-export function GlobalAuthBanner() {
-  const [expired, setExpired] = useState(false);
+export function GlobalAuthProvider({ children }: { children: ReactNode }) {
+  const [deploymentExpired, setDeploymentExpired] = useState(false);
+  const request = useRef(0);
+  const [recentFailure, setRecentFailure] = useState(false);
   const [lastValidated, setLastValidated] = useState<string | null>(null);
   const widgetMounted = useIsTokenRefreshBannerMounted();
 
   const checkAuth = useCallback(async () => {
+    const id = ++request.current;
     try {
       const res = await api.getAuthStatus();
-      setExpired(res.subscription.expired === true);
-      setLastValidated((res.subscription as any).lastValidated ?? null);
+      if (id !== request.current) return;
+      setDeploymentExpired(res.subscription.expired === true);
+      setRecentFailure(false);
+      setLastValidated(res.subscription.lastValidated ?? null);
     } catch {
       // Network error — don't show banner
     }
@@ -34,7 +55,8 @@ export function GlobalAuthBanner() {
 
     // Listen for auth:failed events from WebSocket to show banner immediately
     const onAuthFailed = () => {
-      setExpired(true);
+      setRecentFailure(true);
+      void checkAuth();
     };
 
     // Listen for token updates to dismiss banner immediately
@@ -52,8 +74,17 @@ export function GlobalAuthBanner() {
     };
   }, [checkAuth]);
 
-  if (!expired || widgetMounted) return null;
+  return (
+    <DeploymentTokenExpired.Provider value={deploymentExpired}>
+      {(deploymentExpired || recentFailure) && !widgetMounted && (
+        <GlobalAuthBanner lastValidated={lastValidated} />
+      )}
+      {children}
+    </DeploymentTokenExpired.Provider>
+  );
+}
 
+function GlobalAuthBanner({ lastValidated }: { lastValidated: string | null }) {
   const validatedAgo = lastValidated ? formatTimeAgo(lastValidated) : null;
 
   return (

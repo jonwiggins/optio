@@ -287,14 +287,6 @@ export function startPrReviewWorker() {
           ((await retrieveSecretWithFallback("CODEX_AUTH_MODE", "global", workspaceId).catch(
             () => null,
           )) as "api-key" | "app-server" | null) ?? "api-key";
-        const codexAppServerUrl =
-          codexAuthMode === "app-server"
-            ? (((await retrieveSecretWithFallback(
-                "CODEX_APP_SERVER_URL",
-                "global",
-                workspaceId,
-              ).catch(() => null)) as string | undefined) ?? undefined)
-            : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback("GEMINI_AUTH_MODE", "global", workspaceId).catch(
             () => null,
@@ -365,7 +357,6 @@ export function startPrReviewWorker() {
           repoBranch: repoConfig.defaultBranch,
           claudeAuthMode: claudeAuthMode as "api-key" | "max-subscription",
           codexAuthMode,
-          codexAppServerUrl,
           optioApiUrl,
           renderedPrompt,
           taskFileContent,

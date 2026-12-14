@@ -18,6 +18,7 @@ import {
   type VerifyAgentCredentialInput,
   type VerifyAgentCredentialResult,
 } from "@optio/shared";
+import { CODEX_APP_SERVER_ERROR } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
 import { secrets } from "../db/schema.js";
 import { listModelProviders } from "./model-provider-service.js";
@@ -105,18 +106,7 @@ const SPECS: Record<string, CredentialSpec[]> = {
       addable: false,
     },
   ],
-  codex: [
-    OPENAI_KEY,
-    {
-      secretName: "CODEX_APP_SERVER_URL",
-      method: "app-server",
-      label: "Codex app-server",
-      input: "url",
-      verifiable: false,
-      addable: true,
-      hint: "The URL of a Codex app-server signed in with a ChatGPT plan.",
-    },
-  ],
+  codex: [OPENAI_KEY],
   gemini: [
     {
       secretName: "GEMINI_API_KEY",
@@ -215,6 +205,7 @@ const MODE_OF: Record<string, Record<string, string>> = {
     ANTHROPIC_API_KEY: "api-key",
     CLAUDE_VERTEX_PROJECT_ID: "vertex-ai",
   },
+  // Recognize old defaults only to refuse them, never to offer them.
   codex: { OPENAI_API_KEY: "api-key", CODEX_APP_SERVER_URL: "app-server" },
   gemini: { GEMINI_API_KEY: "api-key", GOOGLE_CLOUD_PROJECT: "vertex-ai" },
 };
@@ -372,6 +363,9 @@ export async function createAgentCredential(
   actor: Actor,
   input: CreateAgentCredentialInput,
 ): Promise<AgentCredential> {
+  if (input.agentType === "codex" && input.secretName === "CODEX_APP_SERVER_URL") {
+    throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  }
   const spec = credentialSpec(input.agentType, input.secretName);
   if (!spec || !spec.addable) {
     throw new AgentCredentialError(
@@ -380,15 +374,6 @@ export async function createAgentCredential(
   }
   const value = input.value.trim();
   if (!value) throw new AgentCredentialError("Enter the value");
-  if (spec.input === "url") {
-    let ok = false;
-    try {
-      ok = /^https?:$/.test(new URL(value).protocol);
-    } catch {
-      ok = false;
-    }
-    if (!ok) throw new AgentCredentialError("Enter an http(s) URL");
-  }
   // The legacy "workspace" owner stores a deployment-wide global secret.
   if (input.owner === "workspace" && !isAuthDisabled()) {
     const allowed =
@@ -479,6 +464,9 @@ export async function verifyAgentCredential(
   input: VerifyAgentCredentialInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<VerifyAgentCredentialResult> {
+  if (input.agentType === "codex" && input.secretName === "CODEX_APP_SERVER_URL") {
+    return { valid: false, error: CODEX_APP_SERVER_ERROR };
+  }
   const spec = credentialSpec(input.agentType, input.secretName);
   if (!spec) {
     return {
@@ -525,7 +513,18 @@ export async function resolveCredentialForWork(
   use: CredentialUse,
 ): Promise<PickedCredential | null> {
   const raw = use.agentOptions?.[AGENT_CREDENTIAL_OPTION_KEY];
-  if (raw === undefined || raw === null || raw === "") return null;
+  if (raw === undefined || raw === null || raw === "") {
+    if (
+      use.agentType === "codex" &&
+      use.runsOn === "pod" &&
+      !modelProviderIdFrom(use.agentOptions) &&
+      (await defaultSecretName("codex", use.workspaceId ?? null, use.ownerUserId ?? null)) ===
+        "CODEX_APP_SERVER_URL"
+    ) {
+      throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+    }
+    return null;
+  }
   const id = secretIdFromCredential(raw);
   if (!id) throw new AgentCredentialError('credential must be "secret:<id>"');
   if (modelProviderIdFrom(use.agentOptions)) {
@@ -541,14 +540,10 @@ export async function resolveCredentialForWork(
     throw new AgentCredentialError("The credential this work uses was removed — pick another");
   }
   const { row, value } = found;
-  const spec = credentialSpec(use.agentType, row.name);
-  if (!spec) {
-    throw new AgentCredentialError(`${row.name} isn't a credential ${use.agentType} takes`);
-  }
   if (row.scope === "user") {
     if (!row.userId || row.userId !== (use.ownerUserId ?? null)) {
       throw new AgentCredentialError(
-        `"${spec.label}" is one person's own credential — only work they own can use it`,
+        "This is one person's own credential — only work they own can use it",
       );
     }
   } else if (
@@ -556,6 +551,13 @@ export async function resolveCredentialForWork(
     (row.workspaceId && row.workspaceId !== (use.workspaceId ?? null))
   ) {
     throw new AgentCredentialError("The credential this work uses was removed — pick another");
+  }
+  if (use.agentType === "codex" && row.name === "CODEX_APP_SERVER_URL") {
+    throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  }
+  const spec = credentialSpec(use.agentType, row.name);
+  if (!spec) {
+    throw new AgentCredentialError(`${row.name} isn't a credential ${use.agentType} takes`);
   }
   return {
     id: secretCredentialId(row.id),
@@ -582,7 +584,6 @@ export interface CredentialRuntime {
   env: Record<string, string>;
   claudeAuthMode?: ClaudeAuthMode;
   codexAuthMode?: CodexAuthMode;
-  codexAppServerUrl?: string;
   geminiAuthMode?: GeminiAuthMode;
 }
 
@@ -597,7 +598,7 @@ export function credentialRuntime(
       return mode ? { env, claudeAuthMode: mode as ClaudeAuthMode } : { env };
     case "codex":
       if (mode === "app-server") {
-        return { env, codexAuthMode: "app-server", codexAppServerUrl: picked.value };
+        throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
       }
       return { env, codexAuthMode: "api-key" };
     case "gemini":

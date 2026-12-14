@@ -30,19 +30,19 @@ describe("buildPooledAgentCommand — opencode", () => {
 });
 
 describe("buildPooledAgentCommand — codex", () => {
-  it("signs in through a picked app-server instead of a key", () => {
-    const lines = buildPooledAgentCommand(
-      "codex",
-      {
-        OPTIO_PROMPT: "hi",
-        OPTIO_CODEX_AUTH_MODE: "app-server",
-        OPTIO_CODEX_APP_SERVER_URL: "http://as:1455",
-      },
-      opts,
-    );
-    expect(lines.find((l) => l.startsWith("codex exec"))).toContain(
-      "--app-server 'http://as:1455'",
-    );
+  it("refuses a legacy app-server environment even with a stray OpenAI key", () => {
+    expect(() =>
+      buildPooledAgentCommand(
+        "codex",
+        {
+          OPTIO_PROMPT: "hi",
+          OPENAI_API_KEY: "sk-stored",
+          OPTIO_CODEX_AUTH_MODE: "app-server",
+          OPTIO_CODEX_APP_SERVER_URL: "http://as:1455",
+        },
+        opts,
+      ),
+    ).toThrow(/app-server.*OPENAI_API_KEY/);
   });
 
   it("passes no app-server flag otherwise", () => {
@@ -93,17 +93,10 @@ describe("buildPooledAgentCommand — codex", () => {
     expect(keyCodexSees({})).toBe("unset");
   });
 
-  it("does not sign a Bedrock or app-server run in with a stray OpenAI key", () => {
+  it("does not sign a Bedrock run in with a stray OpenAI key", () => {
     expect(keyCodexSees({ OPENAI_API_KEY: "sk-stored", OPTIO_CODEX_AUTH_MODE: "bedrock" })).toBe(
       "unset",
     );
-    expect(
-      keyCodexSees({
-        OPENAI_API_KEY: "sk-stored",
-        OPTIO_CODEX_AUTH_MODE: "app-server",
-        OPTIO_CODEX_APP_SERVER_URL: "http://as:1455",
-      }),
-    ).toBe("unset");
   });
 });
 

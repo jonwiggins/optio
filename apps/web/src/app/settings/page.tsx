@@ -2310,6 +2310,17 @@ function DeploymentSecrets() {
         connects to lives under Library → Connections.
       </p>
 
+      {secrets.some(
+        (secret) => secret.name === "CODEX_APP_SERVER_URL" && secret.scope === "global",
+      ) && (
+        <p className="text-xs text-warning">
+          Codex pods no longer use the saved app-server URL. For the default sign-in, save
+          <code> OPENAI_API_KEY</code> and set <code>CODEX_AUTH_MODE</code> to <code>api-key</code>.
+          In saved work that used the URL, choose a new sign-in under Who. To use your ChatGPT
+          login, run on My machine instead.
+        </p>
+      )}
+
       {secrets.length > 0 ? (
         <ul className={LIST}>
           {secrets.map((secret) => (

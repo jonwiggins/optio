@@ -79,7 +79,7 @@ describe("pooledProviderSecrets with a picked credential", () => {
     expect(resolve.mock.calls[0][0]).not.toContain("ANTHROPIC_API_KEY");
   });
 
-  it("lets a Codex app-server credential run without an OpenAI key", async () => {
+  it("uses a picked Codex API key without fetching another key", async () => {
     const resolve = vi.fn(async (names: string[]) =>
       Object.fromEntries(names.map((n) => [n, "v"])),
     );
@@ -89,9 +89,8 @@ describe("pooledProviderSecrets with a picked credential", () => {
       stored({}),
       resolve,
       {
-        env: { CODEX_APP_SERVER_URL: "http://as:1455" },
-        codexAuthMode: "app-server",
-        codexAppServerUrl: "http://as:1455",
+        env: { OPENAI_API_KEY: "sk-picked" },
+        codexAuthMode: "api-key",
       },
     );
     expect(resolve).toHaveBeenCalledWith([]);

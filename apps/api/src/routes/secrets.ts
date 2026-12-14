@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { CODEX_APP_SERVER_ERROR } from "@optio/agent-adapters";
 import * as secretService from "../services/secret-service.js";
 import { actorOf } from "../services/ownership.js";
 import { getMembershipRole } from "../services/workspace-service.js";
@@ -200,11 +201,18 @@ export async function secretRoutes(rawApp: FastifyInstance) {
           "workspace scopes require a workspace admin, and members manage their own secrets.",
         tags: ["Setup & Settings"],
         body: createSecretSchema,
-        response: { 201: SecretCreatedResponseSchema },
+        response: { 201: SecretCreatedResponseSchema, 400: ErrorResponseSchema },
       },
     },
     async (req, reply) => {
       const input = req.body;
+      // Older setup clients wrote these directly, bypassing the credential picker.
+      if (
+        input.name === "CODEX_APP_SERVER_URL" ||
+        (input.name === "CODEX_AUTH_MODE" && input.value.trim() === "app-server")
+      ) {
+        return reply.status(400).send({ error: CODEX_APP_SERVER_ERROR });
+      }
       const workspaceId = req.user?.workspaceId ?? null;
       const userId = req.user?.id ?? null;
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Check, Copy, ExternalLink, Key, Laptop, Loader2 } from "lucide-react";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api-client";
 import { toast } from "sonner";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -33,9 +34,10 @@ export function useIsTokenRefreshBannerMounted() {
  * login. Polled while the banner is up: starting the daemon on your laptop
  * should make the one-click button appear without a reload.
  */
-function useCredentialHosts(): Array<{ id: string; name: string }> {
+function useCredentialHosts(enabled: boolean): Array<{ id: string; name: string }> {
   const [hosts, setHosts] = useState<Array<{ id: string; name: string }>>([]);
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -58,24 +60,38 @@ function useCredentialHosts(): Array<{ id: string; name: string }> {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
-  return hosts;
+  }, [enabled]);
+  return enabled ? hosts : [];
 }
 
-export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise<void> } = {}) {
+export function TokenRefreshBanner({
+  deployment = false,
+  onSaved,
+}: { deployment?: boolean; onSaved?: () => void | Promise<void> } = {}) {
+  const { isAdmin, isDeploymentAdmin, authDisabled, user } = useCurrentUser();
+  const global = deployment || authDisabled;
+  const canSave = (isAdmin || user?.workspaceRole === "member") && (!global || isDeploymentAdmin);
+  // The machine endpoint updates the global secret and requires BOTH roles.
+  const hosts = useCredentialHosts(global && isAdmin && isDeploymentAdmin);
   const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
-  const hosts = useCredentialHosts();
   const [refreshingHost, setRefreshingHost] = useState<string | null>(null);
+
+  const saved = async () => {
+    if (global) window.dispatchEvent(new Event("optio:auth-status-changed"));
+    await onSaved?.();
+  };
 
   const handleRefreshFromHost = async (host: { id: string; name: string }) => {
     setRefreshingHost(host.id);
     try {
       await api.refreshClaudeTokenFromHost(host.id);
       toast.success(`Token refreshed from ${host.name}`);
-      await onSaved?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to refresh from that machine");
+      await saved();
+    } catch {
+      toast.error(
+        "Could not refresh the deployment token. Check the Claude login on that machine.",
+      );
     }
     setRefreshingHost(null);
   };
@@ -96,16 +112,16 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
       const result = await api.createSecret({
         name: "CLAUDE_CODE_OAUTH_TOKEN",
         value: token.trim(),
-        scope: "user",
+        scope: global ? "global" : "user",
       });
       if (result.validation && !result.validation.valid) {
-        toast.error(`Token saved but validation failed: ${result.validation.error}`);
+        toast.error("Token saved but validation failed. Check the Claude login and try again.");
       } else {
         toast.success("Token updated — tasks will use it on next run");
         // Directly trigger a usage refetch so the banner dismisses without
         // waiting on the WebSocket event or the 5-minute poll. If validation
         // failed we leave the banner up so the user can try again.
-        await onSaved?.();
+        await saved();
       }
       setToken("");
     } catch {
@@ -114,6 +130,14 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
     setSaving(false);
   };
 
+  if (!canSave) {
+    return (
+      <div className="rounded-xl border border-warning/30 bg-warning/5 p-4 text-sm">
+        Claude OAuth token expired. Ask a deployment admin to replace the expired token.
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-xl border border-warning/30 bg-warning/5 p-4 space-y-2">
       <div className="flex items-start gap-2.5">
@@ -121,7 +145,9 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium text-text-heading">Claude OAuth token expired</div>
           <div className="text-xs text-text-muted mt-0.5">
-            Tasks will fail until a new token is provided.
+            {global
+              ? "Replacing this token shares the Claude login with all work using the deployment credential."
+              : "Pasting a token updates your own credential for private work."}
           </div>
         </div>
       </div>
@@ -129,7 +155,7 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
       {hosts.length > 0 && (
         <div className="p-2.5 rounded-md bg-primary/5 border border-primary/30">
           <div className="text-[10px] uppercase tracking-wider text-text-muted mb-1.5">
-            One click: use the login on your machine
+            Use the login on your machine
           </div>
           <div className="flex flex-wrap gap-2">
             {hosts.map((host) => (
@@ -137,7 +163,7 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
                 key={host.id}
                 size="sm"
                 onClick={() => handleRefreshFromHost(host)}
-                disabled={refreshingHost !== null}
+                disabled={refreshingHost !== null || saving}
               >
                 {refreshingHost === host.id ? <Loader2 className="animate-spin" /> : <Laptop />}
                 Refresh from {host.name}
@@ -145,15 +171,14 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
             ))}
           </div>
           <div className="text-[11px] text-text-muted mt-1.5">
-            Optio Local reads the token Claude Code already holds there — nothing to copy. Or, by
-            hand:
+            Optio Local copies the access token from Claude Code on your machine to the deployment.
           </div>
         </div>
       )}
 
       <div className="p-2.5 rounded-md bg-bg/50 border border-border">
         <div className="text-[10px] uppercase tracking-wider text-text-muted mb-1.5">
-          1. Copy your token
+          1. Run <code>claude setup-token</code> or copy your token from macOS Keychain
         </div>
         <div className="relative group">
           <pre className="text-[11px] text-text/80 whitespace-pre-wrap font-mono bg-bg-card rounded px-2.5 py-2 border border-border select-all break-all">
@@ -184,9 +209,13 @@ export function TokenRefreshBanner({ onSaved }: { onSaved?: () => void | Promise
             placeholder="Paste token here"
             className={inputClass({ size: "sm", className: "flex-1 font-mono" })}
           />
-          <Button size="sm" onClick={handleSave} disabled={!token.trim() || saving}>
+          <Button
+            size="sm"
+            onClick={handleSave}
+            disabled={!token.trim() || saving || refreshingHost !== null}
+          >
             {saving ? <Loader2 className="animate-spin" /> : <Key />}
-            Update
+            {global ? "Update deployment token" : "Update my token"}
           </Button>
         </div>
       </div>

@@ -42,6 +42,8 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
+  // Old app-server endpoints may include credentials. Never pass one to shared setup.
+  "CODEX_APP_SERVER_URL",
   "GEMINI_API_KEY",
   "CURSOR_API_KEY",
   // OpenCode's own sign-in (Zen / Go): given to OpenCode runs by name, per

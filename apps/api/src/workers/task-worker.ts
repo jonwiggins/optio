@@ -31,6 +31,7 @@ import {
   stripNul,
 } from "@optio/shared";
 import {
+  checkCodexAuthMode,
   getAdapter,
   OPENCODE_AUTO_APPROVE_FLAG,
   opencodeHeadlessEnabled,
@@ -384,22 +385,6 @@ export function startTaskWorker() {
             taskWorkspaceId,
             runOwnerUserId,
           ).catch(() => null)) as any) ?? "api-key";
-        const codexAuthMode =
-          ((await retrieveSecretWithFallback(
-            "CODEX_AUTH_MODE",
-            "global",
-            taskWorkspaceId,
-            runOwnerUserId,
-          ).catch(() => null)) as any) ?? "api-key";
-        const codexAppServerUrl =
-          codexAuthMode === "app-server"
-            ? (((await retrieveSecretWithFallback(
-                "CODEX_APP_SERVER_URL",
-                "global",
-                taskWorkspaceId,
-                runOwnerUserId,
-              ).catch(() => null)) as any) ?? undefined)
-            : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback(
             "GEMINI_AUTH_MODE",
@@ -548,14 +533,26 @@ export function startTaskWorker() {
           : null;
         if (providerRow) log.info({ provider: providerRow.name }, "Using model provider");
 
+        // A saved Codex credential is an explicit choice, even if the old
+        // deployment default used app-server. Resolve it again at execution.
+        const codexPick =
+          task.agentType === "codex" && !providerRuntime
+            ? await resolveCredentialForWork({
+                agentType: task.agentType,
+                agentOptions: reviewOverride ? null : agentOptions,
+                workspaceId: taskWorkspaceId,
+                ownerUserId: runOwnerUserId,
+                runsOn: "pod",
+              })
+            : null;
+
         const agentConfig = adapter.buildContainerConfig({
           taskId: task.id,
           prompt: task.prompt,
           repoUrl: task.repoUrl,
           repoBranch: task.repoBranch,
           claudeAuthMode: providerRuntime ? "bedrock" : claudeAuthMode,
-          codexAuthMode: providerRuntime ? "bedrock" : codexAuthMode,
-          codexAppServerUrl,
+          codexAuthMode: providerRuntime ? "bedrock" : "api-key",
           modelProviderEnv: providerRuntime?.env,
           codexProviderConfig: providerRuntime?.codexConfig,
           optioApiUrl,
@@ -612,7 +609,10 @@ export function startTaskWorker() {
         // The repository platform decides which git token is required.
         const gitToken = requiredGitTokenSecret(parsedRepo?.platform);
         const secretNames = [
-          ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
+          ...new Set([
+            ...agentConfig.requiredSecrets.filter((name) => name !== codexPick?.secretName),
+            ...(gitToken ? [gitToken] : []),
+          ]),
         ];
         const resolvedSecrets = await repoRunSecrets({
           agentType: task.agentType,
@@ -622,6 +622,7 @@ export function startTaskWorker() {
           userId: runOwnerUserId,
           opencodeBaseUrl: opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
         });
+        if (codexPick) resolvedSecrets[codexPick.secretName] = codexPick.value;
         if (task.agentType === "pi") {
           const pickedCredential = await resolveCredentialForWork({
             agentType: task.agentType,
@@ -1717,19 +1718,16 @@ export function buildAgentCommand(
       ];
     }
     case "codex": {
-      const appServerFlag =
-        env.OPTIO_CODEX_AUTH_MODE === "app-server" && env.OPTIO_CODEX_APP_SERVER_URL
-          ? ` --app-server ${shellQuote(env.OPTIO_CODEX_APP_SERVER_URL)}`
-          : "";
+      checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
       return [
-        `echo "[optio] Running OpenAI Codex${appServerFlag ? " (app-server)" : ""}..."`,
+        `echo "[optio] Running OpenAI Codex..."`,
         observeSubagents("codex"),
         ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex
         // releases. Codex reads a non-TTY stdin to EOF before its first model
         // call, and the run's stdin stays open for messages: give it none.
-        `codex exec --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} "$OPTIO_PROMPT"${appServerFlag} --json </dev/null`,
+        `codex exec --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} "$OPTIO_PROMPT" --json </dev/null`,
       ];
     }
     case "copilot": {

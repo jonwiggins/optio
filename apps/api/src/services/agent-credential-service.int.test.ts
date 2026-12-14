@@ -17,7 +17,8 @@ import {
 } from "./agent-credential-service.js";
 import { createModelProvider } from "./model-provider-service.js";
 import type { Actor } from "./ownership.js";
-import { storeSecret } from "./secret-service.js";
+import { listSecrets, storeSecret } from "./secret-service.js";
+import { pooledAgentEnv } from "./pooled-agent-env.js";
 import { workResourcesError } from "./work-ownership.js";
 
 async function insertUser(name: string) {
@@ -154,7 +155,7 @@ describe("agent credentials", () => {
         value: "not a url",
         owner: "workspace",
       }),
-    ).rejects.toThrow(/http\(s\) URL/);
+    ).rejects.toThrow(/app-server.*OPENAI_API_KEY/);
 
     // Storing again replaces the value but keeps the row (and the id a work holds).
     const again = await createAgentCredential(alice, {
@@ -165,6 +166,45 @@ describe("agent credentials", () => {
       verify: false,
     });
     expect(again.id).toBe(mine.id);
+  });
+
+  it("refuses old Codex defaults and saved picks without hiding explicit alternatives", async () => {
+    const endpoint = "ws://private.invalid/never-echo";
+    await storeSecret("CODEX_AUTH_MODE", "app-server", "global");
+    await storeSecret("CODEX_APP_SERVER_URL", endpoint, "global");
+    await storeSecret("OPENAI_API_KEY", "explicit-key", "global");
+    const listed = await listAgentCredentials(alice, "codex", "workspace");
+    expect(listed.credentials.map((c) => [c.secretName, c.default])).toEqual([
+      ["OPENAI_API_KEY", false],
+    ]);
+    expect(listed.addable.map((c) => c.secretName)).toEqual(["OPENAI_API_KEY"]);
+    expect(JSON.stringify(listed)).not.toContain(endpoint);
+    const old = (await listSecrets("global")).find((s) => s.name === "CODEX_APP_SERVER_URL")!;
+    const use = { agentType: "codex", workspaceId: ws, runsOn: "pod" as const, ownerUserId: null };
+    for (const agentOptions of [null, { credential: secretCredentialId(old.id) }]) {
+      const error = await workResourcesError({ ...use, agentOptions, podSecrets: null }, null, ws);
+      expect(error).toMatch(/app-server.*OPENAI_API_KEY/);
+      expect(error).not.toContain(endpoint);
+      await expect(
+        pooledAgentEnv({ agentRuntime: "codex", agentOptions }, "test", ws, null),
+      ).rejects.toThrow(/app-server.*OPENAI_API_KEY/);
+    }
+    await expect(
+      resolveCredentialForWork({ ...use, runsOn: "local", agentOptions: null }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveCredentialForWork({ ...use, agentOptions: { modelProvider: ws } }),
+    ).resolves.toBeNull();
+    const env = await pooledAgentEnv(
+      { agentRuntime: "codex", agentOptions: { credential: listed.credentials[0].id } },
+      "test",
+      ws,
+      null,
+    );
+    expect(env.OPENAI_API_KEY).toBe("explicit-key");
+    expect(JSON.stringify(env)).not.toContain(endpoint);
+    await storeSecret("CODEX_AUTH_MODE", "api-key", "global");
+    await expect(resolveCredentialForWork({ ...use, agentOptions: null })).resolves.toBeNull();
   });
 
   it("a run gets the picked value when the work's owner may use it, and nothing else", async () => {

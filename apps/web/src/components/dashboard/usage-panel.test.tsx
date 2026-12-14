@@ -7,6 +7,10 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("@/hooks/use-current-user", () => ({
+  useCurrentUser: () => ({ isAdmin: true, isDeploymentAdmin: true }),
+}));
+
 vi.mock("@/lib/api-client", () => ({
   api: { createSecret: vi.fn() },
 }));
@@ -28,6 +32,21 @@ const makeUsage = (overrides: Partial<UsageData> = {}): UsageData => ({
 
 describe("UsagePanel → TokenRefreshBanner trigger", () => {
   afterEach(() => cleanup());
+
+  it("shows the deployment token recovery when validation fails during a 429, preserving GitHub failures", () => {
+    render(
+      <UsagePanel
+        deploymentExpired
+        usage={{
+          available: false,
+          error: "Usage API returned 429",
+          authFailures: { claude: false, github: true },
+        }}
+      />,
+    );
+    expect(screen.getByText("Update deployment token")).toBeInTheDocument();
+    expect(screen.getByText(/GitHub token invalid/)).toBeInTheDocument();
+  });
 
   it("shows the banner when usage endpoint returns a 401 auth error", () => {
     render(<UsagePanel usage={{ available: false, error: "Usage API returned 401" }} />);

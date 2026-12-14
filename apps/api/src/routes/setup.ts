@@ -139,8 +139,6 @@ export async function setupRoutes(rawApp: FastifyInstance) {
       // Claude Vertex AI is detected by Claude-specific GCP project secret
       const hasClaudeVertexAi = secretNames.includes("CLAUDE_VERTEX_PROJECT_ID");
 
-      const hasCodexAppServer = secretNames.includes("CODEX_APP_SERVER_URL");
-
       const hasCopilotToken = secretNames.includes("COPILOT_GITHUB_TOKEN");
 
       const hasOpencodeBaseUrl = secretNames.includes("OPENCODE_DEFAULT_BASE_URL");
@@ -164,7 +162,6 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         usingSubscription ||
         hasOauthToken ||
         hasClaudeVertexAi ||
-        hasCodexAppServer ||
         hasCopilotToken ||
         hasGeminiKey ||
         hasGeminiVertexAi ||
@@ -181,7 +178,12 @@ export async function setupRoutes(rawApp: FastifyInstance) {
 
       // Runtime health is a separate step for the wizard; it must not gate
       // isSetUp, or a container-runtime blip traps users in the wizard.
-      const isSetUp = hasAnyAgentKey && hasGitToken;
+      // Keep an already-configured installation reachable during migration.
+      // Otherwise SetupCheck redirects everyone (including non-admins) away
+      // from Settings and Local. The old URL is never a usable agent key.
+      const legacyCodexSetup =
+        secretNames.includes("CODEX_APP_SERVER_URL") && secretNames.includes("CODEX_AUTH_MODE");
+      const isSetUp = (hasAnyAgentKey || legacyCodexSetup) && hasGitToken;
 
       reply.send({
         isSetUp,
@@ -193,7 +195,6 @@ export async function setupRoutes(rawApp: FastifyInstance) {
             label: "Claude credentials",
           },
           openaiKey: { done: hasOpenAIKey, label: "OpenAI API key" },
-          codexAppServer: { done: hasCodexAppServer, label: "Codex app-server" },
           copilotToken: { done: hasCopilotToken, label: "GitHub Copilot token" },
           opencodeConfigured: {
             done: opencodeConfigured,

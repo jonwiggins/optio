@@ -1067,14 +1067,15 @@ test.describe("Signed in with: the agent's credentials", () => {
     await who(page, "OpenAI Codex").click();
     await page.getByTestId("credential-add").click();
     await expect(page.getByTestId("credential-dialog")).toBeVisible();
-    await page.getByTestId("credential-method-CODEX_APP_SERVER_URL").click();
-    await page.getByTestId("credential-value").fill(`http://codex-e2e-${stamp}.local:4000`);
+    await expect(page.getByTestId("credential-method-CODEX_APP_SERVER_URL")).toHaveCount(0);
+    await page.getByTestId("credential-method-OPENAI_API_KEY").click();
+    await page.getByTestId("credential-value").fill(`sk-codex-e2e-${stamp}`);
+    // Synthetic key in the isolated e2e database. Never call OpenAI.
+    await page.getByTestId("credential-verify-toggle").uncheck();
     await page.getByTestId("credential-save").click();
-    await expect(page.getByTestId("credential-row")).toContainText(
-      "Signs in with Codex app-server",
-    );
+    await expect(page.getByTestId("credential-row")).toContainText("Signs in with OpenAI API key");
     await prompt(page).fill("Say hello");
-    await nameInput(page).fill(named("codex app-server job"));
+    await nameInput(page).fill(named("codex added key job"));
     await submit(page).click();
     await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}\/runs\/[0-9a-f-]{36}$/, {
       timeout: 30_000,

@@ -27,10 +27,11 @@ describe("CodexAdapter", () => {
       expect(result.missing).toEqual(["OPENAI_API_KEY"]);
     });
 
-    it("does not require OPENAI_API_KEY in app-server mode", () => {
-      const result = adapter.validateSecrets([], "app-server");
-      expect(result.valid).toBe(true);
-      expect(result.missing).toEqual([]);
+    it("refuses a legacy app-server sign-in even if a billable key is available", () => {
+      expect(() => adapter.validateSecrets([], "app-server")).toThrow(/OPENAI_API_KEY/);
+      expect(() => adapter.validateSecrets(["OPENAI_API_KEY"], "app-server")).toThrow(
+        /CODEX_AUTH_MODE/,
+      );
     });
 
     it("requires OPENAI_API_KEY in api-key mode", () => {
@@ -115,24 +116,14 @@ describe("CodexAdapter", () => {
       expect(config.requiredSecrets).toEqual(["OPENAI_API_KEY"]);
     });
 
-    it("does not require OPENAI_API_KEY in app-server mode", () => {
-      const config = adapter.buildContainerConfig({
-        ...baseInput,
-        codexAuthMode: "app-server",
-        codexAppServerUrl: "ws://localhost:3900/v1/connect",
-      });
-      expect(config.requiredSecrets).toEqual([]);
-      expect(config.requiredSecrets).not.toContain("OPENAI_API_KEY");
-    });
-
-    it("sets OPTIO_CODEX_AUTH_MODE and OPTIO_CODEX_APP_SERVER_URL in app-server mode", () => {
-      const config = adapter.buildContainerConfig({
-        ...baseInput,
-        codexAuthMode: "app-server",
-        codexAppServerUrl: "ws://localhost:3900/v1/connect",
-      });
-      expect(config.env.OPTIO_CODEX_AUTH_MODE).toBe("app-server");
-      expect(config.env.OPTIO_CODEX_APP_SERVER_URL).toBe("ws://localhost:3900/v1/connect");
+    it("rejects stale app-server configurations before creating a pod environment", () => {
+      expect(() =>
+        adapter.buildContainerConfig({
+          ...baseInput,
+          codexAuthMode: "app-server",
+          codexAppServerUrl: "ws://never-show-this",
+        }),
+      ).toThrow(/app-server.*OpenAI API key/);
     });
 
     it("sets OPTIO_CODEX_AUTH_MODE to api-key by default", () => {

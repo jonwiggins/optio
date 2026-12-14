@@ -107,7 +107,6 @@ export async function pooledAgentEnv(
   if (credential) {
     Object.assign(env, credential.env);
     if (credential.codexAuthMode) env.OPTIO_CODEX_AUTH_MODE = credential.codexAuthMode;
-    if (credential.codexAppServerUrl) env.OPTIO_CODEX_APP_SERVER_URL = credential.codexAppServerUrl;
   }
   return env;
 }
@@ -128,8 +127,7 @@ export async function pooledProviderSecrets(
 ): Promise<Record<string, string>> {
   if (agent.agentRuntime === "pi") return piProviderSecrets(secret, credential);
   if (agent.agentRuntime !== "opencode") {
-    // A picked credential supplies its own secret (and, for Codex, an
-    // app-server makes the key unnecessary): don't require what it provides.
+    // A picked credential supplies its own secret.
     const missing = adapter
       .validateSecrets([], credential?.codexAuthMode)
       .missing.filter((name) => !(credential && name in credential.env));

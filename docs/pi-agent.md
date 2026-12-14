@@ -9,8 +9,7 @@ Choose **Pi** in the Work form's Who section. Add or select an Anthropic,
 OpenAI, or Gemini API key there (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or
 `GEMINI_API_KEY`). A selected credential takes precedence over deployment
 credentials. Without a selection, pod runs resolve supported keys from the
-work owner's, repo's, workspace's, and deployment's secrets. Claude subscription
-and Codex app-server credentials are not Pi credentials.
+work owner's, repo's, workspace's, and deployment's secrets. Pi requires API keys even when Claude Code or Codex is signed in with a subscription.
 
 The optional model is a Pi `provider/model` identifier, as listed by
 `pi --list-models`. The thinking level follows Pi's supported levels. These

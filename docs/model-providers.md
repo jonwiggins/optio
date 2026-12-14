@@ -51,7 +51,7 @@ known sign-in secrets, or a model provider. The Who section's **Signed in with**
 (`GET /api/agents/credentials?agentType=&owner=`, `services/agent-credential-service.ts`) lists:
 
 - the organization's secrets of the agent's known names — Claude Code: `CLAUDE_CODE_OAUTH_TOKEN`,
-  `ANTHROPIC_API_KEY`, `CLAUDE_VERTEX_PROJECT_ID`; Codex: `OPENAI_API_KEY`, `CODEX_APP_SERVER_URL`;
+  `ANTHROPIC_API_KEY`, `CLAUDE_VERTEX_PROJECT_ID`; Codex: `OPENAI_API_KEY`;
   Gemini: `GEMINI_API_KEY`, `GOOGLE_CLOUD_PROJECT`; Copilot: `COPILOT_GITHUB_TOKEN`; Cursor:
   `CURSOR_API_KEY`; OpenCode: any one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GROQ_API_KEY` /
   `OPENCODE_API_KEY` (OpenCode Zen / Go) — a Repo Task or PR review run is given every stored
@@ -78,8 +78,22 @@ still `agentOptions.modelProvider`; never both). `POST /api/work` / `PATCH /api/
 pick with the provider pick (`workResourcesError`): a private credential is usable only by work its
 owner owns, and work on a machine takes none (the machine's own CLI login). A run then gets the
 value as that env var and the auth mode it implies — `oauth-token` / `api-key` / `vertex-ai` for
-Claude Code, `api-key` / `app-server` (with `--app-server <url>`) for Codex — over the deployment's
+Claude Code, `api-key` for Codex — over the deployment's
 default, in the Repo Task worker and in `pooledAgentEnv` (Jobs, persistent agents).
+
+### Migrating Codex sign-in
+
+The bundled `codex exec` cannot sign in through an app-server URL. Optio stops
+before launching the agent if a pod still uses that option. To update the
+default, store `OPENAI_API_KEY` and set `CODEX_AUTH_MODE` to `api-key` under
+**Settings → Integrations → Deployment secrets**. Update any private override
+in its own scope. Optio leaves the old `CODEX_APP_SERVER_URL` secret in place
+until you remove it.
+
+For saved work that picked the old URL explicitly, change **Who → Signed in
+with** to an OpenAI API key, a configured Bedrock provider or the updated
+default. To use your ChatGPT subscription, [run on a paired machine](optio-local.md#codex-sign-in)
+where Codex is signed in.
 
 ## Owners
 
