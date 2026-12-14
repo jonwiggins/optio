@@ -405,6 +405,7 @@ export const repos = pgTable(
     imagePreset: text("image_preset").default("base"),
     extraPackages: text("extra_packages"), // comma-separated
     setupCommands: text("setup_commands"), // shell commands run at pod startup after clone
+    worktreeSetup: jsonb("worktree_setup").$type<{ commands: string; reviews?: boolean }>(),
     customDockerfile: text("custom_dockerfile"), // full Dockerfile override (advanced)
     autoMerge: boolean("auto_merge").notNull().default(false),
     cautiousMode: boolean("cautious_mode").notNull().default(false),

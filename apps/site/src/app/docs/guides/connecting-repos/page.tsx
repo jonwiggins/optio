@@ -128,27 +128,57 @@ export default function ConnectingReposPage() {
         works for polyglot repos but produces a larger image and slower pod startup.
       </Callout>
 
-      <h2 className="mt-10 text-2xl font-bold text-text-heading">Custom Setup Scripts</h2>
+      <h2 className="mt-10 text-2xl font-bold text-text-heading">
+        Choosing where to install dependencies
+      </h2>
       <p className="mt-3 text-text-muted leading-relaxed">
-        If your repo needs custom setup beyond the image preset (e.g., installing system packages,
-        configuring environment variables, or running a build step), add an{" "}
-        <code className="rounded bg-bg-hover px-1.5 py-0.5 text-[13px] font-mono">
-          .optio/setup.sh
-        </code>{" "}
-        file to your repository root. This script runs automatically when the repo pod is first
-        created, after the clone completes.
+        Workspace admins can enter setup commands in the image step when connecting a repository. To
+        change them later, open{" "}
+        <strong>Container image → Setup commands and custom Dockerfile</strong> in the repository
+        settings.
+      </p>
+      <ul className="mt-3 list-disc pl-5 space-y-2 text-[14px] text-text-muted">
+        <li>
+          <strong>Pod setup commands</strong> run in <code>/workspace/repo</code> after the
+          repository&apos;s <code>.optio/setup.sh</code>, if present. Both run once when the shared
+          clone is initialized. Use them for shared tools or caches. Git leaves ignored directories
+          such as <code>node_modules</code> and <code>.venv</code> behind when it creates a
+          worktree.
+        </li>
+        <li>
+          <strong>Worktree setup commands</strong> run in <code>/workspace/tasks/&lt;id&gt;</code>{" "}
+          before the agent starts in a fresh checkout of the configured default branch. Leave this
+          field empty to skip installation. For Node, try <code>npm ci --ignore-scripts</code>.
+        </li>
+      </ul>
+      <p className="mt-3 text-text-muted leading-relaxed">
+        For a Python project with a dev extra, use an image with Python and uv and enter the
+        following worktree commands. Set the review <strong>Test command</strong> to{" "}
+        <code>.venv/bin/python -m pytest -q</code> so it imports the code in that checkout.
       </p>
       <div className="mt-3">
-        <CodeBlock title=".optio/setup.sh">{`#!/bin/bash
-# Install project dependencies
-npm install
-
-# Build shared packages
-npm run build:packages
-
-# Install additional system tools
-apt-get update && apt-get install -y jq`}</CodeBlock>
+        <CodeBlock title="Worktree setup commands">{`uv venv .venv
+uv pip install --python .venv/bin/python -e ".[dev]"`}</CodeBlock>
       </div>
+      <p className="mt-3 text-text-muted leading-relaxed">
+        Reviews skip installation by default. Select{" "}
+        <strong>Also prepare new review worktrees</strong> to enable it for reviews, including
+        external PRs. Installation happens on the trusted default branch before the reviewer
+        inspects the PR. A PR that changes dependencies may need separate verification. Optio skips
+        installation on other branches, restored PR branches and retries that reuse a worktree. A
+        retry that creates a new default-branch checkout installs again. For commands that must run
+        on every attempt of an individual task, use <strong>New work → Where → Environment</strong>{" "}
+        on trusted work.
+      </p>
+      <Callout type="tip">
+        Only enable installation if you trust the default branch, dependencies and their install
+        hooks. Worktree setup runs in Bash with an empty temporary home and a system PATH. It shares
+        the pod filesystem. Keep secrets out of these settings and avoid fetching PR code during
+        setup. A setup error stops the attempt before the agent starts. A retry replaces a clean,
+        incomplete checkout. If it contains local changes, even ignored files like a partial{" "}
+        <code>.venv</code>, Optio stops. Run <code>git status --ignored</code> in the reported
+        directory, save your changes outside it and move partial installs aside before retrying.
+      </Callout>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Per-Repo Settings</h2>
       <p className="mt-3 text-text-muted leading-relaxed">
@@ -279,7 +309,7 @@ Create a branch named "{{BRANCH_NAME}}" and open a PR when done.`}</CodeBlock>
         </li>
         <li>
           <strong className="text-text-heading">Reuse</strong> — Subsequent tasks reuse the existing
-          pod. The repo is already cloned and dependencies installed
+          pod and its shared clone. Each new worktree gets its own checkout
         </li>
         <li>
           <strong className="text-text-heading">Persistence</strong> — Pods use persistent volumes,

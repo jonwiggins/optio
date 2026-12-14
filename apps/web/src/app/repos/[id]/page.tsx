@@ -36,6 +36,7 @@ import { AgentIcon } from "@/components/brand-icon";
 import { SectionCard } from "@/components/ui/section-card";
 import { ConnectedByDefault } from "@/components/connections/connected-by-default";
 import { Segmented } from "@/components/ui/segmented";
+import { RepoSetupFields, type WorktreeSetup } from "@/components/repo-setup-fields";
 import { Disclosure } from "@/components/ui/disclosure";
 import { AgentChoice, ReviewAgentChoice } from "@/components/agent-choice";
 import {
@@ -83,6 +84,7 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
   const [imagePreset, setImagePreset] = useState("base");
   const [extraPackages, setExtraPackages] = useState("");
   const [setupCommands, setSetupCommands] = useState("");
+  const [worktreeSetup, setWorktreeSetup] = useState<WorktreeSetup | null>(null);
   const [customDockerfile, setCustomDockerfile] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showScaling, setShowScaling] = useState(false);
@@ -164,8 +166,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         setImagePreset(r.imagePreset ?? "base");
         setExtraPackages(r.extraPackages ?? "");
         setSetupCommands(r.setupCommands ?? "");
+        setWorktreeSetup(r.worktreeSetup ?? null);
         setCustomDockerfile(r.customDockerfile ?? "");
-        if (r.setupCommands || r.customDockerfile) setShowAdvanced(true);
+        if (r.setupCommands || r.worktreeSetup || r.customDockerfile) setShowAdvanced(true);
         setAutoMerge(r.autoMerge);
         setCautiousMode(r.cautiousMode ?? false);
         setDefaultAgentType(r.defaultAgentType ?? "claude-code");
@@ -252,7 +255,8 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
       await api.updateRepo(id, {
         imagePreset,
         extraPackages: extraPackages || undefined,
-        setupCommands: setupCommands || undefined,
+        setupCommands: setupCommands || (repo.setupCommands ? "" : undefined),
+        worktreeSetup: worktreeSetup?.commands.trim() ? worktreeSetup : null,
         customDockerfile: customDockerfile || null,
         autoMerge: cautiousMode ? false : autoMerge,
         cautiousMode,
@@ -1544,24 +1548,12 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
               label="Setup commands and custom Dockerfile"
             >
               <div className="space-y-4">
-                {/* Setup commands */}
-                <div>
-                  <label className="block text-xs text-text-muted mb-1">Setup commands</label>
-                  <p className="text-[10px] text-text-muted/60 mb-1.5">
-                    Shell commands run inside the pod after cloning. Use this to install
-                    dependencies, build tools, or configure the environment.
-                  </p>
-                  <textarea
-                    value={setupCommands}
-                    onChange={(e) => setSetupCommands(e.target.value)}
-                    rows={4}
-                    placeholder={"npm install\nnpx playwright install --with-deps\ncargo build"}
-                    className={inputClass({
-                      className: "text-xs font-mono resize-y leading-relaxed",
-                    })}
-                  />
-                </div>
-
+                <RepoSetupFields
+                  setupCommands={setupCommands}
+                  setSetupCommands={setSetupCommands}
+                  worktreeSetup={worktreeSetup}
+                  setWorktreeSetup={setWorktreeSetup}
+                />
                 {/* Custom Dockerfile */}
                 <div>
                   <label className="block text-xs text-text-muted mb-1">Custom Dockerfile</label>

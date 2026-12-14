@@ -45,6 +45,7 @@ import { eq, sql, and } from "drizzle-orm";
 import * as taskService from "../services/task-service.js";
 import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import * as repoPool from "../services/repo-pool-service.js";
+import { trustedWorktreeSetup } from "../services/task-worktree-setup.js";
 import { publishEvent } from "../services/event-bus.js";
 import {
   resolveSecretsForTask,
@@ -827,6 +828,7 @@ export function startTaskWorker() {
         log.info("Starting agent in worktree");
         startAttempted = true;
         const started = await repoPool.startTaskInRepoPod(pod, task.id, agentCommand, allEnv, {
+          worktreeSetup: trustedWorktreeSetup(repoConfig, isReviewTask),
           resetWorktree: shouldResetWorktree,
           slotReserved: true,
           // Claude runs with `--input-format stream-json`: the first user
