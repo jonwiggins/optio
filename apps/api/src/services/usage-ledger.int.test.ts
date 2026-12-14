@@ -1,7 +1,7 @@
 import { WorkListResponseSchema } from "../schemas/work.js";
 import { UsageResponseSchema } from "../schemas/usage.js";
 import { randomUUID } from "node:crypto";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
@@ -450,6 +450,50 @@ describe("usage ledger", () => {
     expect(usage.summary.costUsd).toBe("0.3");
     expect(usage.summary.runs).toBe(1);
   });
+  it("keeps Usage readable and rejects both budget writes when sign-in is disabled", async () => {
+    const ws = await insertWorkspace();
+    const body = {
+      name: "Organization",
+      subjectKind: "organization",
+      tokenLimit: 1000,
+      action: "pause_new",
+    } as const;
+    const [existing] = await db
+      .insert(usageBudgets)
+      .values({ workspaceId: ws.id, ...body })
+      .returning();
+    const app = await buildRouteTestApp(usageRoutes, { user: null });
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    try {
+      const usage = await app.inject({ method: "GET", url: "/api/analytics/usage" });
+      expect(usage.statusCode).toBe(200);
+      expect(usage.json()).toMatchObject({ canManageBudgets: false, budgets: [] });
+      const headers = { "x-workspace-id": ws.id };
+      const save = await app.inject({
+        method: "POST",
+        url: "/api/usage/budgets",
+        headers,
+        payload: { ...body, tokenLimit: 123 },
+      });
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/api/usage/budgets/${existing.id}`,
+        headers,
+      });
+      for (const response of [save, remove]) {
+        expect(response.statusCode).toBe(403);
+        expect(response.json().error).toMatch(/sign.in.*workspace admin/i);
+      }
+      expect(
+        (await db.select().from(usageBudgets).where(eq(usageBudgets.id, existing.id)))[0]
+          .tokenLimit,
+      ).toBe(1000);
+    } finally {
+      vi.unstubAllEnvs();
+      await app.close();
+    }
+  });
+
   it("supports budget upserts and rejects non-admin mutations", async () => {
     const ws = await insertWorkspace(),
       u = await person();
@@ -471,7 +515,7 @@ describe("usage ledger", () => {
     });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json().budgets).toHaveLength(1);
-    await app.close();
+    const url = `/api/usage/budgets/${res.json().budgets[0].id}`;
     const member = await buildRouteTestApp(usageRoutes, {
       user: { id: u.id, workspaceId: ws.id, workspaceRole: "member" },
     });
@@ -479,6 +523,9 @@ describe("usage ledger", () => {
       (await member.inject({ method: "POST", url: "/api/usage/budgets", payload: body }))
         .statusCode,
     ).toBe(403);
+    expect((await member.inject({ method: "DELETE", url })).statusCode).toBe(403);
+    expect((await app.inject({ method: "DELETE", url })).statusCode).toBe(204);
+    await app.close();
     await member.close();
   });
 });
