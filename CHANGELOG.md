@@ -7,9 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-14
+
 ### Added
 
-- Repository admins can choose a [dedicated pod per task and PR review](docs/pod-scope.md) under **Pods → Pod scaling**. Set a deployment default with Helm `agent.podScope` or `OPTIO_POD_SCOPE`. Shared pods remain the default (#803).
+- Open a terminal beside chat in a repository-backed pod session. Split the view or reconnect to the same checkout. Choose **Start** to send the saved prompt once. If a budget hold or cancellation interrupts startup, copy the prompt back to the draft (#1007).
+- Pair one [Optio Local](docs/optio-local.md) daemon with several deployments at once. Give each deployment separate permissions to run commands, manage starting directories or refresh a Claude access token. Pause or disconnect one without stopping work on the others. Existing users approve the `default` pairing on the next `optio local up` after upgrading the CLI (#1008).
+- The subagent picker in Work shows each agent’s status, model, parent, tool calls and token usage. The picker supports keyboard navigation and returning to the main session (#981).
+- Workspace admins can give each new repository task and PR review a [dedicated pod](docs/pod-scope.md). Choose **One per run** under **Pods → Pod scaling** or set the deployment default with Helm `agent.podScope` or `OPTIO_POD_SCOPE`. Shared pods remain the default (#803).
+- Admins can [run setup commands in fresh worktrees](docs/tasks.md) on the default branch. Review worktrees require separate opt-in. A retry that reuses a checkout keeps files such as local dependencies (#989).
+- Overview and Ask Optio can [preview an update](docs/update-manifest.md) and explain what still needs attention. Installing updates remains a manual operation (#982).
+- Stable releases include a signed manifest for verifying the Helm chart and API and web images. A separate [operation journal](docs/update-operation.md) records approval and recovery state for future assisted upgrades (#985, #988).
+
+### Security
+
+- Repository-backed pod agent sessions refuse to start a shell or an agent when they cannot enforce a repository’s network policy or legacy secret proxy. Chat shows tool activity summaries to keep raw tool inputs and results out of history (#1007).
+- When a review is required, auto-merge checks for an eligible reviewer’s explicit approval of the current commit and reads both GitHub checks and external statuses. Review-required GitLab merges stay manual (#983).
+- Changing budgets and using MCP to manage reviews require sign-in. You can still inspect accessible reviews and pull request checks with sign-in disabled (#987).
+- PR review follow-ups verify who can use the original session and credentials. Choose **Re-review** if Optio cannot verify an older session (#803).
+
+### Changed
+
+- Codex pods no longer offer app-server sign-in. [Migrate saved settings](docs/model-providers.md#migrating-codex-sign-in) to an OpenAI API key or configured provider, or run Codex on a paired machine. Optio stops on unreadable settings. Codex setup and runs no longer require Claude credentials (#992).
+- A task or review warns if Claude Code stays open and silent for a minute after a successful result. Automatic stopping is opt-in with `OPTIO_CLAUDE_RESULT_STOP_MS` (#990).
+
+### Fixed
+
+- Expand the [CI badge](docs/pull-requests.md#inspect-individual-ci-checks) on connected GitHub sessions and the primary PR in a coding task to see individual checks. With sign-in disabled, this also works for a private repository that the session knows about even if it is absent from the workspace’s repository list (#984, #986).
+- Conflicting MCP server names now stop setup with a clear error that keeps private identifiers out of logs. Resolve the conflict and retry manually (#991).
+- When two workspaces register the same repository URL, Work and pod setup use the connections assigned in the selected workspace (#993).
 
 ## [0.28.0] - 2026-12-13
 
