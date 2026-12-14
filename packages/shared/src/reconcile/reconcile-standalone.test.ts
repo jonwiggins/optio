@@ -1,3 +1,4 @@
+import { CODEX_APP_SERVER_ERROR } from "../error-classifier.js";
 import { describe, it, expect } from "vitest";
 import { reconcileStandalone } from "./reconcile-standalone.js";
 import type { WorldSnapshot, StandaloneRunSpec, StandaloneRunStatus, Run } from "./types.js";
@@ -406,6 +407,23 @@ describe("reconcileStandalone — RUNNING", () => {
 // ── Terminal states ─────────────────────────────────────────────────────────
 
 describe("reconcileStandalone — terminal states", () => {
+  it.each(["cluster", "local"] as const)(
+    "preserves a Codex sign-in failure after a Job is set to %s until explicit retry",
+    (runTarget) => {
+      const failed = {
+        state: WorkflowRunState.FAILED,
+        errorMessage: "AgentCredentialError: " + CODEX_APP_SERVER_ERROR,
+      };
+      expect(reconcileStandalone(snapshot({ runTarget }, failed))).toMatchObject({
+        kind: "noop",
+        reason: "codex_sign_in",
+      });
+      expect(
+        reconcileStandalone(snapshot({ runTarget }, { ...failed, controlIntent: "retry" })),
+      ).toMatchObject({ kind: "transition", to: WorkflowRunState.QUEUED });
+    },
+  );
+
   it("COMPLETED is a no-op", () => {
     const s = snapshot({}, { state: WorkflowRunState.COMPLETED });
     expect(reconcileStandalone(s).kind).toBe("noop");

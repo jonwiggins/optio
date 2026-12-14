@@ -64,12 +64,19 @@ export async function requireDeploymentAdmin(req: FastifyRequest, reply: Fastify
  * (everyone, with auth disabled: the local dev user acts as the admin).
  */
 export async function callerIsDeploymentAdmin(req: FastifyRequest): Promise<boolean> {
-  if (isAuthDisabled()) return true;
-  if (!req.user) return false;
+  return (await deploymentAdminAccess(req)).allowed;
+}
+
+/** Keep the designated role distinct from the temporary founding-workspace grant. */
+export async function deploymentAdminAccess(req: FastifyRequest) {
+  if (isAuthDisabled()) return { designated: true, allowed: true };
+  if (!req.user) return { designated: false, allowed: false };
   const { isDeploymentAdmin, hasDeploymentAdmin, isFoundingWorkspaceAdmin } =
     await import("../services/sign-in-config-service.js");
-  if (await isDeploymentAdmin(req.user)) return true;
-  return !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id));
+  const designated = await isDeploymentAdmin(req.user);
+  const allowed =
+    designated || (!(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id)));
+  return { designated, allowed };
 }
 
 const SESSION_COOKIE_NAME = process.env.PUBLIC_URL?.startsWith("https://")

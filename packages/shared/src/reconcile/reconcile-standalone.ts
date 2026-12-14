@@ -1,4 +1,4 @@
-import { isDuplicateMcpNameError } from "../error-classifier.js";
+import { isDuplicateMcpNameError, isCodexSignInError } from "../error-classifier.js";
 import { WorkflowRunState } from "../types/workflow.js";
 import type {
   StandaloneAction,
@@ -74,6 +74,7 @@ function decideFailed(snapshot: WorldSnapshot): StandaloneAction {
   if (isDuplicateMcpNameError(status.errorMessage)) {
     return { kind: "noop", reason: "duplicate_mcp_name" };
   }
+  if (isCodexSignInError(status.errorMessage)) return { kind: "noop", reason: "codex_sign_in" };
   // Auto-retry with exponential backoff. Setting reconcileBackoffUntil in
   // the patch defers the next reconcile until the backoff window expires;
   // the executor schedules a delayed reconcile to fire at that time.

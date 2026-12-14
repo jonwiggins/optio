@@ -179,9 +179,11 @@ over (`services/local-auth-refresh-service.ts`, `cli/src/local/claude-credential
   caches, marks the validation cache good, and publishes `auth:status_changed`.
 - Who may: a host owned by a **deployment admin** (the same gate as global secrets), or
   any host in auth-disabled dev.
-- **Explicit**: `POST /api/auth/claude-token/refresh-from-host {hostId}` (deployment admin, own host);
-  the expired-token banner shows a "Refresh from _machine_" button for every online host
-  that can, above the copy/paste steps.
+- **Explicit refresh** on Overview uses `POST /api/auth/claude-token/refresh-from-host {hostId}`.
+  Deployment admins who are also workspace admins can refresh from one of their
+  own capable online machines. Deployment admins with at least member access can
+  paste a replacement instead. Both update the shared deployment credential. The
+  personal paste form updates only your credential.
 - **Automatic**: when the token-validation worker finds the stored token expired it tries
   every capable online host first and only raises the `auth:failed` banner if none worked;
   and a capable daemon that connects while the stored token is known-bad refreshes it on
@@ -204,8 +206,9 @@ Codex CLI and its credentials there.
 
 For **Optio pod**, configure credentials separately. Select Codex in **Who**
 and choose **Add credentials** next to **Signed in with**. The dialog accepts
-an OpenAI API key or a Codex app-server URL. Pairing a machine does not copy
-its ChatGPT login into a pod.
+an OpenAI API key. You can also choose a configured Bedrock provider. Pairing
+a machine does not copy its ChatGPT login into a pod. See [migrating Codex
+sign-in](model-providers.md#migrating-codex-sign-in) for older app-server setups.
 
 ## Local runs: Tasks and Jobs on your machine
 
@@ -518,7 +521,7 @@ Webhook/Schedule/Ticket triggers ───────────┘        /ws
   - Claude Code emits a task ID and writes `<session-id>/subagents/agent-<id>.jsonl` beside the root transcript. The companion metadata names the task and links it to its spawning tool call. Each billed assistant response can appear on multiple content blocks.
   - Codex emits collaboration events with the child thread ID. Its separate rollout names the parent thread. Optio checks that relationship, skips copied fork history, and attributes usage to the child's own responses.
   - The daemon streams numbered child entries and cumulative usage snapshots. The API stores them under the parent terminal with the same session access checks. A finished session can recover its child history while its paired machine is online and still has the files. The collector uses the transcript size limits below, including a maximum of 20,000 entries per child.
-  - Pod runs using an image with `/opt/optio/subagent-observer.mjs` carry these records in their existing run logs. Pod chat and run log retention applies. A remote Codex app-server can keep its rollout on another machine, leaving only the lifecycle events exposed on stdout. Cost is an API-price estimate independent of the parent's usage ledger.
+  - Pod runs using an image with `/opt/optio/subagent-observer.mjs` carry these records in their existing run logs. Pod chat and run log retention applies. Cost is an API-price estimate independent of the parent's usage ledger.
 - **The conversation** (`local_terminal_transcripts`). A screen is not a record of an agent
   session: Claude Code draws a full-screen TUI, so the bytes that survive its exit are one
   redraw of the last screen — the last message, not the exchange. The daemon also distills

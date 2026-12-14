@@ -1,6 +1,7 @@
 "use client";
 
 import { usePageTitle } from "@/hooks/use-page-title";
+import { useDeploymentTokenExpired } from "@/components/layout/global-auth-banner";
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { LayoutDashboard, RefreshCw, Plus } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
@@ -52,6 +53,14 @@ export default function OverviewPage() {
   // welcome's static steps' place while it shows.
   const { authDisabled } = useCurrentUser();
   const { onboarding } = useOnboarding();
+  const deploymentExpired = useDeploymentTokenExpired();
+  const recovery =
+    deploymentExpired ||
+    usage?.authFailures?.claude ||
+    usage?.authFailures?.github ||
+    usage?.hasRecentAuthFailure ? (
+      <UsagePanel usage={usage} deploymentExpired={deploymentExpired} onRefresh={refreshUsage} />
+    ) : null;
 
   if (loading) {
     return (
@@ -84,14 +93,17 @@ export default function OverviewPage() {
   const isFirstRun = (taskStats?.total ?? 0) === 0 && localTerminals.length === 0;
   if (isFirstRun) {
     return (
-      <WelcomeHero
-        repoCount={repoCount ?? 0}
-        checklist={
-          authDisabled || !onboarding
-            ? undefined
-            : (onShowing) => <GettingStarted className="mb-8" onShowingChange={onShowing} />
-        }
-      />
+      <>
+        {recovery && <div className="page-column pt-6">{recovery}</div>}
+        <WelcomeHero
+          repoCount={repoCount ?? 0}
+          checklist={
+            authDisabled || !onboarding
+              ? undefined
+              : (onShowing) => <GettingStarted className="mb-8" onShowingChange={onShowing} />
+          }
+        />
+      </>
     );
   }
 
@@ -165,6 +177,7 @@ export default function OverviewPage() {
       />
 
       <UpdateBanner />
+      {recovery}
 
       {onboarding && <GettingStarted />}
 
@@ -179,11 +192,6 @@ export default function OverviewPage() {
       <WorkBoard rows={feed.rows} loading={feed.loading} />
 
       <AgentComparison />
-
-      {/* UsagePanel now only carries the token-refresh banners; meters live in LimitsPanel. */}
-      {(usage?.authFailures?.claude ||
-        usage?.authFailures?.github ||
-        usage?.hasRecentAuthFailure) && <UsagePanel usage={usage} onRefresh={refreshUsage} />}
 
       <ClusterSummary
         cluster={cluster}

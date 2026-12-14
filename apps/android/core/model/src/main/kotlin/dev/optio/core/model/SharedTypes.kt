@@ -211,6 +211,7 @@ data class AgentLogEntry(
 @Serializable(with = ClaudeAuthMode.Companion::class)
 enum class ClaudeAuthMode(override val raw: String) : RawEnum {
     API_KEY("api-key"),
+    OAUTH_TOKEN("oauth-token"),
     MAX_SUBSCRIPTION("max-subscription"),
     VERTEX_AI("vertex-ai"),
     BEDROCK("bedrock"),

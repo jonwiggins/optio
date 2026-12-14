@@ -44,6 +44,8 @@ vi.mock("../services/auth-service.js", () => ({
 
 let authDisabled = false;
 let deploymentAdmin = false;
+let foundingAdmin = false;
+let designatedAdminExists = true;
 let mockOAuthProvider: any = undefined;
 vi.mock("../services/oauth/index.js", () => ({
   isAuthDisabled: () => authDisabled,
@@ -72,8 +74,8 @@ vi.mock("../services/sign-in-config-service.js", () => ({
   completeSignIn: (...args: unknown[]) => mockCompleteSignIn(...args),
   domainDecision: () => mockDomainDecision,
   isDeploymentAdmin: async () => deploymentAdmin,
-  hasDeploymentAdmin: async () => true,
-  isFoundingWorkspaceAdmin: async () => false,
+  hasDeploymentAdmin: async () => designatedAdminExists,
+  isFoundingWorkspaceAdmin: async () => foundingAdmin,
   resolveProviderConfig: (provider: string) => mockResolveProviderConfig(provider),
 }));
 
@@ -424,6 +426,37 @@ describe("GET /api/auth/me", () => {
     mockOAuthProvider = undefined;
     app = await buildTestApp();
   });
+
+  it.each([
+    ["member", true, true, false, true],
+    ["viewer", true, true, false, false],
+    ["admin", false, true, false, false],
+    ["admin", false, false, true, true],
+    ["admin", false, true, true, false],
+    ["member", false, false, false, false],
+  ] as const)(
+    "reports deployment secret access for %s, designated=%s, claimed=%s, founding=%s",
+    async (workspaceRole, designated, claimed, founding, expected) => {
+      deploymentAdmin = designated;
+      designatedAdminExists = claimed;
+      foundingAdmin = founding;
+      const server = await buildRouteTestApp(authRoutes, {
+        user: { id: "user-1", workspaceRole, workspaceId: "ws-1" },
+      });
+      try {
+        const res = await server.inject({ url: "/api/auth/me" });
+        expect(res.json().user).toMatchObject({
+          deploymentAdmin: designated,
+          canManageDeploymentSecrets: expected,
+        });
+      } finally {
+        deploymentAdmin = false;
+        designatedAdminExists = true;
+        foundingAdmin = false;
+        await server.close();
+      }
+    },
+  );
 
   it("returns dev user when auth is disabled", async () => {
     authDisabled = true;

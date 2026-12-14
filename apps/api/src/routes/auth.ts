@@ -20,7 +20,6 @@ import {
   SIGN_IN_PROVIDERS,
   completeSignIn,
   domainDecision,
-  isDeploymentAdmin,
   resolveProviderConfig,
   type SignInProviderName,
 } from "../services/sign-in-config-service.js";
@@ -38,7 +37,12 @@ import {
 import { createApiKey, listApiKeys, revokeApiKey } from "../services/api-key-service.js";
 import { cliKeyExpiry } from "../services/credential-lifetimes.js";
 import { storeUserGitHubTokens } from "../services/github-token-service.js";
-import { SESSION_COOKIE_NAME, requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
+import {
+  deploymentAdminAccess,
+  SESSION_COOKIE_NAME,
+  requireDeploymentAdmin,
+  requireRole,
+} from "../plugins/auth.js";
 import { getRedisClient } from "../services/event-bus.js";
 import {
   clearLoginFailures,
@@ -971,6 +975,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
             provider: "local",
             email: "dev@localhost",
             displayName: "Local Dev",
+            canManageDeploymentSecrets: true,
             username: null,
             avatarUrl: null,
           },
@@ -980,8 +985,13 @@ export async function authRoutes(rawApp: FastifyInstance) {
 
       // If the auth plugin already resolved the user (with workspace role), use it.
       if (req.user) {
+        const access = await deploymentAdminAccess(req);
+        const role = req.user.workspaceRole;
+        // Same pair of gates as POST /api/secrets with scope "global".
+        const canManageDeploymentSecrets =
+          access.allowed && (role === "admin" || role === "member");
         return reply.send({
-          user: { ...req.user, deploymentAdmin: await isDeploymentAdmin(req.user) },
+          user: { ...req.user, deploymentAdmin: access.designated, canManageDeploymentSecrets },
           authDisabled: false,
         });
       }

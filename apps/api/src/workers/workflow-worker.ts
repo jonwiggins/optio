@@ -8,6 +8,7 @@ import {
   parseIntEnv,
   describeError,
   isDuplicateMcpNameError,
+  isCodexSignInError,
   stripNul,
 } from "@optio/shared";
 import { getEventParser } from "../services/event-parsers.js";
@@ -446,13 +447,14 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // A duplicate MCP name needs a configuration change. Let this
-            // attempt finish failed and leave the normal retry budget intact.
+            // MCP conflicts and broken Codex defaults require a configuration
+            // change. Leave the normal retry budget intact for a manual retry.
             const message = describeError(err);
             if (
               fromState === WorkflowRunState.RUNNING &&
               !executionAttempted &&
-              !isDuplicateMcpNameError(message)
+              !isDuplicateMcpNameError(message) &&
+              !isCodexSignInError(message)
             ) {
               const MAX_PROVISIONING_RETRIES = 3;
               if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {

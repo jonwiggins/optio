@@ -2226,7 +2226,7 @@ function TicketIntegration() {
  * (service credentials, bare secrets, MCP servers) is under Library → Connections.
  */
 function DeploymentSecrets() {
-  const { isAdmin, loaded } = useCurrentUser();
+  const { isAdmin, canManageDeploymentSecrets, loaded } = useCurrentUser();
   const [secrets, setSecrets] = useState<VisibleSecret[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -2295,7 +2295,7 @@ function DeploymentSecrets() {
       hint={hint}
       summary={secrets.length ? plural(secrets.length, "secret") : undefined}
       actions={
-        isAdmin &&
+        canManageDeploymentSecrets &&
         !showAdd && (
           <button onClick={() => setShowAdd(true)} className={BTN_HEADER}>
             <Plus className="w-3.5 h-3.5" />
@@ -2310,6 +2310,17 @@ function DeploymentSecrets() {
         connects to lives under Library → Connections.
       </p>
 
+      {secrets.some(
+        (secret) => secret.name === "CODEX_APP_SERVER_URL" && secret.scope === "global",
+      ) && (
+        <p className="text-xs text-warning">
+          Codex pods no longer use the saved app-server URL. For the default sign-in, save
+          <code> OPENAI_API_KEY</code> and set <code>CODEX_AUTH_MODE</code> to <code>api-key</code>.
+          In saved work that used the URL, choose a new sign-in under Who. To use your ChatGPT
+          login, run on My machine instead.
+        </p>
+      )}
+
       {secrets.length > 0 ? (
         <ul className={LIST}>
           {secrets.map((secret) => (
@@ -2323,7 +2334,7 @@ function DeploymentSecrets() {
               }
               tags={<Tag>{scopeTag(secret.scope)}</Tag>}
               actions={
-                isAdmin && (
+                (secret.scope === "global" ? canManageDeploymentSecrets : isAdmin) && (
                   <button
                     onClick={() => remove(secret)}
                     className={BTN_ROW_DANGER}
@@ -2339,12 +2350,15 @@ function DeploymentSecrets() {
       ) : (
         !showAdd && (
           <p className="text-xs text-text-muted">
-            No deployment secrets yet — add the agent's API key or an OAuth token here.
+            No deployment secrets yet.{" "}
+            {canManageDeploymentSecrets
+              ? "Add the agent's API key or an OAuth token here."
+              : "Ask a deployment admin to add shared credentials."}
           </p>
         )
       )}
 
-      {showAdd && (
+      {showAdd && canManageDeploymentSecrets && (
         <InsetForm>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Name">

@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../db/client.js", () => ({ db: {} }));
 vi.mock("./model-provider-service.js", () => ({ listModelProviders: vi.fn() }));
 vi.mock("./secret-service.js", () => ({
+  readSignInDefault: vi.fn(),
   retrieveSecretById: vi.fn(),
   retrieveSecretWithFallback: vi.fn(),
   storeSecret: vi.fn(),
 }));
 
-import { secretCredentialId, secretIdFromCredential } from "@optio/shared";
+import { CODEX_AUTH_MODE_ERROR, secretCredentialId, secretIdFromCredential } from "@optio/shared";
 import {
   credentialRuntime,
   credentialSpec,
@@ -16,7 +17,7 @@ import {
   resolveCredentialForWork,
   verifyAgentCredential,
 } from "./agent-credential-service.js";
-import { retrieveSecretById } from "./secret-service.js";
+import { readSignInDefault, retrieveSecretById } from "./secret-service.js";
 
 const ID = "22222222-2222-4222-8222-222222222222";
 
@@ -27,7 +28,7 @@ describe("credential catalog", () => {
       "ANTHROPIC_API_KEY",
       "CLAUDE_VERTEX_PROJECT_ID",
     ]);
-    expect(credentialSpecs("codex").map((s) => s.method)).toEqual(["api-key", "app-server"]);
+    expect(credentialSpecs("codex").map((s) => s.method)).toEqual(["api-key"]);
     expect(credentialSpecs("opencode")).toHaveLength(4);
     expect(credentialSpecs("terminal")).toEqual([]);
   });
@@ -49,14 +50,10 @@ describe("credentialRuntime", () => {
     ).toEqual({ env: { ANTHROPIC_API_KEY: "k" }, claudeAuthMode: "api-key" });
   });
 
-  it("maps a Codex app-server pick onto the flag the launchers read", () => {
-    expect(
+  it("refuses obsolete Codex picks and supports API keys", () => {
+    expect(() =>
       credentialRuntime("codex", { secretName: "CODEX_APP_SERVER_URL", value: "http://as:1455" }),
-    ).toEqual({
-      env: { CODEX_APP_SERVER_URL: "http://as:1455" },
-      codexAuthMode: "app-server",
-      codexAppServerUrl: "http://as:1455",
-    });
+    ).toThrow(/OPENAI_API_KEY/);
     expect(credentialRuntime("codex", { secretName: "OPENAI_API_KEY", value: "k" })).toEqual({
       env: { OPENAI_API_KEY: "k" },
       codexAuthMode: "api-key",
@@ -77,6 +74,14 @@ describe("resolveCredentialForWork", () => {
     ownerUserId: "alice",
     runsOn: "pod" as const,
   };
+
+  it("blocks a failed Codex lookup without revealing the storage error", async () => {
+    vi.mocked(readSignInDefault).mockRejectedValueOnce(new Error("sensitive details"));
+    await expect(
+      resolveCredentialForWork({ ...use, agentType: "codex", agentOptions: null }),
+    ).rejects.toMatchObject({ message: CODEX_AUTH_MODE_ERROR });
+    expect(readSignInDefault).toHaveBeenCalledWith("CODEX_AUTH_MODE", "ws", "alice");
+  });
 
   it("is null when the work picks none", async () => {
     expect(await resolveCredentialForWork({ ...use, agentOptions: null })).toBeNull();
@@ -145,6 +150,24 @@ describe("resolveCredentialForWork", () => {
 describe("verifyAgentCredential", () => {
   const respond = (status: number, body: unknown) => async (): Promise<Response> =>
     ({ ok: status < 400, status, json: async () => body }) as unknown as Response;
+
+  it("rejects obsolete Codex credentials without probing or exposing the URL", async () => {
+    const fetchImpl = vi.fn();
+    const result = await verifyAgentCredential(
+      {
+        agentType: "codex",
+        secretName: "CODEX_APP_SERVER_URL",
+        value: "http://never-show-this",
+      },
+      fetchImpl,
+    );
+    expect(result).toMatchObject({
+      valid: false,
+      error: expect.stringContaining("OPENAI_API_KEY"),
+    });
+    expect(result.error).not.toContain("never-show-this");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
   it("asks the provider for its model list and reports the count, never the value", async () => {
     const fetchImpl = vi.fn<typeof fetch>(respond(200, { data: [{}, {}, {}] }));

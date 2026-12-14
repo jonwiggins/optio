@@ -20,7 +20,7 @@ import { getOrCreateWorkflowPod } from "../services/workflow-pool-service.js";
 import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
 
 // Run the real queue and claims against this file's Redis and Postgres.
-// Stop at the pod boundary even if the MCP check regresses.
+// Stop at the pod boundary even if a setup check regresses.
 vi.mock("../services/workflow-pool-service.js", () => ({
   getOrCreateWorkflowPod: vi.fn().mockRejectedValue(new Error("Temporary pod timeout")),
 }));
@@ -42,6 +42,32 @@ async function processOnce(workflowRunId: string) {
     await worker.close();
   }
 }
+
+it.each(["app-server", "unknown-mode"])(
+  "holds a failed Codex Job for manual recovery when its default is %s",
+  async (mode) => {
+    const ws = await insertWorkspace();
+    await storeSecret("OPENAI_API_KEY", "synthetic-key");
+    await storeSecret("CODEX_AUTH_MODE", mode);
+    const job = await insertWorkflow({ workspaceId: ws.id, agentType: "codex", maxRetries: 5 });
+    const run = await insertWorkflowRun(job.id);
+    await processOnce(run.id);
+    expect(getOrCreateWorkflowPod).not.toHaveBeenCalled();
+    const failed = await getWorkflowRun(run.id);
+    expect(failed).toMatchObject({
+      state: "failed",
+      retryCount: 0,
+      finishedAt: expect.any(Date),
+      errorMessage: expect.stringContaining("CODEX_AUTH_MODE"),
+    });
+    expect(failed?.errorMessage).not.toContain("unknown-mode");
+    expect(await workflowRunQueue.getDelayed()).toEqual([]);
+    const snapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+    expect(reconcileStandalone(snapshot!)).toEqual({ kind: "noop", reason: "codex_sign_in" });
+    await storeSecret("CODEX_AUTH_MODE", "api-key");
+    expect(await retryWorkflowRun(run.id)).toMatchObject({ state: "queued", errorMessage: null });
+  },
+);
 
 it("stops both automatic retries on duplicate MCP names and permits manual retry after a fix", async () => {
   const ws = await insertWorkspace();

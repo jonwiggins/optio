@@ -20,6 +20,20 @@ export function isDuplicateMcpNameError(message: string | null | undefined): boo
   return !!message && DUPLICATE_MCP_NAME.test(message);
 }
 
+const CODEX_RECOVERY =
+  "Pick an OpenAI API key or Bedrock in Who, or use My machine. For the pod default, set OPENAI_API_KEY and change CODEX_AUTH_MODE to api-key.";
+const CODEX_LEGACY = "Codex pods no longer support app-server sign-in.";
+const CODEX_INVALID = "Codex pod sign-in mode is unreadable or unsupported.";
+export const CODEX_APP_SERVER_ERROR = CODEX_LEGACY + " " + CODEX_RECOVERY;
+export const CODEX_AUTH_MODE_ERROR = CODEX_INVALID + " " + CODEX_RECOVERY;
+
+// Provisioning errors can be persisted with their exception name.
+const CODEX_SIGN_IN_ERROR =
+  /^(?:(?:AgentCredentialError|Error): )?Codex (?:pods no longer support app-server sign-in|pod sign-in mode is unreadable or unsupported)\./;
+export function isCodexSignInError(message: string | null | undefined): boolean {
+  return !!message && CODEX_SIGN_IN_ERROR.test(message);
+}
+
 const ERROR_PATTERNS: Array<{
   pattern: RegExp;
   classify: (match: RegExpMatchArray) => ClassifiedError;
@@ -122,6 +136,18 @@ const ERROR_PATTERNS: Array<{
       remedy:
         "Check the Cluster page for pod status and events. Common causes:\n- Image not built (run docker build)\n- Insufficient cluster resources\n- Node scheduling issues",
       retryable: true,
+    }),
+  },
+  // Codex configuration errors mention OPENAI_API_KEY in their remedy. Do
+  // not treat them as transient auth errors or offer the Claude paste form.
+  {
+    pattern: CODEX_SIGN_IN_ERROR,
+    classify: (match) => ({
+      category: "agent",
+      title: "Codex sign-in needs an update",
+      description: match[0].includes("app-server") ? CODEX_LEGACY : CODEX_INVALID,
+      remedy: CODEX_RECOVERY,
+      retryable: false,
     }),
   },
   // A missing required secret is a configuration error, not a transient one —
