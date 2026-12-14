@@ -578,6 +578,38 @@ describe("execRunProtocol", () => {
     ).rejects.toBeInstanceOf(RunStdinClosedError);
   });
 
+  it.each([true, false])(
+    "sends a stop confirmation only for a current hold (%s)",
+    async (current) => {
+      let waiting = false;
+      const { rt, calls, sessions } = stubExec((_cmd, s) => {
+        waiting = true;
+        s.stdoutW.write("ready\n");
+        s.stdin.once("finish", () => s.stdoutW.end("killed\n"));
+      });
+      const afterResult = {
+        outputBytes: 5,
+        quietMs: 120000,
+        confirm: async () => {
+          expect(calls).toHaveLength(1);
+          expect(waiting).toBe(true);
+          return current;
+        },
+      };
+      const sent = await execRunProtocol.killRun(rt, HANDLE, {
+        runDir: RUN_DIR,
+        pid: 73,
+        signal: "TERM",
+        afterResult,
+      });
+      expect(sent).toBe(current);
+      expect(Buffer.concat(sessions[0].stdinData).toString()).toBe(current ? "confirm\n" : "");
+      expect(calls[0][2]).toContain("read -r -t 3");
+      expect(() => killRunScript(RUN_DIR, "TERM", undefined, afterResult)).toThrow();
+      expect(() => killRunScript(RUN_DIR, "KILL", 73, afterResult)).toThrow();
+    },
+  );
+
   it("killRun reports whether anything was signalled", async () => {
     const killed = stubExec((_cmd, s) => {
       s.stdoutW.end("killed\n");

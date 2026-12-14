@@ -250,6 +250,7 @@ export class ProcessContainerRuntime implements ContainerRuntime {
   }
 
   async killRun(_handle: ContainerHandle, input: RunKillInput): Promise<boolean> {
+    if (input.afterResult) return false; // No pod-side quiet/exit check here.
     const run = this.runs.get(input.runId);
     if (!run || run.exited) return false;
     if (input.pid !== undefined && input.pid !== run.pid) return false;
