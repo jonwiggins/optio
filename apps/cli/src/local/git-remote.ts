@@ -13,6 +13,14 @@ export function detectRepoUrl(dir: string): Promise<string | undefined> {
       (err, stdout) => {
         if (err) return resolve(undefined);
         const url = stdout.trim();
+        if (/^https?:\/\//i.test(url)) {
+          try {
+            const remote = new URL(url);
+            return resolve(remote.origin + remote.pathname);
+          } catch {
+            return resolve(undefined);
+          }
+        }
         resolve(url.length > 0 ? url : undefined);
       },
     );

@@ -159,7 +159,7 @@ export class TerminalManager {
     return [...this.terminals.keys()].map((terminalId) => ({ terminalId, running: true }));
   }
 
-  async spawn(msg: SpawnMessage): Promise<void> {
+  async spawn(msg: SpawnMessage, authorize: () => boolean = () => true): Promise<void> {
     if (this.checking.has(msg.terminalId)) return;
     if (this.terminals.has(msg.terminalId)) {
       // Duplicate spawn (e.g. server retry) — the terminal is already up.
@@ -252,6 +252,9 @@ export class TerminalManager {
           env.ZDOTDIR = this.opts.zdotDir;
         }
       }
+      // A session claim may have awaited a live-process check. Recheck
+      // ownership and connection before launching anything.
+      if (!authorize()) throw new Error("Session unavailable for this pairing");
       const hookToken = randomBytes(32).toString("hex");
       const pty = ptySpawn(shell, args, {
         name: "xterm-256color",
@@ -671,7 +674,12 @@ const CLAUDE_SESSION_MARKERS = new Set([
 export function scrubSpawnEnv(source: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || CLAUDE_SESSION_MARKERS.has(key)) continue;
+    if (
+      value === undefined ||
+      CLAUDE_SESSION_MARKERS.has(key) ||
+      ["OPTIO_TOKEN", "OPTIO_SERVER", "OPTIO_LOCAL_HOST_ID", "OPTIO_LOCAL_HOSTNAME"].includes(key)
+    )
+      continue;
     env[key] = value;
   }
   return env;

@@ -1,3 +1,4 @@
+import { selectPairing } from "../../config/pairings.js";
 import { Command } from "commander";
 import { red, green, dim } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
@@ -7,12 +8,13 @@ import { friendlyError } from "../../utils/errors.js";
 export const localAddCommand = new Command("add")
   .description("Add a directory to the Optio Local allowlist")
   .argument("<dir>", "Directory to expose to the daemon")
+  .option("--pairing <name>", "Use this Local deployment")
   .action(async (dir: string, _opts, cmd) => {
     try {
-      void cmd;
+      const pairing = selectPairing(cmd.opts().pairing);
       let added;
       try {
-        added = await addAllowedDir(dir);
+        added = await addAllowedDir(dir, { pairing });
       } catch (err) {
         if (!(err instanceof DirAllowlistError)) throw err;
         process.stderr.write(red(`Error: ${err.message}`) + "\n");
@@ -30,7 +32,11 @@ export const localAddCommand = new Command("add")
       );
       if (!alreadyAdded) {
         process.stdout.write(
-          dim("Restart `optio local up` (or wait for its next reconnect) to advertise it.") + "\n",
+          dim(
+            pairing
+              ? "Run optio local reconnect " + pairing.name + " to advertise it."
+              : "Run optio local up to advertise it.",
+          ) + "\n",
         );
       }
     } catch (err) {

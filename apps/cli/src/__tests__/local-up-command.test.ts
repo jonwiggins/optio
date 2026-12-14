@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const runDaemon = vi.hoisted(() => vi.fn(async (_opts: unknown) => {}));
-vi.mock("../local/daemon.js", () => ({ runDaemon }));
+vi.mock("../local/supervisor.js", () => ({ runDaemon }));
 
 import { createProgram } from "../program.js";
 

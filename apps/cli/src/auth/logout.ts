@@ -18,6 +18,7 @@ export async function performLogout(serverUrl?: string): Promise<{ host: string 
     try {
       await fetch(`${hostConfig.server}/api/auth/api-keys/${hostCreds.tokenId}`, {
         method: "DELETE",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${hostCreds.token}`,
         },

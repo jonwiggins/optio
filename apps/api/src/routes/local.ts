@@ -35,6 +35,8 @@ import {
   LocalTranscriptEntrySchema,
   LocalTriggerSchema,
 } from "../schemas/local.js";
+import { localProof, localChallenge } from "../services/local-identity.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import * as hostService from "../services/local-host-service.js";
 import * as relay from "../services/local-relay.js";
 import * as terminalService from "../services/local-terminal-service.js";
@@ -225,6 +227,29 @@ function withLiveCapabilities<T extends hostService.LocalHostRow>(host: T) {
 export async function localRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
   const member = { preHandler: [requireRole("member")] };
+
+  app.get(
+    "/api/local/identity",
+    {
+      schema: {
+        operationId: "getLocalIdentity",
+        summary: "Prove deployment identity before a Local daemon sends credentials",
+        tags: ["Local"],
+        querystring: z.object({ challenge: z.string().regex(localChallenge) }),
+        response: {
+          200: z.object({
+            publicKey: z.string(),
+            signature: z.string(),
+            authDisabled: z.boolean(),
+          }),
+        },
+      },
+    },
+    async (req) => {
+      const authDisabled = isAuthDisabled();
+      return { ...(await localProof(req.query.challenge, [authDisabled])), authDisabled };
+    },
+  );
 
   // ── Hosts ────────────────────────────────────────────────────────────────
 
