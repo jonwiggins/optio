@@ -13,16 +13,76 @@ import {
   localTerminals,
   repos,
   sessionPrs,
+  taskPrs,
+  tasks,
 } from "../db/schema.js";
+import { isPromptPruned } from "./pruned-run.js";
 import { isAuthDisabled } from "./oauth/index.js";
+
+export type CheckSource = { prUrl: string; sessionId?: string; taskId?: string };
+
+/** A task's primary PR and its detection record must both name this exact repository and PR. */
+async function taskCheckLink(
+  taskId: string,
+  prUrl: string,
+  repoUrl: string,
+  number: number,
+): Promise<WorkLink | null> {
+  const [task] = await db
+    .select({
+      url: taskPrs.url,
+      runTarget: tasks.runTarget,
+      metadata: tasks.metadata,
+      localDir: tasks.localDir,
+      dirs: localHosts.dirs,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskPrs,
+      and(
+        eq(taskPrs.taskId, tasks.id),
+        eq(taskPrs.url, tasks.prUrl),
+        eq(taskPrs.number, tasks.prNumber),
+        eq(taskPrs.repoUrl, tasks.repoUrl),
+        inArray(taskPrs.source, ["branch", "tool_call"]),
+      ),
+    )
+    .leftJoin(localHosts, eq(localHosts.id, tasks.localHostId))
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        eq(tasks.taskType, "coding"),
+        eq(tasks.prUrl, prUrl),
+        eq(tasks.prNumber, number),
+        eq(tasks.repoUrl, repoUrl),
+        isNull(tasks.ownerUserId),
+        isNull(tasks.workspaceId),
+        isNull(tasks.createdBy),
+        isNull(localHosts.userId),
+        isNull(localHosts.workspaceId),
+      ),
+    );
+  if (!task || isPromptPruned(task)) return null;
+  if (task.runTarget === "local") {
+    if (!task.localDir || !task.dirs) return null;
+    const { allowlistEntryFor } = await import("./local-run-service.js");
+    const checkout = allowlistEntryFor({ dirs: task.dirs }, task.localDir);
+    if (!checkout?.repoUrl || normalizeRepoUrl(checkout.repoUrl) !== repoUrl) return null;
+  } else if (task.runTarget !== "cluster") return null;
+  return workLinkFromUrl(task.url);
+}
 
 /**
  * A Work link can name a private repository absent from the deployment's
- * catalog. Reuse only the exact badge on an unowned, unscoped session.
+ * catalog. Check the exact PR on an unowned, unscoped session or task.
  * Never pass the caller's URL to a credential resolver on this path.
  */
-export async function sessionCheckLink(sessionId: string, prUrl: string): Promise<WorkLink | null> {
-  if (!isAuthDisabled()) return null;
+export async function sessionCheckLink({
+  sessionId,
+  taskId,
+  prUrl,
+}: CheckSource): Promise<WorkLink | null> {
+  if (!isAuthDisabled() || (taskId && sessionId)) return null;
   const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(prUrl);
   if (
     !match ||
@@ -59,6 +119,9 @@ export async function sessionCheckLink(sessionId: string, prUrl: string): Promis
     .where(inArray(repos.repoUrl, [repoUrl, `${repoUrl}.git`]))
     .limit(1);
   if (registered) return null;
+  if (taskId) return taskCheckLink(taskId, prUrl, repoUrl, Number(match[3]));
+  if (!sessionId) return null;
+
   const [terminal] = await db
     .select({
       links: localTerminals.links,

@@ -856,6 +856,7 @@ export function TaskWorkspace({
                   <SectionCard label="Pull requests">
                     {" "}
                     <PrStatusBar
+                      taskId={task.taskType === "coding" ? task.id : undefined}
                       prUrl={task.prUrl}
                       checksStatus={task.prChecksStatus}
                       reviewStatus={task.prReviewStatus}

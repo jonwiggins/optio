@@ -1744,11 +1744,19 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  getPrChecks: (prUrl: string, signal: AbortSignal, sessionId?: string) =>
-    request<PrCheckDetails & { headSha: string; sessionSnapshot?: boolean }>(
-      `/api/pull-requests/checks?prUrl=${encodeURIComponent(prUrl)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+  getPrChecks: (
+    prUrl: string,
+    signal: AbortSignal,
+    source: { sessionId?: string; taskId?: string } = {},
+  ) => {
+    const query = new URLSearchParams({ prUrl });
+    if (source.sessionId) query.set("sessionId", source.sessionId);
+    if (source.taskId) query.set("taskId", source.taskId);
+    return request<PrCheckDetails & { headSha: string; sessionSnapshot?: boolean }>(
+      `/api/pull-requests/checks?${query}`,
       { signal },
-    ),
+    );
+  },
 
   getPrStatus: (prUrl: string) =>
     request<{

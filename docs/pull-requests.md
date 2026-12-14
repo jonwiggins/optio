@@ -61,8 +61,14 @@ The session supplies its ID alongside the PR URL. Optio verifies the link
 belongs to that session, confirms its current head with GitHub, and reads
 the individual jobs and external statuses using the same access as the badge.
 This works for a bare `#123` that GitHub identified as a PR and for a merged
-PR tracked in a pod session. If detailed reads fail, Optio can show the
-badge’s results for that same commit. They may summarize entire workflows
+PR tracked in a pod session.
+
+In a coding task’s **Overview**, Optio can also show checks for the primary
+PR it detected through a branch or tool call. The task and the PR record
+must identify the same repository and PR. For a Local task, the checkout
+on the paired machine must still report that repository as its remote.
+This also works for a pod task created by API with an unregistered repository.
+If detailed reads fail, Optio can show the badge’s results for that same commit. They may summarize entire workflows
 or omit external checks. **View checks on GitHub** opens the full list.
 
 For full details across the workspace, add the repository under **Repos**
