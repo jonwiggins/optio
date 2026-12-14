@@ -107,6 +107,18 @@ Sidebar (v0.6): **Overview** · **Work** · **Pull requests** · **Inbox** · **
 
 State machine (`packages/shared/src/utils/state-machine.ts`): `pending → queued → provisioning → running → pr_opened → completed`, with `needs_attention`, `failed`, `cancelled`, and retry edges. Always transition via `taskService.transitionTask()`.
 
+### Installing dependencies in a pod
+
+| Setting                                             | Working directory       | When it runs                                                                                                                                                                        |
+| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.optio/setup.sh`, then **Pod setup commands**      | `/workspace/repo`       | Once when Optio initializes the shared clone. Use this for tools and shared caches.                                                                                                 |
+| **Worktree setup commands**                         | `/workspace/tasks/<id>` | Before the agent starts in each newly created default-branch checkout, including a replacement worktree on retry. Reused worktrees, restored PRs and other branches skip this step. |
+| **New work → Where → Environment → Setup commands** | The work's directory    | On each attempt, after the repository setup. Use this for work-specific commands on trusted code.                                                                                   |
+
+Git leaves ignored files such as `.venv` and `node_modules` in the shared clone. To install in each eligible checkout, open **Repos → Container image → Setup commands and custom Dockerfile** as a workspace admin. Enter a trusted command such as `npm ci --ignore-scripts` in **Worktree setup commands**. Clear the field to disable it. The equivalent admin API is `PATCH /api/repos/:id` with `{"worktreeSetup":{"commands":"npm ci --ignore-scripts","reviews":false}}` or `{"worktreeSetup":null}`.
+
+**Also prepare new review worktrees** is a separate opt-in. This includes external reviews. Installation uses the configured default branch before the agent inspects PR code. Worktree setup runs in Bash with a temporary home, a system path and no inherited pod credentials in the environment. It has access to the pod filesystem. Only enable it for a trusted default branch and trusted package hooks. Keep secrets out of commands and avoid fetching PR code. An installation error stops the attempt.
+
 ### How Optio finds a task's PRs
 
 A PR URL in an agent's output is not evidence: agents print PRs they looked at (`gh pr view 812`), PRs they were told about, and example URLs. A task adopts only:

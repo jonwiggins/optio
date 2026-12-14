@@ -1,4 +1,5 @@
 import { shellQuote } from "@optio/shared";
+import type { RepoRecord } from "./repo-service.js";
 import { removeRunHome } from "../utils/harness-config.js";
 
 /**
@@ -40,9 +41,12 @@ export function taskWorktreeSetupLines(
     ...dropBranchWorktrees.map((l) => `    ${l}`),
     `    git worktree add ${wt} -b ${taskBranch} ${base}`,
     `  fi`,
+    `  _optio_fresh_base=1`,
     `fi`,
   ];
-  return opts.resetWorktree
+  // Set in the shell because a retry can discover that the previous
+  // worktree was released. A reused worktree or restored PR is untrusted.
+  const lines = opts.resetWorktree
     ? [
         `if [ -d "${wt}" ]; then`,
         `  echo "[optio] Resetting existing worktree for retry..."`,
@@ -65,4 +69,41 @@ export function taskWorktreeSetupLines(
         removeRunHome(taskId),
         ...create,
       ];
+  return ["_optio_fresh_base=0", ...lines];
+}
+
+/** Only repo administrators can set these commands. A review needs its own opt-in. */
+export function trustedWorktreeSetup(
+  repo: Pick<RepoRecord, "defaultBranch" | "worktreeSetup"> | null,
+  review: boolean,
+) {
+  const setup = repo?.worktreeSetup;
+  if (!repo || !setup?.commands || (review && setup.reviews !== true)) return undefined;
+  return { defaultBranch: repo.defaultBranch, commands: setup.commands };
+}
+
+/**
+ * Run before the harness files, token and work-specific setup. Only a
+ * freshly materialized default branch can run install hooks. Never source a
+ * script from a review's PR or a previous attempt. Keep pod and run secrets
+ * out of the child environment. As with pod setup, this is trusted code
+ * with filesystem access, not a sandbox for untrusted package scripts.
+ */
+export function worktreeInstallLines(
+  branch: string,
+  setup: ReturnType<typeof trustedWorktreeSetup>,
+): string[] {
+  if (!setup || branch !== setup.defaultBranch) return [];
+  return [
+    `if [ "$_optio_fresh_base" = 1 ]; then`,
+    `  _optio_base=$(git rev-parse --verify ${shellQuote(`refs/remotes/origin/${branch}^{commit}`)})`,
+    `  [ "$(git rev-parse --verify HEAD)" = "$_optio_base" ] || { echo "[optio] Unexpected checkout for worktree setup" >&2; exit 1; }`,
+    `  echo "[optio] Running worktree setup..."`,
+    `  (`,
+    `    setup_home=$(/usr/bin/mktemp -d /tmp/optio-setup.XXXXXXXX)`,
+    `    trap '/bin/rm -rf -- "$setup_home"' EXIT`,
+    `    /usr/bin/env -i HOME="$setup_home" PATH=/usr/local/bin:/usr/bin:/bin /bin/bash -eo pipefail -c ${shellQuote(setup.commands)} </dev/null 7>&- || { echo "[optio] ERROR: worktree setup failed" >&2; exit 1; }`,
+    `  )`,
+    `fi`,
+  ];
 }

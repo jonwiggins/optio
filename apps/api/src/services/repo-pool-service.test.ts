@@ -1328,6 +1328,23 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {
+    const script = buildTaskStartScript(
+      taskId,
+      { ...env, OPTIO_WORK_SETUP_COMMANDS: "./extra" },
+      agent,
+      {
+        worktreeSetup: { defaultBranch: "main", commands: "npm ci --ignore-scripts" },
+        runToken: "tok",
+      },
+    );
+    const at = script.indexOf("npm ci --ignore-scripts");
+    expect(at).toBeGreaterThan(script.indexOf(`cd /workspace/tasks/${taskId}`));
+    expect(at).toBeLessThan(script.indexOf('echo "tok" >'));
+    expect(at).toBeLessThan(script.indexOf("Running setup commands"));
+    expect(at).toBeLessThan(script.indexOf(agent[1]));
+  });
+
   it("hands the agent to the supervisor in the task's run home and marks the env warm on success", () => {
     const script = buildTaskStartScript(taskId, env, agent);
     expect(script).toContain(

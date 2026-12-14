@@ -52,6 +52,7 @@ function makeRepoConfig(overrides: Partial<RepoRecord> = {}): RepoRecord {
     imagePreset: "node",
     extraPackages: null,
     setupCommands: null,
+    worktreeSetup: null,
     customDockerfile: null,
     autoMerge: false,
     cautiousMode: false,
