@@ -4,8 +4,8 @@
  * piece of work's settings add to them or take from them — for work with a
  * repo and work without one (a Job, a persistent agent) alike.
  */
-import { randomBytes } from "node:crypto";
-import { beforeAll, describe, expect, it } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { checkPromptKeywords, promptSkills } from "@optio/shared";
 import { db } from "../db/client.js";
 import { users } from "../db/schema.js";
@@ -18,6 +18,9 @@ import {
 import { logger } from "../logger.js";
 import { createConnection, seedBuiltInProviders, updateConnection } from "./connection-service.js";
 import { createMcpServer } from "./mcp-server-service.js";
+import * as secretService from "./secret-service.js";
+import { controllerGrantKey } from "./controller-auth.js";
+import { getRedisClient } from "./event-bus.js";
 import { createSkill } from "./skill-service.js";
 
 const uniq = () => randomBytes(4).toString("hex");
@@ -104,6 +107,160 @@ const skillPaths = (env: Env) =>
     .map((f) => f.path);
 const build = (input: Parameters<typeof buildAgentEnvironment>[0]) =>
   buildAgentEnvironment(input, logger);
+
+describe("active MCP names", () => {
+  it("rejects a custom connection replacing a server before resolving credentials, unless one is off", async () => {
+    const ws = await insertWorkspace();
+    const base = { repoUrl: null, workspaceId: ws.id, agentType: "claude-code", ownerUserId: null };
+    const server = await createMcpServer(
+      { name: "demo", command: "/private/server", args: ["${{TEST_KEY}}"] },
+      ws.id,
+    );
+    const conn = await createConnection(
+      {
+        name: "demo",
+        providerSlug: "custom-mcp",
+        config: { command: "/private/connection", env: "KEY=hidden-value" },
+        assignments: [{ repoId: null }],
+      },
+      ws.id,
+    );
+
+    const read = vi.spyOn(secretService, "retrieveSecret");
+    try {
+      await expect(build(base)).rejects.toThrow(
+        new Error(
+          `Duplicate MCP name "demo" from global MCP server (${server.id.slice(0, 8)}) and connection (${conn.id.slice(0, 8)}). Rename one in Connections or turn one off for this work.`,
+        ),
+      );
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+
+    const onlyServer = await build({ ...base, settings: { connections: { remove: [conn.id] } } });
+    expect(mcpOf(onlyServer).demo.command).toBe("/private/server");
+    const onlyConn = await build({ ...base, settings: { mcpServers: { remove: [server.id] } } });
+    expect(mcpOf(onlyConn).demo.command).toBe("/private/connection");
+  });
+
+  it("keeps the repo override, reports same-scope duplicates and lets work deselect one", async () => {
+    const w = await world();
+    const base = {
+      repoUrl: w.repoUrl,
+      workspaceId: w.ws.id,
+      agentType: "codex",
+      ownerUserId: null,
+    };
+    const repo = { name: "docs", repoUrl: w.repoUrl };
+    await createMcpServer({ ...repo, command: "repo-docs" }, w.ws.id);
+    expect(mcpOf(await build(base)).docs.command).toBe("repo-docs");
+    const second = await createMcpServer({ ...repo, command: "other" }, w.ws.id);
+    await expect(build(base)).rejects.toThrow(/repo MCP server .* and repo MCP server/);
+    const settings = { mcpServers: { remove: [second.id] } };
+    expect(mcpOf(await build({ ...base, settings })).docs.command).toBe("repo-docs");
+    await expect(
+      build({ ...base, settings: { mcpServers: { ...settings.mcpServers, add: [w.global.id] } } }),
+    ).rejects.toThrow(/repo MCP server .* and global MCP server/);
+  });
+
+  it("counts only connections whose tools are on for this work", async () => {
+    const w = await world();
+    const base = { repoUrl: null, workspaceId: w.ws.id, agentType: "codex", ownerUserId: null };
+    const name = w.assigned.name;
+    const assignments = [{ repoId: null }];
+    await createConnection(
+      { name, providerSlug: "aws", config: { AWS_TOOLS: false }, assignments },
+      w.ws.id,
+    );
+    await createConnection(
+      { name, providerSlug: "custom-mcp", config: { command: " " }, assignments },
+      w.ws.id,
+    );
+    const other = await createConnection(
+      {
+        name,
+        providerSlug: "filesystem",
+        config: { ROOT_PATH: "/other" },
+        assignments: [{ repoId: null, agentTypes: ["claude-code"] }],
+      },
+      w.ws.id,
+    );
+    expect(mcpOf(await build(base)).files.command).toBe("npx");
+    await expect(
+      build({ ...base, settings: { connections: { add: [other.id] } } }),
+    ).rejects.toThrow(/connection .* and connection/);
+  });
+
+  it("filters other owners and workspaces and omits private labels from failures", async () => {
+    const w = await world();
+    const base = {
+      repoUrl: null,
+      workspaceId: w.ws.id,
+      agentType: "claude-code",
+      ownerUserId: null,
+    };
+    const name = w.personal.name;
+    await createMcpServer({ name, command: "local" }, w.ws.id);
+    await createMcpServer({ name, command: "elsewhere" }, (await insertWorkspace()).id);
+    const settings = { connections: { add: [w.personal.id] } };
+    expect(mcpOf(await build({ ...base, settings })).mine.command).toBe("local");
+    await expect(build({ ...base, ownerUserId: w.owner.id, settings })).rejects.toThrow(
+      new Error(
+        "Duplicate MCP name from global MCP server and connection. Rename one in Connections or turn one off for this work.",
+      ),
+    );
+  });
+
+  it("keeps arbitrary labels and sealed credentials out of the diagnostic", async () => {
+    const ws = await insertWorkspace();
+    const base = { repoUrl: null, workspaceId: ws.id, agentType: "codex", ownerUserId: null };
+    const name = "/path/to/account\nsecond line";
+    const server = await createMcpServer({ name, command: "demo" }, ws.id);
+    const conn = await createConnection(
+      {
+        name,
+        providerSlug: "pylon",
+        config: { PYLON_API_TOKEN: "hidden" },
+        assignments: [{ repoId: null }],
+      },
+      ws.id,
+    );
+    const decrypt = vi.spyOn(secretService, "decrypt");
+    try {
+      await expect(build(base)).rejects.toThrow(
+        new Error(
+          `Duplicate MCP name from global MCP server (${server.id.slice(0, 8)}) and connection (${conn.id.slice(0, 8)}). Rename one in Connections or turn one off for this work.`,
+        ),
+      );
+      expect(decrypt).not.toHaveBeenCalled();
+    } finally {
+      decrypt.mockRestore();
+    }
+  });
+
+  it("reserves optio-controller only when issuing a grant and refuses before minting it", async () => {
+    const ws = await insertWorkspace();
+    const base = {
+      repoUrl: null,
+      workspaceId: ws.id,
+      agentType: "codex",
+      ownerUserId: null,
+      runId: randomUUID(),
+      controllerRunKind: "work-run" as const,
+    };
+    await createMcpServer({ name: "optio-controller", command: "manual" }, ws.id);
+    expect(mcpOf(await build(base))["optio-controller"].command).toBe("manual");
+    await expect(build({ ...base, settings: { controllerAccess: "read" } })).rejects.toThrow(
+      /and Optio controller/,
+    );
+    expect(
+      await getRedisClient().get(
+        controllerGrantKey({ id: base.runId, kind: base.controllerRunKind, access: "read" }),
+      ),
+    ).toBeNull();
+  });
+});
 
 describe("buildAgentEnvironment", () => {
   it("gives repo work the global and repo defaults, and work with no repo the global ones", async () => {

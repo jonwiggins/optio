@@ -438,6 +438,36 @@ describe("reconcileStandalone — terminal states", () => {
 // ── Auto-retry on FAILED ────────────────────────────────────────────────────
 
 describe("reconcileStandalone — auto-retry on FAILED", () => {
+  it("leaves an MCP conflict for the user even when the Job has retries left", () => {
+    const failed = {
+      state: WorkflowRunState.FAILED,
+      errorMessage:
+        "Duplicate MCP name from global MCP server and connection. Rename one in Connections or turn one off for this work.",
+    };
+    expect(reconcileStandalone(snapshot({ maxRetries: 3 }, failed))).toMatchObject({
+      kind: "noop",
+    });
+    expect(
+      reconcileStandalone(snapshot({ maxRetries: 3 }, { ...failed, controlIntent: "retry" })),
+    ).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.QUEUED,
+      trigger: "user_retry",
+    });
+  });
+
+  it("still retries a transient Local failure", () => {
+    const s = snapshot(
+      { runTarget: "local", maxRetries: 3 },
+      { state: WorkflowRunState.FAILED, errorMessage: "Temporary spawn failure" },
+    );
+    expect(reconcileStandalone(s)).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.QUEUED,
+      trigger: "auto_retry",
+    });
+  });
+
   it("transitions FAILED → QUEUED with retryCount++ when retries remain", () => {
     const s = snapshot({ maxRetries: 3 }, { state: WorkflowRunState.FAILED, retryCount: 0 });
     const action = reconcileStandalone(s);

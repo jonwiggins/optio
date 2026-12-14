@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
+  isDuplicateMcpNameError,
   isCodexSignInError,
   stripNul,
 } from "@optio/shared";
@@ -446,11 +447,13 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // Provisioning retry for recoverable errors
+            // MCP conflicts and broken Codex defaults require a configuration
+            // change. Leave the normal retry budget intact for a manual retry.
             const message = describeError(err);
             if (
               fromState === WorkflowRunState.RUNNING &&
               !executionAttempted &&
+              !isDuplicateMcpNameError(message) &&
               !isCodexSignInError(message)
             ) {
               const MAX_PROVISIONING_RETRIES = 3;

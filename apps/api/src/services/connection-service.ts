@@ -456,6 +456,18 @@ export function providerParts(provider: ProviderManifest): ConnectionPart[] {
   return parts;
 }
 
+/** An active tools provider, a custom command, or no MCP entry for this connection. */
+export function connectionTools(
+  providerSlug: string | null | undefined,
+  mcp: ConnectionProviderMcpConfig | null,
+  config: Record<string, unknown>,
+): ConnectionProviderMcpConfig | string | null {
+  if (providerSlug === "custom-mcp") {
+    return typeof config.command === "string" ? config.command.trim() || null : null;
+  }
+  return mcp?.enabledBy && config[mcp.enabledBy] !== true ? null : mcp;
+}
+
 /**
  * What one connection gives an agent: the provider's parts, minus tools its
  * `enabledBy` switch has off and env it doesn't export. Credentials count
@@ -477,11 +489,7 @@ export function connectionParts(
   const hasCredential =
     (conn.secretFields?.length ?? 0) > 0 || secretNames.some((k) => isSecretRef(config[k]));
   if (hasCredential) parts.push("credentials");
-  const mcp = provider.mcpConfig;
-  const customMcp = conn.providerSlug === "custom-mcp" && typeof config.command === "string";
-  if (customMcp || (mcp && (!mcp.enabledBy || config[mcp.enabledBy] === true))) {
-    parts.push("tools");
-  }
+  if (connectionTools(conn.providerSlug, provider.mcpConfig ?? null, config)) parts.push("tools");
   if (
     provider.shellEnv &&
     Object.keys(provider.shellEnv).length > 0 &&
@@ -1178,6 +1186,10 @@ async function loadRepoConnections(
     .map((r) => ({ ...r, assignments: byConn.get(r.connection.id)! }));
 }
 
+/** Keep ownership on the API side to redact private sources from worker errors. */
+export type TaskConnection = ResolvedConnection &
+  Pick<ConnectionRow, "ownerUserId" | "workspaceId">;
+
 /**
  * Resolve all connections that should be injected into a task.
  * Filters by: workspace, enabled state, repo assignments, and agent type.
@@ -1190,7 +1202,7 @@ export async function getConnectionsForTask(
   ownerUserId?: string | null,
   /** The work's own changes (`WorkSettings.connections`): ids added or left out. */
   overrides?: IdOverrides | null,
-): Promise<ResolvedConnection[]> {
+): Promise<TaskConnection[]> {
   return loadWithOverrides(
     assignedConnections(repoUrl, agentType, workspaceId, ownerUserId),
     () => usableConnections(overrides?.add ?? [], workspaceId, ownerUserId),
@@ -1205,8 +1217,11 @@ function resolvedConnection(
   provider: typeof connectionProviders.$inferSelect,
   permission: ResolvedConnection["permission"],
   agentTypes: string[],
-): ResolvedConnection {
+): TaskConnection {
+  let secrets: Record<string, string> | undefined;
   return {
+    workspaceId: conn.workspaceId,
+    ownerUserId: conn.ownerUserId,
     connectionId: conn.id,
     connectionName: conn.name,
     providerId: provider.id,
@@ -1215,7 +1230,10 @@ function resolvedConnection(
     providerType: provider.type,
     mcpConfig: provider.mcpConfig ?? null,
     config: (conn.config as Record<string, unknown>) ?? {},
-    secrets: openSecretConfig(conn),
+    // Name checks, catalogs and untrusted reviews need no credentials.
+    get secrets() {
+      return (secrets ??= openSecretConfig(conn));
+    },
     configDefaults: configDefaults(provider.configSchema),
     shellEnv: provider.shellEnv ?? null,
     exportShellEnv: conn.exportShellEnv,
@@ -1235,7 +1253,7 @@ async function usableConnections(
   ids: string[],
   workspaceId?: string | null,
   ownerUserId?: string | null,
-): Promise<ResolvedConnection[]> {
+): Promise<TaskConnection[]> {
   if (ids.length === 0) return [];
   const rows = await db
     .select({ connection: connections, provider: connectionProviders })
@@ -1261,8 +1279,8 @@ async function assignedConnections(
   agentType: string,
   workspaceId?: string | null,
   ownerUserId?: string | null,
-): Promise<ResolvedConnection[]> {
-  const results: ResolvedConnection[] = [];
+): Promise<TaskConnection[]> {
+  const results: TaskConnection[] = [];
 
   for (const { connection: conn, provider, assignments } of await loadRepoConnections(
     repoUrl,
