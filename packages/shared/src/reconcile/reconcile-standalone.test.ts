@@ -438,6 +438,18 @@ describe("reconcileStandalone — auto-retry on FAILED", () => {
     });
   });
 
+  it("still retries a transient Local failure", () => {
+    const s = snapshot(
+      { runTarget: "local", maxRetries: 3 },
+      { state: WorkflowRunState.FAILED, errorMessage: "Temporary spawn failure" },
+    );
+    expect(reconcileStandalone(s)).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.QUEUED,
+      trigger: "auto_retry",
+    });
+  });
+
   it("transitions FAILED → QUEUED with retryCount++ when retries remain", () => {
     const s = snapshot({ maxRetries: 3 }, { state: WorkflowRunState.FAILED, retryCount: 0 });
     const action = reconcileStandalone(s);

@@ -11,9 +11,11 @@ import {
   updateConnection,
 } from "../services/connection-service.js";
 import { createMcpServer } from "../services/mcp-server-service.js";
+import { registerHost } from "../services/local-host-service.js";
+import { executeAction } from "../services/reconcile-executor.js";
 import { buildWorldSnapshot } from "../services/reconcile-snapshot.js";
 import { storeSecret } from "../services/secret-service.js";
-import { getWorkflowRun, retryWorkflowRun } from "../services/workflow-service.js";
+import { getWorkflowRun, retryWorkflowRun, updateWorkflow } from "../services/workflow-service.js";
 import { getOrCreateWorkflowPod } from "../services/workflow-pool-service.js";
 import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
 
@@ -61,7 +63,8 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   await processOnce(run.id);
 
   expect(getOrCreateWorkflowPod).not.toHaveBeenCalled();
-  expect(await getWorkflowRun(run.id)).toMatchObject({
+  const failed = await getWorkflowRun(run.id);
+  expect(failed).toMatchObject({
     state: "failed",
     retryCount: 0,
     finishedAt: expect.any(Date),
@@ -71,6 +74,22 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   const snapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
   expect(reconcileStandalone(snapshot!)).toMatchObject({ kind: "noop" });
 
+  // Editing Where changes the next attempt's destination. It must never
+  // requeue this failed pod attempt for automatic execution on the machine.
+  const host = await registerHost({
+    userId: null,
+    workspaceId: ws.id,
+    hostname: "isolated.invalid",
+    platform: "linux",
+    dirs: [{ path: "/isolated" }],
+  });
+  await updateWorkflow(job.id, { runTarget: "local", localHostId: host.id, localDir: "/isolated" });
+  const moved = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+  expect(moved?.run.spec).toMatchObject({ runTarget: "local" });
+  await executeAction(reconcileStandalone(moved!), moved!);
+  expect(await getWorkflowRun(run.id)).toEqual(failed);
+
+  await updateWorkflow(job.id, { runTarget: "cluster", localHostId: null, localDir: null });
   await updateConnection(conn.id, { name: "distinct" });
   expect(await retryWorkflowRun(run.id)).toMatchObject({ state: "queued", errorMessage: null });
   await processOnce(run.id);

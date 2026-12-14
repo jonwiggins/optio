@@ -69,9 +69,9 @@ function decideFailed(snapshot: WorldSnapshot): StandaloneAction {
   }
   const { spec, status } = snapshot.run;
   if (status.recoveryRequired) return { kind: "noop", reason: "outcome_uncertain_requires_user" };
-  // An explicit retry still goes through interpretIntent above. Preserve the
-  // original error and retry budget until someone changes the MCP setup.
-  if (spec.runTarget === "cluster" && isDuplicateMcpNameError(status.errorMessage)) {
+  // Judge the failed attempt by its recorded error. The Job's current
+  // location may have changed since then. Explicit retry is handled above.
+  if (isDuplicateMcpNameError(status.errorMessage)) {
     return { kind: "noop", reason: "duplicate_mcp_name" };
   }
   // Auto-retry with exponential backoff. Setting reconcileBackoffUntil in
