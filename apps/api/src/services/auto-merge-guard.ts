@@ -1,6 +1,7 @@
 import {
   normalizeRepoUrl,
   parseRepoUrl,
+  resolveRepoPlatform,
   type GitPlatform,
   type RepoIdentifier,
   type PullRequest,
@@ -59,11 +60,11 @@ export async function hasHeadApproval(
 /** Use the same canonical GitHub owner/repo for policy and provider requests.
  * An extra path component still resolves to the repo's policy, but cannot merge.
  */
-export function policyRepoUrl(repoUrl: string): string {
-  const repo = parseRepoUrl(repoUrl);
+export function policyRepoUrl(repoUrl: string, recorded?: string): string {
+  const repo = parseRepoUrl(repoUrl, resolveRepoPlatform(repoUrl, recorded) ?? undefined);
   return repo?.platform === "github"
     ? normalizeRepoUrl(`https://${repo.host}/${repo.owner}/${repo.repo}`)
-    : repoUrl;
+    : normalizeRepoUrl(repoUrl);
 }
 
 /** GitHub repository names are case-insensitive. Don't follow a transfer or
@@ -88,7 +89,13 @@ export function matchesGitHubTarget(
   try {
     const repo = new URL(normalizeRepoUrl(repoUrl));
     const expectedPr = `${expected}/pull/${number}`;
-    const canonical = (url: string) => new URL(url).href.toLowerCase().replace(/\/$/, "");
+    // When attachment happened during a provider outage the saved link may
+    // still include UI options or a discussion anchor. Neither identifies the PR.
+    const canonical = (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.username || parsed.password) return null;
+      return parsed.origin + parsed.pathname.toLowerCase().replace(/\/$/, "");
+    };
     return (
       repo.href === expected &&
       canonical(prUrl) === expectedPr &&

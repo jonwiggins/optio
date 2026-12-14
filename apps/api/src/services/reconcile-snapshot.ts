@@ -1,6 +1,6 @@
-import { getRepoByUrl } from "./repo-service.js";
+import { getDefaultWorkspaceId } from "./repo-service.js";
 import { readPrReviews } from "./pr-review-state.js";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   tasks,
@@ -28,6 +28,7 @@ import {
   getOffPeakInfo,
   parseIntEnv,
   parsePrUrl,
+  parseRepoUrl,
 } from "@optio/shared";
 import type {
   RunRef,
@@ -105,7 +106,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       readErrors.push({ source: "capacity", message: String(err) });
       return null;
     }),
-    loadPerRepoCapacity(row.repoUrl, row.workspaceId ?? null).catch((err) => {
+    countRepoRuns(row.repoUrl).catch((err) => {
       readErrors.push({ source: "capacity", message: String(err) });
       return null;
     }),
@@ -125,7 +126,8 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     }),
     loadRepoSettings(row.repoUrl, row.workspaceId ?? null).catch((err) => {
       readErrors.push({ source: "capacity", message: String(err) });
-      return null;
+      // A failed policy read, distinct from an unregistered repo.
+      return undefined;
     }),
     countRecentAutoResumes(ref.id).catch(() => 0),
   ]);
@@ -158,7 +160,10 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     blockingSubtasks: subtaskCounts,
     capacity: {
       global: globalCap ?? { running: 0, max: parseIntEnv("OPTIO_MAX_CONCURRENT", 5) },
-      repo: repoCap ?? undefined,
+      repo:
+        repoCap === null
+          ? undefined
+          : { running: repoCap, max: repoConfig?.maxConcurrentTasks ?? 2 },
     },
     heartbeat,
     settings: {
@@ -166,7 +171,10 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       // A task's own PR follow-through ("Works until merged") wins over the
       // repo's; null on the task means the repo decides. Cautious mode still
       // holds back the merge either way (reconcile-repo).
-      autoMerge: row.autoMerge ?? repoConfig?.autoMerge ?? false,
+      autoMerge:
+        repoConfig !== undefined &&
+        !repoConfig?.ambiguous &&
+        (row.autoMerge ?? repoConfig?.autoMerge ?? false),
       // The task's own settings (WorkSettings) win over the repo's the same way.
       ...prSettings,
       autoResume: row.autoResume ?? repoConfig?.autoResume ?? false,
@@ -324,16 +332,14 @@ async function loadGlobalRepoCapacity() {
   return { running: Number(count), max };
 }
 
-async function loadPerRepoCapacity(repoUrl: string, workspaceId: string | null) {
+async function countRepoRuns(repoUrl: string) {
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(tasks)
     .where(
       sql`${tasks.state} IN ('running', 'provisioning') AND ${tasks.repoUrl} = ${repoUrl} AND ${tasks.runTarget} <> 'local'`,
     );
-  const repoRow = await loadRepoSettings(repoUrl, workspaceId);
-  const max = repoRow?.maxConcurrentTasks ?? 2;
-  return { running: Number(count), max };
+  return Number(count);
 }
 
 /** Only verified provider metadata crosses into the API and task logs. */
@@ -464,6 +470,7 @@ export async function currentMergePolicy(snapshot: WorldSnapshot) {
     parseIntEnv("OPTIO_MAX_AUTO_RESUMES", 10),
   );
   if (
+    repo?.ambiguous ||
     !(task.autoMerge ?? repo?.autoMerge) ||
     settings.cautiousMode ||
     children.some((child) => child.state !== TaskState.COMPLETED)
@@ -473,18 +480,57 @@ export async function currentMergePolicy(snapshot: WorldSnapshot) {
 }
 
 async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
-  // Use the same normalized URL and workspace scope as review launch.
-  const row = await getRepoByUrl(policyRepoUrl(repoUrl), workspaceId);
-  if (!row) return null;
+  // Stored URLs predate the provider's URL normalization. In particular
+  // the same GitHub repo can be registered with and without an HTTPS port.
+  // Read only policy fields, scoped like getRepoByUrl (default before null).
+  const scope = workspaceId ?? (await getDefaultWorkspaceId());
+  const inWorkspace = workspaceId
+    ? eq(repos.workspaceId, workspaceId)
+    : or(isNull(repos.workspaceId), scope ? eq(repos.workspaceId, scope) : undefined);
+  // Narrow large workspaces before transferring rows. The literal GitHub
+  // repo name is common to every accepted path, including :443 and .git.
+  // Only the provider identity comparison below can select the policy.
+  const task = parseRepoUrl(repoUrl);
+  const name = task?.platform === "github" ? task.repo.toLowerCase() : undefined;
+  const hasName =
+    name && /^[a-z0-9_.-]+$/.test(name)
+      ? sql`strpos(lower(${repos.repoUrl}), ${name}) > 0`
+      : undefined;
+  const candidates = await db
+    .select({
+      workspaceId: repos.workspaceId,
+      repoUrl: repos.repoUrl,
+      gitPlatform: repos.gitPlatform,
+      autoMerge: repos.autoMerge,
+      cautiousMode: repos.cautiousMode,
+      autoResume: repos.autoResume,
+      reviewEnabled: repos.reviewEnabled,
+      reviewTrigger: repos.reviewTrigger,
+      offPeakOnly: repos.offPeakOnly,
+      maxConcurrentTasks: repos.maxConcurrentTasks,
+      maxAutoResumes: repos.maxAutoResumes,
+    })
+    .from(repos)
+    .where(and(inWorkspace, hasName));
+  const matches = candidates.filter(
+    (row) =>
+      policyRepoUrl(row.repoUrl, row.gitPlatform) === policyRepoUrl(repoUrl, row.gitPlatform),
+  );
+  if (!matches.length) return null;
+  const preferred = matches.filter((row) => row.workspaceId === scope);
+  const registrations = preferred.length ? preferred : matches;
+  // Never choose an arbitrary registration or let a task override ambiguity.
+  const row = registrations.length === 1 ? registrations[0] : null;
   return {
-    autoMerge: row.autoMerge ?? false,
-    cautiousMode: row.cautiousMode ?? false,
-    autoResume: row.autoResume ?? false,
-    reviewEnabled: row.reviewEnabled ?? false,
-    reviewTrigger: row.reviewTrigger ?? null,
-    offPeakOnly: row.offPeakOnly ?? false,
-    maxConcurrentTasks: row.maxConcurrentTasks ?? 2,
-    maxAutoResumes: row.maxAutoResumes ?? null,
+    ambiguous: !row,
+    autoMerge: row?.autoMerge ?? false,
+    cautiousMode: registrations.some((r) => r.cautiousMode),
+    autoResume: row?.autoResume ?? false,
+    reviewEnabled: registrations.some((r) => r.reviewEnabled),
+    reviewTrigger: row?.reviewTrigger ?? null,
+    offPeakOnly: row?.offPeakOnly ?? false,
+    maxConcurrentTasks: row?.maxConcurrentTasks ?? 2,
+    maxAutoResumes: row?.maxAutoResumes ?? null,
   };
 }
 

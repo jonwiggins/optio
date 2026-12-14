@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq } from "drizzle-orm";
 import type { Worker } from "bullmq";
-import { TaskState } from "@optio/shared";
+import { parseRepoUrl, TaskState } from "@optio/shared";
 import type { CICheck, PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskEvents, tasks } from "../db/schema.js";
@@ -37,15 +37,9 @@ const git = vi.hoisted(() => ({
   mergePullRequest: vi.fn(),
 }));
 vi.mock("../services/git-token-service.js", () => ({
-  getGitPlatformForRepo: async () => ({
+  getGitPlatformForRepo: async (repoUrl: string) => ({
     platform: { type: "github", ...git },
-    ri: {
-      platform: "github",
-      host: "github.com",
-      owner: "it-org",
-      repo: "watch",
-      apiBaseUrl: "https://api.github.com",
-    },
+    ri: parseRepoUrl(repoUrl),
   }),
 }));
 
@@ -104,6 +98,7 @@ afterAll(async () => {
 /** A task whose agent opened a PR, as the task worker leaves it. */
 async function taskWithOpenPr(repoSettings: Parameters<typeof insertRepo>[0]) {
   const repo = await insertRepo({ autoMerge: false, reviewEnabled: false, ...repoSettings });
+  pr.url = `${repo.repoUrl}/pull/42`;
   return insertTask({ repoUrl: repo.repoUrl, state: "pr_opened", prUrl: pr.url });
 }
 
@@ -282,6 +277,7 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
 
   it("leaves a task that already failed as it is, and shows the failing CI", async () => {
     const repo = await insertRepo({ autoResume: true, autoMerge: false, reviewEnabled: false });
+    pr.url = `${repo.repoUrl}/pull/42`;
     const task = await insertTask({
       repoUrl: repo.repoUrl,
       state: "failed",
