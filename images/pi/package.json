@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Pi with audited runtime dependency overrides",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0"
+    "@earendil-works/pi-coding-agent": "1.8.0"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
