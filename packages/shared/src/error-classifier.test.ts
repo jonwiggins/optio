@@ -1,7 +1,27 @@
 import { describe, it, expect } from "vitest";
-import { classifyError } from "./error-classifier.js";
+import {
+  classifyError,
+  CODEX_APP_SERVER_ERROR,
+  CODEX_AUTH_MODE_ERROR,
+  isCodexSignInError,
+} from "./error-classifier.js";
 
 describe("classifyError", () => {
+  it.each([CODEX_APP_SERVER_ERROR, CODEX_AUTH_MODE_ERROR])(
+    "treats Codex configuration errors as permanent before checking for API key names: %s",
+    (error) => {
+      for (const message of [error, "AgentCredentialError: " + error]) {
+        expect(isCodexSignInError(message)).toBe(true);
+        expect(classifyError(message)).toMatchObject({
+          category: "agent",
+          retryable: false,
+          remedy: expect.stringContaining("CODEX_AUTH_MODE"),
+        });
+      }
+      expect(isCodexSignInError("shell output: " + error)).toBe(false);
+    },
+  );
+
   it("classifies ImagePullBackOff as image error", () => {
     const result = classifyError("Failed to pull image: ImagePullBackOff");
     expect(result.category).toBe("image");

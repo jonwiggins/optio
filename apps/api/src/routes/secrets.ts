@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { CODEX_APP_SERVER_ERROR } from "@optio/agent-adapters";
+import { CODEX_APP_SERVER_ERROR, CODEX_AUTH_MODE_ERROR } from "@optio/shared";
 import * as secretService from "../services/secret-service.js";
 import { actorOf } from "../services/ownership.js";
 import { getMembershipRole } from "../services/workspace-service.js";
@@ -212,6 +212,9 @@ export async function secretRoutes(rawApp: FastifyInstance) {
         (input.name === "CODEX_AUTH_MODE" && input.value.trim() === "app-server")
       ) {
         return reply.status(400).send({ error: CODEX_APP_SERVER_ERROR });
+      }
+      if (input.name === "CODEX_AUTH_MODE" && input.value !== "api-key") {
+        return reply.status(400).send({ error: CODEX_AUTH_MODE_ERROR });
       }
       const workspaceId = req.user?.workspaceId ?? null;
       const userId = req.user?.id ?? null;

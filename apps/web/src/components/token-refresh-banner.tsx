@@ -12,7 +12,7 @@ import { isOfflineUi } from "@/lib/offline-ui";
 const COPY_COMMAND = `security find-generic-password -s "Claude Code-credentials" -w | python3 -c "import sys,json; print(json.load(sys.stdin)['claudeAiOauth']['accessToken'])" | pbcopy`;
 
 // Module-level presence registry so the global top-of-page banner can hide
-// itself whenever a full inline widget is mounted on the current page.
+// itself only for a deployment widget. A personal token cannot repair a shared one.
 let mountedCount = 0;
 const listeners = new Set<() => void>();
 function emit() {
@@ -68,11 +68,11 @@ export function TokenRefreshBanner({
   deployment = false,
   onSaved,
 }: { deployment?: boolean; onSaved?: () => void | Promise<void> } = {}) {
-  const { isAdmin, isDeploymentAdmin, authDisabled, user } = useCurrentUser();
+  const { isAdmin, canManageDeploymentSecrets, authDisabled, user } = useCurrentUser();
   const global = deployment || authDisabled;
-  const canSave = (isAdmin || user?.workspaceRole === "member") && (!global || isDeploymentAdmin);
+  const canSave = global ? canManageDeploymentSecrets : isAdmin || user?.workspaceRole === "member";
   // The machine endpoint updates the global secret and requires BOTH roles.
-  const hosts = useCredentialHosts(global && isAdmin && isDeploymentAdmin);
+  const hosts = useCredentialHosts(global && isAdmin && canManageDeploymentSecrets);
   const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
   const [refreshingHost, setRefreshingHost] = useState<string | null>(null);
@@ -97,13 +97,14 @@ export function TokenRefreshBanner({
   };
 
   useEffect(() => {
+    if (!global) return;
     mountedCount++;
     emit();
     return () => {
       mountedCount--;
       emit();
     };
-  }, []);
+  }, [global]);
 
   const handleSave = async () => {
     if (!token.trim()) return;

@@ -201,13 +201,11 @@ export default function SetupPage() {
   // context and will not find them, so we default to the organization's
   // ("global") for admins and private ("user") otherwise.
   const [agentSecretScope, setAgentSecretScope] = useState<"global" | "user">("global");
-  // Only admins (or anyone, when auth is disabled) may store the organization's
-  // secrets; until the account is known the choice stays open.
-  const { isAdmin, loaded: userLoaded } = useCurrentUser();
-  const canSetGlobalSecrets = !userLoaded || isAdmin;
+  // Use the same deployment permission as the global secrets endpoint.
+  const { canManageDeploymentSecrets: canSetGlobalSecrets, loaded: userLoaded } = useCurrentUser();
   useEffect(() => {
-    if (userLoaded) setAgentSecretScope(isAdmin ? "global" : "user");
-  }, [userLoaded, isAdmin]);
+    if (userLoaded) setAgentSecretScope(canSetGlobalSecrets ? "global" : "user");
+  }, [userLoaded, canSetGlobalSecrets]);
 
   // Step 6: Tickets — per-repo GitHub Issues toggles + a list of external trackers
   const [githubIssueRepos, setGithubIssueRepos] = useState<Record<string, boolean>>({});
@@ -1344,7 +1342,7 @@ export default function SetupPage() {
                     />
                     <div className="flex-1">
                       <span className="text-sm font-medium">
-                        Organization — shared by everyone in the workspace
+                        Organization — shared across this deployment
                       </span>
                       <p className="text-xs text-text-muted mt-0.5">
                         All users and all background tasks (ticket sync, scheduled, webhooks) can
@@ -1353,8 +1351,8 @@ export default function SetupPage() {
                           <>
                             {" "}
                             <span className="text-warning">
-                              Requires <code>admin</code> role — ask a workspace admin to run setup
-                              or store these for the organization on the Secrets page.
+                              Ask a deployment admin to save shared credentials in Settings →
+                              Integrations.
                             </span>
                           </>
                         )}

@@ -1323,6 +1323,7 @@ export const api = {
         workspaceRole: string | null;
         /** May change how everyone signs in (Settings → Sign-in). */
         deploymentAdmin?: boolean;
+        canManageDeploymentSecrets?: boolean;
       };
       authDisabled: boolean;
     }>("/api/auth/me"),

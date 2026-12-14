@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CodexAdapter } from "./codex.js";
+import { CodexAdapter, checkCodexAuthMode } from "./codex.js";
 
 const adapter = new CodexAdapter();
 
@@ -32,6 +32,10 @@ describe("CodexAdapter", () => {
       expect(() => adapter.validateSecrets(["OPENAI_API_KEY"], "app-server")).toThrow(
         /CODEX_AUTH_MODE/,
       );
+    });
+
+    it.each(["unknown", "", "api-key "])("blocks an unrecognized mode at launch: %s", (mode) => {
+      expect(() => checkCodexAuthMode(mode)).toThrow(/unreadable or unsupported/);
     });
 
     it("requires OPENAI_API_KEY in api-key mode", () => {

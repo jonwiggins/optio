@@ -4,7 +4,12 @@ import type {
   AgentResult,
   CodexAuthMode,
 } from "@optio/shared";
-import { TASK_BRANCH_PREFIX, priceForModel } from "@optio/shared";
+import {
+  TASK_BRANCH_PREFIX,
+  priceForModel,
+  CODEX_APP_SERVER_ERROR,
+  CODEX_AUTH_MODE_ERROR,
+} from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
 import { firstMatch, parseAllLines } from "./types.js";
 
@@ -37,11 +42,13 @@ const CODEX_MODEL_PRICING: Record<string, { input: number; output: number; cache
 
 // The bundled CLI supports the app-server subcommand, but no remote
 // app-server sign-in for `codex exec`. Never fall back to a billable key.
-export const CODEX_APP_SERVER_ERROR =
-  "Codex pods no longer support app-server sign-in. Pick an OpenAI API key or Bedrock in Who, or use My machine. For the pod default, set OPENAI_API_KEY and change CODEX_AUTH_MODE to api-key.";
+export { CODEX_APP_SERVER_ERROR } from "@optio/shared";
 
 export function checkCodexAuthMode(mode?: string) {
   if (mode === "app-server") throw new Error(CODEX_APP_SERVER_ERROR);
+  if (mode !== undefined && mode !== "api-key" && mode !== "bedrock") {
+    throw new Error(CODEX_AUTH_MODE_ERROR);
+  }
 }
 
 export class CodexAdapter implements AgentAdapter {

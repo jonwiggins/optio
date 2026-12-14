@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
+  isCodexSignInError,
   stripNul,
 } from "@optio/shared";
 import { getEventParser } from "../services/event-parsers.js";
@@ -446,7 +447,12 @@ export function startWorkflowWorker() {
             const fromState = currentRun.state as WorkflowRunState;
 
             // Provisioning retry for recoverable errors
-            if (fromState === WorkflowRunState.RUNNING && !executionAttempted) {
+            const message = describeError(err);
+            if (
+              fromState === WorkflowRunState.RUNNING &&
+              !executionAttempted &&
+              !isCodexSignInError(message)
+            ) {
               const MAX_PROVISIONING_RETRIES = 3;
               if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
                 log.warn(
@@ -459,7 +465,7 @@ export function startWorkflowWorker() {
                   workflowRunId,
                   fromState,
                   WorkflowRunState.FAILED,
-                  { errorMessage: describeError(err) },
+                  { errorMessage: message },
                   { startedAt: attemptStartedAt },
                 );
                 if (!failed) throw err;
@@ -492,8 +498,8 @@ export function startWorkflowWorker() {
                 WorkflowRunState.FAILED,
                 {
                   errorMessage: executionAttempted
-                    ? `Execution outcome unknown: ${describeError(err)}. Inspect before retrying.`
-                    : describeError(err),
+                    ? `Execution outcome unknown: ${message}. Inspect before retrying.`
+                    : message,
                   recoveryRequired: executionAttempted,
                   finishedAt: new Date(),
                 },

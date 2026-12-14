@@ -265,12 +265,12 @@ export function AddCredentialDialog({
               value={scopeOf(owner)}
               onChange={(v) => setOwner(ownerOf(v))}
               canOrg={isAdmin}
-              orgHint="Everyone's work in the workspace can sign in with it."
+              orgHint="Work across the deployment can sign in with it."
               privateHint="Only your work can sign in with it; picking it makes this work yours."
             />
             {!isAdmin && (
               <p className="text-[11px] text-text-muted/80">
-                Only admins add organization credentials.
+                Only deployment admins add shared credentials.
               </p>
             )}
 

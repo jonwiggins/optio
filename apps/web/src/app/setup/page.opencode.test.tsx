@@ -10,6 +10,7 @@ vi.mock("@/hooks/use-current-user", () => ({
     loaded: true,
     authDisabled: true,
     isAdmin: true,
+    canManageDeploymentSecrets: true,
     canMutate: true,
   }),
 }));

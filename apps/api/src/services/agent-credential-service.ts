@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   AGENT_CREDENTIAL_OPTION_KEY,
   modelProviderIdFrom,
+  CODEX_AUTH_MODE_ERROR,
   secretCredentialId,
   secretIdFromCredential,
   type AgentCredential,
@@ -29,7 +30,12 @@ import {
   isDeploymentAdmin,
   isFoundingWorkspaceAdmin,
 } from "./sign-in-config-service.js";
-import { retrieveSecretById, retrieveSecretWithFallback, storeSecret } from "./secret-service.js";
+import {
+  readSignInDefault,
+  retrieveSecretById,
+  retrieveSecretWithFallback,
+  storeSecret,
+} from "./secret-service.js";
 
 /**
  * Agent credentials: the sign-ins a piece of pod work can run with. The Who
@@ -246,6 +252,20 @@ function secretCredential(
   };
 }
 
+/** Only an absent mode implies API-key sign-in. Bedrock is an explicit provider. */
+export async function codexDefaultAuthMode(
+  workspaceId?: string | null,
+  ownerUserId?: string | null,
+): Promise<"api-key"> {
+  const mode = await readSignInDefault("CODEX_AUTH_MODE", workspaceId, ownerUserId).catch(() => {
+    // Never include the encrypted value, mode, or storage error in run logs.
+    throw new AgentCredentialError(CODEX_AUTH_MODE_ERROR);
+  });
+  if (mode === "app-server") throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  if (mode !== null && mode !== "api-key") throw new AgentCredentialError(CODEX_AUTH_MODE_ERROR);
+  return "api-key";
+}
+
 /**
  * The secret name a run of this agent uses with no pick: the one the
  * deployment's `*_AUTH_MODE` selects (the owner's own mode first for private
@@ -256,6 +276,13 @@ async function defaultSecretName(
   workspaceId: string | null,
   ownerUserId: string | null,
 ): Promise<string | null> {
+  // A broken default must not hide the user's explicit alternatives.
+  if (agentType === "codex") {
+    return codexDefaultAuthMode(workspaceId, ownerUserId).then(
+      () => "OPENAI_API_KEY",
+      () => null,
+    );
+  }
   const modeSecret = MODE_SECRET[agentType];
   if (!modeSecret) return null;
   const mode =
@@ -517,11 +544,9 @@ export async function resolveCredentialForWork(
     if (
       use.agentType === "codex" &&
       use.runsOn === "pod" &&
-      !modelProviderIdFrom(use.agentOptions) &&
-      (await defaultSecretName("codex", use.workspaceId ?? null, use.ownerUserId ?? null)) ===
-        "CODEX_APP_SERVER_URL"
+      !modelProviderIdFrom(use.agentOptions)
     ) {
-      throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+      await codexDefaultAuthMode(use.workspaceId, use.ownerUserId);
     }
     return null;
   }

@@ -2226,7 +2226,7 @@ function TicketIntegration() {
  * (service credentials, bare secrets, MCP servers) is under Library → Connections.
  */
 function DeploymentSecrets() {
-  const { isAdmin, loaded } = useCurrentUser();
+  const { isAdmin, canManageDeploymentSecrets, loaded } = useCurrentUser();
   const [secrets, setSecrets] = useState<VisibleSecret[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -2295,7 +2295,7 @@ function DeploymentSecrets() {
       hint={hint}
       summary={secrets.length ? plural(secrets.length, "secret") : undefined}
       actions={
-        isAdmin &&
+        canManageDeploymentSecrets &&
         !showAdd && (
           <button onClick={() => setShowAdd(true)} className={BTN_HEADER}>
             <Plus className="w-3.5 h-3.5" />
@@ -2334,7 +2334,7 @@ function DeploymentSecrets() {
               }
               tags={<Tag>{scopeTag(secret.scope)}</Tag>}
               actions={
-                isAdmin && (
+                (secret.scope === "global" ? canManageDeploymentSecrets : isAdmin) && (
                   <button
                     onClick={() => remove(secret)}
                     className={BTN_ROW_DANGER}
@@ -2350,12 +2350,15 @@ function DeploymentSecrets() {
       ) : (
         !showAdd && (
           <p className="text-xs text-text-muted">
-            No deployment secrets yet — add the agent's API key or an OAuth token here.
+            No deployment secrets yet.{" "}
+            {canManageDeploymentSecrets
+              ? "Add the agent's API key or an OAuth token here."
+              : "Ask a deployment admin to add shared credentials."}
           </p>
         )
       )}
 
-      {showAdd && (
+      {showAdd && canManageDeploymentSecrets && (
         <InsetForm>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Name">

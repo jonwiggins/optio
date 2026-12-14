@@ -8,6 +8,7 @@ vi.mock("sonner", () => ({
 const admin = {
   isAdmin: true,
   isDeploymentAdmin: true,
+  canManageDeploymentSecrets: true,
   authDisabled: false,
   user: { workspaceRole: "admin" },
 };
@@ -77,6 +78,7 @@ describe("Claude recovery scope", () => {
         user: { workspaceRole: role },
         isAdmin: role === "admin",
         isDeploymentAdmin: deploymentAdmin,
+        canManageDeploymentSecrets: false,
       });
       render(<TokenRefreshBanner deployment />);
       expect(screen.getByText(/Ask a deployment admin/)).toBeInTheDocument();
@@ -84,6 +86,18 @@ describe("Claude recovery scope", () => {
       expect(listLocalHosts).not.toHaveBeenCalled();
     },
   );
+
+  it("lets a founding admin use the server's fallback until a deployment admin is designated", async () => {
+    currentUser.mockReturnValue({
+      ...admin,
+      isDeploymentAdmin: false,
+      canManageDeploymentSecrets: true,
+    });
+    listLocalHosts.mockResolvedValue({ hosts: [] });
+    render(<TokenRefreshBanner deployment />);
+    expect(screen.getByRole("button", { name: "Update deployment token" })).toBeInTheDocument();
+    await waitFor(() => expect(listLocalHosts).toHaveBeenCalled());
+  });
 
   it("lets a deployment admin with member access paste but never request a host credential", async () => {
     currentUser.mockReturnValue({ ...admin, user: { workspaceRole: "member" }, isAdmin: false });

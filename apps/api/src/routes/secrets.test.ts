@@ -102,6 +102,7 @@ describe("POST /api/secrets", () => {
 
   it.each([
     ["CODEX_AUTH_MODE", "app-server"],
+    ["CODEX_AUTH_MODE", "never-show-this"],
     ["CODEX_APP_SERVER_URL", "ws://never-show-this"],
   ])("refuses obsolete setup writes for %s without echoing an endpoint", async (name, value) => {
     const res = await app.inject({ method: "POST", url: "/api/secrets", payload: { name, value } });

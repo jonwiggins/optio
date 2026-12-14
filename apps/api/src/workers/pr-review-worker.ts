@@ -64,6 +64,7 @@ import {
 } from "../services/run-attachment.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
+import { codexDefaultAuthMode } from "../services/agent-credential-service.js";
 import { resolveSecretsForTask, retrieveSecretWithFallback } from "../services/secret-service.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -285,9 +286,7 @@ export function startPrReviewWorker() {
             () => null,
           )) as any) ?? "api-key";
         const codexAuthMode =
-          ((await retrieveSecretWithFallback("CODEX_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as "api-key" | "app-server" | null) ?? "api-key";
+          agentType === "codex" ? await codexDefaultAuthMode(workspaceId, userId) : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback("GEMINI_AUTH_MODE", "global", workspaceId).catch(
             () => null,

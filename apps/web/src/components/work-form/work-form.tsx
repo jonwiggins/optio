@@ -312,7 +312,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const [workCount, setWorkCount] = useState<number | null>(null);
   // The signed-in account: its provider handle (GitHub login) prefills "about
   // you" event triggers; an admin may make organization secrets.
-  const { user: me, userId, authDisabled, loaded, isAdmin } = useCurrentUser();
+  const { user: me, userId, authDisabled, loaded, canManageDeploymentSecrets } = useCurrentUser();
   const { layout, setLayout } = useWorkLayout(userId, authDisabled);
   const compact = !edit && layout === "compact";
   useEffect(() => {
@@ -890,7 +890,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
           agentType={draft.runtime}
           agentLabel={runtimeLabel(draft.runtime)}
           addable={signIns?.addable ?? []}
-          isAdmin={isAdmin}
+          isAdmin={canManageDeploymentSecrets}
           initialOwner={draft.owner}
           onClose={() => setAddCredential(false)}
           onAdded={(c) => {

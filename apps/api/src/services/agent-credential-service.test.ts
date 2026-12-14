@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../db/client.js", () => ({ db: {} }));
 vi.mock("./model-provider-service.js", () => ({ listModelProviders: vi.fn() }));
 vi.mock("./secret-service.js", () => ({
+  readSignInDefault: vi.fn(),
   retrieveSecretById: vi.fn(),
   retrieveSecretWithFallback: vi.fn(),
   storeSecret: vi.fn(),
 }));
 
-import { secretCredentialId, secretIdFromCredential } from "@optio/shared";
+import { CODEX_AUTH_MODE_ERROR, secretCredentialId, secretIdFromCredential } from "@optio/shared";
 import {
   credentialRuntime,
   credentialSpec,
@@ -16,7 +17,7 @@ import {
   resolveCredentialForWork,
   verifyAgentCredential,
 } from "./agent-credential-service.js";
-import { retrieveSecretById } from "./secret-service.js";
+import { readSignInDefault, retrieveSecretById } from "./secret-service.js";
 
 const ID = "22222222-2222-4222-8222-222222222222";
 
@@ -73,6 +74,14 @@ describe("resolveCredentialForWork", () => {
     ownerUserId: "alice",
     runsOn: "pod" as const,
   };
+
+  it("blocks a failed Codex lookup without revealing the storage error", async () => {
+    vi.mocked(readSignInDefault).mockRejectedValueOnce(new Error("sensitive details"));
+    await expect(
+      resolveCredentialForWork({ ...use, agentType: "codex", agentOptions: null }),
+    ).rejects.toMatchObject({ message: CODEX_AUTH_MODE_ERROR });
+    expect(readSignInDefault).toHaveBeenCalledWith("CODEX_AUTH_MODE", "ws", "alice");
+  });
 
   it("is null when the work picks none", async () => {
     expect(await resolveCredentialForWork({ ...use, agentOptions: null })).toBeNull();

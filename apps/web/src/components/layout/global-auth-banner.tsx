@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle } from "lucide-react";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api-client";
 import { useIsTokenRefreshBannerMounted } from "@/components/token-refresh-banner";
 
@@ -77,27 +78,50 @@ export function GlobalAuthProvider({ children }: { children: ReactNode }) {
   return (
     <DeploymentTokenExpired.Provider value={deploymentExpired}>
       {(deploymentExpired || recentFailure) && !widgetMounted && (
-        <GlobalAuthBanner lastValidated={lastValidated} />
+        <GlobalAuthBanner lastValidated={lastValidated} deploymentExpired={deploymentExpired} />
       )}
       {children}
     </DeploymentTokenExpired.Provider>
   );
 }
 
-function GlobalAuthBanner({ lastValidated }: { lastValidated: string | null }) {
+function GlobalAuthBanner({
+  lastValidated,
+  deploymentExpired,
+}: {
+  lastValidated: string | null;
+  deploymentExpired: boolean;
+}) {
+  const { canManageDeploymentSecrets } = useCurrentUser();
   const validatedAgo = lastValidated ? formatTimeAgo(lastValidated) : null;
 
   return (
     <div className="shrink-0 bg-warning/10 border-b border-warning/30 px-4 py-2 flex items-center gap-2 text-sm">
       <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
-      <span className="text-text-heading font-medium">Claude OAuth token expired</span>
+      <span className="text-text-heading font-medium">
+        {deploymentExpired ? "Deployment Claude OAuth token expired" : "Claude sign-in failed"}
+      </span>
       <span className="text-text-muted">
-        — tasks will fail until updated. Run <code>claude setup-token</code> for a long-lived token,
-        then replace <code>CLAUDE_CODE_OAUTH_TOKEN</code> in Deployment secrets under{" "}
-        <a href="/settings#integrations" className="underline hover:text-text transition-colors">
-          Settings → Integrations
-        </a>
-        .
+        {!deploymentExpired ? (
+          "Check the affected run for details."
+        ) : canManageDeploymentSecrets ? (
+          <>
+            Update the shared token on{" "}
+            <a href="/" className="underline hover:text-text transition-colors">
+              Overview
+            </a>{" "}
+            or replace <code>CLAUDE_CODE_OAUTH_TOKEN</code> in{" "}
+            <a
+              href="/settings#integrations"
+              className="underline hover:text-text transition-colors"
+            >
+              Deployment secrets
+            </a>
+            .
+          </>
+        ) : (
+          "Ask a deployment admin to replace the shared token."
+        )}
       </span>
       {validatedAgo && (
         <span className="ml-auto text-xs text-text-muted/60">checked {validatedAgo}</span>
