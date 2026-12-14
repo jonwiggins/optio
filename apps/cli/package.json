@@ -29,16 +29,16 @@
     "commander": "^15.1.0",
     "node-pty": "^1.1.0",
     "open": "^10.2.0",
-    "ws": "8.23.0",
+    "ws": "8.23.1",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "tsup": "^8.5.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "vite": "^7.3.7"
   }
 }
