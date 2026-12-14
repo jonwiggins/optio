@@ -174,7 +174,8 @@ uv pip install --python .venv/bin/python -e ".[dev]"`}</CodeBlock>
         Only enable installation if you trust the default branch, dependencies and their install
         hooks. Worktree setup runs in Bash with an empty temporary home and a system PATH. It shares
         the pod filesystem. Keep secrets out of these settings and avoid fetching PR code during
-        setup. A setup error stops the attempt before the agent starts.
+        setup. A setup error stops the attempt before the agent starts. Retrying replaces the
+        incomplete checkout or stops for inspection if Git cannot safely remove it.
       </Callout>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Per-Repo Settings</h2>

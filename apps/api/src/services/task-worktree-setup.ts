@@ -2,6 +2,10 @@ import { shellQuote } from "@optio/shared";
 import type { RepoRecord } from "./repo-service.js";
 import { removeRunHome } from "../utils/harness-config.js";
 
+// In the linked worktree's private Git directory. A tracked file from a PR
+// must never mark the checkout for removal, and Git removes this with it.
+const pendingInstall = "optio-worktree-setup-pending";
+
 /**
  * The shell lines that give a task its worktree in a repo pod, run from
  * `/workspace/repo` under the repo lock once `origin` is fetched
@@ -48,6 +52,30 @@ export function taskWorktreeSetupLines(
   // worktree was released. A reused worktree or restored PR is untrusted.
   const lines = opts.resetWorktree
     ? [
+        // A failed install can leave ignored files. Under the repo lock,
+        // replace only the never-launched checkout. No --force: keep any
+        // changed files, and refuse to drop commits made after checkout.
+        `if [ -d "${wt}" ]; then`,
+        `  _optio_pending=$(git -C ${wt} rev-parse --absolute-git-dir)/${pendingInstall}`,
+        `  if [ -f "$_optio_pending" ]; then`,
+        // taskSetupLines writes the run token only after install success.
+        // Even a spurious marker cannot authorize removing a launched tree.
+        `    if [ -e "${wt}/.optio-run-token" ] || [ -L "${wt}/.optio-run-token" ]; then`,
+        `      echo "[optio] Worktree already launched. Inspect it before retrying." >&2`,
+        `      exit 1`,
+        `    fi`,
+        `    _optio_head=$(git -C ${wt} rev-parse --verify HEAD)`,
+        `    if [ "$(git -C ${wt} symbolic-ref -q HEAD)" != "refs/heads/${taskBranch}" ] || [ "$_optio_head" != "$(cat "$_optio_pending")" ]; then`,
+        `      echo "[optio] Incomplete setup checkout changed. Inspect it before retrying." >&2`,
+        `      exit 1`,
+        `    fi`,
+        `    echo "[optio] Replacing worktree after incomplete setup..."`,
+        `    if ! git worktree remove ${wt}; then`,
+        `      echo "[optio] Could not remove incomplete checkout. Inspect it before retrying." >&2`,
+        `      exit 1`,
+        `    fi`,
+        `  fi`,
+        `fi`,
         `if [ -d "${wt}" ]; then`,
         `  echo "[optio] Resetting existing worktree for retry..."`,
         `  cd ${wt}`,
@@ -97,6 +125,8 @@ export function worktreeInstallLines(
   return [
     `if [ "$_optio_fresh_base" = 1 ]; then`,
     `  _optio_base=$(git rev-parse --verify ${shellQuote(`refs/remotes/origin/${branch}^{commit}`)})`,
+    `  _optio_pending=$(git rev-parse --absolute-git-dir)/${pendingInstall}`,
+    `  echo "$_optio_base" > "$_optio_pending"`,
     `  [ "$(git rev-parse --verify HEAD)" = "$_optio_base" ] || { echo "[optio] Unexpected checkout for worktree setup" >&2; exit 1; }`,
     `  echo "[optio] Running worktree setup..."`,
     `  (`,
@@ -104,6 +134,7 @@ export function worktreeInstallLines(
     `    trap '/bin/rm -rf -- "$setup_home"' EXIT`,
     `    /usr/bin/env -i HOME="$setup_home" PATH=/usr/local/bin:/usr/bin:/bin /bin/bash -eo pipefail -c ${shellQuote(setup.commands)} </dev/null 7>&- || { echo "[optio] ERROR: worktree setup failed" >&2; exit 1; }`,
     `  )`,
+    `  /bin/rm -- "$_optio_pending"`,
     `fi`,
   ];
 }
