@@ -46,14 +46,30 @@ the job on GitHub or GitLab in a new tab. The same control appears on task
 and review details and next to open PRs in Local and pod sessions. The PR
 number still opens the pull request.
 
-While open, the panel refreshes every 30 seconds. Use **Refresh checks** for
+While open, the panel polls every 30 seconds after successful reads. Use **Refresh checks** for
 an immediate update. Press Escape or click outside to close it. A fresh read
 can show a newer commit than the cached row. The panel is informational and
 has no effect on merge or retry decisions.
 
-`GET /api/pull-requests/checks?prUrl=…` reads only repositories registered in
-the active workspace. With sign-in off, this lookup is limited to repositories
+`GET /api/pull-requests/checks?prUrl=…` normally reads repositories registered
+in the active workspace. With sign-in off, this lookup is limited to repositories
 in the default workspace or with no workspace, even if the inbox shows more.
+
+On a deployment with **sign-in disabled**, a Local or pod session can also
+show checks for a private GitHub.com PR whose repository isn't in **Repos**.
+The session supplies its ID alongside the PR URL. Optio verifies the link
+belongs to that session, confirms its current head with GitHub, and reads
+the individual jobs and external statuses using the same access as the badge.
+This works for a bare `#123` that GitHub identified as a PR and for a merged
+PR tracked in a pod session. If detailed reads fail, Optio can show the
+badge’s results for that same commit. They may summarize entire workflows
+or omit external checks. **View checks on GitHub** opens the full list.
+
+For full details across the workspace, add the repository under **Repos**
+and give the installation or token read access to pull requests, checks
+and commit statuses. If the server lacks the checks endpoint, make
+sure the web app and API are running the same release.
+
 Task and review pages say **CI checks** when the watcher lacks a verdict.
 External status checks can exist even when the watcher saw no native runs.
 

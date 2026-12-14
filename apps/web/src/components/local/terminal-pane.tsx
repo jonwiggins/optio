@@ -726,7 +726,7 @@ export function TerminalPane({
       </div>
       {(links.length > 0 || (isDead && terminal.errorMessage)) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-border/50 px-3 py-1.5 @xl:px-4">
-          <WorkLinkBadges links={links} size="xs" max={4} />
+          <WorkLinkBadges sessionId={terminal.id} links={links} size="xs" max={4} />
           {isDead && terminal.errorMessage && (
             <p className="text-xs text-warning break-words">{terminal.errorMessage}</p>
           )}
@@ -804,7 +804,7 @@ export function TerminalPane({
           </div>
           {links.length > 0 && (
             <div className="mt-2">
-              <WorkLinkBadges links={links} size="xs" max={4} />
+              <WorkLinkBadges sessionId={terminal.id} links={links} size="xs" max={4} />
             </div>
           )}
           {isDead && terminal.errorMessage && (
