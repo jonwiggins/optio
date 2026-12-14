@@ -66,7 +66,7 @@ known sign-in secrets, or a model provider. The Who section's **Signed in with**
   own mode and row first for private work).
 
 Values are never returned. The `+` (`POST /api/agents/credentials`) stores a value as the named
-secret for the organization (admins) or for the caller (`scope: user`), replacing that owner's
+secret for the deployment (deployment admins) or for the caller (`scope: user`), replacing that owner's
 existing one (the row id, which work holds, stays the same), after checking it with the service
 when it can — Anthropic, OpenAI and Gemini model lists, GitHub `/user`
 (`POST /api/agents/credentials/verify` runs that check alone, for a "Test" button). Vertex
@@ -89,6 +89,11 @@ default, store `OPENAI_API_KEY` and set `CODEX_AUTH_MODE` to `api-key` under
 **Settings → Integrations → Deployment secrets**. Update any private override
 in its own scope. Optio leaves the old `CODEX_APP_SERVER_URL` secret in place
 until you remove it.
+
+With no saved mode, Codex uses an API key by default. An unreadable or
+unrecognized mode stops the run before it can charge another account.
+Fix that setting or choose an explicit sign-in, then retry the failed Task
+or Job. Optio does not retry this configuration error automatically.
 
 For saved work that picked the old URL explicitly, change **Who → Signed in
 with** to an OpenAI API key, a configured Bedrock provider or the updated
