@@ -84,8 +84,30 @@ reconcile durable intent.
 | Pausing and backing up | Pause admission durably without cancelling work. Confirm the operation owns the pause and all work remains idle. Reconcile prior pause or backup attempts by operation ID. Verify a fresh off-cluster protected backup, checksum and catalog. Recheck the release, live render, idle state, approval and deadline.                                                                       |
 | Applying and verifying | Persist intent before dispatch. Apply only the verified chart bytes and digest pins, enforcing the expected revision, ownership, approved diff and deadline at dispatch. On restart or lost acknowledgment, observe the installed revision and digests. Never send a second apply.                                                                                                       |
 | Rolling back           | After a definitive failure of this exact target, require explicit opt-in and independent proof for this release pair, including a signed rollback policy and the verified prior artifacts. The current manifest alone cannot authorize rollback. Record intent before the sole attempt. Never restore data automatically.                                                                |
-| Resuming               | Before success, verify the exact target or rollback, all replicas and image digests, application version, API, web, PostgreSQL and Redis. Release only this operation's pause. Repeated release after a lost acknowledgment must be safe.                                                                                                                                                |
+| Resuming               | Require a matching durable release receipt or recheck pause ownership, the exact expected deployment and every health signal before retrying admission release.                                                                                                                                                                                                                          |
 | Recovery               | A failed or indeterminate observation, unsafe rollback or unsuccessful recovery keeps the installation reserved for a human. Investigate the actual release and journal before any further action.                                                                                                                                                                                       |
+
+### Interrupted admission release
+
+A recorded `resuming` state means the operation **intended** to reopen
+admission. The adapter receives the expected outcome, operation UUID and
+approval fingerprint. It must atomically release only the operation's own
+pause and persist that receipt in the admission store, outside the updater
+journal. A successful acknowledgment means both changes committed. For
+`completed` or `rolled_back`, enforce the same exact revision, digest,
+replica readiness, application version and API, web, PostgreSQL and Redis
+health at the release boundary. Refuse drift even if the runner's preceding
+observation succeeded.
+
+After a lost reply, `releaseReceipt` must read the durable record for this
+installation and operation across fences. A matching receipt confirms the
+earlier release without dispatching again. Return `null` only for confirmed
+absence. Then the runner must still own the pause and freshly verify the
+target or rollback before retrying. Missing ownership, unavailable evidence,
+a mismatched receipt or a failed check enters operator recovery. The runner
+cannot infer success from an open installation alone. Before dispatch,
+cancellation, expiration and blocked operations use only idempotent cleanup
+of their own admission pause.
 
 The private audit log joins each transition's time, operation and fence with
 the immutable plan and actor. It excludes raw adapter errors, user content,

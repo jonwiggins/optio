@@ -122,6 +122,7 @@ if (command!=="attestation" || verb!=="verify" || flag!=="--bundle" ||
     catalogVerified: true,
     protectedOffCluster: true,
   };
+  let receipt = null;
   const ports = {
     enabled: () => true,
     authorized: async (_plan, requested) => requested === fingerprint,
@@ -150,7 +151,9 @@ if (command!=="attestation" || verb!=="verify" || flag!=="--bundle" ||
     observe: async () => success,
     verifiedRollback: async () => true,
     rollback: async () => {},
-    resume: async () => {
+    releaseReceipt: async () => receipt,
+    resume: async (_attempt, expected) => {
+      receipt = expected;
       paused = false;
       return true;
     },
@@ -499,7 +502,7 @@ test("unverified state prevents resumption and even authorized operations cannot
   );
 });
 
-test("a lost resume acknowledgement only retries resume and status omits private approval fields", async (t) => {
+test("an undelivered resume requires a new observation and status omits private approval fields", async (t) => {
   const f = fixture(t);
   await f.runner.accept(f.plan);
   assert.equal(await f.advance(), "verifying");
@@ -520,7 +523,7 @@ test("a lost resume acknowledgement only retries resume and status omits private
   });
   assert.equal(f.count("apply"), 1);
   assert.equal(f.count("resume"), 2);
-  assert.equal(f.count("observe"), 1);
+  assert.equal(f.count("observe"), 2);
 });
 
 test("revoked authority or expiration at the final check releases the pause without dispatch", async (t) => {
@@ -554,4 +557,99 @@ test("an unverified rollout cannot silently release admission", async (t) => {
       assert.equal(f.count("rollback"), 0);
       assert.equal(f.count("apply"), 1);
     });
+});
+
+for (const result of ["completed", "rolled_back"]) {
+  test(`reconcile interrupted admission release for ${result}`, async (t) => {
+    const rollback = result === "rolled_back";
+    for (const scenario of [
+      "healthy",
+      "lost ack",
+      "missing receipt",
+      "wrong operation",
+      "wrong plan",
+      "wrong outcome",
+      "identity changed",
+      "unhealthy",
+      "observation unavailable",
+    ]) {
+      await t.test(scenario, async (sub) => {
+        const f = fixture(sub);
+        await f.runner.accept(f.plan);
+        assert.equal(await f.advance(), "verifying");
+        if (rollback) {
+          f.ports.observe = async () => ({ ...success, state: "failed" });
+          assert.equal(await f.advance(), "rolling_back");
+        }
+        const good = { ...success, identity: rollback ? "rollback" : "target" };
+        f.ports.observe = async () => good;
+        const release = f.ports.resume;
+        let expected;
+        const committed = ["lost ack", "missing receipt"].includes(scenario);
+        f.ports.resume = async (attempt, receipt) => {
+          expected = receipt;
+          if (committed) await release(attempt, receipt);
+          throw new Error("connection lost");
+        };
+        assert.equal(await f.advance(), "resuming");
+        assert.deepEqual(expected, {
+          operationId: f.plan.operationId,
+          fingerprint: approvalFingerprint(f.plan),
+          result,
+        });
+        assert.equal(f.paused(), !committed);
+        const before = f.count("observe");
+        f.restart();
+        f.ports.resume = release;
+        if (scenario === "missing receipt") f.ports.releaseReceipt = async () => null;
+        if (scenario === "wrong operation")
+          f.ports.releaseReceipt = async () => ({ ...expected, operationId: uid() });
+        if (scenario === "wrong plan")
+          f.ports.releaseReceipt = async () => ({
+            ...expected,
+            fingerprint: digest("another plan"),
+          });
+        if (scenario === "wrong outcome")
+          f.ports.releaseReceipt = async () => ({
+            ...expected,
+            result: rollback ? "completed" : "rolled_back",
+          });
+        if (scenario === "identity changed")
+          f.ports.observe = async () => ({ ...good, identity: "unknown" });
+        if (scenario === "unhealthy") f.ports.observe = async () => ({ ...good, redis: false });
+        if (scenario === "observation unavailable")
+          f.ports.observe = async () => {
+            throw new Error("outage");
+          };
+        const complete = scenario === "healthy" || scenario === "lost ack";
+        assert.equal(await f.advance(), complete ? result : "recovery");
+        assert.equal(f.count("releaseReceipt"), 1);
+        assert.equal(f.count("resume"), scenario === "healthy" ? 2 : 1);
+        assert.equal(f.count("apply"), 1);
+        assert.equal(f.count("rollback"), Number(rollback));
+        assert.equal(f.paused(), !committed && !complete);
+        if (scenario === "lost ack") assert.equal(f.count("observe"), before);
+        if (scenario === "healthy") assert.equal(f.count("observe"), before + 1);
+      });
+    }
+  });
+}
+
+test("pre-dispatch cleanup retries its scoped cancellation without a rollout check", async (t) => {
+  const f = fixture(t);
+  await f.runner.accept(f.plan);
+  f.ports.backup = async () => {
+    f.runner.cancel(f.plan.operationId);
+    return f.backup;
+  };
+  const release = f.ports.resume;
+  f.ports.resume = async () => false;
+  assert.equal(await f.advance(), "resuming");
+  f.restart();
+  f.ports.resume = release;
+  assert.equal(await f.advance(), "cancelled");
+  assert.equal(f.paused(), false);
+  assert.equal(f.count("apply"), 0);
+  assert.equal(f.count("observe"), 0);
+  assert.equal(f.count("releaseReceipt"), 0);
 });

@@ -25,6 +25,7 @@ export type UpdatePlan = Readonly<{
 type Attempt = Readonly<{ plan: UpdatePlan; fence: number }>;
 type Artifacts = { api: Buffer; web: Buffer; chart: Buffer; archive: Buffer };
 type Pins = Readonly<{ chart: string; api: string; web: string }>;
+type Receipt = Readonly<{ operationId: string; fingerprint: string; result: Result }>;
 type Rollout = {
   identity: "target" | "rollback" | "unknown";
   state: "settled" | "failed" | "unknown";
@@ -71,7 +72,11 @@ export interface UpdaterPorts {
   observe(attempt: Attempt): Promise<Rollout>;
   verifiedRollback(attempt: Attempt): Promise<boolean>;
   rollback(attempt: Attempt): Promise<void>;
-  resume(attempt: Attempt): Promise<boolean>;
+  // Read the durable receipt for this exact operation. Null means no receipt.
+  releaseReceipt(attempt: Attempt): Promise<Receipt | null>;
+  // Commit receipt + release atomically, conditional on the owning pause and
+  // (for completed/rolled_back) the expected revision and current health.
+  resume(attempt: Attempt, expected: Receipt): Promise<boolean>;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -332,15 +337,51 @@ export function openUpdater(directory: string, installationId: string, ports: Up
         const save = (phase: Phase, result: Result | null = null) =>
           transaction(db, () => transition(db, id, phase, result));
 
-        // Record the desired terminal outcome before releasing the pause.
-        // Retrying resume after lost acknowledgement must be harmless.
+        const observe = async (rollingBack: boolean) => {
+          requireTrue(ports.enabled());
+          requireTrue(await ports.paused(attempt));
+          requireTrue(ports.enabled());
+          const observation = await ports.observe(attempt);
+          requireTrue(observation.identity === (rollingBack ? "rollback" : "target"));
+          return observation;
+        };
+        const healthy = (observation: Rollout) =>
+          observation.state === "settled" &&
+          [
+            observation.replicasReady,
+            observation.api,
+            observation.web,
+            observation.postgres,
+            observation.redis,
+          ].every((check) => check === true);
+
+        // A recorded outcome is only intent. A lost reply can mean the release
+        // succeeded OR the old deployment is still paused and has since drifted.
         const finish = async (result: Result) => {
-          if (lookup(id).phase === "waiting") return save(result, result);
-          if (lookup(id).phase !== "resuming") save("resuming", result);
+          const phase = lookup(id).phase;
+          if (phase === "waiting") return save(result, result);
+          const expected = Object.freeze({ operationId: id, fingerprint: row.fingerprint, result });
+          if (phase !== "resuming") save("resuming", result);
+          else if (result === "completed" || result === "rolled_back") {
+            try {
+              const receipt = await ports.releaseReceipt(attempt);
+              if (receipt !== null) {
+                requireTrue(
+                  receipt.operationId === id &&
+                    receipt.fingerprint === row.fingerprint &&
+                    receipt.result === result,
+                );
+                return save(result, result);
+              }
+              requireTrue(healthy(await observe(result === "rolled_back")));
+            } catch {
+              return save("recovery");
+            }
+          }
           try {
-            if ((await ports.resume(attempt)) === true) save(result, result);
+            if ((await ports.resume(attempt, expected)) === true) save(result, result);
           } catch {
-            /* retry only the scoped resume */
+            /* Reconcile the release on the next advance. */
           }
         };
         const cancelled = () => lookup(id).cancel === 1;
@@ -387,24 +428,9 @@ export function openUpdater(directory: string, installationId: string, ports: Up
         const run = async () => {
           if (row.phase === "resuming" && row.result) return finish(row.result);
           if (["applying", "verifying", "rolling_back"].includes(row.phase)) {
-            requireTrue(ports.enabled());
-            requireTrue(await ports.paused(attempt));
-            requireTrue(ports.enabled());
-            const observation = await ports.observe(attempt);
             const rollingBack = row.phase === "rolling_back";
-            requireTrue(observation.identity === (rollingBack ? "rollback" : "target"));
-            if (observation.state === "settled") {
-              requireTrue(
-                [
-                  observation.replicasReady,
-                  observation.api,
-                  observation.web,
-                  observation.postgres,
-                  observation.redis,
-                ].every((check) => check === true),
-              );
-              return finish(rollingBack ? "rolled_back" : "completed");
-            }
+            const observation = await observe(rollingBack);
+            if (healthy(observation)) return finish(rollingBack ? "rolled_back" : "completed");
             requireTrue(!rollingBack && observation.state === "failed" && plan.allowRollback);
             requireTrue(ports.enabled());
             requireTrue(await ports.verifiedRollback(attempt));
