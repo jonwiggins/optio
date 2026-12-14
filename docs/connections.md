@@ -37,7 +37,7 @@ Resolution order for a template key or `envMapping` entry (`connectionValue` in 
 
 Each active MCP server needs a distinct, case-sensitive name for a given run. For example, a **Custom MCP Server** connection called `demo` and a hand-written MCP server called `demo` cannot both supply tools to that run. Rename one in **Library → Connections** or turn one off under **Connected to** for the work. When the built-in controller is active it uses `optio-controller`.
 
-Optio checks after applying assignments and the work's choices. A repo server still takes precedence over a global server of the same name by default. A connection with its tools switched off can still provide a note or shell variables. If names still conflict, setup stops before writing any MCP configuration or issuing a controller credential. The error identifies both sources and omits private names and IDs.
+Optio checks after applying assignments and the work's choices. A repo server still takes precedence over a global server of the same name by default. A connection with its tools switched off can still provide a note or shell variables. If names still conflict, setup stops before writing any MCP configuration or issuing a controller credential. The error identifies both sources and omits private names and IDs. A Job stops without using any automatic retries. After correcting the conflict, retry the run manually.
 
 ### Which runtime reads which file
 
