@@ -48,34 +48,40 @@ export function taskWorktreeSetupLines(
     `  _optio_fresh_base=1`,
     `fi`,
   ];
+  // Git's non-forced worktree removal still deletes ignored files. Refuse
+  // to replace any incomplete tree with local changes, even if only the
+  // installer touched it. Guard both reset and fresh starts on the volume.
+  const checkIncomplete = [
+    `if [ -d "${wt}" ]; then`,
+    `  _optio_pending=$(git -C ${wt} rev-parse --absolute-git-dir)/${pendingInstall}`,
+    `  if [ -f "$_optio_pending" ]; then`,
+    // taskSetupLines writes the run token only after install success.
+    // Even a spurious marker cannot authorize removing a launched tree.
+    `    if [ -e "${wt}/.optio-run-token" ] || [ -L "${wt}/.optio-run-token" ]; then`,
+    `      echo "[optio] Worktree already launched at ${wt}. Inspect it before retrying." >&2`,
+    `      exit 1`,
+    `    fi`,
+    `    _optio_head=$(git -C ${wt} rev-parse --verify HEAD)`,
+    `    if [ "$(git -C ${wt} symbolic-ref -q HEAD)" != "refs/heads/${taskBranch}" ] || [ "$_optio_head" != "$(cat "$_optio_pending")" ]; then`,
+    `      echo "[optio] Incomplete setup checkout changed at ${wt}. Inspect it before retrying." >&2`,
+    `      exit 1`,
+    `    fi`,
+    `    if ! _optio_changes=$(git -C ${wt} status --porcelain --ignored --untracked-files=normal --ignore-submodules=none) || [ -n "$_optio_changes" ]; then`,
+    `      echo "[optio] Incomplete checkout retained at ${wt}. Inspect it before retrying. Run git status --ignored there and save or move changes, including partial installs, outside the checkout." >&2`,
+    `      exit 1`,
+    `    fi`,
+    `    echo "[optio] Replacing worktree after incomplete setup..."`,
+    `    if ! git worktree remove ${wt}; then`,
+    `      echo "[optio] Could not remove incomplete checkout at ${wt}. Inspect it before retrying." >&2`,
+    `      exit 1`,
+    `    fi`,
+    `  fi`,
+    `fi`,
+  ];
   // Set in the shell because a retry can discover that the previous
   // worktree was released. A reused worktree or restored PR is untrusted.
   const lines = opts.resetWorktree
     ? [
-        // A failed install can leave ignored files. Under the repo lock,
-        // replace only the never-launched checkout. No --force: keep any
-        // changed files, and refuse to drop commits made after checkout.
-        `if [ -d "${wt}" ]; then`,
-        `  _optio_pending=$(git -C ${wt} rev-parse --absolute-git-dir)/${pendingInstall}`,
-        `  if [ -f "$_optio_pending" ]; then`,
-        // taskSetupLines writes the run token only after install success.
-        // Even a spurious marker cannot authorize removing a launched tree.
-        `    if [ -e "${wt}/.optio-run-token" ] || [ -L "${wt}/.optio-run-token" ]; then`,
-        `      echo "[optio] Worktree already launched. Inspect it before retrying." >&2`,
-        `      exit 1`,
-        `    fi`,
-        `    _optio_head=$(git -C ${wt} rev-parse --verify HEAD)`,
-        `    if [ "$(git -C ${wt} symbolic-ref -q HEAD)" != "refs/heads/${taskBranch}" ] || [ "$_optio_head" != "$(cat "$_optio_pending")" ]; then`,
-        `      echo "[optio] Incomplete setup checkout changed. Inspect it before retrying." >&2`,
-        `      exit 1`,
-        `    fi`,
-        `    echo "[optio] Replacing worktree after incomplete setup..."`,
-        `    if ! git worktree remove ${wt}; then`,
-        `      echo "[optio] Could not remove incomplete checkout. Inspect it before retrying." >&2`,
-        `      exit 1`,
-        `    fi`,
-        `  fi`,
-        `fi`,
         `if [ -d "${wt}" ]; then`,
         `  echo "[optio] Resetting existing worktree for retry..."`,
         `  cd ${wt}`,
@@ -97,7 +103,7 @@ export function taskWorktreeSetupLines(
         removeRunHome(taskId),
         ...create,
       ];
-  return ["_optio_fresh_base=0", ...lines];
+  return ["_optio_fresh_base=0", ...checkIncomplete, ...lines];
 }
 
 /** Only repo administrators can set these commands. A review needs its own opt-in. */

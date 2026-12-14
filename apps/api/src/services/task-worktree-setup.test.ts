@@ -197,6 +197,7 @@ describe("repository worktree commands", () => {
         ...taskWorktreeSetupLines(taskId, branch, { resetWorktree }),
         `cd /workspace/tasks/${taskId}`,
         ...worktreeInstallLines(branch, configured),
+        "touch /workspace/agent-started",
         "echo agent-started",
       ],
       {
@@ -222,19 +223,49 @@ describe("repository worktree commands", () => {
     expect(readFileSync(installed, "utf8")).toBe(worktree + "\n");
   });
 
-  it("replaces incomplete installs before retrying and never launches on repeat failure", () => {
+  it("automatically retries a clean failed checkout and never launches on repeat failure", () => {
+    const failed = { commands: "false" };
+    expect(() => install(false, failed)).toThrow(/worktree setup failed/);
+    expect(() => install(true, failed)).toThrow(/worktree setup failed/);
+    expect(install(true)).toContain("agent-started");
+    expect(readFileSync(join(worktree, ".venv/installed"), "utf8")).toBe(worktree + "\n");
+  });
+
+  it("keeps partial dependencies until inspected, even after correcting the command", () => {
     writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n");
-    const partial = join(worktree, ".venv/partial");
     const failed = { commands: "mkdir .venv && touch .venv/partial && false" };
     // A same-pod retry whose previous worktree was released creates a new checkout.
     sweepRemovesWorktree();
     expect(() => install(true, failed)).toThrow(/worktree setup failed/);
-    expect(existsSync(partial)).toBe(true);
-    expect(() => install(true, failed)).toThrow(/worktree setup failed/);
+    expect(() => install(true, failed)).toThrow(/Inspect it before retrying/);
+    expect(() => install(true)).toThrow(/git status --ignored/);
+    expect(existsSync(join(root, "workspace/agent-started"))).toBe(false);
+    expect(existsSync(join(worktree, ".venv/partial"))).toBe(true);
+    expect(existsSync(join(worktree, ".venv/installed"))).toBe(false);
+    // After inspecting and clearing the leftovers, retry gets a fresh checkout.
+    rmSync(join(worktree, ".venv"), { recursive: true });
     expect(install(true)).toContain("agent-started");
-    expect(existsSync(partial)).toBe(false);
+    expect(existsSync(join(root, "workspace/agent-started"))).toBe(true);
     expect(readFileSync(join(worktree, ".venv/installed"), "utf8")).toBe(worktree + "\n");
   });
+
+  it.each([".env.local", ".venv/partial", "README.md"])(
+    "retains user edits to %s after a failed install",
+    (file) => {
+      writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n.env.local\n");
+      const commands =
+        file === ".venv/partial" ? "mkdir .venv && touch .venv/partial && false" : "false";
+      expect(() => install(false, { commands })).toThrow(/worktree setup failed/);
+      const saved = join(worktree, file);
+      writeFileSync(saved, "private work");
+      // Neither a same-pod reset nor a fresh start on the same volume may discard the files.
+      for (const reset of [true, false]) {
+        expect(() => install(reset)).toThrow(/Inspect it before retrying/);
+        expect(readFileSync(saved, "utf8")).toBe("private work");
+        expect(existsSync(join(root, "workspace/agent-started"))).toBe(false);
+      }
+    },
+  );
 
   it("keeps ignored author files in a launched checkout, even with a spurious pending marker", () => {
     writeFileSync(join(repo, ".git/info/exclude"), ".venv/\n.optio-run-token\n");
