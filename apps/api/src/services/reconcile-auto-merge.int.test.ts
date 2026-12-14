@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
+import { parseRepoUrl, reconcileRepo, type CICheck, type PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { repos, tasks } from "../db/schema.js";
 import { logger } from "../logger.js";
@@ -19,18 +19,13 @@ const git = vi.hoisted(() => ({
   getPullRequest: vi.fn(),
   getCIChecks: vi.fn(),
   getReviews: vi.fn(),
+  canApprove: vi.fn(),
   mergePullRequest: vi.fn(),
 }));
 vi.mock("./git-token-service.js", () => ({
-  getGitPlatformForRepo: async () => ({
+  getGitPlatformForRepo: async (repoUrl: string) => ({
     platform: { type: "github", ...git },
-    ri: {
-      platform: "github",
-      host: "github.com",
-      owner: "it-org",
-      repo: "merge",
-      apiBaseUrl: "https://api.github.com",
-    },
+    ri: parseRepoUrl(repoUrl),
   }),
 }));
 
@@ -60,6 +55,7 @@ beforeEach(() => {
   git.getPullRequest.mockImplementation(async () => ({ ...pr }));
   git.getCIChecks.mockImplementation(async () => checks);
   git.getReviews.mockResolvedValue([]);
+  git.canApprove.mockResolvedValue(true);
   git.mergePullRequest.mockResolvedValue(undefined);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -72,6 +68,7 @@ afterAll(async () => {
 
 async function candidate() {
   const repo = await insertRepo({ autoMerge: true, reviewEnabled: false });
+  pr.url = `${repo.repoUrl}/pull/42`;
   return insertTask({
     repoUrl: repo.repoUrl,
     state: "pr_opened",
@@ -172,8 +169,8 @@ describe("automatic merge safety without changing no-CI policy", () => {
     const warn = vi.spyOn(logger, "warn");
     const { snapshot, action } = await pass(task.id);
     expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
-      "/repos/it-org/merge/commits/head-a/check-runs",
-      "/repos/it-org/merge/actions/runs",
+      `/repos${new URL(task.repoUrl).pathname}/commits/head-a/check-runs`,
+      `/repos${new URL(task.repoUrl).pathname}/actions/runs`,
     ]);
     if (action.kind !== "deferWithBackoff") throw new Error("expected PR read deferral");
 
@@ -247,10 +244,17 @@ describe("automatic merge safety without changing no-CI policy", () => {
 });
 
 describe("automatic merge with review requirements", () => {
-  const approval = { author: "alice", state: "APPROVED", body: "OK", commitId: "head-a" };
+  const approval = {
+    author: "alice",
+    authorId: "1",
+    state: "APPROVED",
+    body: "OK",
+    commitId: "head-a",
+  };
   async function reviewCandidate(reviewEnabled = true) {
     checks = [{ name: "test", status: "completed", conclusion: "success" }];
     const repo = await insertRepo({ autoMerge: true, reviewEnabled, reviewTrigger: "manual" });
+    pr.url = `${repo.repoUrl}/pull/42`;
     const task = await insertTask({
       repoUrl: repo.repoUrl,
       state: "pr_opened",
@@ -286,7 +290,7 @@ describe("automatic merge with review requirements", () => {
       [{ ...approval, commitId: "old" }],
       [{ ...approval, commitId: undefined }],
       [approval, { ...approval, state: "DISMISSED" }],
-      [approval, { ...approval, author: "bob", state: "CHANGES_REQUESTED" }],
+      [approval, { ...approval, author: "bob", authorId: "2", state: "CHANGES_REQUESTED" }],
     ].map((reviews) => ({ reviews })),
   )("requires explicit current approval for $reviews", async ({ reviews }) => {
     const { task } = await reviewCandidate();

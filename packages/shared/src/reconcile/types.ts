@@ -237,6 +237,9 @@ export interface PrStatus {
   checksStatus: "none" | "pending" | "passing" | "failing";
   /** Explicit provider approval for this exact head. */
   headApproved?: boolean;
+  /** The provider identified a different PR or repository than the task. */
+  targetMismatch?: boolean;
+  baseRepoId?: string;
   reviewStatus: "none" | "pending" | "approved" | "changes_requested";
   latestReviewComments: string | null;
   /** Head SHA of the PR. Used by pr-review reconciler for stale detection. */

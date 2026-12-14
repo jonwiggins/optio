@@ -150,6 +150,7 @@ export class CodeCommitPlatform implements GitPlatform {
         if (a.approvalState === "APPROVE") {
           reviews.push({
             author: shortenArn(a.userArn),
+            authorId: a.userArn,
             state: "APPROVED",
             commitId,
             body: "",
@@ -169,6 +170,7 @@ export class CodeCommitPlatform implements GitPlatform {
       if (!body.trim()) continue;
       reviews.push({
         author: shortenArn(comment.authorArn),
+        authorId: comment.authorArn,
         state: body.startsWith("**[CHANGES REQUESTED]**") ? "CHANGES_REQUESTED" : "COMMENTED",
         body,
       });

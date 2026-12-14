@@ -52,7 +52,7 @@ import { classifyGitHubFailure, GitHubApiError } from "./git-platform/github.js"
 import { classifyGitLabFailure, GitLabApiError } from "./git-platform/gitlab.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 import { determineCheckStatus, determineReviewStatus } from "../workers/pr-watcher-worker.js";
-import { hasHeadApproval } from "./auto-merge-guard.js";
+import { hasHeadApproval, matchesGitHubTarget, policyRepoUrl } from "./auto-merge-guard.js";
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
 import { logger } from "../logger.js";
@@ -401,7 +401,11 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
     mergeable: prData.mergeable ?? null,
     draft: !!prData.draft,
     checksStatus,
-    headApproved: hasHeadApproval(reviews, prData.headSha),
+    targetMismatch:
+      platform.type === "github" &&
+      !matchesGitHubTarget(ri, spec.repoUrl, status.prUrl, parsed.prNumber, prData),
+    baseRepoId: prData.baseRepoId,
+    headApproved: await hasHeadApproval(platform, ri, reviews, prData.headSha),
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
     headSha: prData.headSha ?? null,
@@ -470,7 +474,7 @@ export async function currentMergePolicy(snapshot: WorldSnapshot) {
 
 async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
   // Use the same normalized URL and workspace scope as review launch.
-  const row = await getRepoByUrl(repoUrl, workspaceId);
+  const row = await getRepoByUrl(policyRepoUrl(repoUrl), workspaceId);
   if (!row) return null;
   return {
     autoMerge: row.autoMerge ?? false,

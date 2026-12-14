@@ -11,7 +11,13 @@ const task = {
   ownerUserId: "owner",
   workspaceId: "team",
 };
-const pr = { number: 42, state: "open", head: { sha: "current" }, base: { ref: "main" } };
+const pr = {
+  html_url: "https://github.com/Acme/Widgets/pull/42",
+  number: 42,
+  state: "open",
+  head: { sha: "current" },
+  base: { ref: "main" },
+};
 const request = vi.fn();
 function json(body: unknown) {
   return new Response(JSON.stringify(body));
@@ -85,6 +91,15 @@ describe("checking delivery of a generated GitHub review", () => {
       .mockResolvedValueOnce(json([review]))
       .mockResolvedValueOnce(json({ ...pr, head: { sha: "new" } }));
     expect(await reviewDelivered(task, proof)).toBe(false);
+  });
+  it("confirms a mixed-case target and rejects delivery after a repository transfer", async () => {
+    const { proof, review } = await start();
+    request
+      .mockResolvedValueOnce(json([review]))
+      .mockResolvedValueOnce(json({ ...pr, html_url: "https://github.com/other/widgets/pull/42" }));
+    expect(await reviewDelivered(task, proof)).toBe(false);
+    request.mockResolvedValueOnce(json({ ...pr, base: { repo: { full_name: "other/widgets" } } }));
+    expect(await beginReviewProof(task, { OPTIO_PROMPT: "Review" })).toBeNull();
   });
   it("leaves identity failures unconfirmed", async () => {
     request

@@ -1,4 +1,11 @@
-import type { PullRequest, Review } from "@optio/shared";
+import {
+  normalizeRepoUrl,
+  parseRepoUrl,
+  type GitPlatform,
+  type RepoIdentifier,
+  type PullRequest,
+  type Review,
+} from "@optio/shared";
 
 export type AutoMergeBlocker = "pr_draft" | "pr_not_mergeable" | "pr_changes_requested";
 
@@ -31,13 +38,64 @@ export function pullRequestBlocker(
   return null;
 }
 
-/** A comment has no verdict. A stale or dismissed approval cannot authorize a new head. */
-export function hasHeadApproval(reviews: readonly Review[], headSha: string): boolean {
-  return (
-    !!headSha &&
-    latestVerdicts(reviews).some(
-      (r) =>
-        r.state === "APPROVED" && !!r.author && r.author !== "unknown" && r.commitId === headSha,
-    )
-  );
+/** A provider verdict is meaningful only for this commit and an eligible identity. */
+export async function hasHeadApproval(
+  platform: GitPlatform,
+  ri: RepoIdentifier,
+  reviews: readonly Review[],
+  headSha: string,
+): Promise<boolean> {
+  if (!headSha) return false;
+  for (const review of latestVerdicts(reviews)) {
+    if (review.state !== "APPROVED" || !review.authorId || review.commitId !== headSha) continue;
+    // CodeCommit returns explicit approval states for the current revision.
+    if (platform.type === "codecommit") return true;
+    if (platform.type === "github" && (await platform.canApprove?.(ri, review).catch(() => false)))
+      return true;
+  }
+  return false;
+}
+
+/** Use the same canonical GitHub owner/repo for policy and provider requests.
+ * An extra path component still resolves to the repo's policy, but cannot merge.
+ */
+export function policyRepoUrl(repoUrl: string): string {
+  const repo = parseRepoUrl(repoUrl);
+  return repo?.platform === "github"
+    ? normalizeRepoUrl(`https://${repo.host}/${repo.owner}/${repo.repo}`)
+    : repoUrl;
+}
+
+/** GitHub repository names are case-insensitive. Don't follow a transfer or
+ * let a different PR with the same number / commit authorize the write. */
+export function matchesGitHubTarget(
+  ri: RepoIdentifier,
+  repoUrl: string,
+  prUrl: string,
+  number: number,
+  live: PullRequest,
+): boolean {
+  if (
+    ri.platform !== "github" ||
+    live.number !== number ||
+    !Number.isSafeInteger(number) ||
+    number <= 0
+  )
+    return false;
+  const slug = `${ri.owner}/${ri.repo}`.toLowerCase();
+  if (!/^[a-z0-9-]+\/[a-z0-9._-]+$/.test(slug)) return false;
+  const expected = `https://${ri.host}/${slug}`;
+  try {
+    const repo = new URL(normalizeRepoUrl(repoUrl));
+    const expectedPr = `${expected}/pull/${number}`;
+    const canonical = (url: string) => new URL(url).href.toLowerCase().replace(/\/$/, "");
+    return (
+      repo.href === expected &&
+      canonical(prUrl) === expectedPr &&
+      canonical(live.url) === expectedPr &&
+      (live.baseRepo === undefined || live.baseRepo.toLowerCase() === slug)
+    );
+  } catch {
+    return false;
+  }
 }

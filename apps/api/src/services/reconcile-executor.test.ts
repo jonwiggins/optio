@@ -496,7 +496,13 @@ describe("reconcile-executor", () => {
 
   describe("autoMergePr", () => {
     beforeEach(() => {
-      mockReadPR.mockResolvedValue({ headSha: "checked-head", state: "open", merged: false });
+      mockReadPR.mockResolvedValue({
+        url: "https://github.com/Acme/Repo/pull/42",
+        number: 42,
+        headSha: "checked-head",
+        state: "open",
+        merged: false,
+      });
       mockReadReviews.mockResolvedValue([]);
       mockReadChecks.mockResolvedValue([{ status: "completed", conclusion: "success" }]);
     });
@@ -533,7 +539,7 @@ describe("reconcile-executor", () => {
             getReviews: mockReadReviews,
             getCIChecks: mockReadChecks,
           },
-          ri: { owner: "acme", repo: "repo" },
+          ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
         });
         mockReadChecks.mockResolvedValue([
           { status: state === "pending" ? "queued" : "completed", conclusion: "failure" },
@@ -557,7 +563,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockReadChecks.mockRejectedValue(new Error("CI unavailable"));
       const outcome = await executeAction(
@@ -578,7 +584,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockReadPR.mockResolvedValue({ headSha: "new-head", state: "open", merged: false });
       const outcome = await executeAction(
@@ -599,7 +605,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockReadChecks.mockResolvedValue([]);
       mockRedisGet.mockImplementation(() => Promise.resolve(String(Date.now())));
@@ -651,7 +657,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockMergePR.mockResolvedValue(undefined);
       const chain = chainable([{ id: "task-1" }]);
@@ -689,7 +695,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockMergePR.mockRejectedValue(new Error("Merge conflict"));
 
@@ -712,7 +718,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockMergePR.mockRejectedValue(
         new GitHubApiError(403, "You have exceeded a secondary rate limit", {
@@ -756,7 +762,7 @@ describe("reconcile-executor", () => {
           getReviews: mockReadReviews,
           getCIChecks: mockReadChecks,
         },
-        ri: { owner: "acme", repo: "repo" },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
       });
       mockMergePR.mockRejectedValue(new GitHubApiError(401, '{"message":"Bad credentials"}'));
       mockDbUpdate.mockReturnValue(chainable([{ id: "task-1" }]));

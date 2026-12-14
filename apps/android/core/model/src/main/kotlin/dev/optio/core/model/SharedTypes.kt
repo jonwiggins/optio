@@ -1428,6 +1428,9 @@ data class PullRequest(
     val draft: Boolean,
     val headSha: String,
     val baseBranch: String,
+    /** The target repository, independent of the head fork. */
+    val baseRepo: String? = null,
+    val baseRepoId: String? = null,
     /** The PR's head / source branch, when the platform reports it. */
     val headBranch: String? = null,
     /** `owner/repo` the head branch lives in (differs from the base repo for a fork), when known. */

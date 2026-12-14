@@ -53,8 +53,10 @@ export default function ReviewAgentsPage() {
       <p className="mt-3 text-text-muted leading-relaxed">
         If your repository or task requires review, or a blocking review subtask exists, auto-merge
         also requires an explicit approval for the current commit. GitHub and CodeCommit supply that
-        evidence. GitLab does not identify the commit for each approval, so merge those reviewed
-        requests manually. Projects without a review requirement can still auto-merge.
+        evidence. On GitHub the approving account must still have write or admin permission. Optio
+        needs access to both native checks and external commit statuses for auto-merge. GitLab does
+        not identify the commit for each approval, so merge those reviewed requests manually.
+        Projects without a review requirement can still auto-merge.
       </p>
 
       <h2 className="mt-10 text-2xl font-bold text-text-heading">Enabling Reviews</h2>

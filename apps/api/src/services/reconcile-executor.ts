@@ -6,7 +6,7 @@ import {
 } from "./git-platform/gitlab.js";
 import { loadResumeFacts, type ResumeFacts } from "./resume-facts.js";
 import { ciFailurePrompt, rebaseTarget } from "./resume-prompts.js";
-import { hasHeadApproval, pullRequestBlocker } from "./auto-merge-guard.js";
+import { hasHeadApproval, matchesGitHubTarget, pullRequestBlocker } from "./auto-merge-guard.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { db } from "../db/client.js";
@@ -542,6 +542,14 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     // since the decision. Never turn an API error into permission to merge.
     const pr = await platform.getPullRequest(ri, parsed.prNumber);
     if (pr.headSha !== headSha) return { status: "stale", reason: "pr_head_changed" };
+    if (
+      platform.type === "github" &&
+      (snapshot.pr?.targetMismatch ||
+        snapshot.pr?.baseRepoId !== pr.baseRepoId ||
+        !matchesGitHubTarget(ri, spec.repoUrl, status.prUrl, parsed.prNumber, pr))
+    ) {
+      return { status: "stale", reason: "pr_target_mismatch" };
+    }
     if (pr.merged || pr.state !== "open") {
       return { status: "stale", reason: "pr_state_changed" };
     }
@@ -555,7 +563,9 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     }
     if (blocker) return { status: "skipped", reason: blocker };
     const { determineCheckStatus } = await import("../workers/pr-watcher-worker.js");
-    const checksStatus = determineCheckStatus(await platform.getCIChecks(ri, headSha));
+    const checksStatus = determineCheckStatus(
+      await platform.getCIChecks(ri, headSha, { forMerge: true }),
+    );
     if (checksStatus === "pending" || checksStatus === "failing") {
       return { status: "stale", reason: `pr_checks_${checksStatus}` };
     }
@@ -589,7 +599,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
       (policy.reviewRequired ||
         snapshot.settings.reviewEnabled ||
         snapshot.settings.hasReviewSubtask) &&
-      !hasHeadApproval(reviews, headSha)
+      !(await hasHeadApproval(platform, ri, reviews, headSha))
     )
       return { status: "skipped", reason: "current_approval_required" };
 

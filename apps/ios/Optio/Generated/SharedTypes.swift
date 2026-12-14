@@ -3323,6 +3323,9 @@ public struct PullRequest: Codable, Hashable, Sendable {
     public let draft: Bool
     public let headSha: String
     public let baseBranch: String
+    /// The target repository, independent of the head fork.
+    public let baseRepo: String?
+    public let baseRepoId: String?
     /// The PR's head / source branch, when the platform reports it.
     public let headBranch: String?
     /// `owner/repo` the head branch lives in (differs from the base repo for a fork), when known.
@@ -3345,6 +3348,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         case draft = "draft"
         case headSha = "headSha"
         case baseBranch = "baseBranch"
+        case baseRepo = "baseRepo"
+        case baseRepoId = "baseRepoId"
         case headBranch = "headBranch"
         case headRepo = "headRepo"
         case url = "url"
@@ -3366,6 +3371,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         draft: Bool,
         headSha: String,
         baseBranch: String,
+        baseRepo: String? = nil,
+        baseRepoId: String? = nil,
         headBranch: String? = nil,
         headRepo: String? = nil,
         url: String,
@@ -3385,6 +3392,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         self.draft = draft
         self.headSha = headSha
         self.baseBranch = baseBranch
+        self.baseRepo = baseRepo
+        self.baseRepoId = baseRepoId
         self.headBranch = headBranch
         self.headRepo = headRepo
         self.url = url

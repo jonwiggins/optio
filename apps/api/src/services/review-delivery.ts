@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parsePrUrl } from "@optio/shared";
+import { matchesGitHubTarget } from "./auto-merge-guard.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 
 interface ReviewRun {
@@ -12,6 +13,7 @@ interface ReviewRun {
 /** Keep the evidence needed after reattachment, never a token or a secret marker. */
 export interface ReviewProof {
   head: string;
+  baseRepoId?: string;
   authorId: string;
   markerHash: string;
 }
@@ -21,7 +23,8 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 async function reviewTarget(task: ReviewRun) {
   const target = task.metadata?.reviewPrUrl;
   const pr = typeof target === "string" ? parsePrUrl(target) : null;
-  if (!pr || pr.platform !== "github" || pr.host !== "github.com") return null;
+  if (typeof target !== "string" || !pr || pr.platform !== "github" || pr.host !== "github.com")
+    return null;
   const git = await getGitPlatformForRepo(task.repoUrl, {
     workspaceId: task.workspaceId,
     userId: task.ownerUserId ?? undefined,
@@ -31,11 +34,11 @@ async function reviewTarget(task: ReviewRun) {
   if (
     ri.platform !== "github" ||
     ri.host !== pr.host ||
-    ri.owner !== pr.owner ||
-    ri.repo !== pr.repo
+    ri.owner.toLowerCase() !== pr.owner.toLowerCase() ||
+    ri.repo.toLowerCase() !== pr.repo.toLowerCase()
   )
     return null;
-  return { ...git, number: pr.prNumber };
+  return { ...git, number: pr.prNumber, url: target };
 }
 
 /** A fresh challenge for this attempt. A failed lookup only affects delivery reporting. */
@@ -51,7 +54,7 @@ export async function beginReviewProof(
     // would override it, so never assume its identity is the same.
     if (!token || (env.GH_TOKEN && env.GH_TOKEN !== token)) return null;
     const pr = await platform.getPullRequest(ri, number);
-    if (!pr.headSha || pr.number !== number) return null;
+    if (!pr.headSha || !matchesGitHubTarget(ri, task.repoUrl, target.url, number, pr)) return null;
     const response = await fetch("https://api.github.com/user", {
       headers: { Authorization: `Bearer ${token}`, "User-Agent": "Optio" },
       redirect: "error",
@@ -62,7 +65,12 @@ export async function beginReviewProof(
     if (!actor.id || !Number.isSafeInteger(actor.id) || actor.id <= 0) return null;
     const marker = `<!-- optio-review:${randomUUID()} -->`;
     env.OPTIO_PROMPT += `\n\nInclude this exact hidden marker in the submitted GitHub review body so Optio can verify delivery for this run.\n${marker}`;
-    return { head: pr.headSha, authorId: String(actor.id), markerHash: digest(marker) };
+    return {
+      head: pr.headSha,
+      baseRepoId: pr.baseRepoId,
+      authorId: String(actor.id),
+      markerHash: digest(marker),
+    };
   } catch {
     return null;
   }
@@ -90,7 +98,11 @@ export async function reviewDelivered(
     );
     if (!matched) return false;
     const current = await platform.getPullRequest(ri, number);
-    return current.number === number && current.headSha === proof.head;
+    return (
+      matchesGitHubTarget(ri, task.repoUrl, target.url, number, current) &&
+      current.baseRepoId === proof.baseRepoId &&
+      current.headSha === proof.head
+    );
   } catch {
     return false;
   }
