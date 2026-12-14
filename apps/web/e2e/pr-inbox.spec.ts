@@ -277,3 +277,39 @@ test("CI details distinguish unavailable, empty, and limited provider results", 
   await expect(panel.getByRole("listitem")).toContainText("Neutral");
   await expect(panel).toContainText("def1234");
 });
+
+test("missing CI details offer a safe provider link and stop polling until a manual refresh", async ({
+  page,
+}) => {
+  await page.route("**/api/pr-inbox*", (route) => route.fulfill({ json: prInboxFixture() }));
+  let reads = 0;
+  await page.route("**/api/pull-requests/checks?*", (route) => {
+    reads++;
+    if (reads === 1)
+      return route.fulfill({ status: 404, json: { error: "PR unavailable in this workspace" } });
+    if (reads === 2) return route.fulfill({ status: 404, json: { message: "Route not found" } });
+    return route.fulfill({
+      json: { headSha: "abc1234", partial: false, checks: [{ name: "Build", status: "success" }] },
+    });
+  });
+  await page.clock.install();
+  await page.goto("/reviews");
+  await page
+    .getByRole("button", { name: /CI: 2 failing/ })
+    .first()
+    .click();
+  const panel = page.getByRole("dialog", { name: "CI checks" });
+  const refresh = panel.getByRole("button", { name: "Refresh checks" });
+  await expect(panel).toContainText("add the repository");
+  await expect(panel.getByRole("link", { name: "View checks on GitHub" })).toHaveAttribute(
+    "href",
+    "https://github.com/acme/web/pull/742/checks",
+  );
+  await page.clock.fastForward(31_000);
+  expect(reads).toBe(1);
+  await refresh.click();
+  await expect(panel).toContainText("web and API versions");
+  await refresh.click();
+  await expect(panel.getByRole("listitem")).toContainText("Build");
+  await expect(panel.getByRole("link")).toHaveCount(0);
+});

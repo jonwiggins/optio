@@ -128,6 +128,7 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                       />
                     )}
                     <WorkLinkBadges
+                      sessionId={s.id}
                       links={s.links ?? []}
                       size="xs"
                       max={2}

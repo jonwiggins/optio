@@ -402,3 +402,76 @@ test("switching sessions preserves the rail while work resolves and restores nor
     for (const id of ids) await request.delete(`${API}/api/local/terminals/${id}`);
   }
 });
+
+test("Local CI details follow the terminal through refresh and navigation for a resolved GitHub ref", async ({
+  page,
+  request,
+}) => {
+  const { hosts } = await (await request.get(`${API}/api/local/hosts`)).json();
+  const host = hosts.find((h: { name: string }) => h.name === "E2E laptop");
+  const response = await request.post(`${API}/api/local/terminals`, {
+    data: {
+      hostId: host.id,
+      dir: "/Users/e2e/notes",
+      title: "Session checks",
+      spec: { kind: "shell" },
+    },
+  });
+  expect(response.ok()).toBe(true);
+  const { terminal } = await response.json();
+  const ref = "https://github.com/acme/private/issues/4";
+  const pr = "https://github.com/acme/private/pull/4";
+  const reads: URLSearchParams[] = [];
+  try {
+    await page.route(`**/api/local/terminals/${terminal.id}`, (route) =>
+      route.fulfill({
+        json: {
+          terminal: {
+            ...terminal,
+            links: [{ url: ref, label: "#4", provider: "github", kind: "ref" }],
+          },
+        },
+      }),
+    );
+    await page.route("**/api/work-links/status?*", (route) =>
+      route.fulfill({
+        json: { statuses: [{ url: ref, state: "open", checks: "pending" }] },
+      }),
+    );
+    await page.route("**/api/pull-requests/checks?*", (route) => {
+      reads.push(new URL(route.request().url()).searchParams);
+      return route.fulfill({
+        json: {
+          headSha: reads.length === 1 ? "abc1234" : "def1234",
+          partial: true,
+          sessionSnapshot: true,
+          checks: [{ name: "Compile", status: reads.length === 1 ? "in_progress" : "success" }],
+        },
+      });
+    });
+    await page.goto(`/work/${terminal.id}`);
+    const button = page.getByRole("button", { name: "CI checks for #4, pending" }).first();
+    await button.click();
+    const panel = page.getByRole("dialog", { name: "CI checks" });
+    await expect(panel.getByRole("listitem")).toContainText("Running");
+    await expect(panel.getByRole("link", { name: "View checks on GitHub" })).toHaveAttribute(
+      "href",
+      pr + "/checks",
+    );
+    await panel.getByRole("button", { name: "Refresh checks" }).click();
+    await expect(panel.getByRole("listitem")).toContainText("Passed");
+    await expect(panel).toContainText("def1234");
+    await page.goto("/work");
+    await expect(panel).toBeHidden();
+    await page.goBack();
+    await button.click();
+    await expect(panel.getByRole("listitem")).toContainText("Passed");
+    expect(reads).toHaveLength(3);
+    for (const query of reads) {
+      expect(query.get("sessionId")).toBe(terminal.id);
+      expect(query.get("prUrl")).toBe(pr);
+    }
+  } finally {
+    await request.delete(`${API}/api/local/terminals/${terminal.id}`);
+  }
+});
