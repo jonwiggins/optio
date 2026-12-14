@@ -23,6 +23,8 @@ vi.mock("../db/schema.js", () => ({
     id: "workspaces.id",
     name: "workspaces.name",
     slug: "workspaces.slug",
+    createdAt: "workspaces.created_at",
+    createdBy: "workspaces.created_by",
   },
   workspaceMembers: {
     id: "workspace_members.id",
@@ -38,6 +40,14 @@ vi.mock("../db/schema.js", () => ({
     avatarUrl: "users.avatar_url",
     defaultWorkspaceId: "users.default_workspace_id",
   },
+}));
+
+vi.mock("./deployment-settings.js", () => ({
+  DEPLOYMENT_ADMINS_ALL_WORKSPACES: "deployment_admins_all_workspaces",
+  switchEnabled: vi.fn().mockResolvedValue(false),
+  workspaceCreationPolicy: vi
+    .fn()
+    .mockResolvedValue({ value: "everyone", source: "environment", environment: "everyone" }),
 }));
 
 import { db } from "../db/client.js";
@@ -414,12 +424,14 @@ describe("workspace-service", () => {
       (db.select as any) = vi.fn().mockImplementation(() => {
         const rows = results[call++] ?? [];
         const done = Promise.resolve(rows);
+        const orderBy = vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(rows) });
         const where = vi.fn().mockReturnValue(
           Object.assign(done, {
-            orderBy: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue(rows) }),
+            orderBy,
+            limit: vi.fn().mockResolvedValue(rows),
           }),
         );
-        return { from: vi.fn().mockReturnValue({ where }) };
+        return { from: vi.fn().mockReturnValue(Object.assign(done, { where, orderBy, limit: vi.fn().mockResolvedValue(rows) })) };
       });
       (db.update as any) = vi.fn().mockReturnValue({
         set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
@@ -445,6 +457,62 @@ describe("workspace-service", () => {
       selects([{ defaultWorkspaceId: "ws-gone" }], [], [{ workspaceId: "ws-other" }]);
       const result = await ensureUserHasWorkspace("user-1");
       expect(result).toBe("ws-other");
+    });
+
+    it("adopts the memberless founding workspace instead of creating a second one", async () => {
+      // Fresh install (#874): migration 0022's default workspace has no
+      // members, so the first sign-in must join it rather than create its
+      // own workspace beside it.
+      selects(
+        [{ defaultWorkspaceId: null }], // their saved default: none
+        [], // memberships: none
+        [{ defaultWorkspaceId: null }], // re-check inside the lock
+        [], // memberships: still none
+        [{ id: "ws-founding" }], // the founding workspace
+        [], // nobody belongs to it
+      );
+      (db.transaction as any) = vi.fn(async (fn: (t: typeof db) => Promise<unknown>) => fn(db));
+      (db.execute as any) = vi.fn().mockResolvedValue(undefined);
+      const values = vi.fn().mockResolvedValue(undefined);
+      (db.insert as any) = vi.fn().mockReturnValue({ values });
+
+      const result = await ensureUserHasWorkspace("user-1");
+
+      expect(result).toBe("ws-founding");
+      expect(db.insert).toHaveBeenCalledTimes(1);
+      expect(values).toHaveBeenCalledWith({
+        workspaceId: "ws-founding",
+        userId: "user-1",
+        role: "admin",
+      });
+      expect(db.update).toHaveBeenCalled(); // saved as their default
+    });
+
+    it("creates its own workspace when the founding one already has members", async () => {
+      selects(
+        [{ defaultWorkspaceId: null }],
+        [],
+        [{ defaultWorkspaceId: null }],
+        [],
+        [{ id: "ws-founding" }],
+        [{ userId: "someone-else" }], // the founding workspace is taken
+        [], // no slug clash
+        [{ defaultWorkspaceId: null }], // createWorkspace re-reads the user
+      );
+      (db.transaction as any) = vi.fn(async (fn: (t: typeof db) => Promise<unknown>) => fn(db));
+      (db.execute as any) = vi.fn().mockResolvedValue(undefined);
+      (db.insert as any) = vi.fn().mockImplementation(() => ({
+        values: vi.fn().mockImplementation(() => {
+          const done = Promise.resolve(undefined);
+          return Object.assign(done, {
+            returning: vi.fn().mockResolvedValue([{ id: "ws-new", name: "Default" }]),
+          });
+        }),
+      }));
+
+      const result = await ensureUserHasWorkspace("user-1");
+
+      expect(result).toBe("ws-new");
     });
   });
 
