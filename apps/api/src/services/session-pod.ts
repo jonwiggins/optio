@@ -1,7 +1,8 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { parseRepoUrl, type PresetImageId, type ContainerHandle } from "@optio/shared";
 import { db } from "../db/client.js";
-import { interactiveSessions, repos } from "../db/schema.js";
+import { interactiveSessions } from "../db/schema.js";
+import { getRepoByUrl } from "./repo-service.js";
 import { buildEnvExports, SESSION_CHECKOUT } from "../utils/pod-env.js";
 import { getOrCreateWorkflowPod } from "./workflow-pool-service.js";
 import { getPod } from "./agent-pod-pool.js";
@@ -17,17 +18,9 @@ export class SessionRepoPolicyError extends Error {}
  * network isolation or a credential proxy. Recheck even for a warm session. */
 export async function sessionRepo(session: Session) {
   if (!session.repoUrl) return;
-  const [repo] = await db
-    .select()
-    .from(repos)
-    .where(
-      and(
-        eq(repos.repoUrl, session.repoUrl),
-        session.workspaceId
-          ? eq(repos.workspaceId, session.workspaceId)
-          : isNull(repos.workspaceId),
-      ),
-    );
+  // Registration assigns unscoped work to Default. Prefer it to a
+  // legacy null registration, but never cross an explicit workspace.
+  const repo = await getRepoByUrl(session.repoUrl, session.workspaceId);
   if (repo?.secretProxy)
     throw new SessionRepoPolicyError(
       "This repository requires a secret proxy. Agent sessions cannot isolate credentials this way. Contact the repository administrator.",

@@ -18,7 +18,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable } from "node:stream";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import postgres from "postgres";
@@ -27,7 +27,6 @@ import type { ContainerRuntime } from "@optio/container-runtime";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
-  repos,
   localHosts,
   localTerminals,
   persistentAgents,
@@ -72,6 +71,8 @@ const hoisted = vi.hoisted(() => {
   process.env.LOG_LEVEL ??= "warn";
   return {
     subscribers: { created: 0, disconnected: 0 },
+    images: [] as string[],
+    branches: [] as (string | undefined)[],
     agents: [] as Array<{ pod: string; script: string }>,
     shells: [] as Array<{ pod: string; events: string[]; closed: boolean; command: string[] }>,
   };
@@ -102,7 +103,10 @@ vi.mock("../services/container-service.js", async (importOriginal) => {
   const { FakeContainerRuntime } = await import("@optio/container-runtime");
   const fake = new FakeContainerRuntime();
   const runtime = {
-    create: fake.create.bind(fake),
+    create: (...args: Parameters<ContainerRuntime["create"]>) => {
+      hoisted.images.push(args[0].image);
+      return fake.create(...args);
+    },
     destroy: fake.destroy.bind(fake),
     startRun: (...args: Parameters<ContainerRuntime["startRun"]>) => {
       hoisted.agents.push({ pod: args[0].id, script: args[1].script });
@@ -115,7 +119,8 @@ vi.mock("../services/container-service.js", async (importOriginal) => {
       if (args[1].join(" ") === "bash -s" && !args[2]?.tty) {
         const stdout = new PassThrough();
         const stdin = new Writable({
-          write(_chunk, _encoding, done) {
+          write(chunk, _encoding, done) {
+            hoisted.branches.push(String(chunk).match(/export OPTIO_REPO_BRANCH='([^']+)'/)?.[1]);
             stdout.end("OPTIO_CHECKOUT_READY\n");
             done();
           },
@@ -411,48 +416,6 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
       await chat.close();
     }
   });
-
-  it.each([{ networkPolicy: "restricted" }, { secretProxy: true }])(
-    "blocks restricted repository session creation and reuse for both shell and agent %j",
-    async (policy) => {
-      const { createSession, endSession, getSession, listSessionChatEvents } =
-        await import("../services/interactive-session-service.js");
-      const { runHarnessSession } = await import("../services/session-harness-service.js");
-      const repo = await insertRepo({ workspaceId });
-      const make = () =>
-        createSession({ userId, workspaceId, agentRuntime: "claude-code", repoUrl: repo.repoUrl });
-      const cold = await make();
-      const warm = await make();
-      const path = (id: string) => `/ws/sessions/${id}/terminal?terminal=1`;
-      const opening = new Client(path(warm.id));
-      await opening.next((f) => f.type === "terminal_ready");
-      await opening.close();
-      const podId = (await getSession(warm.id))!.podId;
-      await db.update(repos).set(policy).where(eq(repos.id, repo.id));
-      const agentCount = hoisted.agents.length,
-        shellCount = hoisted.shells.length;
-      try {
-        for (const session of [cold, warm]) {
-          const shell = new Client(path(session.id));
-          try {
-            const frame = await shell.next((f) => f.error || f.type === "terminal_ready");
-            expect(frame.error).toMatch(/restricted network|secret proxy/i);
-          } finally {
-            await shell.close();
-          }
-          await runHarnessSession(session.id, "check this repo");
-          const events = await listSessionChatEvents(session.id);
-          expect(events.at(-1)?.content).toMatch(/restricted network|secret proxy/i);
-        }
-        expect(hoisted.agents.length).toBe(agentCount);
-        expect(hoisted.shells.length).toBe(shellCount);
-        expect((await getSession(cold.id))!.podId).toBeNull();
-        expect((await getSession(warm.id))!.podId).toBe(podId);
-      } finally {
-        await Promise.all([endSession(cold.id), endSession(warm.id)]);
-      }
-    },
-  );
 
   it("shows safe tool activity without tool input, output or credentials in live or saved chat", async () => {
     const { createSession, endSession, listSessionChatEvents } =
@@ -763,6 +726,107 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     await chat.next((f) => f.type === "status" && f.status === "idle");
     await chat.close();
   });
+});
+
+describe("repository policy on interactive agent sessions", () => {
+  for (const authDisabled of [true, false]) {
+    it.each([{ networkPolicy: "restricted" }, { secretProxy: true }])(
+      `blocks new and reused shells and agent turns with auth ${authDisabled ? "disabled" : "enabled"} and %j`,
+      async (policy) => {
+        const { createRepo, getDefaultWorkspaceId, updateRepo } =
+          await import("../services/repo-service.js");
+        const { createWork } = await import("../services/work-write-service.js");
+        const { workActor } = await import("../services/work-ownership.js");
+        const { endSession, getSession, listSessionChatEvents } =
+          await import("../services/interactive-session-service.js");
+        const { runHarnessSession } = await import("../services/session-harness-service.js");
+        const { resolveImage } = await import("../services/repo-pool-service.js");
+        const fullName = `it-org/policy-${randomBytes(4).toString("hex")}`;
+        const repoUrl = `https://github.com/${fullName}`;
+        const path = (id: string) => `/ws/sessions/${id}/terminal?terminal=1`;
+        const sessions: string[] = [];
+        process.env.OPTIO_AUTH_DISABLED = String(authDisabled);
+        try {
+          const actor = authDisabled
+            ? workActor({} as FastifyRequest)
+            : { workspaceId, userId, isAdmin: false };
+          const repo = await createRepo({
+            fullName,
+            repoUrl,
+            workspaceId: actor.workspaceId,
+            defaultBranch: "stable",
+          });
+          await updateRepo(repo.id, { imagePreset: "python" });
+          // Registration chooses Default even when the Work actor is unscoped.
+          // A legacy NULL registration cannot override it. A named workspace
+          // must use only its own row, even when Default has the same URL.
+          const defaultId = await getDefaultWorkspaceId();
+          expect(defaultId).toBeTruthy();
+          expect(repo.workspaceId).toBe(authDisabled ? defaultId : workspaceId);
+          await insertRepo({
+            repoUrl,
+            workspaceId: authDisabled ? null : defaultId,
+            defaultBranch: "other",
+          });
+          const make = async () => {
+            const created = await createWork(
+              {
+                name: "Check repository policy",
+                when: { type: "manual" },
+                where: { runTarget: "cluster", repoUrl },
+                who: { runtime: "claude-code" },
+                what: { prompt: "check this repo" },
+                then: "waits-for-me",
+              },
+              actor,
+            );
+            sessions.push(created.id);
+            expect((await getSession(created.id))?.workspaceId).toBe(
+              authDisabled ? null : workspaceId,
+            );
+            return created.id;
+          };
+          const warm = await make();
+          const opening = new Client(path(warm), { auth: !authDisabled });
+          try {
+            await opening.next((f) => f.type === "terminal_ready");
+          } finally {
+            await opening.close();
+          }
+          expect.soft(hoisted.images.at(-1)).toBe(resolveImage({ preset: "python" }));
+          expect.soft(hoisted.branches.at(-1)).toBe("stable");
+          await runHarnessSession(warm, "inspect this repo");
+          expect
+            .soft(hoisted.agents.at(-1)?.script.includes("export OPTIO_REPO_BRANCH='stable'"))
+            .toBe(true);
+          const podId = (await getSession(warm))!.podId;
+          await updateRepo(repo.id, policy);
+          const cold = await make();
+          const agentCount = hoisted.agents.length,
+            shellCount = hoisted.shells.length;
+          for (const id of [cold, warm]) {
+            const shell = new Client(path(id), { auth: !authDisabled });
+            try {
+              const frame = await shell.next((f) => f.error || f.type === "terminal_ready");
+              expect.soft(frame.error ?? "").toMatch(/restricted network|secret proxy/i);
+            } finally {
+              await shell.close();
+            }
+            await runHarnessSession(id, "check this repo");
+            const events = await listSessionChatEvents(id);
+            expect.soft(events.at(-1)?.content).toMatch(/restricted network|secret proxy/i);
+          }
+          expect(hoisted.agents.length).toBe(agentCount);
+          expect(hoisted.shells.length).toBe(shellCount);
+          expect((await getSession(cold))!.podId).toBeNull();
+          expect((await getSession(warm))!.podId).toBe(podId);
+        } finally {
+          process.env.OPTIO_AUTH_DISABLED = "false";
+          await Promise.all(sessions.map(endSession));
+        }
+      },
+    );
+  }
 });
 
 // ─── Session chat: a prompt right after `ready`, during the replay ───────────
