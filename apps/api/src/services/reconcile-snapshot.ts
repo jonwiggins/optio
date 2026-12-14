@@ -19,7 +19,7 @@ import {
 import {
   TaskState,
   WorkflowRunState,
-  type PrReviewState,
+  PrReviewState,
   PrReviewRunState,
   PersistentAgentState,
   type PersistentAgentPodLifecycle,
@@ -93,6 +93,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     podResult,
     repoConfig,
     recentAutoResumeCount,
+    reviewCoversPr,
   ] = await Promise.all([
     loadDependencies(ref.id).catch((err) => {
       readErrors.push({ source: "deps", message: String(err) });
@@ -130,6 +131,11 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       return undefined;
     }),
     countRecentAutoResumes(ref.id).catch(() => 0),
+    // Does a pr_reviews row already cover this task's PR (live or submitted)?
+    // Only coding tasks own their PR; the review-repo catch-up needs this.
+    row.taskType === "coding" && row.prUrl
+      ? loadReviewCoversPr(row.prUrl)
+      : Promise.resolve(false),
   ]);
 
   const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
@@ -181,6 +187,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       offPeakOnly: repoConfig?.offPeakOnly ?? false,
       offPeakActive: offPeak.isOffPeak,
       hasReviewSubtask,
+      hasReviewForPr: reviewCoversPr,
       recentAutoResumeCount,
     },
     readErrors,
@@ -218,6 +225,32 @@ function latest(a: Date | null | undefined, b: Date | null | undefined): Date | 
   if (!a) return b ?? null;
   if (!b) return a;
   return a.getTime() >= b.getTime() ? a : b;
+}
+
+/**
+ * Count auto_resume_* events for this task since the last manual action
+ * (force_restart, user_resume, etc.). Used by decideFromPrStatus to cap
+ * resumeAgent firing.
+ */
+/** States of a pr_reviews row that mean the review already covers its PR:
+ *  live (queued/waiting_ci/reviewing/ready) or finished with a verdict
+ *  (submitted). stale/failed/cancelled don't cover the current head. */
+const PR_REVIEW_COVERING_STATES: PrReviewState[] = [
+  PrReviewState.QUEUED,
+  PrReviewState.WAITING_CI,
+  PrReviewState.REVIEWING,
+  PrReviewState.READY,
+  PrReviewState.SUBMITTED,
+];
+
+async function loadReviewCoversPr(prUrl: string): Promise<boolean> {
+  const [review] = await db
+    .select({ state: prReviews.state })
+    .from(prReviews)
+    .where(eq(prReviews.prUrl, prUrl))
+    .limit(1);
+  if (!review) return false;
+  return PR_REVIEW_COVERING_STATES.includes(review.state as PrReviewState);
 }
 
 /**

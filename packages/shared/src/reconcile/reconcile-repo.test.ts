@@ -746,6 +746,73 @@ describe("reconcileRepo — PR_OPENED", () => {
     expect(reconcileRepo(s).kind).toBe("launchReview");
   });
 
+  it("steady passing + no review for PR (catch-up, edge was missed) → launchReview", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        hasReviewForPr: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("launchReview");
+    if (action.kind === "launchReview")
+      expect(action.reason).toBe("ci_passing_no_review_catchup");
+  });
+
+  it("steady passing + review already covers PR → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        hasReviewForPr: true,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
+  it("steady passing + hasReviewForPr unset (legacy caller) → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
   it("auto-merge when CI passing and no subtasks blocking", () => {
     const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
       pr: makePr({ checksStatus: "passing" }),
