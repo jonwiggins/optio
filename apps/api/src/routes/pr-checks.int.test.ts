@@ -39,6 +39,7 @@ describe("GET /api/pull-requests/checks", () => {
   function forge() {
     const platform = {
       getIssue: vi.fn().mockResolvedValue({ isPullRequest: true }),
+      getCheckDetails: vi.fn().mockRejectedValue(new Error("Detailed checks unavailable")),
       getPullRequest: vi.fn().mockResolvedValue({ state: "open", headSha: "current" }),
       getCIChecks: vi.fn().mockResolvedValue([
         { name: "Build", status: "completed", conclusion: "success", raw: "private data" },
@@ -88,11 +89,13 @@ describe("GET /api/pull-requests/checks", () => {
       });
       expect(result.headers["cache-control"]).toContain("no-store");
       expect(await getWorkLinkStatuses([ref], noAuth)).toEqual(badge);
-      expect(platform.getPullRequest).toHaveBeenCalledTimes(1);
+      // Expansion verifies the current head before reusing a cached badge.
+      expect(platform.getPullRequest).toHaveBeenCalledTimes(2);
+      expect(platform.getCheckDetails).toHaveBeenCalledWith(expect.anything(), "current");
       expect(platform.getCIChecks).toHaveBeenCalledTimes(1);
       expect(platform.getCIChecks).toHaveBeenCalledWith(expect.anything(), "current");
       expect((await app.inject({ url: path, query: { prUrl } })).statusCode).toBe(404);
-      await getRedisClient().del("optio:work-link-status:global:org:github:acme/private#7");
+      // The same cache entry must never follow the PR to another commit.
       platform.getPullRequest.mockResolvedValue({ state: "open", headSha: "next" });
       platform.getCIChecks.mockResolvedValue([
         { name: "Deploy", status: "queued", conclusion: null },
@@ -103,6 +106,9 @@ describe("GET /api/pull-requests/checks", () => {
       });
       expect(platform.getCIChecks).toHaveBeenCalledTimes(2);
       expect(platform.getCIChecks).toHaveBeenLastCalledWith(expect.anything(), "next");
+      await getRedisClient().del("optio:work-link-status:global:org:github:acme/private#7");
+      expect((await read()).json().headSha).toBe("next");
+      expect(platform.getCIChecks).toHaveBeenCalledTimes(3);
       await db.update(localTerminals).set({ links: [] }).where(eq(localTerminals.id, terminal.id));
       expect((await read()).statusCode).toBe(404);
     } finally {
@@ -131,7 +137,7 @@ describe("GET /api/pull-requests/checks", () => {
         checks: "failing",
         review: "none",
       });
-      expect(platform.getPullRequest).toHaveBeenCalledTimes(2);
+      expect(platform.getPullRequest).toHaveBeenCalledTimes(3);
       await db
         .update(interactiveSessions)
         .set({ workspaceId: crypto.randomUUID() })
@@ -181,6 +187,84 @@ describe("GET /api/pull-requests/checks", () => {
       expect(platformFor).not.toHaveBeenCalled();
     } finally {
       await Promise.all([app.close(), signedIn.close(), missing.close()]);
+    }
+  });
+
+  it("rejects clone suffixes in session PR links before any provider call", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    const foreign = await insertRepo({ workspaceId: (await insertWorkspace()).id });
+    const app = await buildRouteTestApp(prReviewRoutes, { user: null });
+    try {
+      for (const base of [foreign.repoUrl, repoUrl]) {
+        const link = base + ".git/pull/18";
+        const { id: sessionId } = await insertSessionWithChatEvents(0, {
+          links: [workLinkFromUrl(link)!],
+        });
+        for (const suffix of [".git", ".GIT", ".Git", ""]) {
+          const prUrl = base + suffix + "/pull/18";
+          expect((await app.inject({ url: path, query: { prUrl, sessionId } })).statusCode).toBe(
+            404,
+          );
+        }
+      }
+      expect(platformFor).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("expands merged pod PRs with bounded job details for the verified head and repository", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    const url = repoUrl + "/pull/36";
+    const { id: sessionId } = await insertSessionWithChatEvents(0);
+    await db.insert(sessionPrs).values({ sessionId, prNumber: 36, prUrl: url, prState: "merged" });
+    const app = await buildRouteTestApp(prReviewRoutes, { user: null });
+    const platform = forge();
+    const head = { number: 36, state: "closed", merged: true, headSha: "verified", url };
+    platform.getPullRequest.mockResolvedValue(head);
+    const jobUrl = repoUrl + "/actions/runs/123/job/456";
+    const getCheckDetails = vi.fn().mockResolvedValue({
+      partial: true,
+      workflowsOnly: false,
+      checks: [
+        { name: "CI / Build", status: "success", url: jobUrl + "?secret=1#summary" },
+        {
+          name: "CI / Test",
+          status: "failure",
+          url: "https://github.com/acme/other/actions/runs/123",
+        },
+        { name: "External", status: "pending", url: "https://ci.example.com/job/6" },
+      ],
+    });
+    const ri = parseRepoUrl(repoUrl);
+    platformFor.mockResolvedValue({ ri, platform: { ...platform, getCheckDetails } });
+    const read = () =>
+      app.inject({ url: path, query: { prUrl: url, sessionId, headSha: "untrusted" } });
+    try {
+      const result = await read();
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({
+        headSha: "verified",
+        partial: true,
+        workflowsOnly: false,
+        checks: [
+          { name: "CI / Build", status: "success", url: jobUrl },
+          { name: "CI / Test", status: "failure" },
+          { name: "External", status: "pending" },
+        ],
+      });
+      expect(getCheckDetails).toHaveBeenCalledWith(ri, "verified");
+      expect(platform.getCIChecks).not.toHaveBeenCalled();
+      platform.getPullRequest.mockResolvedValueOnce({
+        ...head,
+        url: "https://github.com/acme/other/pull/36",
+      });
+      expect((await read()).statusCode).toBe(404);
+      platform.getPullRequest.mockResolvedValueOnce({ ...head, number: 37 });
+      expect((await read()).statusCode).toBe(404);
+      expect(getCheckDetails).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
     }
   });
 

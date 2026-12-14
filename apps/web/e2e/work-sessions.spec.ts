@@ -443,9 +443,18 @@ test("Local CI details follow the terminal through refresh and navigation for a 
       return route.fulfill({
         json: {
           headSha: reads.length === 1 ? "abc1234" : "def1234",
-          partial: true,
-          sessionSnapshot: true,
-          checks: [{ name: "Compile", status: reads.length === 1 ? "in_progress" : "success" }],
+          partial: reads.length === 1,
+          sessionSnapshot: reads.length === 1,
+          checks:
+            reads.length === 1
+              ? [{ name: "CI", status: "in_progress" }]
+              : [
+                  {
+                    name: "CI / Compile",
+                    status: "success",
+                    url: "https://github.com/acme/private/actions/runs/9/job/10",
+                  },
+                ],
         },
       });
     });
@@ -461,6 +470,11 @@ test("Local CI details follow the terminal through refresh and navigation for a 
     await panel.getByRole("button", { name: "Refresh checks" }).click();
     await expect(panel.getByRole("listitem")).toContainText("Passed");
     await expect(panel).toContainText("def1234");
+    await expect(panel.getByRole("link", { name: "CI / Compile" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/private/actions/runs/9/job/10",
+    );
+    await expect(panel.getByText("Showing the session badge", { exact: false })).toHaveCount(0);
     await page.goto("/work");
     await expect(panel).toBeHidden();
     await page.goBack();

@@ -4,6 +4,7 @@ import {
   summarizeReviews,
   workLinkFromUrl,
   workLinkIdentity,
+  type CICheck,
   type GitPlatform,
   type RepoIdentifier,
   type PrCheckDetails,
@@ -19,6 +20,7 @@ import { logger } from "../logger.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { getRedisClient } from "./event-bus.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
+import { publicPrChecks } from "./pr-checks.js";
 import { retrieveSecret } from "./secret-service.js";
 
 /**
@@ -71,6 +73,17 @@ function repoOf(link: WorkLink): { repoUrl: string; number: number } | null {
   return { repoUrl: m[1], number: Number(m[2]) };
 }
 
+function badgeSnapshot(headSha: string, checks: CICheck[]) {
+  return {
+    headSha,
+    partial: true,
+    checks: checks.slice(0, 100).map(({ name, status, conclusion }) => ({
+      name: name.slice(0, 512),
+      status: conclusion ?? status,
+    })),
+  };
+}
+
 async function prStatus(
   platform: GitPlatform,
   ri: RepoIdentifier,
@@ -98,16 +111,7 @@ async function prStatus(
   if (capture) {
     // Only the badge's names and verdicts, for the exact head it read. The
     // watcher can see fewer jobs than the registered repo detail endpoint.
-    status.snapshot = checks
-      ? {
-          headSha: pr.headSha,
-          partial: true,
-          checks: checks.slice(0, 100).map(({ name, status, conclusion }) => ({
-            name: name.slice(0, 512),
-            status: conclusion ?? status,
-          })),
-        }
-      : null;
+    status.snapshot = checks ? badgeSnapshot(pr.headSha, checks) : null;
   }
   return status;
 }
@@ -240,17 +244,57 @@ export async function getWorkLinkStatuses(
   return (await readStatuses(urls, ctx)).map(({ snapshot: _snapshot, ...badge }) => badge);
 }
 
-/** Only the checks route can request a badge snapshot, after verifying its session. */
+/** On expansion, read individual jobs with the same access as the verified badge. */
 export async function getSessionLinkChecks(sessionId: string, prUrl: string) {
   const { sessionCheckLink } = await import("./session-check-link.js");
   const link = await sessionCheckLink(sessionId, prUrl);
   if (!link) return null;
-  const [status] = await readStatuses([link.url], { userId: null, workspaceId: null });
-  if (!status?.state || status.snapshot === null) throw new Error("Could not read session checks");
-  return status.snapshot ? { ...status.snapshot, sessionSnapshot: true } : null;
+  const target = repoOf(link);
+  if (!target) return null;
+  const ctx = { userId: null, workspaceId: null };
+  const { platform, ri } = await getGitPlatformForRepo(target.repoUrl, {
+    userId: undefined,
+    workspaceId: null,
+  });
+  const key = workLinkIdentity(link);
+  if (
+    ri.host !== "github.com" ||
+    ri.platform !== "github" ||
+    `https://github.com/${ri.owner}/${ri.repo}`.toLowerCase() !== target.repoUrl.toLowerCase()
+  )
+    return null;
+
+  // A merged or closed PR still has a head, even though its badge no longer polls CI.
+  const pr = await platform.getPullRequest(ri, target.number);
+  if (pr.number != null && pr.number !== target.number) return null;
+  if (pr.url) {
+    const confirmed = workLinkFromUrl(pr.url);
+    if (
+      !confirmed ||
+      confirmed.kind !== "pr" ||
+      confirmed.url !== pr.url ||
+      workLinkIdentity(confirmed) !== key
+    )
+      return null;
+  }
+  if (!pr.headSha) throw new Error("No PR head");
+  const details = await platform.getCheckDetails?.(ri, pr.headSha).catch(() => null);
+  if (details) return publicPrChecks(ri, pr.headSha, details);
+
+  // A partial result is useful when the token can only read the badge. Never
+  // serve a previous commit's jobs after a push, even with a warm cache.
+  const cached = await getRedisClient()
+    .get(cacheKey(ctx, link))
+    .catch(() => null);
+  if (cached) {
+    const { snapshot } = JSON.parse(cached) as CachedStatus;
+    if (snapshot && snapshot.headSha === pr.headSha) return { ...snapshot, sessionSnapshot: true };
+  }
+  const checks = await platform.getCIChecks(ri, pr.headSha);
+  return { ...badgeSnapshot(pr.headSha, checks), sessionSnapshot: true };
 }
 
-// A cold disclosure may arrive while the badge is reading the same PR.
+// Concurrent badge requests for the same viewer and PR share the provider read.
 const inFlight = new Map<string, Promise<CachedStatus>>();
 
 async function readStatuses(urls: string[], ctx: WorkLinkStatusContext): Promise<CachedStatus[]> {
@@ -273,12 +317,8 @@ async function readStatuses(urls: string[], ctx: WorkLinkStatusContext): Promise
     const hit = cached[i];
     if (hit) {
       try {
-        const status = JSON.parse(hit) as CachedStatus;
-        // Older API instances cached the summary without the matching rows.
-        if (status.snapshot !== undefined || !status.checks || !captureChecks(ctx, link)) {
-          results.push({ ...status, url });
-          return;
-        }
+        results.push({ ...(JSON.parse(hit) as CachedStatus), url });
+        return;
       } catch {
         // Fall through to a fresh lookup.
       }

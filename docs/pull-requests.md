@@ -58,14 +58,16 @@ in the default workspace or with no workspace, even if the inbox shows more.
 On a deployment with **sign-in disabled**, a Local or pod session can also
 show checks for a private GitHub.com PR whose repository isn't in **Repos**.
 The session supplies its ID alongside the PR URL. Optio verifies the link
-belongs to that session, then shows the names and outcomes behind its CI badge.
-This works for a bare `#123` that GitHub identified as a PR. The badge and panel
-share the same snapshot for up to a minute. The snapshot can omit external
-checks or show workflow summaries. **View checks on GitHub** opens the full list.
+belongs to that session, confirms its current head with GitHub, and reads
+the individual jobs and external statuses using the same access as the badge.
+This works for a bare `#123` that GitHub identified as a PR and for a merged
+PR tracked in a pod session. If detailed reads fail, Optio can show the
+badge’s results for that same commit. They may summarize entire workflows
+or omit external checks. **View checks on GitHub** opens the full list.
 
-For full details in Optio, add the repository under **Repos** in the active
-workspace and give the installation or token read access to pull requests,
-checks and commit statuses. If the server lacks the checks endpoint, make
+For full details across the workspace, add the repository under **Repos**
+and give the installation or token read access to pull requests, checks
+and commit statuses. If the server lacks the checks endpoint, make
 sure the web app and API are running the same release.
 
 Task and review pages say **CI checks** when the watcher lacks a verdict.

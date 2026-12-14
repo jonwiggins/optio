@@ -186,7 +186,8 @@ function CheckList({
       )}
       {data?.sessionSnapshot ? (
         <span className="block px-3 py-1">
-          From the session badge · Updates about once a minute. Some checks may be missing.
+          Showing the session badge’s results. These may summarize entire workflows or omit external
+          checks.
         </span>
       ) : (
         data?.partial && (

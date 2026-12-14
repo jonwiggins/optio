@@ -5,7 +5,7 @@ import {
   workLinkIdentity,
   type WorkLink,
 } from "@optio/shared";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
@@ -27,11 +27,15 @@ export async function sessionCheckLink(sessionId: string, prUrl: string): Promis
   if (
     !match ||
     !Number.isSafeInteger(Number(match[3])) ||
+    /\.git$/i.test(match[2]) ||
     [match[1], match[2]].some((part) => part === "." || part === "..")
   )
     return null;
   const target = workLinkFromUrl(prUrl);
   if (!target || target.url !== prUrl || target.kind !== "pr") return null;
+  // GitHub paths and badge keys are case-insensitive. A .git suffix can
+  // be stripped by a clone parser, so reject it in every case above.
+  const repoUrl = normalizeRepoUrl(`https://github.com/${match[1]}/${match[2]}`);
   const key = workLinkIdentity(target);
   const find = (links: WorkLink[]) => {
     for (const row of links) {
@@ -52,7 +56,7 @@ export async function sessionCheckLink(sessionId: string, prUrl: string): Promis
   const [registered] = await db
     .select({ id: repos.id })
     .from(repos)
-    .where(eq(repos.repoUrl, normalizeRepoUrl(`https://github.com/${match[1]}/${match[2]}`)))
+    .where(inArray(repos.repoUrl, [repoUrl, `${repoUrl}.git`]))
     .limit(1);
   if (registered) return null;
   const [terminal] = await db
