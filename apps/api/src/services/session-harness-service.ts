@@ -5,10 +5,10 @@ import { getAdapter } from "@optio/agent-adapters";
 import { DEFAULT_MAX_TURNS_CODING, getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { STDIN_EOF_SENTINEL } from "@optio/container-runtime";
 import { db } from "../db/client.js";
-import { interactiveSessions, repos } from "../db/schema.js";
+import { interactiveSessions } from "../db/schema.js";
 import { createSession, getSession, listSessionChatEvents } from "./interactive-session-service.js";
 import { getSettings } from "./optio-settings-service.js";
-import { getOrCreateWorkflowPod } from "./workflow-pool-service.js";
+import { sessionRepo, sessionPod, sessionGitEnv } from "./session-pod.js";
 import { acquireSlot, releaseSlot, podHandle } from "./agent-pod-pool.js";
 import { getRuntime } from "./container-service.js";
 import { pooledAgentEnv } from "./pooled-agent-env.js";
@@ -121,6 +121,7 @@ export async function runHarnessSession(
   if (!claim.accepted) throw new Error(claim.reason);
   const turnId = claim.turn.id;
   let completed = false;
+  let blocked: "error" | "credentials" | undefined;
   let podId: string | undefined;
   let stopWatch: (() => void) | undefined;
   let stopRun: (() => Promise<void>) | undefined;
@@ -178,29 +179,21 @@ export async function runHarnessSession(
         content: e.content,
       }));
     while (JSON.stringify(transcript).length > 100000) transcript.shift();
-    const fullPrompt = `${session.initialPrompt}\n\nPrevious conversation (JSON data):\n${JSON.stringify(transcript)}\n\nCurrent user request:\n${prompt}`;
+    // For a repository chat the saved prompt is the optional first
+    // message. It must not also run as hidden instructions on every turn.
+    const instructions = session.repoUrl && !session.assistant ? "" : session.initialPrompt;
+    const fullPrompt = `${instructions}\n\nPrevious conversation (JSON data):\n${JSON.stringify(transcript)}\n\nCurrent user request:\n${prompt}`;
     await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",
+      provisioning: !!session.repoUrl,
       runtime,
       model: String(
         session.agentOptions?.[getProviderCatalog(providerForAgentType(runtime))!.modelField] ?? "",
       ),
     });
-    const [repo] = session.repoUrl
-      ? await db
-          .select()
-          .from(repos)
-          .where(
-            and(
-              eq(repos.repoUrl, session.repoUrl),
-              session.workspaceId
-                ? eq(repos.workspaceId, session.workspaceId)
-                : isNull(repos.workspaceId),
-            ),
-          )
-      : [];
+    const repo = await sessionRepo(session);
     const env = await pooledAgentEnv(
       { agentRuntime: runtime, agentOptions: session.agentOptions },
       fullPrompt,
@@ -241,32 +234,10 @@ export async function runHarnessSession(
     // and filesystem tools can bypass a prompt/MCP allowlist and otherwise read
     // the API's service-account token, environment and other users' run files.
     // Legacy OPTIO_ASSISTANT_PLACEMENT=api-pod must not restore that boundary.
-    const pod = await getOrCreateWorkflowPod(sessionId, {
-      workspaceId: session.workspaceId,
-      ownerUserId: session.userId,
-      credentialProfile: { runtime, options: session.agentOptions },
-      maxAgentsPerPod: 1,
-      imageConfig: repo?.imagePreset
-        ? { preset: repo.imagePreset as import("@optio/shared").PresetImageId }
-        : undefined,
-    });
+    const pod = await sessionPod(session, repo, "turn");
     await acquireSlot(pod.id);
     podId = pod.id;
-    await db
-      .update(interactiveSessions)
-      .set({ podId: pod.id })
-      .where(eq(interactiveSessions.id, sessionId));
-    if (session.repoUrl) {
-      env.OPTIO_REPO_URL = session.repoUrl;
-      env.OPTIO_REPO_BRANCH = session.branch || repo?.defaultBranch || "main";
-      const { applyGitAccess } = await import("./git-access-env.js");
-      await applyGitAccess(env, {
-        workspaceId: session.workspaceId,
-        ownerUserId: session.userId,
-        repoUrl: session.repoUrl,
-        helper: false,
-      });
-    }
+    if (session.repoUrl) await sessionGitEnv(session, env);
     const rt = getRuntime();
     const handle = podHandle(pod);
     const script = buildPooledStartScript({
@@ -274,8 +245,10 @@ export async function runHarnessSession(
       runId: turnId,
       workDir: session.worktreePath!,
       agentCommand: command,
-      checkout: !!session.repoUrl,
+      checkout: session.repoUrl ? "session" : false,
     });
+    // Recheck after provisioning, including a policy change during setup.
+    if (session.repoUrl) await sessionRepo(session);
     const started = await rt.startRun(handle, { runId: turnId, runDir, script, initialStdin });
     stopRun = async () => {
       await rt.killRun(handle, { runId: turnId, runDir, pid: started.pid, signal: "TERM" });
@@ -288,6 +261,8 @@ export async function runHarnessSession(
     }, 20 * 60_000);
     timer.unref();
     const attached = await rt.attachRun(handle, { runId: turnId, runDir, fromByte: 0 });
+    if (session.repoUrl)
+      broadcastSessionChat(sessionId, { type: "status", status: "thinking", provisioning: false });
     const parse = getEventParser(runtime);
     const usage = getAdapter(runtime).createResultParser();
     let buffer = "";
@@ -301,6 +276,14 @@ export async function runHarnessSession(
             batch: entry.metadata.subagent,
           });
           continue;
+        }
+        if (session.repoUrl && (entry.type === "tool_use" || entry.type === "tool_result")) {
+          // Commands and output can include arbitrary credentials. Emit only
+          // activity, before sessionFrame persists and broadcasts the frame.
+          await sessionFrame(sessionId, {
+            type: entry.type,
+            content: entry.type === "tool_use" ? "Running a tool" : "Tool returned a result",
+          });
         }
         if (entry.type === "text" && entry.content && !entry.content.startsWith("[optio]"))
           await sessionFrame(sessionId, { type: "text", content: entry.content + "\n" });
@@ -331,9 +314,18 @@ export async function runHarnessSession(
     }
   } catch (err) {
     logger.error({ err, sessionId, turnId }, "Session harness failed");
+    const message = err instanceof Error ? err.message : "Session failed";
+    blocked =
+      /Secret not found|no .* secret found|auth failed|credential .*removed|missing (?:api key|credential)/i.test(
+        message,
+      )
+        ? "credentials"
+        : "error";
     await sessionFrame(sessionId, {
       type: "error",
-      message: err instanceof Error ? err.message : "Session failed",
+      requestId,
+      blocked,
+      message,
     });
     await stopRun?.().catch(() => {});
   } finally {
@@ -342,6 +334,11 @@ export async function runHarnessSession(
     await expireSessionApprovals(turnId);
     if (podId) await releaseSlot(podId).catch(() => {});
     await finishSessionTurn(turnId, completed);
-    broadcastSessionChat(sessionId, { type: "status", status: "ready" });
+    broadcastSessionChat(sessionId, {
+      type: "status",
+      status: "ready",
+      blocked,
+      recoverStart: !completed && sessionId === requestId,
+    });
   }
 }

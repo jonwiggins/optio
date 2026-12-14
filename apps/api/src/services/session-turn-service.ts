@@ -305,9 +305,10 @@ export async function queuedSessionMessages(sessionId: string) {
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
 }
 
-export async function publishSessionQueue(sessionId: string) {
+export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
   broadcastSessionChat(sessionId, {
     type: "queue",
+    ...(cancelledStart ? { cancelledStart: true } : {}),
     messages: await queuedSessionMessages(sessionId),
   });
 }
@@ -339,6 +340,23 @@ export async function enqueueSessionMessage(
         throw new Error("Request ID already belongs to a different prompt");
       // Repeated frames are acknowledgements, never another execution.
       return;
+    }
+    // A saved Start uses the session UUID as its stable receipt in every
+    // tab. Under the same row lock, reject a stale Start after any other turn.
+    if (requestId === sessionId) {
+      const [prior] = await tx
+        .select({ id: sessionChatTurns.id })
+        .from(sessionChatTurns)
+        .where(eq(sessionChatTurns.sessionId, sessionId))
+        .limit(1);
+      if (
+        prior ||
+        session.assistant ||
+        !session.repoUrl ||
+        !prompt ||
+        prompt !== session.initialPrompt.trim()
+      )
+        throw new Error("The saved prompt is no longer available. Check the conversation.");
     }
     const waiting = await tx
       .select({ id: sessionChatTurns.id })
@@ -378,7 +396,7 @@ export async function cancelQueuedSessionMessage(sessionId: string, requestId: s
       )
       .returning({ id: sessionChatTurns.id });
   });
-  await publishSessionQueue(sessionId);
+  await publishSessionQueue(sessionId, cancelled.length > 0 && sessionId === requestId);
   return cancelled.length > 0;
 }
 

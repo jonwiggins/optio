@@ -209,6 +209,31 @@ export function gitBotEnv(): Record<string, string> {
 /** Where a pooled pod keeps the checkout of a persistent agent's repo. */
 export const POOLED_CHECKOUT_DIR = "/workspace/repo";
 
+/** Interactive sessions never switch or replace an existing checkout. A
+ * terminal and the agent can arrive in either order on separate replicas.
+ * A temporary clone cannot be mistaken for a ready checkout after a failure. */
+export const SESSION_CHECKOUT: readonly string[] = [
+  "exec 8>/workspace/.session-checkout.lock",
+  "flock -w 120 8",
+  "export GIT_TERMINAL_PROMPT=0",
+  `if [ ! -d ${POOLED_CHECKOUT_DIR}/.git ]; then`,
+  "  stage=$(mktemp -d /workspace/.session-clone.XXXXXXXX)",
+  "  trap 'rm -rf -- \"$stage\"' EXIT",
+  '  timeout 120 git clone --branch "$OPTIO_REPO_BRANCH" -- "$OPTIO_REPO_URL" "$stage" </dev/null',
+  `  mv -T -- "$stage" ${POOLED_CHECKOUT_DIR}`,
+  "  trap - EXIT",
+  `  git -C ${POOLED_CHECKOUT_DIR} config user.name "${gitBotIdentity().name}"`,
+  `  git -C ${POOLED_CHECKOUT_DIR} config user.email "${gitBotIdentity().email}"`,
+  `elif [ "$(git -C ${POOLED_CHECKOUT_DIR} config --get remote.origin.url)" != "$OPTIO_REPO_URL" ]; then`,
+  "  echo 'Session checkout has a different origin.' >&2; exit 1",
+  // Preserve the existing per-turn fetch. Reopening a shell needs no network.
+  'elif [ -n "${OPTIO_AGENT_TYPE:-}" ]; then',
+  `  git -C ${POOLED_CHECKOUT_DIR} fetch origin --quiet || echo "[optio] Warning: fetch failed"`,
+  "fi",
+  "flock -u 8",
+  "exec 8>&-",
+];
+
 /**
  * Script lines that give a pooled pod a checkout of `$OPTIO_REPO_URL` at
  * `POOLED_CHECKOUT_DIR`: cloned on first use at `$OPTIO_REPO_BRANCH`, then
@@ -286,7 +311,7 @@ export function buildPooledStartScript(input: {
   agentCommand: string[];
   label?: string;
   /** Work in a checkout of `$OPTIO_REPO_URL` (`CHECKOUT_REPO`). */
-  checkout?: boolean;
+  checkout?: boolean | "session";
 }): string {
   const dir = input.checkout ? POOLED_CHECKOUT_DIR : input.workDir;
   const what = input.label ?? "pod";
@@ -306,7 +331,11 @@ export function buildPooledStartScript(input: {
     "flock -n 7 || { echo 'Previous run is still active; inspect before retrying.' >&2; exit 75; }",
     ...RUN_ALIVE_HELPER,
     `if optio_run_pid ${shellQuote(home.podDir)} >/dev/null; then echo 'Previous run is still active; inspect before retrying.' >&2; exit 75; fi`,
-    ...(input.checkout ? CHECKOUT_REPO : [`mkdir -p ${shellQuote(dir)}`]),
+    ...(input.checkout === "session"
+      ? SESSION_CHECKOUT
+      : input.checkout
+        ? CHECKOUT_REPO
+        : [`mkdir -p ${shellQuote(dir)}`]),
     `cd ${shellQuote(dir)}`,
     ...WRITE_SETUP_FILES,
     ...RUN_WORK_SETUP_COMMANDS,

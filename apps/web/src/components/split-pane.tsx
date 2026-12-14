@@ -81,10 +81,13 @@ export function SplitPane({
       window.removeEventListener("blur", stop);
     };
   }, [isDragging]);
+  // Keep the left child mounted (including its draft and live socket)
+  // when the last optional shell is closed.
+  const single = right == null;
   const leftWidth = collapsed === "left" ? 0 : collapsed === "right" ? 100 : leftPct;
   return (
     <div ref={containerRef} className="relative flex h-full min-w-0 flex-col">
-      {compact && (
+      {!single && compact && (
         <div
           role="group"
           aria-label="Session view"
@@ -114,15 +117,15 @@ export function SplitPane({
             key={side}
             side={side}
             label={side === "left" ? leftLabel : rightLabel}
-            compact={compact}
-            hidden={compact ? active !== side : collapsed === side}
-            width={compact ? 100 : side === "left" ? leftWidth : 100 - leftWidth}
+            compact={single || compact}
+            hidden={single ? side === "right" : compact ? active !== side : collapsed === side}
+            width={single || compact ? 100 : side === "left" ? leftWidth : 100 - leftWidth}
             onHide={() => setCollapsed(side)}
           >
             {side === "left" ? left : right}
           </Pane>
         ))}
-        {!compact && collapsed === "none" && (
+        {!single && !compact && collapsed === "none" && (
           <div
             role="separator"
             aria-label={`Resize ${leftLabel.toLowerCase()} and ${rightLabel.toLowerCase()}`}
@@ -156,7 +159,7 @@ export function SplitPane({
           </div>
         )}
       </div>
-      {!compact && collapsed !== "none" && (
+      {!single && !compact && collapsed !== "none" && (
         <button
           type="button"
           onClick={() => setCollapsed("none")}
