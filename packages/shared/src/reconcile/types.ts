@@ -295,6 +295,10 @@ export interface WorldSnapshot {
     /** A pr_reviews row covers this PR (live or submitted) — set only by
      *  callers that read pr_reviews; unset keeps legacy edge-only behaviour. */
     hasReviewForPr?: boolean;
+    /** A review subtask of this task is currently running. hasReviewSubtask
+     *  counts completed review subtasks forever and would block any later
+     *  relaunch; this tracks liveness instead. */
+    hasActiveReviewSubtask?: boolean;
     /** Cap on auto_resume_* events since the last manual action. When the
      *  count reaches this value, decideFromPrStatus escalates to
      *  NEEDS_ATTENTION instead of returning resumeAgent. */
