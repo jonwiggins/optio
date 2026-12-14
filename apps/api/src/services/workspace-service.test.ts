@@ -431,7 +431,13 @@ describe("workspace-service", () => {
             limit: vi.fn().mockResolvedValue(rows),
           }),
         );
-        return { from: vi.fn().mockReturnValue(Object.assign(done, { where, orderBy, limit: vi.fn().mockResolvedValue(rows) })) };
+        return {
+          from: vi
+            .fn()
+            .mockReturnValue(
+              Object.assign(done, { where, orderBy, limit: vi.fn().mockResolvedValue(rows) }),
+            ),
+        };
       });
       (db.update as any) = vi.fn().mockReturnValue({
         set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
