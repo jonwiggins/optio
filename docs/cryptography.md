@@ -383,6 +383,11 @@ tag and source commit, then compare the API and web images and Helm chart
 with the signed digests. Signing uses a short-lived credential issued to
 the workflow. Optio stores no signing key.
 
+The [independent updater journal](update-operation.md) uses SHA-256 to bind
+the operator's exact plan to a protected approval, including the baseline,
+release manifest and rendered changes. The digest cannot authenticate the
+operator. The trusted approval adapter must verify that separately.
+
 The images and chart have no separate signatures. BuildKit's per-platform
 provenance alone cannot authenticate an image. The offline kit still checks
 unsigned `SHA256SUMS`. Earlier releases, agent images and installations that
