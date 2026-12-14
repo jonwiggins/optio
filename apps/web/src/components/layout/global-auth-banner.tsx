@@ -1,25 +1,47 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  type ReactNode,
+} from "react";
 import { AlertTriangle } from "lucide-react";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api-client";
 import { useIsTokenRefreshBannerMounted } from "@/components/token-refresh-banner";
+
+// Share the existing status poll. A failed run can trigger an immediate
+// warning but only the validation result identifies the deployment token.
+const DeploymentTokenExpired = createContext(false);
+
+export function useDeploymentTokenExpired() {
+  return useContext(DeploymentTokenExpired);
+}
 
 /**
  * Global banner shown on all pages when the Claude OAuth token is expired.
  * Listens for auth:failed WebSocket events and periodically checks auth status
  * so the banner appears proactively — before a task is launched and fails.
  */
-export function GlobalAuthBanner() {
-  const [expired, setExpired] = useState(false);
+export function GlobalAuthProvider({ children }: { children: ReactNode }) {
+  const [deploymentExpired, setDeploymentExpired] = useState(false);
+  const request = useRef(0);
+  const [recentFailure, setRecentFailure] = useState(false);
   const [lastValidated, setLastValidated] = useState<string | null>(null);
   const widgetMounted = useIsTokenRefreshBannerMounted();
 
   const checkAuth = useCallback(async () => {
+    const id = ++request.current;
     try {
       const res = await api.getAuthStatus();
-      setExpired(res.subscription.expired === true);
-      setLastValidated((res.subscription as any).lastValidated ?? null);
+      if (id !== request.current) return;
+      setDeploymentExpired(res.subscription.expired === true);
+      setRecentFailure(false);
+      setLastValidated(res.subscription.lastValidated ?? null);
     } catch {
       // Network error — don't show banner
     }
@@ -34,7 +56,8 @@ export function GlobalAuthBanner() {
 
     // Listen for auth:failed events from WebSocket to show banner immediately
     const onAuthFailed = () => {
-      setExpired(true);
+      setRecentFailure(true);
+      void checkAuth();
     };
 
     // Listen for token updates to dismiss banner immediately
@@ -52,21 +75,53 @@ export function GlobalAuthBanner() {
     };
   }, [checkAuth]);
 
-  if (!expired || widgetMounted) return null;
+  return (
+    <DeploymentTokenExpired.Provider value={deploymentExpired}>
+      {(deploymentExpired || recentFailure) && !widgetMounted && (
+        <GlobalAuthBanner lastValidated={lastValidated} deploymentExpired={deploymentExpired} />
+      )}
+      {children}
+    </DeploymentTokenExpired.Provider>
+  );
+}
 
+function GlobalAuthBanner({
+  lastValidated,
+  deploymentExpired,
+}: {
+  lastValidated: string | null;
+  deploymentExpired: boolean;
+}) {
+  const { canManageDeploymentSecrets } = useCurrentUser();
   const validatedAgo = lastValidated ? formatTimeAgo(lastValidated) : null;
 
   return (
     <div className="shrink-0 bg-warning/10 border-b border-warning/30 px-4 py-2 flex items-center gap-2 text-sm">
       <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
-      <span className="text-text-heading font-medium">Claude OAuth token expired</span>
+      <span className="text-text-heading font-medium">
+        {deploymentExpired ? "Deployment Claude OAuth token expired" : "Claude sign-in failed"}
+      </span>
       <span className="text-text-muted">
-        — tasks will fail until updated. Run <code>claude setup-token</code> for a long-lived token,
-        then replace <code>CLAUDE_CODE_OAUTH_TOKEN</code> in Deployment secrets under{" "}
-        <a href="/settings#integrations" className="underline hover:text-text transition-colors">
-          Settings → Integrations
-        </a>
-        .
+        {!deploymentExpired ? (
+          "Check the affected run for details."
+        ) : canManageDeploymentSecrets ? (
+          <>
+            Update the shared token on{" "}
+            <a href="/" className="underline hover:text-text transition-colors">
+              Overview
+            </a>{" "}
+            or replace <code>CLAUDE_CODE_OAUTH_TOKEN</code> in{" "}
+            <a
+              href="/settings#integrations"
+              className="underline hover:text-text transition-colors"
+            >
+              Deployment secrets
+            </a>
+            .
+          </>
+        ) : (
+          "Ask a deployment admin to replace the shared token."
+        )}
       </span>
       {validatedAgo && (
         <span className="ml-auto text-xs text-text-muted/60">checked {validatedAgo}</span>

@@ -65,6 +65,10 @@ import {
 } from "../services/run-attachment.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
+import {
+  codexDefaultAuthMode,
+  claudeDefaultAuthMode,
+} from "../services/agent-credential-service.js";
 import { resolveSecretsForTask, retrieveSecretWithFallback } from "../services/secret-service.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -299,22 +303,9 @@ export function startPrReviewWorker() {
         });
         const agentType = resolvedReview.agentType;
         const resolvedModel = resolvedReview.model;
-        const claudeAuthMode: "api-key" | "max-subscription" | "oauth-token" =
-          ((await retrieveSecretWithFallback("CLAUDE_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as any) ?? "api-key";
+        const claudeAuthMode = await claudeDefaultAuthMode(agentType, workspaceId);
         const codexAuthMode =
-          ((await retrieveSecretWithFallback("CODEX_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as "api-key" | "app-server" | null) ?? "api-key";
-        const codexAppServerUrl =
-          codexAuthMode === "app-server"
-            ? (((await retrieveSecretWithFallback(
-                "CODEX_APP_SERVER_URL",
-                "global",
-                workspaceId,
-              ).catch(() => null)) as string | undefined) ?? undefined)
-            : undefined;
+          agentType === "codex" ? await codexDefaultAuthMode(workspaceId, userId) : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback("GEMINI_AUTH_MODE", "global", workspaceId).catch(
             () => null,
@@ -383,9 +374,8 @@ export function startPrReviewWorker() {
           prompt: renderedPrompt,
           repoUrl: review.repoUrl,
           repoBranch: repoConfig.defaultBranch,
-          claudeAuthMode: claudeAuthMode as "api-key" | "max-subscription",
+          claudeAuthMode,
           codexAuthMode,
-          codexAppServerUrl,
           optioApiUrl,
           renderedPrompt,
           taskFileContent,
@@ -459,7 +449,7 @@ export function startPrReviewWorker() {
         if (repoConfig.extraPackages) allEnv.OPTIO_EXTRA_PACKAGES = repoConfig.extraPackages;
         if (repoConfig.setupCommands) allEnv.OPTIO_SETUP_COMMANDS = repoConfig.setupCommands;
 
-        if (agentType !== "pi" && claudeAuthMode === "oauth-token") {
+        if (claudeAuthMode === "oauth-token") {
           const oauthToken = await retrieveSecretWithFallback(
             "CLAUDE_CODE_OAUTH_TOKEN",
             "global",
@@ -515,7 +505,6 @@ export function startPrReviewWorker() {
                 repoConfig.imagePreset,
                 claudeAuthMode,
                 codexAuthMode,
-                codexAppServerUrl,
                 geminiAuthMode,
                 repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
                 allEnv.CLAUDE_CODE_OAUTH_TOKEN,

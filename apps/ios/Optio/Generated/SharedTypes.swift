@@ -422,13 +422,14 @@ public struct AgentLogEntry: Codable, Hashable, Sendable {
 
 public enum ClaudeAuthMode: String, Codable, Hashable, Sendable, CaseIterable {
     case apiKey = "api-key"
+    case oauthToken = "oauth-token"
     case maxSubscription = "max-subscription"
     case vertexAi = "vertex-ai"
     case bedrock = "bedrock"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [ClaudeAuthMode] = [.apiKey, .maxSubscription, .vertexAi, .bedrock]
+    public static let allCases: [ClaudeAuthMode] = [.apiKey, .oauthToken, .maxSubscription, .vertexAi, .bedrock]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)

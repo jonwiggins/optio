@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 // Stub hooks and heavy dependencies so the page renders in jsdom.
 vi.mock("@/hooks/use-page-title", () => ({
@@ -19,7 +19,8 @@ vi.mock("@/components/update-banner", () => ({
 
 // Stub every dashboard sub-component to a simple placeholder.
 vi.mock("@/components/dashboard", () => ({
-  UsagePanel: () => null,
+  UsagePanel: ({ deploymentExpired }: { deploymentExpired?: boolean }) =>
+    deploymentExpired ? <div data-testid="deployment-recovery" /> : null,
   ClusterSummary: () => null,
   RecentActivity: () => <div data-testid="recent-activity" />,
   PodsList: () => <div data-testid="pods-list" />,
@@ -81,9 +82,45 @@ vi.mock("@/hooks/use-work-feed", () => ({
   useWorkFeed: vi.fn(() => ({ rows: [], hosts: [], loading: false, refetch: vi.fn() })),
 }));
 
+import { api } from "@/lib/api-client";
+import { GlobalAuthProvider } from "@/components/layout/global-auth-banner";
 import OverviewPage from "./page";
 import { useDashboardData } from "@/hooks/use-dashboard-data";
 import { useWorkFeed } from "@/hooks/use-work-feed";
+
+describe("OverviewPage — deployment token validation", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.mocked(useDashboardData).mockReturnValue(makeDashboardData() as any);
+  });
+
+  it("shows recovery through a usage 429 and clears it on confirmed refresh", async () => {
+    const status = vi
+      .spyOn(api, "getAuthStatus")
+      .mockResolvedValueOnce({ subscription: { available: false, expired: true } })
+      .mockResolvedValueOnce({ subscription: { available: true, expired: false } });
+    vi.mocked(useDashboardData).mockReturnValue(
+      makeDashboardData({
+        usage: {
+          available: false,
+          error: "Usage API returned 429",
+          hasRecentAuthFailure: false,
+          authFailures: { claude: false, github: false },
+        },
+      }) as any,
+    );
+    render(
+      <GlobalAuthProvider>
+        <OverviewPage />
+      </GlobalAuthProvider>,
+    );
+    expect(await screen.findByTestId("deployment-recovery")).toBeInTheDocument();
+    window.dispatchEvent(new Event("optio:auth-status-changed"));
+    await waitFor(() => expect(screen.queryByTestId("deployment-recovery")).toBeNull());
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("OverviewPage — failed-tasks banner removed", () => {
   afterEach(() => cleanup());

@@ -1031,6 +1031,13 @@ test.describe("Where → Environment", () => {
  * `agentOptions.credential` on the saved row.
  */
 test.describe("Signed in with: the agent's credentials", () => {
+  test.beforeEach(async ({ page }) => {
+    // The test keys belong only to this database. Use the built-in model catalog.
+    await page.route("**/api/agents/*/options*", (route) =>
+      route.fulfill({ status: 503, json: { error: "Offline" } }),
+    );
+  });
+
   test("a stored key is listed, picked, and saved on the Job", async ({ page }) => {
     // Auth is off on the e2e stack, so a "user" secret lands as the organization's.
     await api("/api/secrets", {
@@ -1065,16 +1072,26 @@ test.describe("Signed in with: the agent's credentials", () => {
     await choosePreset(page, "Open a PR");
     await page.getByRole("button", { name: "No repo", exact: true }).click();
     await who(page, "OpenAI Codex").click();
+    // Start from Default even when a previous Job remembered an API key.
+    await page.getByTestId("credential-default").click();
     await page.getByTestId("credential-add").click();
     await expect(page.getByTestId("credential-dialog")).toBeVisible();
-    await page.getByTestId("credential-method-CODEX_APP_SERVER_URL").click();
-    await page.getByTestId("credential-value").fill(`http://codex-e2e-${stamp}.local:4000`);
-    await page.getByTestId("credential-save").click();
-    await expect(page.getByTestId("credential-row")).toContainText(
-      "Signs in with Codex app-server",
+    await expect(page.getByTestId("credential-method-CODEX_APP_SERVER_URL")).toHaveCount(0);
+    await page.getByTestId("credential-method-OPENAI_API_KEY").click();
+    await page.getByTestId("credential-value").fill(`sk-codex-e2e-${stamp}`);
+    // Synthetic key in the isolated e2e database. Never call OpenAI.
+    await page.getByTestId("credential-verify-toggle").uncheck();
+    const saved = page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        new URL(res.url()).pathname === "/api/agents/credentials",
     );
+    await page.getByTestId("credential-save").click();
+    const { credential } = await (await saved).json();
+    await expect(page.getByTestId("credential-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("credential-row")).toContainText("Signs in with OpenAI API key");
     await prompt(page).fill("Say hello");
-    await nameInput(page).fill(named("codex app-server job"));
+    await nameInput(page).fill(named("codex added key job"));
     await submit(page).click();
     await expect(page).toHaveURL(/\/jobs\/[0-9a-f-]{36}\/runs\/[0-9a-f-]{36}$/, {
       timeout: 30_000,
@@ -1082,5 +1099,6 @@ test.describe("Signed in with: the agent's credentials", () => {
     const [, jobId] = page.url().match(/\/jobs\/([0-9a-f-]{36})\//)!;
     const { workflow } = await api(`/api/jobs/${jobId}`);
     expect(workflow.agentOptions.credential).toMatch(/^secret:[0-9a-f-]{36}$/);
+    expect(workflow.agentOptions.credential).toBe(credential.id);
   });
 });

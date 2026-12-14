@@ -17,7 +17,7 @@ import { ThemeProvider } from "./theme-provider";
 import { ThemedToaster } from "./themed-toaster";
 import { OptioChatPanel } from "@/components/optio-chat";
 import { PushSwRegistrar } from "@/components/notifications/push-sw-registrar";
-import { GlobalAuthBanner } from "./global-auth-banner";
+import { GlobalAuthProvider } from "./global-auth-banner";
 import { NoWorkspace } from "./no-workspace";
 import { useCurrentUserStore } from "@/hooks/use-current-user";
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
@@ -123,62 +123,63 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
         <main className="min-h-screen">{children}</main>
       ) : (
         <div className="flex flex-col h-dvh" style={{ height: "var(--app-height, 100dvh)" }}>
-          <GlobalAuthBanner />
-          <div className="flex flex-1 min-h-0">
-            {/* Mobile overlay */}
-            {sidebarOpen && (
-              <div className="fixed inset-0 z-20 bg-black/50 md:hidden" onClick={closeSidebar} />
-            )}
-            {inSession ? (
-              <ResizableSessionRail
-                open={sidebarOpen}
-                onClose={closeSidebar}
-                sessionKind={inPodSession ? "pod" : "local"}
-              >
-                <Suspense fallback={null}>
-                  {inPodSession ? (
-                    <PodSessionRail onNavigate={closeSidebar} />
-                  ) : (
-                    <TerminalRail onNavigate={closeSidebar} />
-                  )}
-                </Suspense>
-              </ResizableSessionRail>
-            ) : (
-              <Sidebar open={sidebarOpen} onClose={closeSidebar} />
-            )}
-            <OptioChatPanel />
-            <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
-              {/* Mobile header */}
-              <div className="md:hidden shrink-0 flex items-center gap-3 px-4 py-3 border-b border-border bg-bg-card pt-[max(0.75rem,env(safe-area-inset-top))]">
-                <button
-                  onClick={() => setSidebarOpen(true)}
-                  className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted transition-colors"
-                  aria-label="Open menu"
+          <GlobalAuthProvider>
+            <div className="flex flex-1 min-h-0">
+              {/* Mobile overlay */}
+              {sidebarOpen && (
+                <div className="fixed inset-0 z-20 bg-black/50 md:hidden" onClick={closeSidebar} />
+              )}
+              {inSession ? (
+                <ResizableSessionRail
+                  open={sidebarOpen}
+                  onClose={closeSidebar}
+                  sessionKind={inPodSession ? "pod" : "local"}
                 >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M4 6h16M4 12h16M4 18h16"
-                    />
-                  </svg>
-                </button>
-                <span className="font-semibold text-sm">Optio</span>
-              </div>
-              {/* Session panes own their scrolling. The page must stay fixed
+                  <Suspense fallback={null}>
+                    {inPodSession ? (
+                      <PodSessionRail onNavigate={closeSidebar} />
+                    ) : (
+                      <TerminalRail onNavigate={closeSidebar} />
+                    )}
+                  </Suspense>
+                </ResizableSessionRail>
+              ) : (
+                <Sidebar open={sidebarOpen} onClose={closeSidebar} />
+              )}
+              <OptioChatPanel />
+              <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+                {/* Mobile header */}
+                <div className="md:hidden shrink-0 flex items-center gap-3 px-4 py-3 border-b border-border bg-bg-card pt-[max(0.75rem,env(safe-area-inset-top))]">
+                  <button
+                    onClick={() => setSidebarOpen(true)}
+                    className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted transition-colors"
+                    aria-label="Open menu"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M4 6h16M4 12h16M4 18h16"
+                      />
+                    </svg>
+                  </button>
+                  <span className="font-semibold text-sm">Optio</span>
+                </div>
+                {/* Session panes own their scrolling. The page must stay fixed
                   while xterm fits its grid or a chat's content grows. */}
-              <main
-                className={cn(
-                  "flex-1 min-w-0 min-h-0",
-                  inSession ? "overflow-clip" : "overflow-auto",
-                )}
-              >
-                {children}
-              </main>
+                <main
+                  className={cn(
+                    "flex-1 min-w-0 min-h-0",
+                    inSession ? "overflow-clip" : "overflow-auto",
+                  )}
+                >
+                  {children}
+                </main>
+              </div>
+              <div id="subagent-pane-slot" className="min-w-0 shrink-0 empty:hidden" />
             </div>
-            <div id="subagent-pane-slot" className="min-w-0 shrink-0 empty:hidden" />
-          </div>
+          </GlobalAuthProvider>
         </div>
       )}
       <ThemedToaster />

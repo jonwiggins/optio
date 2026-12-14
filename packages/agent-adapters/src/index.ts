@@ -1,6 +1,6 @@
 export type { AgentAdapter, AgentResultParser } from "./types.js";
 export { ClaudeCodeAdapter } from "./claude-code.js";
-export { CodexAdapter } from "./codex.js";
+export { CodexAdapter, CODEX_APP_SERVER_ERROR, checkCodexAuthMode } from "./codex.js";
 export { CopilotAdapter } from "./copilot.js";
 export { OpenCodeAdapter, OPENCODE_PLACEHOLDER_KEY, OPENCODE_PROVIDER_KEYS } from "./opencode.js";
 export {
