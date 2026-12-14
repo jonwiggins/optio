@@ -99,7 +99,11 @@ async function identify(server: string, expected?: string) {
   return proof;
 }
 
-async function accountOf(client: ApiClient, authDisabled: boolean): Promise<Account> {
+async function accountOf(
+  client: ApiClient,
+  authDisabled: boolean,
+  discoverHost = false,
+): Promise<Account> {
   const { user, authDisabled: disabled } = await client.get<{
     user: { id: string; email: string; workspaceId?: string; workspaceRole?: string };
     authDisabled: boolean;
@@ -111,7 +115,7 @@ async function accountOf(client: ApiClient, authDisabled: boolean): Promise<Acco
       ? user.id !== "local"
       : !user.id ||
         !user.workspaceId ||
-        !["admin", "member"].includes(user.workspaceRole ?? "") ||
+        (!discoverHost && !["admin", "member"].includes(user.workspaceRole ?? "")) ||
         (client.getWorkspaceId() && user.workspaceId !== client.getWorkspaceId()))
   ) {
     throw new IdentityError(
@@ -188,7 +192,7 @@ export async function confirmGrants(pair: Pairing, approve?: boolean) {
 
 // Keep even an unpaired local status or claim --host request on its
 // chosen origin. Generic CLI commands have different environment defaults.
-async function onboardingClient(opts: PairOptions) {
+async function onboardingClient(opts: PairOptions, discoverHost = false) {
   const config = loadConfig();
   const target = getServerUrl(config, opts.server ?? process.env.OPTIO_SERVER);
   if (!target) throw new Error("Specify --server <url> or run optio login first");
@@ -211,7 +215,7 @@ async function onboardingClient(opts: PairOptions) {
     apiKey: token,
     workspaceId: opts.workspace ?? (!explicit && key ? config.hosts[key]?.workspaceId : undefined),
   });
-  const account = await accountOf(client, identity.authDisabled);
+  const account = await accountOf(client, identity.authDisabled, discoverHost);
   return { client, identity, account, server, target, token };
 }
 
@@ -237,7 +241,10 @@ export async function pairServer(
     throw new Error("Choose a short pairing name using letters, numbers, _ or -");
   if (loadPairings().some((p) => p.name === name))
     throw new Error("That name is already paired. Use optio local grants to update permissions.");
-  const { client, identity, account, server, target, token } = await onboardingClient(opts);
+  const { client, identity, account, server, target, token } = await onboardingClient(
+    opts,
+    mode === "provisioned",
+  );
   const id = randomUUID();
   const machine = hostIdentity({ env: mode === "provisioned" ? process.env : {} });
   const old = loadLocalConfig();
@@ -257,14 +264,27 @@ export async function pairServer(
     const { hosts } = await client.get<{ hosts: LocalHost[] }>("/api/local/hosts");
     const host = hosts.find(
       (h) =>
-        h.id === hostId && h.userId === account.userId && h.workspaceId === account.workspaceId,
+        h.id === hostId &&
+        h.userId === account.userId &&
+        (mode === "provisioned" || h.workspaceId === account.workspaceId),
     );
     if (!host)
       throw new IdentityError(
         "Previously registered host unavailable for this account and workspace. Check your login or create a fresh named pairing.",
       );
-    if (mode === "provisioned" && (!host.origin || host.origin === "machine" || !token))
-      throw new IdentityError("Expected an authenticated, pre-registered remote workspace");
+    if (mode === "provisioned") {
+      // The bundle includes a host id and owner PAT. The PAT initially
+      // selects the owner's default workspace, which may be a different one.
+      if (!host.origin || host.origin === "machine" || !token || !host.workspaceId)
+        throw new IdentityError("Expected an authenticated, pre-registered remote workspace");
+      const scoped = await accountOf(
+        new ApiClient({ server, isolated: true, apiKey: token, workspaceId: host.workspaceId }),
+        false,
+      );
+      if (scoped.userId !== host.userId || scoped.workspaceId !== host.workspaceId)
+        throw new IdentityError("Remote workspace owner changed");
+      account.workspaceId = scoped.workspaceId;
+    }
     hostname = host.hostname;
   } else if (legacy && Object.keys(legacy.hostIds).length > 0) {
     throw new IdentityError(
@@ -276,6 +296,7 @@ export async function pairServer(
     name,
     revision: randomUUID(),
     paused: false,
+    ...(legacy && hostId ? { pendingImport: true } : {}),
     server,
     publicKey: identity.publicKey,
     ...account,

@@ -117,6 +117,11 @@ approval, for example `optio local grants default --execute --remote-dirs --refr
 The original `local.json` stays untouched after migration. New pairings never
 inherit its directories.
 
+During migration, `GET /api/local/hosts/:id/session-owners` supplies all prior
+terminal and session IDs for that host, account and workspace in pages of 500,
+including finished work. If a page fails, rerun `optio local up`. The daemon
+remembers the approval and retries the import before connecting any deployment.
+
 The configuration directory is `$XDG_CONFIG_HOME/optio`, normally
 `~/.config/optio`. Keep its contents private. `pairings.json` contains tokens,
 deployment keys, host IDs and grants. `local-sessions.json` records ownership

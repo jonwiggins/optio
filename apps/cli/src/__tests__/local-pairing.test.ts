@@ -118,6 +118,10 @@ async function deployment() {
     workspaceId: account.workspaceId,
     name: "laptop",
   };
+  const sessions = [{ terminalId: sharedTerminal, agentSessionId: migratedSession }];
+  const requests: string[] = [];
+  const registrationWorkspaces: string[] = [];
+  const behavior = { failPage: false, role: "member", origin: "machine" };
   const apiKey = "optio_pat_" + randomUUID();
   function proof(...data: unknown[]) {
     return {
@@ -142,14 +146,44 @@ async function deployment() {
       res.writeHead(401).end();
       return;
     }
+    const workspaceId = req.headers["x-workspace-id"];
     switch (url.pathname) {
       case "/api/auth/me":
-        res.end(JSON.stringify({ user: account, authDisabled: false }));
+        res.end(
+          JSON.stringify({
+            user:
+              workspaceId === host.workspaceId
+                ? { ...account, workspaceId, workspaceRole: behavior.role }
+                : account,
+            authDisabled: false,
+          }),
+        );
         return;
       case "/api/local/hosts":
-        res.end(JSON.stringify({ hosts: [host] }));
+        res.end(JSON.stringify({ hosts: [{ ...host, origin: behavior.origin }] }));
         return;
+      case "/api/local/hosts/" + hostId + "/session-owners": {
+        const after = url.searchParams.get("after");
+        requests.push(after ?? "start");
+        if (after && behavior.failPage) {
+          res.writeHead(503).end();
+          return;
+        }
+        const start = after ? sessions.findIndex((s) => s.terminalId === after) + 1 : 0;
+        const page = sessions.slice(start, start + 500);
+        res.end(
+          JSON.stringify({
+            hostId,
+            userId: host.userId,
+            workspaceId: host.workspaceId,
+            sessions: page,
+            nextCursor: start + 500 < sessions.length ? page.at(-1)?.terminalId : null,
+          }),
+        );
+        return;
+      }
       case "/api/local/hosts/register":
+        registrationWorkspaces.push(String(workspaceId));
         res.end(JSON.stringify({ host }));
         return;
       case "/api/local/terminals":
@@ -202,6 +236,11 @@ async function deployment() {
       approve: true,
     },
     account,
+    host,
+    behavior,
+    sessions,
+    requests,
+    registrationWorkspaces,
     credentials,
     messages,
     rotate() {
@@ -386,10 +425,16 @@ it("keeps a live terminal isolated while another origin on the same host pairs, 
     });
     await vi.waitFor(() => expect(ptys.mock.results[1].value.write).toHaveBeenCalled());
     expect(pty.write).not.toHaveBeenCalled();
+    const beforeUnpair = b.messages.length;
     await cli("unpair", "home");
+    // A frame arriving before the next config poll must not regain access.
+    if (b.open()) b.send(sendCredential);
     await vi.waitFor(() => expect(b.open()).toBe(false), { timeout: 3000 });
     expect(pty.kill).not.toHaveBeenCalled();
     expect(a.hellos()).toHaveLength(1);
+    expect(b.messages.slice(beforeUnpair)).toEqual([
+      { type: "exit", terminalId: sharedTerminal, exitCode: null },
+    ]);
     const audit = readFileSync(join(home, "optio", "local-audit.jsonl"), "utf8");
     expect(audit).toContain('"result":"sent"');
     expect(audit).toContain('"result":"cancelled"');
@@ -517,4 +562,86 @@ it("requires explicit local approval in unattended mode", async () => {
     if (previous) Object.defineProperty(process.stdin, "isTTY", previous);
     else Reflect.deleteProperty(process.stdin, "isTTY");
   }
+});
+
+it("retries a failed migration page before any connection serves requests and restores old sessions", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  const old = {
+    terminalId: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+    agentSessionId: randomUUID(),
+  } as const;
+  a.sessions.splice(
+    0,
+    a.sessions.length,
+    ...Array.from({ length: 500 }, () => ({
+      terminalId: randomUUID(),
+      agentSessionId: randomUUID(),
+    })).sort((a, b) => a.terminalId.localeCompare(b.terminalId)),
+    old,
+  );
+  a.behavior.failPage = true;
+  saveLocalConfig({ dirs: [{ path: home }], hostIds: { [a.opts.server]: hostId } });
+  const abort = new AbortController();
+  // Stop the old implementation, which skips the new paging endpoint.
+  const timeout = setTimeout(() => abort.abort(), 2000);
+  try {
+    await expect(runDaemon({ connection: a.opts, signal: abort.signal })).rejects.toThrow(
+      /migration/,
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+  const first = selectPairing("default")!;
+  expect(a.hellos()).toHaveLength(0);
+  expect(new SessionOwners().owns(first.id, a.sessions[0].agentSessionId)).toBe(false);
+  await pairServer("home", b.opts, execute);
+  a.behavior.failPage = false;
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  try {
+    await vi.waitFor(
+      () => {
+        expect(a.hellos()).toHaveLength(1);
+        expect(b.hellos()).toHaveLength(1);
+      },
+      { timeout: 3000 },
+    );
+    expect(a.requests).toEqual([
+      "start",
+      a.sessions[499].terminalId,
+      "start",
+      a.sessions[499].terminalId,
+    ]);
+    expect(new SessionOwners().owns(first.id, old.agentSessionId, old.terminalId)).toBe(true);
+    expect(new SessionOwners().owns(selectPairing("home")!.id, old.agentSessionId)).toBe(false);
+  } finally {
+    controller.abort();
+    await running;
+  }
+}, 10000);
+
+it("resolves a provisioned host's workspace from its row and requires membership there", async () => {
+  const a = await deployment();
+  a.behavior.origin = "coder";
+  a.host.workspaceId = randomUUID();
+  vi.stubEnv("OPTIO_SERVER", a.opts.server);
+  vi.stubEnv("OPTIO_TOKEN", a.opts.apiKey);
+  vi.stubEnv("OPTIO_LOCAL_HOST_ID", a.host.id);
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal, dirs: [home] });
+  try {
+    await Promise.race([
+      running,
+      vi.waitFor(() => expect(a.hellos()).toHaveLength(1), { timeout: 3000 }),
+    ]);
+    expect(a.registrationWorkspaces).toEqual([a.host.workspaceId]);
+    expect(loadPairings()).toHaveLength(0);
+  } finally {
+    controller.abort();
+    await running;
+  }
+  a.behavior.role = "viewer";
+  await expect(runDaemon({ connection: {}, signal: controller.signal })).rejects.toThrow(/member/);
+  expect(a.registrationWorkspaces).toHaveLength(1);
 });

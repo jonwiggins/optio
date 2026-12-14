@@ -395,7 +395,9 @@ export class TerminalManager {
     if (!term.killTimer) {
       term.killTimer = setTimeout(() => {
         term.killTimer = null;
-        if (this.terminals.has(terminalId)) {
+        // Track this PTY, not the id: teardown removes it from the map
+        // immediately, and a later process can reuse that id.
+        if (!term.exited) {
           try {
             term.pty.kill("SIGKILL");
           } catch {
@@ -465,7 +467,6 @@ export class TerminalManager {
     this.checking.clear();
     for (const term of this.terminals.values()) {
       if (term.previewTimer) clearTimeout(term.previewTimer);
-      if (term.killTimer) clearTimeout(term.killTimer);
       this.sendSnapshot(term);
       // A terminal already exiting reports its own code (handleExit's
       // pending flush sees it's gone and sends nothing more).
@@ -475,19 +476,14 @@ export class TerminalManager {
         exitCode: term.exited ? term.exitCode : null,
       });
       this.opts.attention.remove(term.terminalId);
-      if (!term.exited) {
-        try {
-          term.pty.kill("SIGTERM");
-        } catch {
-          // already dead
-        }
-      }
+      if (!term.exited) this.kill(term.terminalId);
       term.screen.dispose();
     }
     this.terminals.clear();
   }
 
   private handleData(term: ManagedTerminal, data: string): void {
+    if (this.terminals.get(term.terminalId) !== term) return;
     const chunk = Buffer.from(data, "utf-8");
     term.ring.append(chunk);
     term.screen.write(chunk);
@@ -507,15 +503,15 @@ export class TerminalManager {
   }
 
   private handleExit(term: ManagedTerminal, exitCode: number | undefined): void {
+    if (term.killTimer) {
+      clearTimeout(term.killTimer);
+      term.killTimer = null;
+    }
     // killAll already cleaned up, or a second exit event.
     if (this.terminals.get(term.terminalId) !== term || term.exited) return;
     if (term.previewTimer) {
       clearTimeout(term.previewTimer);
       term.previewTimer = null;
-    }
-    if (term.killTimer) {
-      clearTimeout(term.killTimer);
-      term.killTimer = null;
     }
     this.opts.attention.remove(term.terminalId);
     // Stay known until the final frames are out: the server still has the

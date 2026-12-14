@@ -24,6 +24,8 @@ export interface Pairing {
   name: string;
   revision: string;
   paused: boolean;
+  /** Cleared only after every page of the one-time legacy import is durable. */
+  pendingImport?: boolean;
   server: string;
   publicKey: string;
   userId: string | null;
@@ -200,6 +202,26 @@ export class SessionOwners {
         s.owner === owner &&
         (terminal === undefined || s.terminals.includes(terminal)),
     );
+  }
+
+  /** One atomic write. Repeating an interrupted import is idempotent. */
+  restore(owner: string, rows: { agentSessionId: string; terminalId: string }[]) {
+    const sessions = new Map(
+      this.sessions.map((row) => [row.session, { ...row, terminals: new Set(row.terminals) }]),
+    );
+    for (const { agentSessionId, terminalId } of rows) {
+      const session = agentSessionId.toLowerCase();
+      const row = sessions.get(session) ?? { session, owner, terminals: new Set<string>() };
+      if (row.owner !== owner) throw new Error("Session belongs to a different pairing");
+      row.terminals.add(terminalId);
+      sessions.set(session, row);
+    }
+    const next = Array.from(sessions.values(), (row) => ({
+      ...row,
+      terminals: [...row.terminals],
+    }));
+    write("local-sessions.json", next);
+    this.sessions = next;
   }
 
   bind(owner: string, session: string, terminal: string) {

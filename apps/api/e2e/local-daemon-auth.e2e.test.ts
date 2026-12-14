@@ -146,6 +146,42 @@ describe("Optio Local with auth enabled", () => {
     hostId = body.host.id;
   });
 
+  it("imports every finished session for just the approved host, account and workspace", async () => {
+    const {
+      body: { user },
+    } = await api("GET", "/api/auth/me");
+    const sql = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => {} });
+    const old = randomUUID();
+    const foreign = randomUUID();
+    const path = "/api/local/hosts/" + hostId + "/session-owners";
+    try {
+      await sql`INSERT INTO local_terminals (host_id,user_id,workspace_id,title,dir,spec,state,agent_session_id)
+        SELECT ${hostId},${user.id},${user.workspaceId},'migration', '/tmp/e2e-auth','{}','exited',gen_random_uuid()::text
+        FROM generate_series(1,500)`;
+      await sql`INSERT INTO local_terminals (id,host_id,user_id,workspace_id,title,dir,spec,state,agent_session_id)
+        VALUES ('ffffffff-ffff-4fff-bfff-ffffffffffff',${hostId},${user.id},${user.workspaceId},'migration','/tmp/e2e-auth','{}','exited',${old}),
+        (gen_random_uuid(),${hostId},${user.id},${randomUUID()},'migration','/tmp/e2e-auth','{}','exited',${foreign}),
+        (gen_random_uuid(),${hostId},null,${user.workspaceId},'migration','/tmp/e2e-auth','{}','exited',${foreign})`;
+      const first = await api("GET", path);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ hostId, userId: user.id, workspaceId: user.workspaceId });
+      expect(first.body.sessions).toHaveLength(500);
+      expect(first.body.nextCursor).toBe(first.body.sessions.at(-1).terminalId);
+      const last = await api("GET", path + "?after=" + first.body.nextCursor);
+      expect(last.body.sessions).toEqual([
+        { terminalId: "ffffffff-ffff-4fff-bfff-ffffffffffff", agentSessionId: old },
+      ]);
+      expect(last.body.nextCursor).toBeNull();
+      expect(JSON.stringify(first.body)).not.toContain(foreign);
+      expect(
+        (await api("GET", "/api/local/hosts/" + randomUUID() + "/session-owners")).status,
+      ).toBe(404);
+    } finally {
+      await sql`DELETE FROM local_terminals WHERE host_id=${hostId} AND title='migration'`;
+      await sql.end();
+    }
+  });
+
   it("proves the same identity without credentials and on the specific authenticated host socket", async () => {
     const nonce = randomBytes(32).toString("base64url");
     const endpoint = server.baseUrl + "/api/local/identity?challenge=";

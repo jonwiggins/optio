@@ -219,6 +219,24 @@ export async function servePairing(opts: Connection): Promise<void> {
       });
     } else if (msg.type === "exit") {
       attentionByTerminal.delete(msg.terminalId);
+      // A revoked host will never reconnect to reconcile its running rows.
+      // On the old, already verified socket only, finalize the terminal
+      // without any output, transcript, status details or new credentials.
+      if (!active()) {
+        const current = opts.current();
+        if (
+          (!current || !current.grants.execute) &&
+          verified &&
+          ws?.readyState === WebSocket.OPEN
+        ) {
+          try {
+            ws.send(JSON.stringify({ type: "exit", terminalId: msg.terminalId, exitCode: null }));
+          } catch {
+            /* transport already gone */
+          }
+        }
+        return;
+      }
       // The last turn's lines land in the transcript right before the
       // process exits; read them once more so the stored conversation is
       // complete, ahead of the `exit` on the same socket.
@@ -294,7 +312,15 @@ export async function servePairing(opts: Connection): Promise<void> {
   opts.stop = () => {
     manager.killAll();
     shuttingDown = true;
-    opts.reconnect();
+    verified = false;
+    wake?.();
+    if (ws?.readyState === WebSocket.OPEN) {
+      // Flush the exit frames in order, but never wait on a non-responsive peer.
+      const socket = ws;
+      socket.close(1000, "Local pairing stopped");
+      const deadline = setTimeout(() => socket.terminate(), 1000);
+      socket.once("close", () => clearTimeout(deadline));
+    } else ws?.terminate();
     for (const timer of probes) clearInterval(timer);
     if (limitsSoon) clearTimeout(limitsSoon);
     void hookServer?.close();
@@ -842,7 +868,9 @@ export async function servePairing(opts: Connection): Promise<void> {
       };
 
       socket.on("message", (raw) => {
-        if (ws !== socket || !active()) return socket.terminate();
+        // Reject requests immediately. Leave the verified transport alive
+        // for the supervisor to flush exit-only frames on an online unpair.
+        if (ws !== socket || !active()) return;
         try {
           const msg = JSON.parse(raw.toString());
           if (!verified) {

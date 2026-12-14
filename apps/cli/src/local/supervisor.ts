@@ -1,6 +1,7 @@
-import { CLAIM_SESSION_ID_RE, type LocalTerminal } from "@optio/shared";
+import { CLAIM_SESSION_ID_RE } from "@optio/shared";
 import {
   acquireLock,
+  editPairing,
   loadPairings,
   pairingsExist,
   selectPairing,
@@ -33,6 +34,60 @@ export interface Connection {
   remoteDirs: boolean;
 }
 
+interface OwnerPage {
+  hostId: string;
+  userId: string | null;
+  workspaceId: string | null;
+  sessions: { terminalId: string; agentSessionId: string }[];
+  nextCursor: string | null;
+}
+
+// The old single-server pairing is the only authority for pre-existing
+// sessions. Never serve a second peer while that ownership is incomplete.
+async function importSessions(pair: Pairing, owners: SessionOwners) {
+  if (!pair.hostId || pair.paused)
+    throw new Error("Resume the original pairing to finish session migration");
+  const current = () =>
+    loadPairings().some((p) => p.id === pair.id && p.revision === pair.revision);
+  try {
+    const client = await verifiedClient(pair, current);
+    const path = "/api/local/hosts/" + encodeURIComponent(pair.hostId) + "/session-owners";
+    const rows: OwnerPage["sessions"] = [];
+    let after: string | null = null;
+    do {
+      if (!current()) throw new Error("Pairing changed");
+      const page: OwnerPage = await client.get<OwnerPage>(path + (after ? "?after=" + after : ""));
+      if (
+        page.hostId !== pair.hostId ||
+        page.userId !== pair.userId ||
+        page.workspaceId !== pair.workspaceId ||
+        !Array.isArray(page.sessions) ||
+        !page.sessions.every(
+          (s) =>
+            CLAIM_SESSION_ID_RE.test(s.agentSessionId) && CLAIM_SESSION_ID_RE.test(s.terminalId),
+        ) ||
+        (page.nextCursor !== null &&
+          (!CLAIM_SESSION_ID_RE.test(page.nextCursor) ||
+            page.nextCursor !== page.sessions.at(-1)?.terminalId ||
+            (after && page.nextCursor <= after)))
+      ) {
+        throw new Error("Invalid session page");
+      }
+      rows.push(...page.sessions);
+      after = page.nextCursor;
+    } while (after);
+    editPairing(pair, (p) => {
+      owners.restore(pair.id, rows);
+      delete p.pendingImport;
+    });
+  } catch (err) {
+    throw new Error(
+      "Local session migration incomplete. Check the original server and rerun optio local up.",
+      { cause: err },
+    );
+  }
+}
+
 // Supervises outbound connections only. Each has its own backoff, PTYs,
 // hooks, pending requests and credentials. Never await a peer in this loop.
 export async function runDaemon(opts: DaemonOptions): Promise<void> {
@@ -59,30 +114,16 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
     } else if (!pairingsExist()) {
       // Keep a legacy machine's existing host and folders only for the
       // first, explicitly approved pairing. Never resurrect it after unpair.
-      const first = await pairServer(
+      await pairServer(
         opts.pairing ?? "default",
         opts.connection,
         { execute: true, remoteDirs: opts.remoteDirs !== false, refreshClaude: false },
         "first",
       );
-      if (first.hostId) {
-        // Restore only the approved legacy host's known terminal/session
-        // associations. Later pairings never get to supply this mapping.
-        const client = await verifiedClient(first);
-        const { terminals } = await client.get<{ terminals: LocalTerminal[] }>(
-          "/api/local/terminals?hostId=" + encodeURIComponent(first.hostId),
-        );
-        for (const terminal of terminals) {
-          if (
-            terminal.userId === first.userId &&
-            terminal.workspaceId === first.workspaceId &&
-            terminal.hostId === first.hostId &&
-            terminal.agentSessionId &&
-            CLAIM_SESSION_ID_RE.test(terminal.agentSessionId)
-          ) {
-            owners.bind(first.id, terminal.agentSessionId, terminal.id);
-          }
-        }
+    }
+    if (!provisioned) {
+      for (const pair of loadPairings()) {
+        if (pair.pendingImport) await importSessions(pair, owners);
       }
     }
     const scoped =

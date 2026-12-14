@@ -269,6 +269,44 @@ export async function localRoutes(rawApp: FastifyInstance) {
     },
   );
 
+  app.get(
+    "/api/local/hosts/:id/session-owners",
+    {
+      ...member,
+      schema: {
+        operationId: "listLocalSessionOwners",
+        summary: "Page through this machine's session identifiers for Local migration",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        querystring: z.object({ after: z.string().uuid().optional() }),
+        response: {
+          200: z.object({
+            hostId: z.string().uuid(),
+            userId: z.string().uuid().nullable(),
+            workspaceId: z.string().uuid().nullable(),
+            sessions: z.array(
+              z.object({ terminalId: z.string().uuid(), agentSessionId: z.string().uuid() }),
+            ),
+            nextCursor: z.string().uuid().nullable(),
+          }),
+          404: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const host = await hostService.getHost(req.params.id);
+      if (
+        !host ||
+        !hostService.canAccessHost(host, req.user?.id) ||
+        host.userId !== (req.user?.id ?? null) ||
+        host.workspaceId !== (req.user?.workspaceId ?? null)
+      ) {
+        return reply.status(404).send({ error: "Host not found" });
+      }
+      return reply.send(await terminalService.sessionOwners(host, req.query.after));
+    },
+  );
+
   app.post(
     "/api/local/hosts/register",
     {
