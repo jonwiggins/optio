@@ -33,6 +33,12 @@ Resolution order for a template key or `envMapping` entry (`connectionValue` in 
 
 `buildAgentEnvironment` writes `.mcp.json` (marked sensitive, mode 600, when any entry carries env), the file the work's agent runtime reads (below), and the note skill files, and sets the install commands. `connectionShellEnv` is a separate call the workers spread **last** into the pod env, so a connection's `AWS_*` beats the deployment's CodeCommit keys for that work. The exec scripts export every env var as a single-quoted `export` line (`buildEnvExports`). A base-URL connection of this kind (a custom provider whose `shellEnv` exports `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `OPENCODE_BASE_URL`, …) is how a proxy such as LiteLLM reaches every coding agent from one endpoint — see [LiteLLM proxy](litellm-proxy.md).
 
+### Duplicate MCP names
+
+Each active MCP server needs a distinct, case-sensitive name for a given run. For example, a **Custom MCP Server** connection called `demo` and a hand-written MCP server called `demo` cannot both supply tools to that run. Rename one in **Library → Connections** or turn one off under **Connected to** for the work. When the built-in controller is active it uses `optio-controller`.
+
+Optio checks after applying assignments and the work's choices. A repo server still takes precedence over a global server of the same name by default. A connection with its tools switched off can still provide a note or shell variables. If names still conflict, setup stops before writing any MCP configuration or issuing a controller credential. The error identifies both sources and omits private names and IDs.
+
 ### Which runtime reads which file
 
 Only Claude Code reads `.mcp.json`. Every other runtime gets the same servers in its own file and shape (`utils/harness-config.ts`, established from the versions the agent image installs), so a Job on Gemini or a persistent agent on Copilot has its connections' tools like a Claude Code task does:

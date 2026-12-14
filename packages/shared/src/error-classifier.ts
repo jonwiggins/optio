@@ -16,6 +16,16 @@ const ERROR_PATTERNS: Array<{
   pattern: RegExp;
   classify: (match: RegExpMatchArray) => ClassifiedError;
 }> = [
+  {
+    pattern: /^Duplicate MCP name(?: "[^"]{1,24}")? from [^.\n]+\./,
+    classify: (match) => ({
+      category: "agent",
+      title: "Duplicate MCP name",
+      description: match[0],
+      remedy: "Rename one in Connections or turn one off for this work.",
+      retryable: false,
+    }),
+  },
   // ── GitHub write-path failures ──────────────────────────────────────────
   // Must precede the generic rate-limit rule and the LLM auth rule. Scoped to
   // the verified `GitHub API error <status>: <body>` wrapper that GitHubPlatform

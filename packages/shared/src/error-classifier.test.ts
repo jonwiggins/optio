@@ -2,6 +2,18 @@ import { describe, it, expect } from "vitest";
 import { classifyError } from "./error-classifier.js";
 
 describe("classifyError", () => {
+  it("stops provisioning retries when two active MCP sources need different names", () => {
+    const error =
+      'Duplicate MCP name "timeout" from global MCP server (12345678) and connection (87654321).';
+    expect(
+      classifyError(error + " Rename one in Connections or turn one off for this work."),
+    ).toMatchObject({
+      title: "Duplicate MCP name",
+      description: error,
+      retryable: false,
+    });
+  });
+
   it("classifies ImagePullBackOff as image error", () => {
     const result = classifyError("Failed to pull image: ImagePullBackOff");
     expect(result.category).toBe("image");
