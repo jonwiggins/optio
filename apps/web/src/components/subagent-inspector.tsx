@@ -10,7 +10,7 @@ import {
   type SessionSubagent,
 } from "@optio/shared";
 import { api } from "@/lib/api-client";
-import { AgentAvatar } from "./agent-avatar";
+import { SubagentPicker, subagentTokens } from "./subagent-picker";
 import { TranscriptView } from "./local/transcript-view";
 import { selectSubagent, useSubagentDirectory, useSubagentSelection } from "./subagent-navigation";
 
@@ -60,9 +60,7 @@ export function SubagentInspector({
   }, [open, owner]);
   if (!agents.length) return null;
   const usage = agent?.usage;
-  const total =
-    usage &&
-    usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+  const total = agent && subagentTokens(agent);
   const duration =
     agent?.startedAt && agent.lastActivityAt
       ? Math.max(0, (Date.parse(agent.lastActivityAt) - Date.parse(agent.startedAt)) / 1000)
@@ -125,9 +123,12 @@ export function SubagentInspector({
             />
             <header className="shrink-0 border-b border-border/70 bg-bg-card/40 px-4 pt-3 pb-3">
               <div className="flex items-center justify-between gap-2 text-xs text-text-muted">
-                <span className="inline-flex items-center gap-1.5">
-                  <GitFork className="size-3.5" />
-                  Subagent{parent && ` · ${parent.name}`}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <GitFork className="size-3.5 shrink-0" />
+                  <span className="truncate" title={parent?.name}>
+                    Subagents · {agents.length}
+                    {parent && ` · ${parent.name}`}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -139,42 +140,12 @@ export function SubagentInspector({
                   <PanelRightClose className="size-4" />
                 </button>
               </div>
-              <div className="mt-2 flex min-w-0 items-center gap-2.5">
-                <AgentAvatar
-                  runtime={agent.runtime === "claude" ? "claude-code" : "codex"}
-                  className="size-8 shrink-0"
-                />
-                <div className="min-w-0">
-                  {agents.length > 1 ? (
-                    <select
-                      aria-label="Subagent session"
-                      className="max-w-full truncate bg-transparent text-sm font-semibold text-text-heading"
-                      value={agent.id}
-                      onChange={(e) => selectSubagent(owner, e.target.value)}
-                    >
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <h2
-                      className="truncate text-sm font-semibold text-text-heading"
-                      title={agent.name}
-                    >
-                      {agent.name}
-                    </h2>
-                  )}
-                  <div className="mt-0.5 flex items-center gap-1.5 text-xs text-text-muted">
-                    <span
-                      className={`size-1.5 rounded-full ${agent.status === "running" ? "bg-primary" : agent.status === "failed" ? "bg-error" : "bg-text-muted/50"}`}
-                    />
-                    {agent.status} ·{" "}
-                    {usage?.model ?? (agent.runtime === "claude" ? "Claude Code" : "Codex")}
-                  </div>
-                </div>
-              </div>
+              <SubagentPicker
+                agents={agents}
+                current={agent}
+                onSelect={(id) => selectSubagent(owner, id)}
+                onClose={close}
+              />
             </header>
             <details className="group shrink-0 border-b border-border/70">
               <summary
