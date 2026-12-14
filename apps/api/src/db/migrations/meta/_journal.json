@@ -1051,6 +1051,13 @@
       "when": 1797215954000,
       "tag": "1797215954_repo_worktree_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797219217000,
+      "tag": "1797219217_repo_pod_scope",
+      "breakpoints": true
     }
   ]
 }

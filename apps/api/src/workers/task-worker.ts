@@ -134,6 +134,7 @@ export function startTaskWorker() {
         resumeSessionId,
         resumePrompt,
         restartFromBranch,
+        reuseWorktree,
         reviewOverride: queuedReview,
         provisioningRetryCount = 0,
       } = job.data as {
@@ -141,6 +142,7 @@ export function startTaskWorker() {
         resumeSessionId?: string;
         resumePrompt?: string;
         restartFromBranch?: boolean;
+        reuseWorktree?: boolean;
         provisioningRetryCount?: number;
         reviewOverride?: {
           renderedPrompt: string;
@@ -744,7 +746,10 @@ export function startTaskWorker() {
 
         // Get or create a repo pod (with multi-pod scheduling)
         log.info("Getting repo pod");
-        const isRetry = (task.retryCount ?? 0) > 0;
+        // Manual retries and session resumes can leave retryCount at zero.
+        // The recorded pod, checked against this run's current boundary, is
+        // the source of affinity even if the repo scope has since changed.
+        const previousPodId = task.lastPodId ?? undefined;
         const imageConfig = repoConfig
           ? { preset: (repoConfig.imagePreset ?? "base") as PresetImageId }
           : undefined;
@@ -754,7 +759,7 @@ export function startTaskWorker() {
           podEnv,
           imageConfig,
           {
-            preferredPodId: isRetry ? ((task as any).lastPodId ?? undefined) : undefined,
+            preferredPodId: previousPodId,
             maxAgentsPerPod,
             maxPodInstances,
             networkPolicy: repoConfig?.networkPolicy ?? "unrestricted",
@@ -769,6 +774,8 @@ export function startTaskWorker() {
             credentialProfile: workCredentialProfile(task),
             isolationPurpose: isReviewTask ? "review" : "work",
             reserveSlot: true,
+            // Pod scope `run`: this task's own pod, kept across its retries and resumes.
+            run: { id: taskId, podScope: repoConfig?.podScope },
           },
         );
         repoPodId = pod.id;
@@ -821,8 +828,12 @@ export function startTaskWorker() {
         // and this one does so right away. The task stays `provisioning`
         // until the start is recorded, so `running` always means an agent
         // some instance can attach to.
-        // On retry to the same pod, reset existing worktree instead of recreating
-        const shouldResetWorktree = isRetry && pod.id === (task as any).lastPodId;
+        // Continue in this run's checkout. An explicit fresh start, a
+        // review or a restart from the pushed PR still gets its normal setup.
+        const shouldResetWorktree =
+          pod.id === previousPodId &&
+          (task.retryCount > 0 ||
+            (!isReviewTask && !restartFromBranch && (reuseWorktree === true || !!resumeSessionId)));
         const runStartedAt = new Date();
         log.info("Starting agent in worktree");
         startAttempted = true;

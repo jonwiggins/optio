@@ -568,6 +568,23 @@ describe("POST /api/tasks/:id/retry", () => {
     expect(mockQueueAdd).toHaveBeenCalled();
   });
 
+  it("keeps the previous checkout on a manual retry without a PR", async () => {
+    mockGetTask.mockResolvedValue({
+      ...mockTaskData,
+      state: "failed",
+      lastPodId: "pod-1",
+      prUrl: null,
+    });
+    mockTransitionTask.mockResolvedValue({ ...mockTaskData, state: "queued" });
+    const response = await app.inject({ method: "POST", url: "/api/tasks/task-1/retry" });
+    expect(response.statusCode).toBe(200);
+    expect(mockQueueAdd).toHaveBeenCalledWith(
+      "process-task",
+      { taskId: "task-1", reuseWorktree: true },
+      expect.any(Object),
+    );
+  });
+
   it("includes restartFromBranch when task has a PR", async () => {
     mockGetTask.mockResolvedValue({
       ...mockTaskData,

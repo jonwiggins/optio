@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Repository admins can choose a [dedicated pod per task and PR review](docs/pod-scope.md) under **Pods → Pod scaling**. Set a deployment default with Helm `agent.podScope` or `OPTIO_POD_SCOPE`. Shared pods remain the default (#803).
+
 ## [0.28.0] - 2026-12-13
 
 ### Security

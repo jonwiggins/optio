@@ -447,6 +447,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         response: {
           201: GenericResultSchema,
           400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
           404: ErrorResponseSchema,
         },
       },
@@ -462,7 +463,10 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to post review chat");
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        const forbidden = err instanceof Error && "statusCode" in err && err.statusCode === 403;
+        reply
+          .status(forbidden ? 403 : 400)
+          .send({ error: err instanceof Error ? err.message : String(err) });
       }
     },
   );
