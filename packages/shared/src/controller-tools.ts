@@ -1,6 +1,16 @@
 /** Names exposed by the Optio controller MCP, without its optio_ prefix. */
 export const CONTROLLER_TOOL_CATEGORIES = [
   {
+    name: "Instance (Optio Agent only)",
+    tools: [
+      {
+        name: "plan_instance_update",
+        description: "Preview the latest Optio release and upgrade blockers",
+      },
+      { name: "get_instance_update", description: "Read this installation’s update status" },
+    ],
+  },
+  {
     name: "Discovery",
     tools: [
       { name: "context", description: "Workspace identity and access" },

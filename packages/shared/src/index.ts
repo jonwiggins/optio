@@ -69,6 +69,7 @@ export * from "./config/features.js";
 export * from "./usage/index.js";
 
 export * from "./controller-tools.js";
+export * from "./instance-update.js";
 
 export * from "./utils/session-work-links.js";
 

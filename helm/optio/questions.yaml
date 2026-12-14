@@ -158,7 +158,7 @@ questions:
     group: Network
   - variable: updates.check
     label: Check for Optio updates
-    description: Asks ghcr.io for newer releases and shows an Update button that pulls the new images from ghcr.io, outside this form. Turn it on only when the cluster can reach ghcr.io; otherwise upgrade here.
+    description: Asks api.github.com for the latest published Optio release. The preview is read-only. Keep this off when updates are managed here.
     type: boolean
     default: false
     group: Network

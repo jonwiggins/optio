@@ -719,6 +719,10 @@ export const sessionChatTurns = pgTable(
       .notNull()
       .references(() => interactiveSessions.id, { onDelete: "cascade" }),
     requestId: uuid("request_id").notNull(),
+    // Only an authenticated Ask panel can supply a preview origin. A null
+    // login alone must never imply an auth-disabled local turn.
+    loginSessionId: uuid("login_session_id"),
+    localPreview: boolean("local_preview").notNull().default(false),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -1514,6 +1518,7 @@ export const wsUpgradeTokens = pgTable(
   {
     tokenHash: text("token_hash").primaryKey(),
     userId: uuid("user_id").notNull(),
+    loginSessionId: uuid("login_session_id"),
     workspaceId: uuid("workspace_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },

@@ -61,7 +61,9 @@ async function seedPrincipals(): Promise<void> {
 
 beforeAll(async () => {
   await seedPrincipals();
-  server = await startApiServer({ env: { OPTIO_AUTH_DISABLED: "false" } });
+  server = await startApiServer({
+    env: { OPTIO_AUTH_DISABLED: "false", OPTIO_UPDATE_CHECK: "false" },
+  });
 }, 150_000);
 
 afterAll(async () => {
@@ -95,6 +97,28 @@ describe("RBAC e2e (auth enabled)", () => {
   it("rejects unauthenticated requests", async () => {
     const { status } = await call(null, "GET", "/api/tasks");
     expect(status).toBe(401);
+  });
+
+  it("limits release previews to a deployment admin session and retires direct image updates", async () => {
+    const path = "/api/cluster/update-plan";
+    expect((await call(null, "GET", path)).status).toBe(401);
+    for (const role of ["member", "admin", "outsider"] as const) {
+      expect((await call(role, "GET", path)).status).toBe(403);
+    }
+    const plan = await call("deployment", "GET", path);
+    expect(plan.status).toBe(200);
+    expect(plan.body).toMatchObject({ status: "disabled", canApply: false, blockers: ["managed"] });
+    const pat = await call("deployment", "POST", "/api/auth/api-keys", {
+      name: "Preview policy test",
+    });
+    expect(pat.status).toBe(201);
+    const preview = await fetch(server.baseUrl + path, {
+      headers: { authorization: `Bearer ${pat.body.token}` },
+    });
+    expect(preview.status).toBe(403);
+    expect(
+      (await call("deployment", "POST", "/api/cluster/update", { targetVersion: "1.2.3" })).status,
+    ).toBe(409);
   });
 
   it("lets a viewer read but not mutate", async () => {
