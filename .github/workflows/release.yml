@@ -141,13 +141,39 @@ jobs:
           args=()
           while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           for digest in *; do args+=("${IMAGE}@sha256:${digest}"); done
-          docker buildx imagetools create "${args[@]}"
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" "${args[@]}"
 
       - name: Inspect manifest
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/optio-${{ matrix.service }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
+      # A per-platform build digest can itself name an index with BuildKit
+      # provenance. Read the final index by the digest Buildx just pushed.
+      - name: Capture published service index
+        id: index
+        if: matrix.service != 'optio' && github.ref_type == 'tag' && github.repository == 'jonwiggins/optio'
+        env:
+          SERVICE: ${{ matrix.service }}
+          TAG_OVERRIDE: ${{ inputs.tag }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${TAG_OVERRIDE:-$GITHUB_REF_NAME}" == "$GITHUB_REF_NAME" ]] || exit 0
+          digest=$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          file="$RUNNER_TEMP/$SERVICE.json"
+          docker buildx imagetools inspect --raw "$REGISTRY/$IMAGE_OWNER/optio-$SERVICE@$digest" > "$file"
+          [[ "$digest" == "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]] || exit 1
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - name: Save service index for the release manifest
+        if: steps.index.outputs.file != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-index-${{ matrix.service }}
+          path: ${{ steps.index.outputs.file }}
+          if-no-files-found: error
+          retention-days: 1
 
   # ── Agent images ───────────────────────────────────────────────────────────
   build-agent-base:
@@ -400,6 +426,9 @@ jobs:
       contents: read
       packages: write
     needs: [merge-services, merge-agent-presets]
+    outputs:
+      chart: ${{ steps.push.outputs.chart }}
+      archive: ${{ steps.push.outputs.archive }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -437,6 +466,78 @@ jobs:
         run: helm package helm/optio --destination .helm-pkg
 
       - name: Push chart to GHCR
+        id: push
         env:
           CHART_VERSION: ${{ steps.version.outputs.version }}
-        run: helm push ".helm-pkg/optio-${CHART_VERSION}.tgz" "oci://${REGISTRY}/${IMAGE_OWNER}"
+          TAG_OVERRIDE: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          chart=".helm-pkg/optio-${CHART_VERSION}.tgz"
+          helm push "$chart" "oci://${REGISTRY}/${IMAGE_OWNER}" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          [[ "$GITHUB_REPOSITORY" == jonwiggins/optio && "$GITHUB_REF_TYPE" == tag ]] || exit 0
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${TAG_OVERRIDE:-$GITHUB_REF_NAME}" == "$GITHUB_REF_NAME" ]] || exit 0
+          digest=$(awk '$1 == "Digest:" {print $2}' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          echo "chart=$digest" >> "$GITHUB_OUTPUT"
+          echo "archive=sha256:$(sha256sum "$chart" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  # See docs/update-manifest.md. No release is created or modified here.
+  update-manifest:
+    name: Bind published artifacts to the release commit
+    needs: publish-chart
+    if: needs.publish-chart.outputs.chart != ''
+    runs-on: ubuntu-latest
+    outputs:
+      manifest: ${{ steps.generate.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # verify the previous stable tag and the reviewed tree
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-index-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/indices
+      - name: Generate and validate update manifest
+        id: generate
+        env:
+          CHART: ${{ needs.publish-chart.outputs.chart }}
+          ARCHIVE: ${{ needs.publish-chart.outputs.archive }}
+        run: |
+          manifest=$(node scripts/update-manifest.mjs generate "$RUNNER_TEMP/indices" "$CHART" "$ARCHIVE")
+          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
+
+  attest-update:
+    name: Attest update manifest
+    needs: update-manifest
+    runs-on: ubuntu-latest
+    # No checkout, repository scripts, registry access or release write token.
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Materialize manifest
+        env:
+          MANIFEST: ${{ needs.update-manifest.outputs.manifest }}
+        run: |
+          test -n "$MANIFEST"
+          printf '%s\n' "$MANIFEST" > optio-update.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          subject-path: optio-update.json
+          create-storage-record: false
+      - name: Include offline verification bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp "$BUNDLE" optio-update.sigstore.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: optio-update-${{ github.ref_name }}
+          path: |
+            optio-update.json
+            optio-update.sigstore.json
+          if-no-files-found: error

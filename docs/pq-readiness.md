@@ -30,10 +30,10 @@ chart now renders).
 | CLI / Optio Local daemon → Optio API          | Depends on the user's Node and the edge      | The CLI allows Node 22.12 and later; the hybrid needs a Node built on OpenSSL 3.5+ (`node -p process.versions.openssl`)                                                                                                                                                                         |
 | iOS / Android app → Optio API                 | Depends on the OS and the edge               | Apple: iOS 26 advertises X25519MLKEM768 automatically ([122756](https://support.apple.com/en-us/122756)); the app's deployment target is iOS 17, and nothing earlier than 26 was measured. Android was not measured. Both apps accept plain `http://` server URLs, which have no TLS at all     |
 
-Release images, the Helm chart and the offline kit are not signed
-(docs/cryptography.md, "Releases are unsigned", which also says what the
-images' unsigned provenance attestation is): the authenticity of a pulled
-image rests on the registry account and the TLS connection to the registry.
+For stable releases with an [attested update manifest](update-manifest.md),
+operators can verify API and web images and the Helm chart against signed
+digests. See [Release verification](cryptography.md#release-verification)
+for coverage and the remaining trust in the registry.
 
 ### Peers
 
