@@ -51,10 +51,19 @@ export async function sessionRecovery(kind: SessionKind, id: string): Promise<Se
   if (session.state === "ended")
     return recovery("ended", "This session has ended. Chat history is preserved.");
   const pod = session.podId ? await getPod(session.podId) : null;
-  // Agent sessions get a pod per turn: none before the first message, and a
-  // fresh one on the next message. Only a turn that was running is lost.
+  // The first turn or shell may still be provisioning the session pod.
   if (!pod?.podName && session.agentRuntime) {
     const turn = await latestSessionTurn(id);
+    if (!session.podId && turn?.state === "running")
+      return recovery(
+        "reconnecting",
+        "Provisioning the agent workspace. Your message is already queued.",
+      );
+    if (session.podId && session.repoUrl)
+      return recovery(
+        "lost",
+        "This checkout is unavailable. Review saved output before continuing.",
+      );
     if (turn?.state !== "running")
       return recovery("live", "Ready. The agent starts its workspace with your next message.");
   }
@@ -87,6 +96,9 @@ export async function sessionRecovery(kind: SessionKind, id: string): Promise<Se
     if (session.agentRuntime) {
       const turn = await latestSessionTurn(id);
       since = turn?.state === "running" ? turn.startedAt : null;
+      // A new pod starts after the first message. Its original startup is
+      // not a restart of the running agent.
+      if (since && pod.createdAt >= since) since = pod.updatedAt;
     }
     if (status.startedAt && since && status.startedAt.getTime() > since.getTime()) {
       return recovery(

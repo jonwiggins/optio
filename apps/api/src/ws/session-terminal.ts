@@ -7,7 +7,9 @@ import {
   addSessionPr,
   addSessionLinks,
 } from "../services/interactive-session-service.js";
-import { getPod } from "../services/agent-pod-pool.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
+import { POOLED_CHECKOUT_DIR } from "../utils/pod-env.js";
+import { getPod, podHandle } from "../services/agent-pod-pool.js";
 import { logger } from "../logger.js";
 import { shellQuote, createPodLinkScanner } from "@optio/shared";
 import type { ContainerHandle, ExecSession } from "@optio/shared";
@@ -33,10 +35,10 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       return conn.discard();
     }
     const terminal = query.data.terminal;
-    const shellName = `session-${sessionId}${terminal ? `-terminal-${terminal}` : ""}`;
     const log = logger.child({ sessionId, terminal });
 
     const reject = (error: string) => {
+      if (conn.closed) return;
       socket.send(JSON.stringify({ error }));
       socket.close();
       conn.discard();
@@ -57,57 +59,106 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     }
 
     if (session.state !== "active") return reject("Session is not active");
-    if (!session.podId) return reject("Session has no pod assigned");
-
-    // Get pod info
-    const pod = await getPod(session.podId);
-    if (!pod || !pod.podName) {
-      return reject(
-        "Session pod was cleaned up due to inactivity. Please end this session and start a new one.",
-      );
+    const shellName = `session-${session.id}${terminal ? `-terminal-${terminal}` : ""}`;
+    const agentShell = !!session.agentRuntime;
+    if (
+      session.assistant ||
+      (agentShell &&
+        (!terminal ||
+          !session.repoUrl ||
+          session.workspaceId !== user.workspaceId ||
+          session.userId !== (isAuthDisabled() ? null : user.id)))
+    ) {
+      socket.close(4403, "Only the owner of a repository session can open its shell");
+      return conn.discard();
     }
+    if (!agentShell && !session.podId) return reject("Session has no pod assigned");
+
     const mayInput = watchSessionAccess("pod", session, user, socket);
     if (conn.closed) return;
-
     const rt = getRuntime();
-    const handle: ContainerHandle = { id: pod.podId ?? pod.podName, name: pod.podName };
+    let handle: ContainerHandle;
+    if (agentShell) {
+      try {
+        const { sessionRepo, sessionPod, prepareSessionShell } =
+          await import("../services/session-pod.js");
+        const repo = await sessionRepo(session);
+        const pod = await sessionPod(session, repo, "terminal");
+        if (conn.closed || !(await mayInput())) return;
+        handle = podHandle(pod);
+        await prepareSessionShell(session, repo, handle);
+        if (conn.closed || !(await mayInput())) return;
+        const current = await getSession(sessionId);
+        if (current?.state !== "active" || current.podId !== pod.id)
+          return reject("Session checkout is no longer available");
+      } catch {
+        return reject(
+          "Could not prepare the checkout. Check the branch, repository access and agent image.",
+        );
+      }
+    } else {
+      const pod = await getPod(session.podId!);
+      if (!pod?.podName)
+        return reject(
+          "Session pod was cleaned up due to inactivity. Please end this session and start a new one.",
+        );
+      handle = podHandle(pod);
+    }
+    if (conn.closed) return;
 
     // Set up worktree and launch shell
     const worktreePath = session.worktreePath ?? "/workspace/repo";
     const branch = session.branch;
 
-    const setupScript = [
-      "set -e",
-      // Wait for repo to be ready
-      "for i in $(seq 1 60); do [ -f /workspace/.ready ] && break; sleep 1; done",
-      '[ -f /workspace/.ready ] || { echo "Repo not ready"; exit 1; }',
-      // Acquire repo lock for worktree setup
-      "exec 9>/workspace/.repo-lock",
-      "flock 9",
-      "cd /workspace/repo",
-      "git fetch origin 2>/dev/null || true",
-      // Create worktree if not exists
-      `if [ ! -d "${worktreePath}" ]; then`,
-      `  git branch -D "${branch}" 2>/dev/null || true`,
-      `  git worktree add "${worktreePath}" -b "${branch}" origin/$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo main) 2>/dev/null || git worktree add "${worktreePath}" -b "${branch}" HEAD`,
-      `fi`,
-      "flock -u 9",
-      "exec 9>&-",
-      // Launch interactive shell in worktree. An exec gets no TERM or locale
-      // of its own: without them programs drop to no color (or 256) and
-      // mangle anything outside ASCII. The viewer is xterm.js.
-      `cd "${worktreePath}"`,
-      'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
-      "command -v tmux >/dev/null || { echo 'This agent image needs tmux for recoverable sessions. Update the image.'; exit 1; }",
-      `terminalDir=${shellQuote(worktreePath)}`,
-      ...(terminal
+    const setupScript = (
+      agentShell
         ? [
-            `currentDir=$(tmux -L optio display-message -p -t ${shellQuote(`session-${session.id}`)} '#{pane_current_path}' 2>/dev/null || true)`,
-            '[ -z "$currentDir" ] || { [ ! -d "$currentDir" ] || terminalDir="$currentDir"; }',
+            "set -e",
+            `cd ${shellQuote(POOLED_CHECKOUT_DIR)}`,
+            'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
+            // An end racing the final attach either kills this shell or fences
+            // its creation. Never leave a lock descriptor in the tmux server.
+            "exec 9>/workspace/.session-shell.lock",
+            "flock 9",
+            "[ ! -e /workspace/.session-ended ] || exit 1",
+            `tmux -L optio has-session -t =${shellQuote(shellName)} 2>/dev/null || tmux -L optio -f /dev/null new-session -d -s ${shellQuote(shellName)} -c "$PWD" 'bash -l' 9>&-`,
+            "flock -u 9",
+            "exec 9>&-",
+            `exec tmux -L optio attach-session -t =${shellQuote(shellName)}`,
           ]
-        : []),
-      `exec tmux -L optio -f /dev/null new-session -A -s ${shellQuote(shellName)} -c "$terminalDir" 'bash -l'`,
-    ].join("\n");
+        : [
+            "set -e",
+            // Wait for repo to be ready
+            "for i in $(seq 1 60); do [ -f /workspace/.ready ] && break; sleep 1; done",
+            '[ -f /workspace/.ready ] || { echo "Repo not ready"; exit 1; }',
+            // Acquire repo lock for worktree setup
+            "exec 9>/workspace/.repo-lock",
+            "flock 9",
+            "cd /workspace/repo",
+            "git fetch origin 2>/dev/null || true",
+            // Create worktree if not exists
+            `if [ ! -d "${worktreePath}" ]; then`,
+            `  git branch -D "${branch}" 2>/dev/null || true`,
+            `  git worktree add "${worktreePath}" -b "${branch}" origin/$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo main) 2>/dev/null || git worktree add "${worktreePath}" -b "${branch}" HEAD`,
+            `fi`,
+            "flock -u 9",
+            "exec 9>&-",
+            // Launch interactive shell in worktree. An exec gets no TERM or locale
+            // of its own: without them programs drop to no color (or 256) and
+            // mangle anything outside ASCII. The viewer is xterm.js.
+            `cd "${worktreePath}"`,
+            'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
+            "command -v tmux >/dev/null || { echo 'This agent image needs tmux for recoverable sessions. Update the image.'; exit 1; }",
+            `terminalDir=${shellQuote(worktreePath)}`,
+            ...(terminal
+              ? [
+                  `currentDir=$(tmux -L optio display-message -p -t ${shellQuote(`session-${session.id}`)} '#{pane_current_path}' 2>/dev/null || true)`,
+                  '[ -z "$currentDir" ] || { [ ! -d "$currentDir" ] || terminalDir="$currentDir"; }',
+                ]
+              : []),
+            `exec tmux -L optio -f /dev/null new-session -A -s ${shellQuote(shellName)} -c "$terminalDir" 'bash -l'`,
+          ]
+    ).join("\n");
 
     let execSession: ExecSession | null = null;
     const detected = new Set<string>();
@@ -151,6 +202,7 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       });
       if (conn.closed) return;
 
+      if (agentShell) socket.send(JSON.stringify({ type: "terminal_ready" }));
       // Pipe exec stdout → WebSocket + scan for PR URLs
       execSession.stdout.on("data", (chunk: Buffer) => {
         if (socket.readyState === 1) {

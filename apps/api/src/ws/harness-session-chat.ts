@@ -63,7 +63,7 @@ export async function attachHarnessChat(
       );
       return;
     }
-    if (!panel && ["text", "error"].includes(String(frame.type))) {
+    if (!panel && ["text", "error", "tool_use", "tool_result"].includes(String(frame.type))) {
       socket.send(
         JSON.stringify({
           type: "chat_event",
@@ -132,9 +132,20 @@ export async function attachHarnessChat(
       and(eq(sessionToolApprovals.sessionId, sessionId), eq(sessionToolApprovals.state, "pending")),
     );
   for (const row of pending) send(approvalFrame(row));
+  const queue = await queuedSessionMessages(sessionId);
   const latest = await latestSessionTurn(sessionId);
   const session = await getSession(sessionId);
+  const repoChat = !panel && session?.repoUrl && !session.assistant;
+  const lastFrame = history.at(-1)?.metadata?.frame as Record<string, unknown> | undefined;
   send({
+    savedPrompt: repoChat && !latest && !queue.length ? session.initialPrompt.trim() : undefined,
+    provisioning: repoChat && latest?.state === "running" && !session.podId,
+    blocked:
+      repoChat && latest?.state === "interrupted"
+        ? lastFrame?.requestId === latest.requestId && lastFrame.blocked === "credentials"
+          ? "credentials"
+          : "error"
+        : undefined,
     type: "status",
     status: pending.length
       ? "waiting_for_approval"
@@ -151,7 +162,7 @@ export async function attachHarnessChat(
         )
       : undefined,
   });
-  send({ type: "queue", messages: await queuedSessionMessages(sessionId) });
+  send({ type: "queue", messages: queue });
   conn.ready(
     serializeWsInput(socket, async (data) => {
       let requestId: string | undefined;
@@ -161,7 +172,9 @@ export async function attachHarnessChat(
         if (!session || session.state !== "active") throw new Error("Session has ended");
         const msg = JSON.parse(String(data));
         if (typeof msg.requestId === "string") requestId = msg.requestId;
-        if (msg.type === "message") {
+        if (msg.type === "start" && !panel) {
+          await enqueueSessionMessage(sessionId, sessionId, session.initialPrompt.trim());
+        } else if (msg.type === "message") {
           if (typeof msg.content !== "string" || !msg.content.trim())
             throw new Error("Empty message");
           const requestId =

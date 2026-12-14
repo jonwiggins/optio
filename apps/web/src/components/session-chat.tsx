@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractWorkLinks, type WorkLink } from "@optio/shared";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { Send, Square, Bot, Loader2 } from "lucide-react";
 import { ActionCard } from "@/components/optio-chat/action-card";
@@ -13,6 +14,7 @@ interface SessionChatProps {
   sessionId: string;
   repoUrl?: string;
   readOnly?: boolean;
+  repoAgent?: boolean;
   onLinks?: (links: WorkLink[]) => void;
   selectedModel?: string;
   onCostUpdate?: (costUsd: number) => void;
@@ -39,6 +41,7 @@ export function SessionChat({
   selectedModel,
   repoUrl,
   readOnly = false,
+  repoAgent = false,
   onLinks,
   onCostUpdate,
   onSendToAgent,
@@ -99,6 +102,20 @@ export function SessionChat({
     }
   };
 
+  const label =
+    !repoAgent || !session.connected
+      ? session.status
+      : session.approvals.length
+        ? "Waiting for approval"
+        : session.provisioning
+          ? "Provisioning checkout…"
+          : session.status === "thinking"
+            ? "Agent working"
+            : session.queuedMessages.length || session.starting
+              ? "Starting agent…"
+              : session.blocked
+                ? "Blocked"
+                : "Waiting for input";
   const disabled = !session.connected || session.queuedMessages.length >= 20;
 
   return (
@@ -116,17 +133,40 @@ export function SessionChat({
         emptyMessage={
           readOnly ? (
             "No saved chat history."
+          ) : session.savedPrompt ? (
+            <div className="mx-auto flex w-full max-w-lg flex-col items-start gap-3 rounded-xl border border-border bg-bg-card p-5 text-left">
+              <div className="flex items-center gap-2 text-xs font-medium text-text-muted">
+                <Bot className="h-4 w-4 text-primary" /> Saved prompt
+              </div>
+              <div className="max-h-40 w-full overflow-auto whitespace-pre-wrap break-words text-sm text-text">
+                {session.savedPrompt}
+              </div>
+              <div className="flex w-full flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary/90 disabled:opacity-50"
+                  disabled={!session.connected || session.starting}
+                  onClick={session.start}
+                >
+                  {session.starting ? "Starting…" : "Start"}
+                </button>
+                <span className="text-xs text-text-muted">
+                  Or send a different first message below.
+                </span>
+              </div>
+            </div>
           ) : (
             <div className="flex flex-col items-center gap-3 px-6">
               <span className="grid h-12 w-12 place-items-center rounded-2xl border border-primary/15 bg-primary/5 text-primary">
                 <Bot className="h-5 w-5" />
               </span>
               <span className="text-base font-semibold text-text-heading">
-                Your workspace, with an agent
+                {repoAgent ? "Chat and agent output" : "Your workspace, with an agent"}
               </span>
               <span className="text-sm leading-relaxed max-w-xs text-text-muted">
-                Ask the agent to write code, fix bugs, or explore the repository. It operates in the
-                same worktree as your terminal.
+                {repoAgent
+                  ? "Send a message to start the agent. Open a separate shell in the same checkout with Open terminal here."
+                  : "Ask the agent to write code, fix bugs, or explore the repository. It operates in the same worktree as your terminal."}
               </span>
             </div>
           )
@@ -138,16 +178,20 @@ export function SessionChat({
                 <span
                   className={cn(
                     "w-2 h-2 rounded-full",
-                    session.status === "thinking"
-                      ? "bg-primary animate-pulse"
-                      : session.status === "ready" || session.status === "idle"
-                        ? "bg-success"
-                        : session.status === "connecting"
-                          ? "bg-warning animate-pulse"
-                          : "bg-error",
+                    repoAgent && session.blocked
+                      ? "bg-warning"
+                      : session.status === "thinking"
+                        ? "bg-primary animate-pulse"
+                        : session.status === "ready" || session.status === "idle"
+                          ? "bg-success"
+                          : session.status === "connecting"
+                            ? "bg-warning animate-pulse"
+                            : "bg-error",
                   )}
                 />
-                <span className="font-medium capitalize">{session.status}</span>
+                <span role="status" className="font-medium first-letter:uppercase">
+                  {label}
+                </span>
                 {session.status === "thinking" ? (
                   <Loader2 className="w-3 h-3 animate-spin text-text-muted" />
                 ) : null}
@@ -175,6 +219,35 @@ export function SessionChat({
                   onDeny={(id, feedback) => session.decide(id, false, feedback)}
                 />
               ))}
+              {repoAgent && session.blocked && !session.queuedMessages.length && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-text"
+                >
+                  <div className="mb-1 font-medium text-warning">
+                    {session.blocked === "credentials" ? "Missing credentials" : "Agent stopped"}
+                  </div>
+                  {session.blocked === "credentials" ? (
+                    <>
+                      <Link className="text-primary underline" href="/settings#integrations">
+                        Configure credentials
+                      </Link>{" "}
+                      for this agent, then send your message again.
+                    </>
+                  ) : (
+                    "Check the output above before sending another message."
+                  )}
+                  {session.userMessages.length > 0 && (
+                    <button
+                      type="button"
+                      className="ml-2 text-primary hover:underline"
+                      onClick={() => sendToAgent(session.userMessages.at(-1)!.text)}
+                    >
+                      Copy last message to draft
+                    </button>
+                  )}
+                </div>
+              )}
               <QueuedMessages messages={session.queuedMessages} onCancel={session.cancelQueued} />
               <div className="flex items-end gap-2 rounded-xl border border-border bg-bg px-3 py-2.5 transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
                 <textarea

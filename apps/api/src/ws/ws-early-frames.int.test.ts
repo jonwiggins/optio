@@ -70,7 +70,8 @@ const hoisted = vi.hoisted(() => {
   process.env.LOG_LEVEL ??= "warn";
   return {
     subscribers: { created: 0, disconnected: 0 },
-    shells: [] as Array<{ events: string[]; closed: boolean; command: string[] }>,
+    agents: [] as Array<{ pod: string; script: string }>,
+    shells: [] as Array<{ pod: string; events: string[]; closed: boolean; command: string[] }>,
   };
 });
 
@@ -101,13 +102,26 @@ vi.mock("../services/container-service.js", async (importOriginal) => {
   const runtime = {
     create: fake.create.bind(fake),
     destroy: fake.destroy.bind(fake),
-    startRun: fake.startRun.bind(fake),
+    startRun: (...args: Parameters<ContainerRuntime["startRun"]>) => {
+      hoisted.agents.push({ pod: args[0].id, script: args[1].script });
+      return fake.startRun(...args);
+    },
     attachRun: fake.attachRun.bind(fake),
     killRun: fake.killRun.bind(fake),
     status: fake.status.bind(fake),
     exec: async (...args: Parameters<ContainerRuntime["exec"]>) => {
+      if (args[1].join(" ") === "bash -s" && !args[2]?.tty) {
+        const stdout = new PassThrough();
+        const stdin = new Writable({
+          write(_chunk, _encoding, done) {
+            stdout.end("OPTIO_CHECKOUT_READY\n");
+            done();
+          },
+        });
+        return { stdout, stdin, stderr: new PassThrough(), resize() {}, close() {} };
+      }
       if (!args[2]?.tty) return fake.exec(...args);
-      const shell = { events: [] as string[], closed: false, command: args[1] };
+      const shell = { pod: args[0].id, events: [] as string[], closed: false, command: args[1] };
       hoisted.shells.push(shell);
       const stdout = new PassThrough();
       const stderr = new PassThrough();
@@ -394,6 +408,138 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     } finally {
       await chat.close();
     }
+  });
+
+  it("starts once across two real chat sockets and opens a shell in the running agent pod", async () => {
+    const { createSession, endSession } =
+      await import("../services/interactive-session-service.js");
+    const prompt = "inspect the retry handler [[mock:ticks:12:100]]";
+    const session = await createSession({
+      userId,
+      workspaceId,
+      repoUrl: "https://github.com/it-org/agent",
+      agentRuntime: "claude-code",
+      initialPrompt: prompt,
+    });
+    const chat = new Client(`/ws/sessions/${session.id}/chat`);
+    const other = new Client(`/ws/sessions/${session.id}/chat`);
+    const before = hoisted.agents.length;
+    try {
+      await Promise.all([chat, other].map((c) => c.next((f) => f.savedPrompt === prompt)));
+      chat.send({ type: "start" });
+      await chat.next((f) => f.type === "status" && f.provisioning === true);
+      other.send({ type: "start" });
+      await chat.next(
+        (f) => f.type === "status" && f.status === "thinking" && f.provisioning === false,
+      );
+      const shell = new Client(`/ws/sessions/${session.id}/terminal?terminal=1`);
+      try {
+        await shell.next((f) => f.type === "terminal_ready");
+        expect(hoisted.agents[before].pod).toEqual(hoisted.shells.at(-1)?.pod);
+        expect(hoisted.agents[before].script).toContain("cd '/workspace/repo'");
+        expect(hoisted.agents[before].script).toContain("flock -w 120 8");
+        expect(hoisted.agents[before].script.split(prompt)).toHaveLength(2);
+        await chat.next((f) => f.type === "chat_event" && f.event.content.includes("tick 12"));
+        await chat.next((f) => f.type === "status" && f.status === "ready");
+        expect(hoisted.agents).toHaveLength(before + 1);
+      } finally {
+        await shell.close();
+      }
+    } finally {
+      await Promise.all([chat.close(), other.close()]);
+      await endSession(session.id);
+    }
+  });
+
+  it("agent-first: two panes and a reconnect use the same private checkout before the first turn", async () => {
+    const { createSession, endSession, getSession } =
+      await import("../services/interactive-session-service.js");
+    const options = {
+      workspaceId,
+      userId,
+      repoUrl: "https://github.com/it-org/repo",
+      agentRuntime: "codex",
+      repoBranch: 'feature/"$(touch-danger)',
+      initialPrompt: "review my changes",
+    };
+    const session = await createSession(options);
+    const other = await createSession(options);
+    expect(session.podId).toBeNull();
+    const before = hoisted.shells.length;
+    const open = (id: string, pane = 1) =>
+      new Client(`/ws/sessions/${id}/terminal?terminal=${pane}`);
+    const first = open(session.id);
+    const second = open(session.id, 2);
+    const separate = open(other.id);
+    try {
+      const ready = (client: Client) => client.next((f) => f.type === "terminal_ready", 10000);
+      await Promise.all([first, second, separate].map(ready));
+      const podId = (await getSession(session.id))!.podId;
+      expect(podId).toBeTruthy();
+      expect((await getSession(other.id))!.podId).not.toBe(podId);
+      await first.close();
+      const again = open(session.id);
+      try {
+        await ready(again);
+        expect((await getSession(session.id))!.podId).toBe(podId);
+        const commands = hoisted.shells.slice(before).map((s) => s.command.join(" "));
+        expect(commands.filter((s) => s.includes(`session-${session.id}-terminal-1`))).toHaveLength(
+          2,
+        );
+        for (const script of commands) {
+          expect(script).toContain("/workspace/repo");
+          expect(script).not.toMatch(/worktree add|touch-danger|OPTIO_PROMPT|GITHUB_TOKEN/);
+        }
+        await endSession(session.id);
+        await Promise.all([again.closed, second.closed]);
+        expect((await open(session.id).next((f) => !!f.error)).error).toMatch(/not active/);
+      } finally {
+        await again.close();
+      }
+    } finally {
+      await Promise.all([first.close(), second.close(), separate.close()]);
+      await endSession(other.id);
+    }
+  });
+
+  it("denies viewer, cross-workspace, non-owner, assistant and repo-less shells before provisioning", async () => {
+    const { createSession, getSession } =
+      await import("../services/interactive-session-service.js");
+    const [other] = await db
+      .insert(users)
+      .values({
+        provider: "github",
+        externalId: `other-${randomBytes(6).toString("hex")}`,
+        email: "viewer@early.it",
+        displayName: "Viewer",
+        defaultWorkspaceId: workspaceId,
+      })
+      .returning();
+    await db.insert(workspaceMembers).values({ userId: other.id, workspaceId, role: "viewer" });
+    const viewerToken = (await createApiKey(other.id, "viewer test")).token;
+    const opts = {
+      workspaceId,
+      userId,
+      repoUrl: "https://github.com/it-org/agent",
+      agentRuntime: "codex",
+    };
+    const owner = await createSession({ ...opts, userId: other.id });
+    const before = hoisted.shells.length;
+    const viewer = new WsTestClient(`${wsBase}/ws/sessions/${owner.id}/terminal?terminal=1`, {
+      token: viewerToken,
+    });
+    expect((await viewer.closed).code).toBe(4403);
+    for (const session of [
+      owner,
+      await createSession({ ...opts, workspaceId: (await insertWorkspace()).id }),
+      await createSession({ ...opts, assistant: true }),
+      await createSession({ ...opts, repoUrl: undefined }),
+    ]) {
+      const client = new Client(`/ws/sessions/${session.id}/terminal?terminal=1`);
+      expect((await client.closed).code).toBe(4403);
+      expect((await getSession(session.id))!.podId).toBeNull();
+    }
+    expect(hoisted.shells.length).toBe(before);
   });
 
   it("session terminal: the first resize and keystrokes reach the shell, in order", async () => {

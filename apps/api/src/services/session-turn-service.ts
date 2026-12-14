@@ -340,6 +340,23 @@ export async function enqueueSessionMessage(
       // Repeated frames are acknowledgements, never another execution.
       return;
     }
+    // A saved Start uses the session UUID as its stable receipt in every
+    // tab. Under the same row lock, reject a stale Start after any other turn.
+    if (requestId === sessionId) {
+      const [prior] = await tx
+        .select({ id: sessionChatTurns.id })
+        .from(sessionChatTurns)
+        .where(eq(sessionChatTurns.sessionId, sessionId))
+        .limit(1);
+      if (
+        prior ||
+        session.assistant ||
+        !session.repoUrl ||
+        !prompt ||
+        prompt !== session.initialPrompt.trim()
+      )
+        throw new Error("The saved prompt is no longer available. Check the conversation.");
+    }
     const waiting = await tx
       .select({ id: sessionChatTurns.id })
       .from(sessionChatTurns)

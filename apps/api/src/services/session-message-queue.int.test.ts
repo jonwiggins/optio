@@ -12,6 +12,32 @@ import {
 
 const session = () => createSession({ title: "Queue test", agentRuntime: "codex" });
 describe("Durable session message queue", () => {
+  it("starts a saved repo prompt once across tabs and refuses a stale Start after other work", async () => {
+    const opts = {
+      repoUrl: "https://github.com/test/repo",
+      agentRuntime: "codex",
+      initialPrompt: "  inspect tests  ",
+    };
+    const s = await createSession(opts);
+    const start = () => enqueueSessionMessage(s.id, s.id, "inspect tests");
+    await Promise.all([start(), start()]);
+    expect(await queuedSessionMessages(s.id)).toEqual([
+      { requestId: s.id, content: "inspect tests" },
+    ]);
+    const turn = await claimQueuedSessionTurn(s.id);
+    expect(turn?.requestId).toBe(s.id);
+    await finishSessionTurn(turn!.id, false);
+    await start();
+    expect(await queuedSessionMessages(s.id)).toEqual([]);
+
+    const other = await createSession(opts);
+    await enqueueSessionMessage(other.id, randomUUID(), "Do something else");
+    await expect(enqueueSessionMessage(other.id, other.id, "inspect tests")).rejects.toThrow(
+      "no longer available",
+    );
+    expect(await queuedSessionMessages(other.id)).toHaveLength(1);
+  });
+
   it("serializes consumers, keeps FIFO order, cancels only waiting messages and deduplicates receipts", async () => {
     const s = await session();
     const first = randomUUID(),
