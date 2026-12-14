@@ -28,12 +28,9 @@ workspaces:
 onboarding:
   enabled: false
 
-# The release check and in-app update (OPTIO_UPDATE_CHECK). On: the API asks
-# ghcr.io for newer releases, the Overview offers an update banner and deployment
-# admins can roll the API to a new tag from it. Off: no request to any registry,
-# no banner, and POST /api/cluster/update is refused. Turn it off when the
-# cluster has no route to the internet or upgrades only through Helm / Zarf
-# (docs/air-gapped.md).
+# The API queries api.github.com for the latest published release and
+# offers a read-only preview. Set false to skip the request and hide
+# the banner on managed or offline deployments (docs/air-gapped.md).
 updates:
   check: true
 

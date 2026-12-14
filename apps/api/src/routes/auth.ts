@@ -31,6 +31,7 @@ import {
   createSession,
   linkAccountsByEmailEnabled,
   createWsToken,
+  loginSessionId,
   revokeSession,
   validateSession,
 } from "../services/session-service.js";
@@ -1036,7 +1037,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         return reply.status(401).send({ error: "Not authenticated" });
       }
 
-      const token = await createWsToken(req.user.id);
+      const token = await createWsToken(req.user.id, loginSessionId(req.user));
       return reply.send({ token });
     },
   );

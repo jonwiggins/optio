@@ -57,7 +57,7 @@ post-quantum.
 | Postgres TLS certificates (chart)  | RSA 4096 CA and server cert (RSA 2048 if installed earlier), 10 years, unless `postgresql.tls.existingSecret`      | `helm/optio/templates/postgres-tls.yaml`                                | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
 | Redis TLS certificates (chart)     | Same, unless `redis.tls.existingSecret` supplies the certificate                                                   | `helm/optio/templates/redis-tls.yaml`                                   | None (key exchange is below) | Exposed (RSA, 10 years)                 | The chart, or the operator's certificate                                                                                                                                                                              |
 | Envoy sidecar CA (**not in use**)  | Ed25519 self-signed X.509, 30-day validity                                                                         | `envoy-sidecar.ts` via `openssl` CLI                                    | None                         | None while the feature is off           | The secret proxy is disabled: a repo can't be saved with it on (`routes/repos.ts`) and a pod is refused with it (`repo-pool-service.ts`)                                                                              |
-| Release images, chart, offline kit | **No signature.** The offline kit's `SHA256SUMS` is checked on load but is itself unsigned                         | `.github/workflows/release.yml`, `build-images.yml`, `scripts/offline/` | None                         | Nothing to forge: there is no signature | See [Releases are unsigned](#releases-are-unsigned)                                                                                                                                                                   |
+| Release images, chart, offline kit | GitHub artifact attestation over SHA-256 digests of API and web images and Helm chart                              | `.github/workflows/release.yml`, `build-images.yml`, `scripts/offline/` | None                         | Exposed (the signing certificate chain) | See [Release verification](#release-verification)                                                                                                                                                                     |
 
 ### Key exchange (TLS)
 
@@ -375,27 +375,19 @@ and Redis, 2026-12-06 (how: docs/pq-readiness.md):
 The Envoy sidecar CA (Ed25519) is not in this table because the secret proxy
 is disabled; it would be a forgery exposure if the feature returned.
 
-### Releases are unsigned
+### Release verification
 
-Nothing Optio publishes carries a signature a consumer can verify against an
-identity. The release and image workflows have no signing or attestation
-step. What is and is not there, as inspected on the 0.26.11 release:
+Stable release workflows now attest an [update manifest](update-manifest.md)
+with GitHub's workflow identity. Verify the pair against the expected publisher,
+tag and source commit, then compare the API and web images and Helm chart
+with the signed digests. Signing uses a short-lived credential issued to
+the workflow. Optio stores no signing key.
 
-- **Images**: no signature (no cosign `.sig` or `.att` tag next to the image
-  index). Each image index does carry BuildKit's default SLSA provenance
-  attestation, one per platform, which `docker/build-push-action` attaches
-  unasked (`docker buildx imagetools inspect <image> --format '{{json .Provenance}}'`
-  shows it). It is a plain in-toto statement, not signed: it describes the
-  build and authenticates nothing, because whoever could replace the image
-  could replace it too.
-- **Helm chart**: `helm package` and `helm push` with no provenance file. The
-  OCI artifact holds the chart archive and nothing else.
-- **Offline kit**: `offline/SHA256SUMS` is checked by `load-kit.sh`, but the
-  file is not signed, so it shows damage and not substitution.
-
-Whoever installs Optio trusts the registry account and the TLS connection to
-it. This is a present-day gap, not a quantum one, and it is recorded here so
-the inventory does not read as "not applicable".
+The images and chart have no separate signatures. BuildKit's per-platform
+provenance alone cannot authenticate an image. The offline kit still checks
+unsigned `SHA256SUMS`. Earlier releases, agent images and installations that
+skip manifest verification continue to depend on registry access control
+and transport security.
 
 ### Context, December 2026
 
@@ -459,7 +451,7 @@ Each of these is closed; together they put the current state in place:
 | CNSA 2.0 requirement                    | Deadline           | Optio status                                                                                                                                                                         |
 | --------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Prefer PQ algorithms for new software   | 2025               | Not met — AES-256 is in the suite; SHA-256, HMAC-SHA256 and the classical signatures in section 1 (RSA, P-256, set by other parties) are not                                         |
-| Software/firmware signing: ML-DSA       | 2025               | Not met — releases are unsigned (section 4, "Releases are unsigned")                                                                                                                 |
+| Software/firmware signing: ML-DSA       | 2025               | Not met — the update manifest uses GitHub attestations (section 4, "Release verification")                                                                                           |
 | Web browsers/servers: ML-KEM + ML-DSA   | 2025               | Not met — the hybrid on the legs listed in section 4 is `X25519MLKEM768` (ML-KEM-768; the suite names ML-KEM-1024), the other legs are classical, and every certificate is classical |
 | Traditional public-key exclusive disuse | 2033               | Not met — classical public-key algorithms remain in every place listed under "Not PQ-safe today"                                                                                     |
 | Symmetric algorithms                    | No change required | Partial — AES-256 meets it. The hash does not: Optio uses SHA-256 (token hashes, key derivation, HMAC-SHA256, RS256), and the suite's hashes are SHA-384 and SHA-512                 |

@@ -15,13 +15,14 @@ import { validateApiKey } from "./api-key-service.js";
 import { getUserRole } from "./workspace-service.js";
 import { accessNotingDeploymentAdmin } from "./deployment-admin-audit.js";
 import { isAuthDisabled } from "./oauth/index.js";
+import { mayPreviewInstance, type PreviewOrigin } from "./instance-preview-access.js";
 import type { Actor } from "./ownership.js";
 
 export interface ControllerPrincipal {
   actor: Actor;
   access: "read" | "manage";
   name: string;
-  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[] };
+  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
   run?: {
     kind: "work-run" | "turn" | "session-turn";
     sessionId?: string;
@@ -91,6 +92,7 @@ export async function validateControllerToken(
   let workspace: string | null;
   let settings: { controllerAccess?: string } | null;
   let name: string;
+  let previewOrigin: PreviewOrigin | undefined;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
   let run: NonNullable<ControllerPrincipal["run"]> = { kind: g.kind, id: g.id };
   if (g.kind === "session-turn") {
@@ -107,6 +109,7 @@ export async function validateControllerToken(
     settings = session.settings;
     name = session.title ?? "Interactive session";
     const { getSettings } = await import("./optio-settings-service.js");
+    if (session.assistant) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
       confirmWrites: policy?.confirmWrites ?? true,
@@ -165,9 +168,10 @@ export async function validateControllerToken(
   )
     return null;
   // A removed member or a newly read-only owner cannot keep delegating writes.
-  if (owner && workspace) {
-    const role = await getUserRole(workspace, owner);
-    if (!role || role === "viewer") return null;
+  const role = owner && workspace ? await getUserRole(workspace, owner) : null;
+  if (owner && workspace && (!role || role === "viewer")) return null;
+  if (previewOrigin && sessionPolicy) {
+    sessionPolicy.instancePreview = await mayPreviewInstance(previewOrigin, owner, workspace, role);
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },

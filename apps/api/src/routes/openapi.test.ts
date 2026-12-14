@@ -370,13 +370,14 @@ const MIGRATED_ROUTES: MigratedRoute[] = [
   // optio-settings.ts (2)
   { method: "get", path: "/api/optio/settings" },
   { method: "put", path: "/api/optio/settings" },
-  // cluster.ts (7)
+  // cluster.ts (8)
   { method: "get", path: "/api/cluster/overview" },
   { method: "get", path: "/api/cluster/pods" },
   { method: "get", path: "/api/cluster/pods/{id}" },
   { method: "get", path: "/api/cluster/health-events" },
   { method: "post", path: "/api/cluster/pods/{id}/restart" },
   { method: "get", path: "/api/cluster/version" },
+  { method: "get", path: "/api/cluster/update-plan" },
   { method: "post", path: "/api/cluster/update" },
 
   // Phase 8 — auth & GitHub (15 visible routes; 4 hidden)
@@ -445,8 +446,8 @@ describe("OpenAPI spec — migrated routes are fully documented", () => {
     // pickable-secrets route, 4 model-provider routes and 2 work-defaults
     // routes → 178. Then the two task PR routes (attach / stop tracking) → 180.
     // Then the Work resource (list, create, get, save, delete, runs,
-    // triggers ×4) → 190.
-    expect(MIGRATED_ROUTES).toHaveLength(190);
+    // triggers ×4) → 190. The instance preview brings the total to 191.
+    expect(MIGRATED_ROUTES).toHaveLength(191);
   });
 
   it("components.schemas contains the Task domain types", () => {

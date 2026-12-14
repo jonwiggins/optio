@@ -3,7 +3,7 @@
  * e2e file and the web e2e stack) off the machine they run on. They run next
  * to the developer's real Optio, and would otherwise inherit its:
  *
- *  - kubeconfig: /api/cluster/* read (and /api/cluster/update patches) the
+ *  - kubeconfig: /api/cluster/* can read the
  *    real cluster, the boot-time metrics probe calls it, and the shared
  *    directory / network policy code shells out to `kubectl` against it;
  *  - Claude login: auth-service reads the Keychain (`security`) and

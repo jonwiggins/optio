@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "publisher": "jonwiggins/optio",
+  "target": {
+    "version": "1.10.0",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "baseline": {
+    "version": "1.9.0",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "chart": {
+    "repository": "ghcr.io/jonwiggins/optio",
+    "manifest": "sha256:c74ea9f1294e2fb56efe920068985155a9b1543d47069c4da8b3228dd842f3b6",
+    "archive": "sha256:459de5c97063aafb84544c0a88118797b64d13edcea0eaba61a984ecbfe2504a"
+  },
+  "images": {
+    "api": {
+      "repository": "ghcr.io/jonwiggins/optio-api",
+      "index": "sha256:ff0e4ef0b918e66bae0a32dcc23d43cc26fbcacea8d01044fb205a72844408eb",
+      "platforms": {
+        "linux/amd64": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "linux/arm64": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    "web": {
+      "repository": "ghcr.io/jonwiggins/optio-web",
+      "index": "sha256:b1a9c91239062f6b771e6db964169df2f9c25b53593bdcfbe88928b0ce328ffe",
+      "platforms": {
+        "linux/amd64": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "linux/arm64": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    }
+  },
+  "compatibility": {
+    "mode": "manual",
+    "reviewedCommit": null,
+    "constraints": {
+      "databaseMigration": null,
+      "storageConversion": null,
+      "rbacChange": null,
+      "irreversibleStartupRewrite": null,
+      "agentUpgrade": null,
+      "localProtocolChange": null
+    }
+  }
+}
