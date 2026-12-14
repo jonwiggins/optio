@@ -190,7 +190,13 @@ export function PodWorkDetail({ id }: { id: string }) {
   const owner = authDisabled ? !session.userId : !!userId && userId === session.userId;
   const shells = canMutate && !session.assistant && (!session.agentRuntime || (repoAgent && owner));
   const canChat = canMutate && (!repoAgent || !!owner);
-  const chatProps = { repoAgent, sessionId: id, repoUrl: session.repoUrl, onLinks: handleLinks };
+  const chatProps = {
+    repoAgent,
+    initialPrompt: repoAgent ? session.initialPrompt : undefined,
+    sessionId: id,
+    repoUrl: session.repoUrl,
+    onLinks: handleLinks,
+  };
   const terminalProps = {
     sessionId: id,
     repoUrl: session.repoUrl,

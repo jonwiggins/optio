@@ -237,7 +237,7 @@ export async function runHarnessSession(
     const pod = await sessionPod(session, repo, "turn");
     await acquireSlot(pod.id);
     podId = pod.id;
-    if (session.repoUrl) await sessionGitEnv(session, repo, env);
+    if (session.repoUrl) await sessionGitEnv(session, env);
     const rt = getRuntime();
     const handle = podHandle(pod);
     const script = buildPooledStartScript({
@@ -247,6 +247,8 @@ export async function runHarnessSession(
       agentCommand: command,
       checkout: session.repoUrl ? "session" : false,
     });
+    // Recheck after provisioning, including a policy change during setup.
+    if (session.repoUrl) await sessionRepo(session);
     const started = await rt.startRun(handle, { runId: turnId, runDir, script, initialStdin });
     stopRun = async () => {
       await rt.killRun(handle, { runId: turnId, runDir, pid: started.pid, signal: "TERM" });
@@ -275,8 +277,14 @@ export async function runHarnessSession(
           });
           continue;
         }
-        if (session.repoUrl && (entry.type === "tool_use" || entry.type === "tool_result"))
-          await sessionFrame(sessionId, { type: entry.type, content: entry.content });
+        if (session.repoUrl && (entry.type === "tool_use" || entry.type === "tool_result")) {
+          // Commands and output can include arbitrary credentials. Emit only
+          // activity, before sessionFrame persists and broadcasts the frame.
+          await sessionFrame(sessionId, {
+            type: entry.type,
+            content: entry.type === "tool_use" ? "Running a tool" : "Tool returned a result",
+          });
+        }
         if (entry.type === "text" && entry.content && !entry.content.startsWith("[optio]"))
           await sessionFrame(sessionId, { type: "text", content: entry.content + "\n" });
         if (entry.type === "error")
@@ -326,6 +334,11 @@ export async function runHarnessSession(
     await expireSessionApprovals(turnId);
     if (podId) await releaseSlot(podId).catch(() => {});
     await finishSessionTurn(turnId, completed);
-    broadcastSessionChat(sessionId, { type: "status", status: "ready", blocked });
+    broadcastSessionChat(sessionId, {
+      type: "status",
+      status: "ready",
+      blocked,
+      recoverStart: !completed && sessionId === requestId,
+    });
   }
 }

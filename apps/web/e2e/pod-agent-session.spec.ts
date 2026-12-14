@@ -181,3 +181,61 @@ test("a viewer cannot restore a terminal from an agent session URL", async ({ pa
     await request.post(`${API}/api/sessions/${id}/end`);
   }
 });
+
+for (const stop of ["budget", "cancel"] as const) {
+  test(`a saved prompt is recoverable after ${stop} without automatic dispatch`, async ({
+    page,
+    request,
+  }) => {
+    const id = await create(request);
+    const messages: string[] = [];
+    let stopped = false;
+    try {
+      await page.routeWebSocket(`**/ws/sessions/${id}/chat*`, (ws) => {
+        const send = (frame: Record<string, unknown>) => ws.send(JSON.stringify(frame));
+        const status = () =>
+          send({
+            type: "status",
+            status: "ready",
+            runtime: "codex",
+            savedPrompt: stopped ? undefined : prompt,
+            recoverStart: stopped,
+            blocked: stopped && stop === "budget" ? "error" : undefined,
+          });
+        status();
+        send({ type: "queue", messages: [] });
+        ws.onMessage((raw) => {
+          const { type } = JSON.parse(String(raw));
+          messages.push(type);
+          if (type === "start") {
+            send({ type: "queue", messages: [{ requestId: id, content: prompt }] });
+            if (stop === "budget") {
+              stopped = true;
+              send({ type: "queue", messages: [] });
+              status();
+            }
+          } else if (type === "cancel_queued") {
+            stopped = true;
+            send({ type: "queue", messages: [], cancelledStart: true });
+          }
+        });
+      });
+      await page.goto(`/work/${id}`);
+      const start = page.getByRole("button", { name: "Start", exact: true });
+      await start.click();
+      if (stop === "cancel")
+        await page.getByRole("button", { name: /Remove queued message/ }).click();
+      const recover = page.getByRole("button", { name: "Copy saved prompt to draft" });
+      await expect(recover).toBeVisible();
+      await expect(page.getByText("Starting agent…")).toHaveCount(0);
+      await expect(start).toHaveCount(0);
+      await page.reload();
+      await recover.click();
+      await expect(page.getByLabel("Message the agent")).toHaveValue(prompt);
+      await expect(start).toHaveCount(0);
+      expect(messages).toEqual(stop === "budget" ? ["start"] : ["start", "cancel_queued"]);
+    } finally {
+      await request.post(`${API}/api/sessions/${id}/end`);
+    }
+  });
+}

@@ -305,9 +305,10 @@ export async function queuedSessionMessages(sessionId: string) {
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
 }
 
-export async function publishSessionQueue(sessionId: string) {
+export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
   broadcastSessionChat(sessionId, {
     type: "queue",
+    ...(cancelledStart ? { cancelledStart: true } : {}),
     messages: await queuedSessionMessages(sessionId),
   });
 }
@@ -395,7 +396,7 @@ export async function cancelQueuedSessionMessage(sessionId: string, requestId: s
       )
       .returning({ id: sessionChatTurns.id });
   });
-  await publishSessionQueue(sessionId);
+  await publishSessionQueue(sessionId, cancelled.length > 0 && sessionId === requestId);
   return cancelled.length > 0;
 }
 

@@ -79,19 +79,22 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     const rt = getRuntime();
     let handle: ContainerHandle;
     if (agentShell) {
+      const { sessionRepo, sessionPod, prepareSessionShell, SessionRepoPolicyError } =
+        await import("../services/session-pod.js");
       try {
-        const { sessionRepo, sessionPod, prepareSessionShell } =
-          await import("../services/session-pod.js");
         const repo = await sessionRepo(session);
         const pod = await sessionPod(session, repo, "terminal");
         if (conn.closed || !(await mayInput())) return;
         handle = podHandle(pod);
-        await prepareSessionShell(session, repo, handle);
+        await prepareSessionShell(session, handle);
         if (conn.closed || !(await mayInput())) return;
+        // A policy may have changed while the pod was provisioning.
+        await sessionRepo(session);
         const current = await getSession(sessionId);
         if (current?.state !== "active" || current.podId !== pod.id)
           return reject("Session checkout is no longer available");
-      } catch {
+      } catch (err) {
+        if (err instanceof SessionRepoPolicyError) return reject(err.message);
         return reject(
           "Could not prepare the checkout. Check the branch, repository access and agent image.",
         );

@@ -11,6 +11,10 @@ import { applyGitAccess } from "./git-access-env.js";
 
 type Session = typeof interactiveSessions.$inferSelect;
 
+export class SessionRepoPolicyError extends Error {}
+
+/** Interactive harnesses use workflow pods. These do not install repository
+ * network isolation or a credential proxy. Recheck even for a warm session. */
 export async function sessionRepo(session: Session) {
   if (!session.repoUrl) return;
   const [repo] = await db
@@ -23,6 +27,14 @@ export async function sessionRepo(session: Session) {
           ? eq(repos.workspaceId, session.workspaceId)
           : isNull(repos.workspaceId),
       ),
+    );
+  if (repo?.secretProxy)
+    throw new SessionRepoPolicyError(
+      "This repository requires a secret proxy. Agent sessions cannot isolate credentials this way. Contact the repository administrator.",
+    );
+  if (repo && repo.networkPolicy !== "unrestricted")
+    throw new SessionRepoPolicyError(
+      "This repository requires a restricted network. Use a repository task or a terminal-first session that supports this policy.",
     );
   return repo;
 }
@@ -74,11 +86,10 @@ export async function sessionPod(
 
 /** The shell needs only a git checkout. Provider credentials, setup files,
  * controller tokens and the work's connections are exclusively for the agent. */
-export async function sessionGitEnv(
-  session: Session,
-  repo: SessionRepo,
-  env: Record<string, string>,
-) {
+export async function sessionGitEnv(session: Session, env: Record<string, string>) {
+  // The pod may have taken minutes to start. Read the policy again before
+  // obtaining git credentials or preparing a checkout.
+  const repo = await sessionRepo(session);
   env.OPTIO_REPO_URL = session.repoUrl;
   env.OPTIO_REPO_BRANCH = session.branch || repo?.defaultBranch || "main";
   await applyGitAccess(env, {
@@ -105,13 +116,9 @@ export async function sessionGitEnv(
 /** The setup script goes to a non-tty exec over stdin, never in the tty's
  * environment, URL, argv, history or output. Exec has no exit code, so require
  * a positive acknowledgement and fail closed on EOF, stream failure or timeout. */
-export async function prepareSessionShell(
-  session: Session,
-  repo: SessionRepo,
-  handle: ContainerHandle,
-) {
+export async function prepareSessionShell(session: Session, handle: ContainerHandle) {
   const env: Record<string, string> = {};
-  await sessionGitEnv(session, repo, env);
+  await sessionGitEnv(session, env);
   const parsed = parseRepoUrl(session.repoUrl);
   if (parsed?.platform !== "gitlab") delete env.GITLAB_TOKEN;
   if (parsed?.platform !== "github") delete env.GITHUB_TOKEN;

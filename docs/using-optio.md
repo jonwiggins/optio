@@ -75,7 +75,9 @@ Choose **Wait for me**. The Work page shows the prompt you saved. Choose
 **Start** to send it once, or type a different first message. Opening a shell,
 refreshing the page or reconnecting never starts a turn. If credentials are
 missing, follow **Configure credentials** to Settings → Integrations, or ask
-your deployment admin. Check the output before sending another message.
+your deployment admin. If you remove a queued prompt or a budget stops it,
+choose **Copy saved prompt to draft** to review it before sending. Check the
+output before sending another message.
 
 **Open terminal here** opens a separate shell in the same checkout, even
 before the agent starts. Both can edit the same files. Chat shows the live
@@ -86,7 +88,9 @@ the session pod lives. **End Session** stops the shells and chat. Save or push
 changes first.
 
 Only the session owner with permission to run work can open these shells.
-They share the agent's pod and files, so treat the whole session as one trust
+Sessions with an agent cannot enforce a restricted repository network or a
+secret proxy. Optio blocks both the agent and its shells for those repositories.
+The shells share the agent's pod and files, so treat the whole session as one trust
 boundary. Viewers have read-only access to permitted history.
 
 ### From an issue

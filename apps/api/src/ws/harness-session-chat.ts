@@ -137,11 +137,14 @@ export async function attachHarnessChat(
   const session = await getSession(sessionId);
   const repoChat = !panel && session?.repoUrl && !session.assistant;
   const lastFrame = history.at(-1)?.metadata?.frame as Record<string, unknown> | undefined;
+  const recoverStart =
+    !!repoChat && latest?.state === "interrupted" && latest.requestId === session.id;
   send({
+    recoverStart,
     savedPrompt: repoChat && !latest && !queue.length ? session.initialPrompt.trim() : undefined,
     provisioning: repoChat && latest?.state === "running" && !session.podId,
     blocked:
-      repoChat && latest?.state === "interrupted"
+      repoChat && latest?.state === "interrupted" && !(recoverStart && !history.length)
         ? lastFrame?.requestId === latest.requestId && lastFrame.blocked === "credentials"
           ? "credentials"
           : "error"

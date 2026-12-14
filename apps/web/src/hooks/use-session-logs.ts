@@ -51,6 +51,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
   const [userMessages, setUserMessages] = useState<(UserMessage & { requestId?: string })[]>([]);
   const [savedPrompt, setSavedPrompt] = useState("");
   const [starting, setStarting] = useState(false);
+  const [recoverStart, setRecoverStart] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [blocked, setBlocked] = useState<"credentials" | "error" | null>(null);
   const [status, setStatus] = useState<SessionStatus>("connecting");
@@ -78,6 +79,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     setStatus("connecting");
     setSavedPrompt("");
     setStarting(false);
+    setRecoverStart(false);
     setProvisioning(false);
     setBlocked(null);
 
@@ -159,12 +161,15 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
           case "queue":
             if (Array.isArray(msg.messages)) {
               setQueuedMessages(msg.messages);
+              setStarting(false);
+              if (msg.cancelledStart) setRecoverStart(true);
               if (msg.messages.length) setSavedPrompt("");
             }
             break;
           case "status":
             setSavedPrompt(typeof msg.savedPrompt === "string" ? msg.savedPrompt : "");
             setStarting(false);
+            setRecoverStart(!!msg.recoverStart);
             setProvisioning(!!msg.provisioning);
             setBlocked(
               msg.blocked === "credentials" || msg.blocked === "error" ? msg.blocked : null,
@@ -347,6 +352,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
   }, []);
   return {
     savedPrompt,
+    recoverStart,
     starting,
     provisioning,
     blocked,

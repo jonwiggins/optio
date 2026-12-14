@@ -27,6 +27,7 @@ import type { ContainerRuntime } from "@optio/container-runtime";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
+  repos,
   localHosts,
   localTerminals,
   persistentAgents,
@@ -41,6 +42,7 @@ import {
 import { createApiKey } from "../services/api-key-service.js";
 import {
   insertTask,
+  insertRepo,
   insertWorkflow,
   insertWorkflowRun,
   insertWorkspace,
@@ -409,6 +411,157 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
       await chat.close();
     }
   });
+
+  it.each([{ networkPolicy: "restricted" }, { secretProxy: true }])(
+    "blocks restricted repository session creation and reuse for both shell and agent %j",
+    async (policy) => {
+      const { createSession, endSession, getSession, listSessionChatEvents } =
+        await import("../services/interactive-session-service.js");
+      const { runHarnessSession } = await import("../services/session-harness-service.js");
+      const repo = await insertRepo({ workspaceId });
+      const make = () =>
+        createSession({ userId, workspaceId, agentRuntime: "claude-code", repoUrl: repo.repoUrl });
+      const cold = await make();
+      const warm = await make();
+      const path = (id: string) => `/ws/sessions/${id}/terminal?terminal=1`;
+      const opening = new Client(path(warm.id));
+      await opening.next((f) => f.type === "terminal_ready");
+      await opening.close();
+      const podId = (await getSession(warm.id))!.podId;
+      await db.update(repos).set(policy).where(eq(repos.id, repo.id));
+      const agentCount = hoisted.agents.length,
+        shellCount = hoisted.shells.length;
+      try {
+        for (const session of [cold, warm]) {
+          const shell = new Client(path(session.id));
+          try {
+            const frame = await shell.next((f) => f.error || f.type === "terminal_ready");
+            expect(frame.error).toMatch(/restricted network|secret proxy/i);
+          } finally {
+            await shell.close();
+          }
+          await runHarnessSession(session.id, "check this repo");
+          const events = await listSessionChatEvents(session.id);
+          expect(events.at(-1)?.content).toMatch(/restricted network|secret proxy/i);
+        }
+        expect(hoisted.agents.length).toBe(agentCount);
+        expect(hoisted.shells.length).toBe(shellCount);
+        expect((await getSession(cold.id))!.podId).toBeNull();
+        expect((await getSession(warm.id))!.podId).toBe(podId);
+      } finally {
+        await Promise.all([endSession(cold.id), endSession(warm.id)]);
+      }
+    },
+  );
+
+  it("shows safe tool activity without tool input, output or credentials in live or saved chat", async () => {
+    const { createSession, endSession, listSessionChatEvents } =
+      await import("../services/interactive-session-service.js");
+    const { runHarnessSession } = await import("../services/session-harness-service.js");
+    const { getRuntime } = await import("../services/container-service.js");
+    const { storeSecret } = await import("../services/secret-service.js");
+    const secret = "synthetic-" + randomBytes(16).toString("hex");
+    await storeSecret("GITHUB_TOKEN", secret, "user", null, userId);
+    const session = await createSession({
+      userId,
+      workspaceId,
+      agentRuntime: "claude-code",
+      repoUrl: "https://github.com/it-org/secret",
+    });
+    const runtime = getRuntime();
+    const original = runtime.attachRun.bind(runtime);
+    const spy = vi.spyOn(runtime, "attachRun").mockImplementationOnce(async (...args) => {
+      const attachment = await original(...args);
+      const output = new PassThrough();
+      output.write(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "id", name: "Bash", input: { command: `echo ${secret}` } },
+            ],
+          },
+        }) + "\n",
+      );
+      output.write(
+        JSON.stringify({
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "id", content: secret }] },
+        }) + "\n",
+      );
+      attachment.output.pipe(output);
+      return { ...attachment, output };
+    });
+    const chat = new Client(`/ws/sessions/${session.id}/chat`);
+    try {
+      await chat.next((f) => f.type === "status");
+      await runHarnessSession(session.id, "check the project");
+      expect(hoisted.agents.at(-1)?.script).toContain(secret);
+      await chat.next((f) => f.event?.type === "tool_result");
+      expect(JSON.stringify(chat.frames)).not.toContain(secret);
+      const saved = await listSessionChatEvents(session.id);
+      expect(saved.some((e) => e.logType === "tool_use")).toBe(true);
+      expect(saved.some((e) => e.logType === "tool_result")).toBe(true);
+      expect(JSON.stringify(saved)).not.toContain(secret);
+    } finally {
+      spy.mockRestore();
+      await chat.close();
+      await endSession(session.id);
+    }
+  });
+
+  it.each(["budget", "cancel"])(
+    "keeps the saved draft after %s without offering Start again",
+    async (mode) => {
+      const { createSession, endSession } =
+        await import("../services/interactive-session-service.js");
+      const budgets = await import("../services/usage-budget-service.js");
+      const spy = vi.spyOn(budgets, "usageBudgetHold").mockResolvedValue("Usage budget reached");
+      if (mode === "cancel") await messageWorker.close();
+      const initialPrompt = "inspect webhook retries";
+      const session = await createSession({
+        userId,
+        workspaceId,
+        agentRuntime: "claude-code",
+        repoUrl: "https://github.com/it-org/blocked",
+        initialPrompt,
+      });
+      const path = `/ws/sessions/${session.id}/chat`;
+      const chat = new Client(path);
+      const before = hoisted.agents.length;
+      try {
+        await chat.next((f) => f.savedPrompt === initialPrompt);
+        chat.send({ type: "start" });
+        if (mode === "cancel") {
+          await chat.next((f) => f.type === "queue" && f.messages.length === 1);
+          chat.send({ type: "cancel_queued", requestId: session.id });
+          expect(
+            (await chat.next((f) => f.type === "queue" && !f.messages.length)).cancelledStart,
+          ).toBe(true);
+        } else {
+          expect((await chat.next((f) => f.type === "status" && f.blocked)).recoverStart).toBe(
+            true,
+          );
+        }
+        await chat.close();
+        const again = new Client(path);
+        try {
+          const status = await again.next((f) => f.type === "status");
+          expect(status.recoverStart).toBe(true);
+          expect(status.savedPrompt).toBeUndefined();
+          expect((await again.next((f) => f.type === "queue")).messages).toEqual([]);
+          expect(hoisted.agents.length).toBe(before);
+        } finally {
+          await again.close();
+        }
+      } finally {
+        spy.mockRestore();
+        await chat.close();
+        await endSession(session.id);
+        if (mode === "cancel") messageWorker = startSessionMessageWorker();
+      }
+    },
+  );
 
   it("starts once across two real chat sockets and opens a shell in the running agent pod", async () => {
     const { createSession, endSession } =

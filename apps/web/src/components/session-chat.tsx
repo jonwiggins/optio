@@ -15,6 +15,7 @@ interface SessionChatProps {
   repoUrl?: string;
   readOnly?: boolean;
   repoAgent?: boolean;
+  initialPrompt?: string;
   onLinks?: (links: WorkLink[]) => void;
   selectedModel?: string;
   onCostUpdate?: (costUsd: number) => void;
@@ -42,6 +43,7 @@ export function SessionChat({
   repoUrl,
   readOnly = false,
   repoAgent = false,
+  initialPrompt,
   onLinks,
   onCostUpdate,
   onSendToAgent,
@@ -248,6 +250,18 @@ export function SessionChat({
                   )}
                 </div>
               )}
+              {session.recoverStart &&
+                initialPrompt &&
+                !session.userMessages.length &&
+                !session.queuedMessages.length && (
+                  <button
+                    type="button"
+                    className="text-xs text-primary hover:underline"
+                    onClick={() => sendToAgent(initialPrompt)}
+                  >
+                    Copy saved prompt to draft
+                  </button>
+                )}
               <QueuedMessages messages={session.queuedMessages} onCancel={session.cancelQueued} />
               <div className="flex items-end gap-2 rounded-xl border border-border bg-bg px-3 py-2.5 transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
                 <textarea
