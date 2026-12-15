@@ -1062,7 +1062,6 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     hold,
     consumedBytes: input.claim.consumedBytes,
     log,
-    stopAfterTurn: true,
     parse: (line) => parseEvent(line, taskId),
     derive(line) {
       digest.push(line);
