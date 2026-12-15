@@ -28,7 +28,7 @@ Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled 
 
 ## Working in a session on the web
 
-**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The session sidebar still has the controls for the current machine or pod sessions.
+**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The Sessions sidebar gathers Local terminals, pod sessions, Tasks, Job runs and persistent agents. An open PR review appears alongside them. Find other reviews under Pull requests and recurring definitions under Work. Search and keyboard navigation stay available as you move between session types.
 
 | Work                                    | Where to look                              | What stays specific to this work                                                  |
 | --------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------- |
@@ -40,7 +40,7 @@ Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled 
 | Persistent agent                        | Inbox and Live activity under Chat         | Messages wake the agent. Turns and Config retain history and settings             |
 | Recurring Task, Job or Local automation | Open a prior run from its definition       | Triggers, scheduling and edits belong to the definition                           |
 
-Drag the divider or use its arrow keys to adjust the panes. On narrow screens the pane labels become buttons. Switching panes keeps the session mounted. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
+Use the buttons beside the session title to switch views. A run opens with the session at full width. On wider screens, choose **Split** to see both views together and drag the divider or use its arrow keys to adjust their widths. Switching views keeps the session mounted, including its draft and any open terminal. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
 
 Task and Job links follow the latest Local attempt by default. Use the session picker to inspect an earlier attempt. Its URL includes `?session=<terminal-id>`. The terminal controls act on that attempt, while the run header still refers to the run. **Open current session** returns to following retries.
 

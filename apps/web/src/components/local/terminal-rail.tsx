@@ -1,13 +1,30 @@
 "use client";
+import { focusSessionPane } from "../work-detail/pane-controls";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { PodTerminalGroup } from "../pod-session-rail";
+import { parsePodTerminals } from "../pod-terminal-panes";
+import { mergeRailEntries, railSessionId } from "./session-rail-model";
+import { usePodSearch, useRailTerminals, useSessionRailWork } from "./use-session-rail-work";
 import { useWorkSession } from "@/components/work-detail/session-context";
 import { terminalWorkHref } from "@/lib/work-href";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import { api } from "@/lib/api-client";
 import { deleteSession as stopAndDeleteSession, stopSession } from "./delete-session";
-import { BellRing, Columns2, X, Pin, Laptop, Zap, Trash2, Loader2, XCircle } from "lucide-react";
+import {
+  BellRing,
+  Columns2,
+  X,
+  Pin,
+  Laptop,
+  Server,
+  Zap,
+  Trash2,
+  Loader2,
+  XCircle,
+} from "lucide-react";
 import { attentionLabel, dirTail } from "./terminal-card";
 import { SESSION_DOT, sessionTone } from "./attention";
 import { toast } from "sonner";
@@ -25,8 +42,8 @@ import { SessionRailHeader } from "./session-rail-header";
 import { ConfirmPopover } from "@/components/ui/confirm-popover";
 
 /**
- * Session list inside the shared sidebar while you're in a terminal
- * (/work/:id), so jumping between many sessions is one click or one
+ * One session list for Local and pod terminals, Tasks, Jobs, reviews
+ * and agents. Jumping between sessions is one click or one
  * keystroke. Initial recency order is preserved until the rail closes,
  * live above Finished, so rows stay put while you type or agents flip
  * between working and needs-you; searchable by title, dir, host, or the
@@ -65,18 +82,23 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
   const session = useWorkSession();
-  const activeId = session.pathname === pathname ? session.terminalId : null;
+  const localId = session.pathname === pathname && session.local ? session.terminalId : null;
+  const pageId = railSessionId(pathname);
+  const activeId = localId ?? pageId;
+  const entries = useSessionRailWork(pathname, localId ? null : pageId);
   const searchParams = useSearchParams();
+  const podPanes = parsePodTerminals(searchParams);
   const splitState = useMemo(
-    () => parseSplit(searchParams, activeId ?? undefined),
-    [searchParams, activeId],
+    () => parseSplit(localId ? searchParams : null, localId ?? undefined),
+    [searchParams, localId],
   );
   const shown = useMemo(
     () => new Set(activeId ? [activeId, ...splitState.split] : []),
     [activeId, splitState],
   );
 
-  const { terminals: feedTerminals, hosts } = useLocalFeed();
+  const { terminals: recent, hosts, loaded } = useLocalFeed();
+  const feedTerminals = useRailTerminals(recent, localId, loaded);
   // A pin toggles the row's place at once; the feed's next refresh agrees.
   const [pinOverride, setPinOverride] = useState<Record<string, string | null>>({});
   const pinnedTerminals = useMemo(
@@ -86,7 +108,11 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
       ),
     [feedTerminals, pinOverride],
   );
-  const terminals = useSessionOrder(pinnedTerminals);
+  const combined = useMemo(
+    () => mergeRailEntries(pinnedTerminals, entries),
+    [pinnedTerminals, entries],
+  );
+  const terminals = useSessionOrder(combined);
   useEffect(() => {
     setPinOverride((prev) => {
       const next = { ...prev };
@@ -112,6 +138,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
     }
   }, []);
   const [search, setSearch] = useState("");
+  const podSearch = usePodSearch(!!search.trim());
   const listRef = useRef<HTMLDivElement>(null);
 
   const hostName = useMemo(() => new Map(hosts.map((h) => [h.id, h.name])), [hosts]);
@@ -120,15 +147,29 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
     const q = search.trim().toLowerCase();
     if (!q) return terminals;
     return terminals.filter((t) =>
-      `${t.title} ${t.dir} ${hostName.get(t.hostId) ?? ""} ${workLinksSearchText(collectWorkLinks(t))}`
+      [
+        t.title,
+        t.dir,
+        t.kindLabel,
+        t.location,
+        t.work?.statusLabel,
+        t.work?.who,
+        t.work?.ownerName,
+        t.work?.prUrl,
+        hostName.get(t.hostId),
+        podSearch.get(t.id),
+        workLinksSearchText(collectWorkLinks(t)),
+      ]
+        .filter(Boolean)
+        .join(" ")
         .toLowerCase()
         .includes(q),
     );
-  }, [terminals, search, hostName]);
+  }, [terminals, search, hostName, podSearch]);
 
   const splitChildren = useMemo(
-    () => splitState.split.map((id) => terminals.find((t) => t.id === id)).filter(Boolean),
-    [splitState.split, terminals],
+    () => splitState.split.map((id) => pinnedTerminals.find((t) => t.id === id)).filter(Boolean),
+    [splitState.split, pinnedTerminals],
   );
   const groups = useMemo(() => {
     const parent = terminals.find((t) => t.id === activeId);
@@ -136,7 +177,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
     // session, continued) — unless it is the one open or in the split.
     const roots = filtered.filter(
       (t) =>
-        !splitState.split.includes(t.id) &&
+        (t.work || !splitState.split.includes(t.id)) &&
         (!t.resumedByTerminalId || t.id === activeId || shown.has(t.id)),
     );
     if (
@@ -184,7 +225,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
         const next =
           (at >= 0 ? (railOrder[at + 1] ?? railOrder[at - 1]) : undefined) ??
           feedTerminals.find((t) => t.id !== terminal.id);
-        router.push(next ? terminalWorkHref(next) : "/work");
+        router.push(next ? (next.href ?? terminalWorkHref(next)) : "/work");
       } else if (activeId && splitState.split.includes(terminal.id)) {
         router.replace(
           rememberSessionLayout(
@@ -262,28 +303,28 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
 
   const go = useCallback(
     (id: string, opts: { split?: boolean } = {}) => {
-      if (opts.split && activeId && id !== activeId) {
+      const target = terminals.find((t) => t.id === id);
+      if (opts.split && localId && !target?.work && id !== localId) {
         if (shown.size >= MAX_PANES) return;
         router.push(
           rememberSessionLayout(
             splitHref(
-              activeId,
-              addToSplit(activeId, splitState, id),
+              localId,
+              addToSplit(localId, splitState, id),
               splitState.layout,
               `${pathname}?${searchParams}`,
             ),
           ),
         );
-      } else if (shown.has(id)) {
-        const pane = document.querySelector<HTMLElement>(`[data-session-pane="${id}"]`);
-        pane?.scrollIntoView({ block: "nearest" });
-        pane?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+      } else if (id === activeId || (!target?.work && shown.has(id))) {
+        const paneId = target?.work?.source === "pod-session" ? "pod-main" : id;
+        focusSessionPane(paneId);
       } else {
-        router.push(terminalWorkHref(terminals.find((t) => t.id === id) ?? { id }));
+        router.push(target?.href ?? terminalWorkHref(target ?? { id }));
       }
       onNavigate?.();
     },
-    [router, onNavigate, activeId, splitState, shown, pathname, searchParams, terminals],
+    [router, onNavigate, activeId, localId, splitState, shown, pathname, searchParams, terminals],
   );
 
   // Keyboard switching. Capture phase on window so it wins over xterm's
@@ -296,7 +337,10 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
         const focusedId =
           document.activeElement?.closest<HTMLElement>("[data-session-pane]")?.dataset
             .sessionPane ?? activeId;
-        const idx = focusedId ? order.indexOf(focusedId) : -1;
+        const idx =
+          focusedId && order.includes(focusedId)
+            ? order.indexOf(focusedId)
+            : order.indexOf(activeId ?? "");
         const next =
           e.key === "ArrowDown"
             ? order[(idx + 1) % order.length]
@@ -316,12 +360,14 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [order, ordered, activeId, go]);
 
+  // Also scroll when a just-fetched row first becomes available.
+  const hasActive = !!activeId && order.includes(activeId);
   // Keep the active row in view when switching by keyboard.
   useEffect(() => {
     if (!activeId || !listRef.current) return;
-    const el = listRef.current.querySelector<HTMLElement>(`[data-terminal-id="${activeId}"]`);
+    const el = listRef.current.querySelector<HTMLElement>(`[data-rail-id="${activeId}"]`);
     el?.scrollIntoView({ block: "nearest" });
-  }, [activeId]);
+  }, [activeId, hasActive]);
 
   // Every live session waiting on you, across the
   // unfiltered list — the header count is how you find them now.
@@ -379,20 +425,32 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                 const active = t.id === activeId;
                 const links = collectWorkLinks(t);
                 const inSplit = !active && shown.has(t.id);
-                const canSplit = !!activeId && !shown.has(t.id);
+                const canSplit = !!localId && !t.work && !shown.has(t.id);
+                const pod = t.work?.source === "pod-session";
+                const groupedPanes = active && pod && podPanes.length > 0;
+                const Row = t.work ? "a" : "div";
+                const location = t.location ?? hostName.get(t.hostId) ?? "Machine";
                 return (
                   <div
                     key={t.id}
                     className="relative group/session"
-                    data-session-group={active && splitChildren.length ? t.id : undefined}
+                    data-session-group={
+                      groupedPanes || (active && splitChildren.length) ? t.id : undefined
+                    }
                   >
-                    <div
-                      role="button"
+                    <Row
+                      href={t.work ? t.href : undefined}
+                      role={t.work ? undefined : "button"}
                       tabIndex={0}
-                      data-terminal-id={t.id}
-                      onClick={(e) => go(t.id, { split: e.shiftKey })}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
+                      data-rail-id={t.id}
+                      data-terminal-id={t.work ? undefined : t.id}
+                      onClick={(e: React.MouseEvent) => {
+                        if (t.work && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
+                        e.preventDefault();
+                        go(t.id, { split: e.shiftKey });
+                      }}
+                      onKeyDown={(e: React.KeyboardEvent) => {
+                        if (e.target !== e.currentTarget || t.work) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           go(t.id, { split: e.shiftKey });
@@ -400,7 +458,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                       }}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "relative w-full text-left px-2.5 py-1.5 rounded-xl border transition-colors group cursor-pointer",
+                        "relative block w-full text-left px-2.5 py-1.5 rounded-xl border transition-colors group cursor-pointer",
                         active
                           ? "text-text-heading border-transparent sidebar-link-active"
                           : inSplit
@@ -409,9 +467,22 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                       )}
                     >
                       <div className="flex items-start gap-2 min-w-0">
-                        <LocalSessionIcon terminal={t} className="mt-0.5 h-6 w-6" />
+                        {t.work ? (
+                          <AgentAvatar
+                            runtime={t.work.who}
+                            origin={t.work.origin}
+                            className="mt-0.5 h-6 w-6"
+                          />
+                        ) : (
+                          <LocalSessionIcon terminal={t} className="mt-0.5 h-6 w-6" />
+                        )}
                         <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-1.5 pr-18">
+                          <div
+                            className={cn(
+                              "flex min-w-0 items-center gap-1.5",
+                              t.work ? "group-has-[[data-subagent-toggle]]/session:pr-18" : "pr-18",
+                            )}
+                          >
                             <span
                               data-session-status={t.id}
                               className={cn(
@@ -427,7 +498,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                                 aria-label="Open in a split pane"
                               />
                             )}
-                            {armed.includes(t.id) && (
+                            {!t.work && armed.includes(t.id) && (
                               <BellRing
                                 className="h-3 w-3 shrink-0 text-success/80"
                                 aria-label="Will ping you when it needs you"
@@ -438,53 +509,60 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                             className="mt-0.5 truncate font-mono text-[10px] text-text-muted/80 group-has-[[data-subagent-toggle]]/session:pr-16"
                             title={t.dir}
                           >
-                            {dirTail(t.dir)}
+                            {t.work ? t.dir : dirTail(t.dir)}
                           </div>
                         </div>
                       </div>
-                      <div className="absolute right-1.5 top-1 flex items-center gap-0.5">
-                        {deleteButton(t)}
-                        {canSplit && shown.size < MAX_PANES && (
+                      {!t.work && (
+                        <div className="absolute right-1.5 top-1 flex items-center gap-0.5">
+                          {deleteButton(t)}
+                          {canSplit && shown.size < MAX_PANES && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                go(t.id, { split: true });
+                              }}
+                              title="Open side by side (Shift+click)"
+                              aria-label={`Open ${t.title} side by side`}
+                              className="p-1 rounded-md text-text-muted/70 hover:text-primary hover:bg-primary/10 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                            >
+                              <Columns2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              go(t.id, { split: true });
+                              void togglePin(t);
                             }}
-                            title="Open side by side (Shift+click)"
-                            aria-label={`Open ${t.title} side by side`}
-                            className="p-1 rounded-md text-text-muted/70 hover:text-primary hover:bg-primary/10 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                            title={t.pinnedAt ? "Unpin" : "Pin to the top"}
+                            aria-label={
+                              t.pinnedAt ? `Unpin ${t.title}` : `Pin ${t.title} to the top`
+                            }
+                            aria-pressed={!!t.pinnedAt}
+                            data-testid={`session-pin-${t.id}`}
+                            className={cn(
+                              "p-1 rounded-md transition-opacity",
+                              t.pinnedAt
+                                ? "text-text-heading hover:text-text-heading/80"
+                                : "text-text-muted/70 hover:text-primary hover:bg-primary/10 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
+                            )}
                           >
-                            <Columns2 className="w-3.5 h-3.5" />
+                            <Pin className={cn("w-3.5 h-3.5", t.pinnedAt && "fill-current")} />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void togglePin(t);
-                          }}
-                          title={t.pinnedAt ? "Unpin" : "Pin to the top"}
-                          aria-label={t.pinnedAt ? `Unpin ${t.title}` : `Pin ${t.title} to the top`}
-                          aria-pressed={!!t.pinnedAt}
-                          data-testid={`session-pin-${t.id}`}
-                          className={cn(
-                            "p-1 rounded-md transition-opacity",
-                            t.pinnedAt
-                              ? "text-text-heading hover:text-text-heading/80"
-                              : "text-text-muted/70 hover:text-primary hover:bg-primary/10 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
-                          )}
-                        >
-                          <Pin className={cn("w-3.5 h-3.5", t.pinnedAt && "fill-current")} />
-                        </button>
-                      </div>
+                        </div>
+                      )}
                       <div className="mt-1 flex min-w-0 items-center gap-2 text-[10px] text-text-muted/70 group-has-[[data-subagent-toggle]]/session:pr-16">
-                        <span
-                          className="flex min-w-0 flex-1 items-center gap-1"
-                          title={hostName.get(t.hostId)}
-                        >
-                          <Laptop className="h-2.5 w-2.5 shrink-0" />
-                          <span className="truncate">{hostName.get(t.hostId) ?? "Machine"}</span>
+                        <span className="flex min-w-0 flex-1 items-center gap-1" title={location}>
+                          {t.work?.where.target === "pod" ? (
+                            <Server className="h-2.5 w-2.5 shrink-0" />
+                          ) : (
+                            <Laptop className="h-2.5 w-2.5 shrink-0" />
+                          )}
+                          <span className="truncate">
+                            {t.work ? `${t.kindLabel} · ${location}` : location}
+                          </span>
                         </span>
                         {t.lastActivityAt && (
                           <span className="shrink-0 tabular-nums">
@@ -494,28 +572,38 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                       </div>
                       {isWaitingOnYou(t) && (
                         <div className="mt-1.5 text-[10px] text-success truncate">
-                          {attentionLabel(t.attentionReason)}
+                          {t.work?.statusLabel ?? attentionLabel(t.attentionReason)}
                         </div>
                       )}
-                      {links.length > 0 && (
-                        <WorkLinkBadges
-                          sessionId={t.id}
-                          links={links}
-                          size="xs"
-                          max={2}
-                          className="mt-1.5"
-                        />
-                      )}
-                    </div>
-                    {(active ||
-                      t.subagentCount > 0 ||
-                      (t.subagentCount == null && t.spec?.kind === "agent")) && (
+                    </Row>
+                    {groupedPanes && (
+                      <PodTerminalGroup
+                        id={t.id}
+                        panes={podPanes}
+                        shellOnly={t.work.who === "terminal"}
+                        onNavigate={onNavigate}
+                      />
+                    )}
+                    {links.length > 0 && (
+                      <WorkLinkBadges
+                        sessionId={t.id}
+                        links={links}
+                        size="xs"
+                        max={2}
+                        className="mx-2.5 mb-1.5"
+                      />
+                    )}
+                    {(t.work
+                      ? pod && (active || ["codex", "claude-code"].includes(t.work.who))
+                      : active ||
+                        t.subagentCount > 0 ||
+                        (t.subagentCount == null && t.spec?.kind === "agent")) && (
                       <SubagentRailGroup
                         owner={t.id}
                         active={active || inSplit}
-                        href={terminalWorkHref(t)}
+                        href={t.href ?? terminalWorkHref(t)}
                         count={t.subagentCount}
-                        local
+                        local={!t.work}
                         onNavigate={onNavigate}
                       />
                     )}

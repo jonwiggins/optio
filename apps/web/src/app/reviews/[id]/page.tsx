@@ -12,9 +12,10 @@ import { ErrorBoundary } from "@/components/error-boundary";
 import { RunPanes } from "@/components/work-detail/run-panes";
 import { LogViewer } from "@/components/log-viewer";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import { StatePipelineStrip } from "@/components/state-pipeline-strip";
 import { PrStatusBar } from "@/components/pr-status-bar";
+import { ComposerPanel } from "@/components/work-detail/conversation";
 import { ChatComposer } from "@/components/chat-box";
 import type { UserMessage } from "@/components/log-viewer";
 import { ReviewPipelineTimeline } from "@/components/review-pipeline-timeline";
@@ -348,90 +349,85 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
           : undefined;
 
   return (
-    <div className="flex flex-col h-full">
-      <DetailHeader
-        switchWork
-        icon={
-          <AgentAvatar runtime={runs[0]?.metadata?.agentType} origin={{ spawnedBy: "review" }} />
-        }
-        title={`Review: PR #${review.prNumber}`}
-        subtitle={
-          <>
-            <PrIcon colored={false} className="w-3.5 h-3.5" />
-            <span>
-              {review.repoOwner}/{review.repoName} · #{review.prNumber}
-            </span>
-            <a
-              href={review.prUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 hover:text-primary"
-            >
-              View on {review.prUrl.includes("gitlab") ? "GitLab" : "GitHub"}
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </>
-        }
-        state={review.state}
-        extraBadges={
-          review.origin === "auto" ? (
-            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary">
-              <Zap className="w-3 h-3" />
-              Auto
-            </span>
-          ) : null
-        }
-        metaItems={[
-          <>
-            <Clock className="w-3 h-3" />
-            Updated {formatRelativeTime(review.updatedAt)}
-          </>,
-        ]}
-        rightSlot={
-          <>
-            {["ready", "stale", "submitted", "failed"].includes(review.state) && (
-              <button
-                onClick={handleReReview}
-                disabled={reReviewing}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs hover:bg-primary/20 disabled:opacity-50"
-                title="Launch a fresh review run"
-              >
-                {reReviewing ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <RotateCcw className="w-3 h-3" />
-                )}
-                Re-review
-              </button>
-            )}
-            {!["cancelled", "submitted"].includes(review.state) && (
-              <button
-                onClick={handleCancel}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-error/10 text-error text-xs hover:bg-error/20"
-              >
-                <XCircle className="w-3 h-3" />
-                Cancel
-              </button>
-            )}
+    <RunWorkspace
+      icon={<AgentAvatar runtime={runs[0]?.metadata?.agentType} origin={{ spawnedBy: "review" }} />}
+      title={`Review: PR #${review.prNumber}`}
+      subtitle={
+        <>
+          <PrIcon colored={false} className="w-3.5 h-3.5" />
+          <span>
+            {review.repoOwner}/{review.repoName} · #{review.prNumber}
+          </span>
+          <a
+            href={review.prUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 hover:text-primary"
+          >
+            View on {review.prUrl.includes("gitlab") ? "GitLab" : "GitHub"}
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </>
+      }
+      state={review.state}
+      extraBadges={
+        review.origin === "auto" ? (
+          <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md bg-primary/10 text-primary">
+            <Zap className="w-3 h-3" />
+            Auto
+          </span>
+        ) : null
+      }
+      metaItems={[
+        <>
+          <Clock className="w-3 h-3" />
+          Updated {formatRelativeTime(review.updatedAt)}
+        </>,
+      ]}
+      rightSlot={
+        <>
+          {["ready", "stale", "submitted", "failed"].includes(review.state) && (
             <button
-              onClick={fetchAll}
-              className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted"
-              title="Refresh"
+              onClick={handleReReview}
+              disabled={reReviewing}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs hover:bg-primary/20 disabled:opacity-50"
+              title="Launch a fresh review run"
             >
-              <RefreshCw className="w-4 h-4" />
+              {reReviewing ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <RotateCcw className="w-3 h-3" />
+              )}
+              Re-review
             </button>
-          </>
-        }
-        actions={
-          <StatePipelineStrip
-            steps={PIPELINE_STEPS}
-            current={pipelineCurrent}
-            errorAtCurrent={review.state === "stale"}
-            terminal={terminal}
-          />
-        }
-      />
-
+          )}
+          {!["cancelled", "submitted"].includes(review.state) && (
+            <button
+              onClick={handleCancel}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-error/10 text-error text-xs hover:bg-error/20"
+            >
+              <XCircle className="w-3 h-3" />
+              Cancel
+            </button>
+          )}
+          <button
+            onClick={fetchAll}
+            className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted"
+            title="Refresh"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        </>
+      }
+      actions={
+        <StatePipelineStrip
+          steps={PIPELINE_STEPS}
+          current={pipelineCurrent}
+          errorAtCurrent={review.state === "stale"}
+          terminal={terminal}
+        />
+      }
+    >
       <div className="shrink-0 border-b border-border bg-bg-card py-2">
         <div className="page-column">
           <PrStatusBar
@@ -813,7 +809,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
               LogViewer's userMessages), and the agent's reply comes back as
               part of the chat run's log output. */}
               {hasDraft && (
-                <div className="shrink-0 border-t border-border bg-bg-card px-4 py-2.5">
+                <ComposerPanel>
                   <ChatComposer
                     value={chatInput}
                     onChange={setChatInput}
@@ -821,7 +817,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                     sending={chatSending}
                     placeholder="Ask the reviewer a follow-up, or request a change..."
                   />
-                </div>
+                </ComposerPanel>
               )}
             </div>
           }
@@ -835,6 +831,6 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
           }
         />
       </div>
-    </div>
+    </RunWorkspace>
   );
 }

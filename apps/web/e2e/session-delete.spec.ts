@@ -62,8 +62,26 @@ test("session rail ends a live row first, deletes it once stopped after confirmi
     expect((await request.get(`${API}/api/local/terminals/${target.id}`)).status()).toBe(404);
 
     // Deleting the open session moves to the next row in the rail, not /work.
-    await page.goto(`/work/${current.id}`);
-    await page.getByRole("searchbox", { name: "Search sessions", exact: true }).fill(fixture);
+    // Simulate a cold load. Search must belong to the resolved workspace,
+    // even when identity loads after the session page.
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/auth/me", async (route) => {
+      await ready;
+      await route.continue();
+    });
+    const search = page.getByRole("searchbox", { name: "Search sessions", exact: true });
+    try {
+      await page.goto(`/work/${current.id}`);
+      await expect(page.getByRole("complementary", { name: "Session sidebar" })).toBeVisible();
+      expect(await search.count()).toBe(0);
+    } finally {
+      release();
+    }
+    await search.fill(fixture);
+    await expect(search).toHaveValue(fixture);
     await expect(page.getByRole("button", { name: `End ${liveTitle}`, exact: true })).toBeEnabled();
     await page.getByRole("button", { name: `Delete ${current.title}`, exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
