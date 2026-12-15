@@ -49,16 +49,18 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   const session = useWorkSession();
   const terminals = useLocalFeedStore((s) => s.terminals);
   const workId = /^\/work\/([0-9a-f-]{36})$/i.exec(pathname)?.[1];
+  const jobRun = /^\/jobs\/[^/]+\/runs\/[^/]+$/.test(pathname);
   const knownLocal = terminals.some((t) => t.id === workId || t.taskId === workId);
   const inLocalTerminal =
+    (jobRun && session.pathname === pathname && session.local) ||
     /^\/local\/[^/]+$/.test(pathname) ||
     !!(workId && (session.pathname === pathname ? session.local : knownLocal || session.local));
   // Keep the rail mounted while another work id resolves, but forget the
   // pending-session fallback when navigating out to the rest of the app.
   useEffect(() => {
-    if (!workId)
+    if (!workId && !jobRun)
       useWorkSession.setState({ pathname: null, terminalId: null, local: false, pod: false });
-  }, [workId]);
+  }, [workId, jobRun]);
   const inPodSession = !!(workId && !inLocalTerminal && session.pod);
   const inSession = inLocalTerminal || inPodSession;
   // The attention watcher (favicon dot, tab badge, notifications for local

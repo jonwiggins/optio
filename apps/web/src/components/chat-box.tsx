@@ -1,16 +1,63 @@
 "use client";
 
-import { useCallback, useRef, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { Loader2, Send, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 
-/**
- * Auto-resizing textarea + send button + optional interrupt button. Used by
- * both the task page's mid-task messaging bar and the PR-review chat panel,
- * so they share the same Enter-to-send / Shift+Enter-for-newline behaviour
- * and auto-resize feel.
- */
+interface ChatInputProps {
+  value: string;
+  onChange: (next: string) => void;
+  onSend: () => void;
+  disabled?: boolean;
+  placeholder?: string;
+  rows?: number;
+}
+
+/** All chat surfaces share draft sizing and keyboard behavior. The caller
+ * determines whether to send immediately, queue a message or resume work. */
+export function ChatInput({
+  value,
+  onChange,
+  onSend,
+  disabled,
+  placeholder,
+  rows = 1,
+  inputRef,
+  label,
+  className,
+}: ChatInputProps & {
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  label?: string;
+  className?: string;
+}) {
+  const fallback = useRef<HTMLTextAreaElement>(null);
+  const ref = inputRef ?? fallback;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight) el.style.height = Math.min(el.scrollHeight, 160) + "px";
+  }, [ref, value]);
+  return (
+    <textarea
+      ref={ref}
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+      rows={rows}
+      placeholder={placeholder}
+      className={className ?? inputClass({ className: "min-w-0 flex-1 resize-none" })}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        if (!disabled && value.trim()) onSend();
+      }}
+    />
+  );
+}
+
 export function ChatComposer({
   value,
   onChange,
@@ -25,53 +72,28 @@ export function ChatComposer({
   interruptLabel = "Stop",
   /** Override the send button label (icon-only by default on small screens). */
   sendLabel = "Send",
-}: {
-  value: string;
-  onChange: (next: string) => void;
-  onSend: () => void;
+  sendTitle = sendLabel,
+}: ChatInputProps & {
   sending?: boolean;
-  disabled?: boolean;
-  placeholder?: string;
-  rows?: number;
+  sendTitle?: string;
   onInterrupt?: () => void;
   interruptLabel?: string;
   sendLabel?: string;
 }) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const autoResize = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
-  }, []);
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (!sending && value.trim()) onSend();
-    }
-  };
-
   const trimmed = value.trim();
   const canSend = !disabled && !sending && !!trimmed;
 
   return (
     <div className="flex gap-2 items-end">
-      <textarea
-        ref={textareaRef}
+      <ChatInput
         value={value}
-        onChange={(e) => {
-          onChange(e.target.value);
-          autoResize();
-        }}
-        onKeyDown={handleKeyDown}
+        onChange={onChange}
+        onSend={onSend}
         placeholder={placeholder}
         disabled={disabled || sending}
         rows={rows}
-        className={inputClass({ className: "flex-1 resize-none" })}
       />
-      <Button onClick={onSend} disabled={!canSend} title={sendLabel}>
+      <Button onClick={onSend} disabled={!canSend} title={sendTitle}>
         {sending ? <Loader2 className="animate-spin" /> : <Send />}
         <span className="hidden sm:inline">{sendLabel}</span>
       </Button>

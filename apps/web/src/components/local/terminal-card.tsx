@@ -29,7 +29,7 @@ const STATE_STYLES: Record<string, { label: string; className: string; pulse?: b
   error: { label: "Error", className: "text-text-muted bg-bg" },
 };
 
-export function localStateLabel(terminal: any): string {
+function localStateLabel(terminal: any): string {
   const style = STATE_STYLES[terminal.state] ?? STATE_STYLES.pending;
   return terminal.state === "pending" && terminal.pendingReason === "host_offline"
     ? "Host offline"

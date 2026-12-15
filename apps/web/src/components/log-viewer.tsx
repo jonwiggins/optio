@@ -6,6 +6,8 @@ import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import type { SubagentBatch, LocalTranscriptEntry } from "@optio/shared";
 import { ChildTranscript, SubagentInspector } from "./subagent-inspector";
+import { SessionExport } from "./work-detail/session-export";
+import { ChatDisplayControls, useChatDisplay } from "./local/chat-display-controls";
 import { LogMarkdown } from "./log-markdown";
 import {
   ArrowDown,
@@ -22,7 +24,6 @@ import {
   Pencil,
   Search,
   X,
-  Download,
   Filter,
   User,
   Check,
@@ -152,6 +153,7 @@ export function LogViewer({
   composer,
   emptyMessage,
 }: LogViewerProps) {
+  const display = useChatDisplay();
   const internal = useLogs(taskId ?? "");
   const { logs: allLogs, connected, capped, clear } = externalLogs ?? internal;
   const { logs, children } = useMemo(() => {
@@ -192,9 +194,6 @@ export function LogViewer({
   // Filter state
   const [logTypeFilter, setLogTypeFilter] = useState("");
 
-  // Export state
-  const [showExportMenu, setShowExportMenu] = useState(false);
-
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(id);
@@ -204,7 +203,7 @@ export function LogViewer({
     if (autoScroll && containerRef.current) {
       containerRef.current.scrollTop = containerRef.current.scrollHeight;
     }
-  }, [logs, autoScroll]);
+  }, [logs, autoScroll, display.style.fontSize, display.style.maxWidth]);
 
   const handleScroll = () => {
     if (!containerRef.current) return;
@@ -224,6 +223,9 @@ export function LogViewer({
   // Keyboard shortcut for search
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // A hidden pane or another transcript must not take focus from a search.
+      if (e.defaultPrevented || containerRef.current?.closest("[inert]")) return;
+      if (e.target instanceof Element && e.target.closest("dialog")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "f") {
         e.preventDefault();
         setSearchOpen(true);
@@ -290,16 +292,6 @@ export function LogViewer({
     if (searchMatches.length === 0) return;
     setCurrentMatchIndex((prev) => (prev - 1 + searchMatches.length) % searchMatches.length);
   }, [searchMatches.length]);
-
-  const handleExport = useCallback(
-    (format: string) => {
-      if (!taskId) return;
-      const url = api.exportTaskLogs(taskId, { format });
-      window.open(url, "_blank");
-      setShowExportMenu(false);
-    },
-    [taskId],
-  );
 
   // Group consecutive tool_use + tool_result pairs
   type LogGroup =
@@ -469,6 +461,7 @@ export function LogViewer({
             )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          <ChatDisplayControls />
           {/* Log type filter */}
           <div className="relative">
             <select
@@ -526,43 +519,28 @@ export function LogViewer({
           >
             <Search className="w-3.5 h-3.5" />
           </button>
-          {/* Export dropdown (only available when taskId is set) */}
-          {taskId && (
-            <div className="relative">
-              <button
-                onClick={() => setShowExportMenu(!showExportMenu)}
-                className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted/50 hover:text-text-muted transition-colors"
-                title="Export logs"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
-              {showExportMenu && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setShowExportMenu(false)} />
-                  <div className="absolute right-0 top-full mt-1 z-20 glass-tooltip rounded-lg py-1 min-w-[140px]">
-                    <button
-                      onClick={() => handleExport("json")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as JSON
-                    </button>
-                    <button
-                      onClick={() => handleExport("plaintext")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as Text
-                    </button>
-                    <button
-                      onClick={() => handleExport("markdown")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as Markdown
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          <SessionExport
+            serverExport={
+              taskId
+                ? (format) => window.open(api.exportTaskLogs(taskId, { format }), "_blank")
+                : undefined
+            }
+            entries={() =>
+              [
+                ...logs.map((l) => ({
+                  time: l.timestamp,
+                  label: l.logType ?? l.stream,
+                  text: l.content,
+                })),
+                ...(userMessages ?? []).map((m) => ({
+                  time: m.timestamp,
+                  label: "You (" + m.status + ")",
+                  text: m.text,
+                })),
+              ].sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
+            }
+          />
+
           <button
             onClick={clear}
             className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted/50 hover:text-text-muted transition-colors"
@@ -575,6 +553,8 @@ export function LogViewer({
 
       {/* Log content */}
       <div
+        onKeyDown={display.onKeyDown}
+        tabIndex={0}
         ref={containerRef}
         onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-auto overscroll-contain px-4 py-4 font-mono text-xs leading-6 relative"
@@ -586,95 +566,97 @@ export function LogViewer({
               : (emptyMessage ?? "Waiting for output...")}
           </div>
         ) : (
-          timeline.map((item, ti) => {
-            const prev = ti > 0 ? timeline[ti - 1] : null;
-            const prevEnd =
-              prev && prev.kind === "group"
-                ? prev.endTs
-                : prev && prev.kind === "user"
-                  ? prev.ts
-                  : null;
-            const gapMs = prevEnd ? new Date(item.ts).getTime() - new Date(prevEnd).getTime() : 0;
+          <div className="mx-auto" style={display.style}>
+            {timeline.map((item, ti) => {
+              const prev = ti > 0 ? timeline[ti - 1] : null;
+              const prevEnd =
+                prev && prev.kind === "group"
+                  ? prev.endTs
+                  : prev && prev.kind === "user"
+                    ? prev.ts
+                    : null;
+              const gapMs = prevEnd ? new Date(item.ts).getTime() - new Date(prevEnd).getTime() : 0;
 
-            if (item.kind === "user") {
+              if (item.kind === "user") {
+                return (
+                  <Fragment key={`user-${item.userIdx}`}>
+                    {gapMs > 10000 && <TimeGap ms={gapMs} />}
+                    <div className="flex gap-2.5 my-3 px-3 py-2 rounded-xl bg-primary/5 border border-primary/10">
+                      <span
+                        className="text-[10px] leading-6 text-text-muted/25 tabular-nums shrink-0 select-none w-[54px] text-right"
+                        title={new Date(item.msg.timestamp).toLocaleString()}
+                      >
+                        {formatTime(item.msg.timestamp)}
+                      </span>
+                      <div className="flex items-center gap-2 py-1 flex-1 min-w-0">
+                        <User className="w-3 h-3 text-primary shrink-0" />
+                        <span className="text-xs font-medium text-primary font-sans">You:</span>
+                        <span className="leading-relaxed text-text/90 whitespace-pre-wrap break-words min-w-0 font-sans">
+                          {item.msg.text}
+                        </span>
+                        <span className="ml-auto shrink-0">
+                          {item.msg.status === "sending" && (
+                            <Loader2 className="w-3 h-3 text-text-muted/40 animate-spin" />
+                          )}
+                          {item.msg.status === "sent" && (
+                            <Check className="w-3 h-3 text-success/60" />
+                          )}
+                          {item.msg.status === "failed" && (
+                            <AlertCircle className="w-3 h-3 text-error/60" />
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </Fragment>
+                );
+              }
+
+              const group = item.group;
+              const isMatch =
+                group.type === "tool_call"
+                  ? matchIndexSet.has(group.index) ||
+                    (group.result && matchIndexSet.has(group.index + 1))
+                  : matchIndexSet.has(group.index);
+              const isCurrent =
+                group.type === "tool_call"
+                  ? currentHighlightIdx === group.index || currentHighlightIdx === group.index + 1
+                  : currentHighlightIdx === group.index;
+
               return (
-                <Fragment key={`user-${item.userIdx}`}>
+                <Fragment key={`group-${group.index}`}>
                   {gapMs > 10000 && <TimeGap ms={gapMs} />}
-                  <div className="flex gap-2.5 my-3 px-3 py-2 rounded-xl bg-primary/5 border border-primary/10">
+                  <div
+                    className={cn(
+                      "flex gap-2.5",
+                      isMatch && "bg-warning/5 -mx-2 px-2 rounded",
+                      isCurrent && "ring-1 ring-warning/50 bg-warning/10",
+                    )}
+                    data-log-index={group.index}
+                  >
                     <span
                       className="text-[10px] leading-6 text-text-muted/25 tabular-nums shrink-0 select-none w-[54px] text-right"
-                      title={new Date(item.msg.timestamp).toLocaleString()}
+                      title={new Date(item.ts).toLocaleString()}
                     >
-                      {formatTime(item.msg.timestamp)}
+                      {formatTime(item.ts)}
                     </span>
-                    <div className="flex items-center gap-2 py-1 flex-1 min-w-0">
-                      <User className="w-3 h-3 text-primary shrink-0" />
-                      <span className="text-xs font-medium text-primary font-sans">You:</span>
-                      <span className="text-sm leading-relaxed text-text/90 whitespace-pre-wrap break-words min-w-0 font-sans">
-                        {item.msg.text}
-                      </span>
-                      <span className="ml-auto shrink-0">
-                        {item.msg.status === "sending" && (
-                          <Loader2 className="w-3 h-3 text-text-muted/40 animate-spin" />
-                        )}
-                        {item.msg.status === "sent" && (
-                          <Check className="w-3 h-3 text-success/60" />
-                        )}
-                        {item.msg.status === "failed" && (
-                          <AlertCircle className="w-3 h-3 text-error/60" />
-                        )}
-                      </span>
+                    <div className="flex-1 min-w-0">
+                      {group.type === "tool_call" ? (
+                        <ToolCallGroup
+                          group={group}
+                          isCollapsed={collapsed.has(group.index)}
+                          onToggle={() => toggleCollapse(group.index)}
+                          showResults={showResults}
+                          searchQuery={searchQuery}
+                        />
+                      ) : (
+                        <LogLine log={group.entry} searchQuery={searchQuery} />
+                      )}
                     </div>
                   </div>
                 </Fragment>
               );
-            }
-
-            const group = item.group;
-            const isMatch =
-              group.type === "tool_call"
-                ? matchIndexSet.has(group.index) ||
-                  (group.result && matchIndexSet.has(group.index + 1))
-                : matchIndexSet.has(group.index);
-            const isCurrent =
-              group.type === "tool_call"
-                ? currentHighlightIdx === group.index || currentHighlightIdx === group.index + 1
-                : currentHighlightIdx === group.index;
-
-            return (
-              <Fragment key={`group-${group.index}`}>
-                {gapMs > 10000 && <TimeGap ms={gapMs} />}
-                <div
-                  className={cn(
-                    "flex gap-2.5",
-                    isMatch && "bg-warning/5 -mx-2 px-2 rounded",
-                    isCurrent && "ring-1 ring-warning/50 bg-warning/10",
-                  )}
-                  data-log-index={group.index}
-                >
-                  <span
-                    className="text-[10px] leading-6 text-text-muted/25 tabular-nums shrink-0 select-none w-[54px] text-right"
-                    title={new Date(item.ts).toLocaleString()}
-                  >
-                    {formatTime(item.ts)}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    {group.type === "tool_call" ? (
-                      <ToolCallGroup
-                        group={group}
-                        isCollapsed={collapsed.has(group.index)}
-                        onToggle={() => toggleCollapse(group.index)}
-                        showResults={showResults}
-                        searchQuery={searchQuery}
-                      />
-                    ) : (
-                      <LogLine log={group.entry} searchQuery={searchQuery} />
-                    )}
-                  </div>
-                </div>
-              </Fragment>
-            );
-          })
+            })}
+          </div>
         )}
       </div>
 
@@ -799,7 +781,7 @@ export function LogLine({
               </div>
             );
           }
-          return <LogMarkdown content={joined} className="py-0.5 text-text/90" />;
+          return <LogMarkdown content={joined} className="chat-md py-0.5 text-text/90" />;
         }
         return null;
       }
@@ -918,5 +900,5 @@ export function LogLine({
       </div>
     );
   }
-  return <LogMarkdown content={log.content} className="py-0.5 text-text/90" />;
+  return <LogMarkdown content={log.content} className="chat-md py-0.5 text-text/90" />;
 }

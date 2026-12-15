@@ -26,6 +26,26 @@ On **New work**, choose **Standard** (the default) or **Compact** at the top. Co
 
 Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled run**, **Persistent agent** — but any point in the space is reachable.
 
+## Working in a session on the web
+
+**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The session sidebar still has the controls for the current machine or pod sessions.
+
+| Work                                    | Where to look                              | What stays specific to this work                                                  |
+| --------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------- |
+| Repo Task on a machine or pod           | Session and Details                        | Plan approval, PRs, subtasks, pipeline, activity, retry and resume                |
+| Job run on a machine or pod             | Session and Details                        | Parameters, output, cost, tokens, pipeline and a link to its definition           |
+| PR review                               | Session and Details                        | Draft, verdict, follow-up messages and review pipeline                            |
+| Interactive pod                         | Chat and available shells                  | Approvals, message queue, checkout terminals and PR creation when available       |
+| Local terminal or automation run        | Terminal and Chat when a transcript exists | Machine queue, pinning, notifications, recorded output and supported chat resumes |
+| Persistent agent                        | Inbox and Live activity under Chat         | Messages wake the agent. Turns and Config retain history and settings             |
+| Recurring Task, Job or Local automation | Open a prior run from its definition       | Triggers, scheduling and edits belong to the definition                           |
+
+Drag the divider or use its arrow keys to adjust the panes. On narrow screens the pane labels become buttons. Switching panes keeps the session mounted. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
+
+Task and Job links follow the latest Local attempt by default. Use the session picker to inspect an earlier attempt. Its URL includes `?session=<terminal-id>`. The terminal controls act on that attempt, while the run header still refers to the run. **Open current session** returns to following retries.
+
+Local conversations and log views share text size and reading width. Search includes folded Local tool steps. **Export loaded entries** saves the entries available in this browser, including tool output, as JSON, text or Markdown. Older or truncated output may be missing. **Export logs** on a pod Task uses its server log history.
+
 ## From attributes to a storage kind
 
 Which row a piece of work becomes is a pure function of the attributes (`deriveKind` in `model.ts`):

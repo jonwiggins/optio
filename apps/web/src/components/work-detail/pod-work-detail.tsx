@@ -210,6 +210,7 @@ export function PodWorkDetail({ id }: { id: string }) {
   return (
     <div className="@container h-full flex flex-col">
       <DetailHeader
+        switchWork
         icon={
           <AgentAvatar
             origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}

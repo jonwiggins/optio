@@ -1,3 +1,4 @@
+import { WorkSwitcher } from "./work-detail/work-switcher";
 import type { ReactNode } from "react";
 import { StateBadge } from "@/components/state-badge";
 import { PAGE_COLUMN } from "@/components/ui/page";
@@ -22,9 +23,11 @@ export function DetailHeader({
   metaItems,
   rightSlot,
   actions,
+  switchWork = false,
   compact = false,
   extraBadges,
 }: {
+  switchWork?: boolean;
   compact?: boolean;
   title: ReactNode;
   /** Work identity displayed beside the title. */
@@ -55,6 +58,7 @@ export function DetailHeader({
             {subtitle && (
               <div className="flex flex-wrap items-center gap-2 mb-2 text-xs text-text-muted">
                 {subtitle}
+                {switchWork && <WorkSwitcher />}
               </div>
             )}
             <div className="flex items-center gap-3 flex-wrap">
@@ -64,6 +68,7 @@ export function DetailHeader({
               </h1>
               {state && <StateBadge state={state} isStalled={isStalled} prUrl={prUrl} />}
               {extraBadges}
+              {!subtitle && switchWork && <WorkSwitcher />}
             </div>
             {metaItems && metaItems.length > 0 && (
               <div className="flex items-center gap-x-4 gap-y-2 mt-2 text-xs text-text-muted flex-wrap">
