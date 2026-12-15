@@ -148,10 +148,6 @@ export default function SetupPage() {
   const [claudeVertexServiceAccountKey, setClaudeVertexServiceAccountKey] = useState("");
   const [claudeVertexKeyError, setClaudeVertexKeyError] = useState("");
 
-  // Step 3: Codex auth mode
-  const [codexAuthMode, setCodexAuthMode] = useState<"api-key" | "app-server">("api-key");
-  const [codexAppServerUrl, setCodexAppServerUrl] = useState("");
-
   // Step 3: Copilot token
   const [copilotToken, setCopilotToken] = useState("");
   const [copilotValidated, setCopilotValidated] = useState(false);
@@ -205,13 +201,11 @@ export default function SetupPage() {
   // context and will not find them, so we default to the organization's
   // ("global") for admins and private ("user") otherwise.
   const [agentSecretScope, setAgentSecretScope] = useState<"global" | "user">("global");
-  // Only admins (or anyone, when auth is disabled) may store the organization's
-  // secrets; until the account is known the choice stays open.
-  const { isAdmin, loaded: userLoaded } = useCurrentUser();
-  const canSetGlobalSecrets = !userLoaded || isAdmin;
+  // Use the same deployment permission as the global secrets endpoint.
+  const { canManageDeploymentSecrets: canSetGlobalSecrets, loaded: userLoaded } = useCurrentUser();
   useEffect(() => {
-    if (userLoaded) setAgentSecretScope(isAdmin ? "global" : "user");
-  }, [userLoaded, isAdmin]);
+    if (userLoaded) setAgentSecretScope(canSetGlobalSecrets ? "global" : "user");
+  }, [userLoaded, canSetGlobalSecrets]);
 
   // Step 6: Tickets — per-repo GitHub Issues toggles + a list of external trackers
   const [githubIssueRepos, setGithubIssueRepos] = useState<Record<string, boolean>>({});
@@ -335,8 +329,7 @@ export default function SetupPage() {
         ? claudeVertexProject.trim().length > 0
         : anthropicValidated;
 
-  const codexReady =
-    codexAuthMode === "app-server" ? codexAppServerUrl.trim().length > 0 : openaiValidated;
+  const codexReady = openaiValidated;
 
   const copilotReady = copilotValidated;
 
@@ -585,8 +578,14 @@ export default function SetupPage() {
   const saveAgentKeysStep = async () => {
     setLoading(true);
     try {
-      // Save Claude auth mode as a secret so the worker knows which mode to use
-      await api.createSecret({ name: "CLAUDE_AUTH_MODE", value: claudeAuthMode });
+      // An untouched selector (including a detected subscription) must never
+      // change the default. Save the mode only after its credential, in the same scope.
+      const saveClaudeMode = () =>
+        api.createSecret({
+          name: "CLAUDE_AUTH_MODE",
+          value: claudeAuthMode,
+          scope: agentSecretScope,
+        });
 
       if (claudeAuthMode === "api-key" && anthropicKey.trim() && anthropicValidated) {
         await api.createSecret({
@@ -594,6 +593,7 @@ export default function SetupPage() {
           value: anthropicKey,
           scope: agentSecretScope,
         });
+        await saveClaudeMode();
       }
       if (claudeAuthMode === "oauth-token" && oauthToken.trim()) {
         await api.createSecret({
@@ -601,16 +601,19 @@ export default function SetupPage() {
           value: oauthToken,
           scope: agentSecretScope,
         });
+        await saveClaudeMode();
       }
       if (claudeAuthMode === "vertex-ai" && claudeVertexProject.trim()) {
         await api.createSecret({
           name: "CLAUDE_VERTEX_PROJECT_ID",
           value: claudeVertexProject.trim(),
+          scope: agentSecretScope,
         });
         if (claudeVertexRegion.trim()) {
           await api.createSecret({
             name: "CLAUDE_VERTEX_REGION",
             value: claudeVertexRegion.trim(),
+            scope: agentSecretScope,
           });
         }
         if (claudeVertexServiceAccountKey.trim()) {
@@ -631,6 +634,7 @@ export default function SetupPage() {
             await api.createSecret({
               name: "CLAUDE_VERTEX_SERVICE_ACCOUNT_KEY",
               value: claudeVertexServiceAccountKey,
+              scope: agentSecretScope,
             });
           } catch (e) {
             if (e instanceof Error) {
@@ -639,16 +643,18 @@ export default function SetupPage() {
             throw new Error("Service account key must be valid JSON");
           }
         }
+        await saveClaudeMode();
       }
-      // Save Codex auth mode and credentials
-      if (codexAuthMode === "app-server" && codexAppServerUrl.trim()) {
-        await api.createSecret({ name: "CODEX_AUTH_MODE", value: "app-server" });
-        await api.createSecret({ name: "CODEX_APP_SERVER_URL", value: codexAppServerUrl.trim() });
-      } else if (openaiKey.trim() && openaiValidated) {
-        await api.createSecret({ name: "CODEX_AUTH_MODE", value: "api-key" });
+      if (openaiKey.trim() && openaiValidated) {
         await api.createSecret({
           name: "OPENAI_API_KEY",
           value: openaiKey,
+          scope: agentSecretScope,
+        });
+        // Change the default only after its key is saved, in the same scope.
+        await api.createSecret({
+          name: "CODEX_AUTH_MODE",
+          value: "api-key",
           scope: agentSecretScope,
         });
       }
@@ -1348,7 +1354,7 @@ export default function SetupPage() {
                     />
                     <div className="flex-1">
                       <span className="text-sm font-medium">
-                        Organization — shared by everyone in the workspace
+                        Organization — shared across this deployment
                       </span>
                       <p className="text-xs text-text-muted mt-0.5">
                         All users and all background tasks (ticket sync, scheduled, webhooks) can
@@ -1357,8 +1363,8 @@ export default function SetupPage() {
                           <>
                             {" "}
                             <span className="text-warning">
-                              Requires <code>admin</code> role — ask a workspace admin to run setup
-                              or store these for the organization on the Secrets page.
+                              Ask a deployment admin to save shared credentials in Settings →
+                              Integrations.
                             </span>
                           </>
                         )}
@@ -1680,133 +1686,53 @@ export default function SetupPage() {
                   )}
                 </div>
 
-                {/* Codex auth mode selector */}
-                <div className="space-y-2">
-                  <label
-                    className={cn(
-                      "flex items-start gap-3 p-3 rounded-md border cursor-pointer transition-colors",
-                      codexAuthMode === "app-server"
-                        ? "border-primary bg-primary/5"
-                        : "border-border hover:border-text-muted",
-                    )}
-                  >
+                <p className="text-xs text-text-muted">
+                  Pods use an OpenAI API key.
+                  {!offline && " Get a key from platform.openai.com."} To use your ChatGPT login,
+                  choose My machine in New work and sign in with Codex there.
+                </p>
+                <div className="mt-2 space-y-2">
+                  <div className="flex gap-2">
                     <input
-                      type="radio"
-                      name="codex-auth"
-                      checked={codexAuthMode === "app-server"}
-                      onChange={() => setCodexAuthMode("app-server")}
-                      className="mt-0.5"
+                      type="password"
+                      aria-label="OpenAI API key"
+                      value={openaiKey}
+                      onChange={(e) => {
+                        setOpenaiKey(e.target.value);
+                        setOpenaiValidated(false);
+                        setOpenaiError("");
+                      }}
+                      onPaste={(e) => {
+                        e.preventDefault();
+                        const pasted = e.clipboardData.getData("text").trim();
+                        if (pasted) {
+                          setOpenaiKey(pasted);
+                          setOpenaiValidated(false);
+                          setOpenaiError("");
+                          setTimeout(() => validateOpenai(pasted), 50);
+                        }
+                      }}
+                      placeholder="sk-..."
+                      className={inputClass({ className: "flex-1 bg-bg-card" })}
                     />
-                    <div className="flex-1">
-                      <span className="text-sm font-medium">
-                        Use ChatGPT subscription (app-server)
-                      </span>
-                      <p className="text-xs text-text-muted mt-0.5">
-                        Run Codex CLI with your ChatGPT Plus/Pro plan — no API key costs. Start the
-                        Codex desktop app or run{" "}
-                        <code className="px-1 py-0.5 bg-bg-card rounded text-primary text-[11px]">
-                          codex --app-server
-                        </code>{" "}
-                        locally, then provide the WebSocket endpoint below.
-                      </p>
-                      {codexAuthMode === "app-server" && (
-                        <div className="mt-3 space-y-2">
-                          <div>
-                            <p className="text-xs text-text-muted mb-1.5">
-                              App-server WebSocket endpoint:
-                            </p>
-                            <input
-                              type="text"
-                              value={codexAppServerUrl}
-                              onChange={(e) => setCodexAppServerUrl(e.target.value)}
-                              onPaste={(e) => {
-                                e.preventDefault();
-                                const pasted = e.clipboardData.getData("text").trim();
-                                if (pasted) {
-                                  setCodexAppServerUrl(pasted);
-                                }
-                              }}
-                              placeholder="ws://localhost:3900/v1/connect"
-                              className={inputClass({ className: "bg-bg-card font-mono" })}
-                            />
-                          </div>
-                          {codexAppServerUrl.trim().length > 0 && (
-                            <span className="text-xs text-success flex items-center gap-1">
-                              <Check className="w-3 h-3" /> Endpoint configured
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </label>
-
-                  <label
-                    className={cn(
-                      "flex items-start gap-3 p-3 rounded-md border cursor-pointer transition-colors",
-                      codexAuthMode === "api-key"
-                        ? "border-primary bg-primary/5"
-                        : "border-border hover:border-text-muted",
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name="codex-auth"
-                      checked={codexAuthMode === "api-key"}
-                      onChange={() => setCodexAuthMode("api-key")}
-                      className="mt-0.5"
-                    />
-                    <div className="flex-1">
-                      <span className="text-sm font-medium">Use API key</span>
-                      <p className="text-xs text-text-muted mt-0.5">
-                        Pay-per-use via the OpenAI API.
-                        {!offline && " Get a key from platform.openai.com."}
-                      </p>
-                      {codexAuthMode === "api-key" && (
-                        <div className="mt-2 space-y-2">
-                          <div className="flex gap-2">
-                            <input
-                              type="password"
-                              value={openaiKey}
-                              onChange={(e) => {
-                                setOpenaiKey(e.target.value);
-                                setOpenaiValidated(false);
-                                setOpenaiError("");
-                              }}
-                              onPaste={(e) => {
-                                e.preventDefault();
-                                const pasted = e.clipboardData.getData("text").trim();
-                                if (pasted) {
-                                  setOpenaiKey(pasted);
-                                  setOpenaiValidated(false);
-                                  setOpenaiError("");
-                                  setTimeout(() => validateOpenai(pasted), 50);
-                                }
-                              }}
-                              placeholder="sk-..."
-                              className={inputClass({ className: "flex-1 bg-bg-card" })}
-                            />
-                            <Button
-                              variant="secondary"
-                              onClick={() => validateOpenai()}
-                              disabled={loading || !openaiKey.trim() || openaiValidated}
-                            >
-                              {loading ? <Loader2 className="animate-spin" /> : "Validate"}
-                            </Button>
-                          </div>
-                          {openaiError && (
-                            <p className="text-error text-xs flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3" /> {openaiError}
-                            </p>
-                          )}
-                          {openaiValidated && (
-                            <p className="text-success text-xs flex items-center gap-1">
-                              <CheckCircle className="w-3 h-3" /> API key valid
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </label>
+                    <Button
+                      variant="secondary"
+                      onClick={() => validateOpenai()}
+                      disabled={loading || !openaiKey.trim() || openaiValidated}
+                    >
+                      {loading ? <Loader2 className="animate-spin" /> : "Validate"}
+                    </Button>
+                  </div>
+                  {openaiError && (
+                    <p className="text-error text-xs flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3" /> {openaiError}
+                    </p>
+                  )}
+                  {openaiValidated && (
+                    <span className="text-xs text-success flex items-center gap-1">
+                      <CheckCircle className="w-3 h-3" /> API key valid
+                    </span>
+                  )}
                 </div>
               </div>
 

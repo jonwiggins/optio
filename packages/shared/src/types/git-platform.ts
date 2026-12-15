@@ -20,6 +20,9 @@ export interface PullRequest {
   draft: boolean;
   headSha: string;
   baseBranch: string;
+  /** The target repository, independent of the head fork. */
+  baseRepo?: string;
+  baseRepoId?: string;
   /** The PR's head / source branch, when the platform reports it. */
   headBranch?: string;
   /** `owner/repo` the head branch lives in (differs from the base repo for a fork), when known. */
@@ -60,6 +63,9 @@ export interface PrCheckDetails {
 
 export interface Review {
   author: string;
+  /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+  authorId?: string;
+  commitId?: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
   body: string;
 }
@@ -149,7 +155,13 @@ export interface GitPlatform {
    */
   findPullRequestsByHeadPrefix(ri: RepoIdentifier, prefix: string): Promise<PullRequest[]>;
   getCheckDetails?(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails>;
-  getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]>;
+  /** The final merge check must include all CI sources and refuse incomplete results. */
+  getCIChecks(
+    ri: RepoIdentifier,
+    commitSha: string,
+    options?: { forMerge: boolean },
+  ): Promise<CICheck[]>;
+  canApprove?(ri: RepoIdentifier, review: Review): Promise<boolean>;
   getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]>;
   getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]>;
   getIssueComments(ri: RepoIdentifier, issueOrPrNumber: number): Promise<IssueComment[]>;

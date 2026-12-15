@@ -111,7 +111,13 @@ function WorkCard({ row, viewerId }: { row: WorkRow; viewerId: string | null }) 
         <WhereIcon aria-hidden className="size-3.5 shrink-0" />
         <span className="truncate font-mono">{place}</span>
       </div>
-      <WorkLinkBadges links={row.links ?? []} size="xs" max={2} className="relative z-10 mt-2" />
+      <WorkLinkBadges
+        sessionId={row.id}
+        links={row.links ?? []}
+        size="xs"
+        max={2}
+        className="relative z-10 mt-2"
+      />
       <WorkRowMeta row={row} className="mt-3 flex-wrap border-t border-border/70 pt-2" />
     </article>
   );

@@ -497,7 +497,13 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                         </div>
                       )}
                       {links.length > 0 && (
-                        <WorkLinkBadges links={links} size="xs" max={2} className="mt-1.5" />
+                        <WorkLinkBadges
+                          sessionId={t.id}
+                          links={links}
+                          size="xs"
+                          max={2}
+                          className="mt-1.5"
+                        />
                       )}
                     </div>
                     {(active ||

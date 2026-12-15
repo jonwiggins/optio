@@ -1,3 +1,4 @@
+import { directoryPairing } from "../../local/pairing.js";
 import { Command } from "commander";
 import { dim } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
@@ -7,10 +8,11 @@ import { friendlyError } from "../../utils/errors.js";
 
 export const localDirsCommand = new Command("dirs")
   .description("List the Optio Local directory allowlist")
+  .option("--pairing <name>", "Use this Local deployment")
   .action(async (_opts, cmd) => {
     try {
-      void cmd;
-      const config = loadLocalConfig();
+      const pairing = directoryPairing(cmd.optsWithGlobals());
+      const config = pairing ?? loadLocalConfig();
 
       if (isJsonMode()) {
         outputJson(config.dirs);

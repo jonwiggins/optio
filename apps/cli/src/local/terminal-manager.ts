@@ -21,6 +21,7 @@ import {
 } from "@optio/shared";
 import type { AttentionTracker } from "./attention.js";
 import { buildAgentCommand } from "./agent-command.js";
+import { lookupSession } from "./session-lookup.js";
 import type { ClaudeCliCaps } from "./cli-probes.js";
 import { buildPreview } from "./preview.js";
 import { RingBuffer } from "./ring-buffer.js";
@@ -54,6 +55,8 @@ interface ManagedTerminal {
   pty: IPty;
   /** The working dir it was spawned in. */
   dir: string;
+  claimId?: string;
+  codexRollout?: string;
   ring: RingBuffer;
   /** What is on screen (see ScreenModel): the source for previews and links. */
   screen: ScreenModel;
@@ -81,6 +84,7 @@ interface ManagedTerminal {
 
 export interface TerminalManagerOptions {
   send: (msg: LocalDaemonMessage) => void;
+  lookupClaim?: typeof lookupSession;
   attention: AttentionTracker;
   /** Current allowlist (absolute paths); re-read on every spawn. */
   getAllowedDirs: () => string[];
@@ -99,12 +103,24 @@ export interface TerminalManagerOptions {
 
 export class TerminalManager {
   private readonly terminals = new Map<string, ManagedTerminal>();
+  // Object identity separates a cancelled lookup from a retry of the same id.
+  private readonly checking = new Map<string, { sessionId: string }>();
 
   constructor(private readonly opts: TerminalManagerOptions) {}
 
   /** Known: running, or exited with its final frames not yet sent. */
   has(terminalId: string): boolean {
     return this.terminals.has(terminalId);
+  }
+
+  /** A claimed parent gives us no authority over separate child histories. */
+  canReadSubagents(terminalId: string): boolean {
+    const term = this.terminals.get(terminalId);
+    return !!term && !term.claimId;
+  }
+
+  cancelPendingClaims(): void {
+    this.checking.clear();
   }
 
   /** Only available until the final frames (including a late Stop hook) are sent. */
@@ -119,10 +135,15 @@ export class TerminalManager {
   }
 
   /** The PTY process of each terminal still running (its shell or agent CLI), and its dir. */
-  livePids(): Array<{ terminalId: string; pid: number; dir: string }> {
+  livePids(): Array<{ terminalId: string; pid: number; dir: string; codexRollout?: string }> {
     return [...this.terminals.values()]
       .filter((t) => !t.exited)
-      .map((t) => ({ terminalId: t.terminalId, pid: t.pty.pid, dir: t.dir }));
+      .map((t) => ({
+        terminalId: t.terminalId,
+        pid: t.pty.pid,
+        dir: t.dir,
+        codexRollout: t.codexRollout,
+      }));
   }
 
   /**
@@ -132,16 +153,56 @@ export class TerminalManager {
    * refuse the screen and exit code that follow.
    */
   terminalsSync(): LocalDaemonTerminalSync[] {
+    // Hello reconciles any omitted launches as exited. No unfinished check
+    // from the previous connection may launch a PTY after that snapshot.
+    this.cancelPendingClaims();
     return [...this.terminals.keys()].map((terminalId) => ({ terminalId, running: true }));
   }
 
-  spawn(msg: SpawnMessage): void {
+  async spawn(msg: SpawnMessage, authorize: () => boolean = () => true): Promise<void> {
+    if (this.checking.has(msg.terminalId)) return;
     if (this.terminals.has(msg.terminalId)) {
       // Duplicate spawn (e.g. server retry) — the terminal is already up.
       this.opts.send({ type: "started", terminalId: msg.terminalId });
       return;
     }
+    let pending: { sessionId: string } | undefined;
     try {
+      let claimId: string | undefined;
+      let codexRollout: string | undefined;
+      if (msg.spec.kind === "agent" && msg.spec.claimSession) {
+        const { agent, resumeSessionId } = msg.spec;
+        if (!resumeSessionId || (agent !== "claude-code" && agent !== "codex")) {
+          throw new Error("Invalid session claim");
+        }
+        claimId = resumeSessionId.toLowerCase();
+        if (
+          [...this.checking.values()].some((check) => check.sessionId === claimId) ||
+          [...this.terminals.values()].some((t) => !t.exited && t.claimId === claimId)
+        ) {
+          throw new Error("The session is already open in Optio");
+        }
+        // A claim may have waited for capacity or a reconnection. Check the
+        // actual transcript and process table again immediately before PTY creation.
+        pending = { sessionId: claimId };
+        this.checking.set(msg.terminalId, pending);
+        const allowedDirs = this.opts.getAllowedDirs();
+        const result = await (this.opts.lookupClaim ?? lookupSession)({
+          agent,
+          sessionId: claimId,
+          allowedDirs,
+        });
+        if (this.checking.get(msg.terminalId) !== pending) return;
+        if (result.error !== undefined) throw new Error(result.error);
+        if (result.session.live) throw new Error(`Session unavailable: ${result.session.live}`);
+        if (
+          result.session.dir !== msg.dir ||
+          JSON.stringify(allowedDirs) !== JSON.stringify(this.opts.getAllowedDirs())
+        ) {
+          throw new Error("The session directory or shared folders changed. Claim it again.");
+        }
+        if (agent === "codex") codexRollout = result.path;
+      }
       const dir = this.validateDir(msg.dir);
       const shell = process.env.SHELL || "/bin/bash";
       let args: string[];
@@ -191,6 +252,9 @@ export class TerminalManager {
           env.ZDOTDIR = this.opts.zdotDir;
         }
       }
+      // A session claim may have awaited a live-process check. Recheck
+      // ownership and connection before launching anything.
+      if (!authorize()) throw new Error("Session unavailable for this pairing");
       const hookToken = randomBytes(32).toString("hex");
       const pty = ptySpawn(shell, args, {
         name: "xterm-256color",
@@ -211,6 +275,8 @@ export class TerminalManager {
         terminalId: msg.terminalId,
         pty,
         dir,
+        claimId,
+        codexRollout,
         ring: new RingBuffer(RING_CAPACITY),
         // The screen model answers the program's queries (see ScreenModel)
         // and relays what the program says about itself (OSC 7501).
@@ -249,9 +315,13 @@ export class TerminalManager {
       this.sendSize(term);
       this.opts.onStatus?.(`spawned terminal ${msg.terminalId} (${msg.spec.kind}) in ${dir}`);
     } catch (err) {
+      if (pending && this.checking.get(msg.terminalId) !== pending) return;
       const message = err instanceof Error ? err.message : String(err);
       this.opts.send({ type: "spawn-error", terminalId: msg.terminalId, message });
       this.opts.onStatus?.(`spawn failed for terminal ${msg.terminalId}: ${message}`);
+    } finally {
+      if (pending && this.checking.get(msg.terminalId) === pending)
+        this.checking.delete(msg.terminalId);
     }
   }
 
@@ -311,6 +381,10 @@ export class TerminalManager {
   }
 
   kill(terminalId: string, signal?: string): void {
+    if (this.checking.delete(terminalId)) {
+      this.opts.send({ type: "spawn-error", terminalId, message: "Claim cancelled" });
+      return;
+    }
     const term = this.terminals.get(terminalId);
     if (!term || term.exited) return;
     try {
@@ -321,7 +395,9 @@ export class TerminalManager {
     if (!term.killTimer) {
       term.killTimer = setTimeout(() => {
         term.killTimer = null;
-        if (this.terminals.has(terminalId)) {
+        // Track this PTY, not the id: teardown removes it from the map
+        // immediately, and a later process can reuse that id.
+        if (!term.exited) {
           try {
             term.pty.kill("SIGKILL");
           } catch {
@@ -388,9 +464,9 @@ export class TerminalManager {
    * host (the injected `send` drops frames once the socket is down).
    */
   killAll(): void {
+    this.checking.clear();
     for (const term of this.terminals.values()) {
       if (term.previewTimer) clearTimeout(term.previewTimer);
-      if (term.killTimer) clearTimeout(term.killTimer);
       this.sendSnapshot(term);
       // A terminal already exiting reports its own code (handleExit's
       // pending flush sees it's gone and sends nothing more).
@@ -400,19 +476,14 @@ export class TerminalManager {
         exitCode: term.exited ? term.exitCode : null,
       });
       this.opts.attention.remove(term.terminalId);
-      if (!term.exited) {
-        try {
-          term.pty.kill("SIGTERM");
-        } catch {
-          // already dead
-        }
-      }
+      if (!term.exited) this.kill(term.terminalId);
       term.screen.dispose();
     }
     this.terminals.clear();
   }
 
   private handleData(term: ManagedTerminal, data: string): void {
+    if (this.terminals.get(term.terminalId) !== term) return;
     const chunk = Buffer.from(data, "utf-8");
     term.ring.append(chunk);
     term.screen.write(chunk);
@@ -432,15 +503,15 @@ export class TerminalManager {
   }
 
   private handleExit(term: ManagedTerminal, exitCode: number | undefined): void {
+    if (term.killTimer) {
+      clearTimeout(term.killTimer);
+      term.killTimer = null;
+    }
     // killAll already cleaned up, or a second exit event.
     if (this.terminals.get(term.terminalId) !== term || term.exited) return;
     if (term.previewTimer) {
       clearTimeout(term.previewTimer);
       term.previewTimer = null;
-    }
-    if (term.killTimer) {
-      clearTimeout(term.killTimer);
-      term.killTimer = null;
     }
     this.opts.attention.remove(term.terminalId);
     // Stay known until the final frames are out: the server still has the
@@ -599,7 +670,12 @@ const CLAUDE_SESSION_MARKERS = new Set([
 export function scrubSpawnEnv(source: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || CLAUDE_SESSION_MARKERS.has(key)) continue;
+    if (
+      value === undefined ||
+      CLAUDE_SESSION_MARKERS.has(key) ||
+      ["OPTIO_TOKEN", "OPTIO_SERVER", "OPTIO_LOCAL_HOST_ID", "OPTIO_LOCAL_HOSTNAME"].includes(key)
+    )
+      continue;
     env[key] = value;
   }
   return env;

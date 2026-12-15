@@ -435,6 +435,25 @@ describe("pod isolation", () => {
 });
 
 describe("slots and count repair", () => {
+  it("refuses a stale idle claim on a reserved bare repo pod and a stale slot on a claimed one", async () => {
+    const old = new Date(Date.now() - 60_000);
+    const cutoff = new Date(Date.now() - 1_000);
+    const first = await pod(nextKey(), { pool: "repo", updatedAt: old });
+    const second = await pod(nextKey(), { pool: "repo", updatedAt: old });
+    expect(await podPool.acquireSlot(first.id)).toMatchObject({ activeCount: 1 });
+    const destroy = vi.fn(async () => true);
+    expect(await podPool.retireIdleRepoPods([first], cutoff, destroy)).toBe(false);
+    expect(destroy).not.toHaveBeenCalled();
+    expect(
+      await podPool.retireIdleRepoPods([second], cutoff, async () => {
+        expect(await podPool.acquireSlot(second.id)).toBeNull();
+        return true;
+      }),
+    ).toBe(true);
+    expect(await podPool.getPod(first.id)).toMatchObject({ activeCount: 1, state: "ready" });
+    expect(await podPool.getPod(second.id)).toBeNull();
+  });
+
   it("acquires and releases slots, never below zero", async () => {
     const k = nextKey();
     const p = await pod(k, { activeCount: 0 });

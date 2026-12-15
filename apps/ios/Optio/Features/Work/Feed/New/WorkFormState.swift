@@ -52,6 +52,10 @@ final class WorkFormState {
 
     var repos: [SessionFormRepo] = []
     var reposLoading = true
+    private var editedBranch = false
+    private var pickedRuntime = false
+    private var editedOptionKeys: Set<String> = []
+    private var editingSavedOptions = false
     var hosts: [LocalHost] = []
     var hostsLoading = true
     var templates: [PromptTemplateRow] = []
@@ -102,6 +106,7 @@ final class WorkFormState {
     func edit(_ change: (inout F.Draft) -> Void) {
         var d = draft
         change(&d)
+        if d.repoBranch != draft.repoBranch { editedBranch = true }
         draft = F.normalize(d)
         preset = nil
         touched = true
@@ -116,6 +121,7 @@ final class WorkFormState {
     /// (unless you've changed them here); else the repo's column defaults.
     private func startFromSavedOptions() {
         guard draft.agentOptions.isEmpty else { return }
+        editedOptionKeys.removeAll()
         let saved = touchedRuntimes.contains(draft.runtime) ? nil : F.savedOptions(savedDefaults, runtime: draft.runtime, providers: providers)
         draft = F.startWith(draft, runtime: draft.runtime, repo: repoRow?.raw, saved: saved, providers: providers)
     }
@@ -144,6 +150,7 @@ final class WorkFormState {
 
     /// Back to the repo's defaults: its agent (when it can run here) and that agent's parameters.
     func resetRepoDefaults() {
+        editedOptionKeys.removeAll()
         touchedRuntimes.insert(draft.runtime)
         let repo = repoRow?.raw
         edit { d in d = F.resetToRepoDefaults(d, repo: repo) }
@@ -159,7 +166,7 @@ final class WorkFormState {
     }
 
     func setProvider(_ p: ModelProvider?) {
-        touchedRuntimes.insert(draft.runtime)
+        recordOptionEdit(F.modelProviderKey)
         let wasMine = draft.owner == .me
         edit { d in d = F.pickProvider(d, p) }
         ownerNote = (!wasMine && draft.owner == .me && !isLocal) ? "Private now — \(p?.name ?? "this provider") is yours, so the work runs as you." : nil
@@ -167,7 +174,10 @@ final class WorkFormState {
 
     func setOwner(_ owner: ResourceOwner) {
         ownerNote = nil
-        edit { d in d = F.setOwner(d, owner, providers: providers, secrets: pickable, credentials: credentials) }
+        let next = F.setOwner(draft, owner, providers: providers, secrets: pickable, credentials: credentials)
+        // A switch to Organization can explicitly clear a personal sign-in.
+        if next.agentOptions != draft.agentOptions { recordOptionEdit(F.credentialKey, F.modelProviderKey) }
+        edit { $0 = next }
     }
 
     // MARK: Credentials ("Signed in with")
@@ -178,8 +188,10 @@ final class WorkFormState {
     var defaultCredential: AgentCredential? { credentials.first { $0.default } }
     private var credentialsKeyNow: String { "\(draft.runtime)|\(F.effectiveOwner(draft).rawValue)" }
 
+    var credentialContext: String { "\(credentialsKeyNow)|\(isLocal)" }
+
     func setCredential(_ c: AgentCredential?) {
-        touchedRuntimes.insert(draft.runtime)
+        recordOptionEdit(F.credentialKey, F.modelProviderKey)
         let wasMine = draft.owner == .me
         edit { d in d = F.pickCredential(d, c, providers: providers) }
         ownerNote = (!wasMine && draft.owner == .me && !isLocal)
@@ -187,7 +199,7 @@ final class WorkFormState {
             : nil
     }
 
-    /// Fetch how the current runtime may sign in, for the work's owner (the Who section's task).
+    /// Fetch how the current runtime may sign in, for the work's owner (even when Who is collapsed).
     func loadCredentials() async {
         guard showsCredentials else {
             credentials = []
@@ -199,7 +211,7 @@ final class WorkFormState {
         let runtime = draft.runtime
         credentialsLoading = credentials.isEmpty
         if let r = try? await api.listAgentCredentials(agentType: runtime, owner: F.effectiveOwner(draft)),
-           runtime == draft.runtime {
+           !Task.isCancelled, key == credentialsKeyNow, showsCredentials {
             credentials = F.usableCredentials(r.credentials)
             addableCredentials = r.addable
             credentialsKey = key
@@ -269,8 +281,10 @@ final class WorkFormState {
     func applyPreset(_ id: String) {
         guard let p = F.preset(id) else { return }
         draft = F.normalize(p.apply(draft))
+        editedOptionKeys.removeAll()
         preset = id
         touched = true
+        adoptFirstRepoIfNeeded()
         adoptHostIfNeeded()
         // A chip that leaves the options blank starts from your saved settings.
         if draft.agentOptions.isEmpty { startFromSavedOptions() }
@@ -307,6 +321,7 @@ final class WorkFormState {
             d.withRepo = target == .cluster
             d.agentOptions = [:]
         }
+        adoptFirstRepoIfNeeded()
         adoptHostIfNeeded()
     }
 
@@ -321,6 +336,7 @@ final class WorkFormState {
     }
 
     func setRuntime(_ runtime: String) {
+        pickedRuntime = true
         edit { d in
             d.runtime = runtime
             d.agentOptions = [:]
@@ -353,8 +369,16 @@ final class WorkFormState {
         adoptHostIfNeeded()
     }
 
-    func setOption(_ key: String, _ value: F.OptionValue) {
+    /// Before the first repo arrives, any initial options came from saved
+    /// settings. A reset or a runtime change starts a fresh set of edits.
+    private func recordOptionEdit(_ keys: String...) {
+        if editedOptionKeys.isEmpty { editingSavedOptions = !draft.agentOptions.isEmpty }
+        editedOptionKeys.formUnion(keys)
         touchedRuntimes.insert(draft.runtime)
+    }
+
+    func setOption(_ key: String, _ value: F.OptionValue) {
+        recordOptionEdit(key)
         edit { $0.agentOptions[key] = value }
     }
 
@@ -370,21 +394,49 @@ final class WorkFormState {
     private func loadRepos() async {
         defer { reposLoading = false }
         guard let list = try? await api.listReposRaw() else { return }
+        applyRepos(list)
+    }
+
+    /// Where and Who are editable while the list loads. Apply defaults only
+    /// to choices the user has left alone, even if they edited another field.
+    func applyRepos(_ list: [SessionFormRepo]) {
         repos = list
-        // Pre-select the first repo once the list is known, like the Task form did.
-        if draft.repoId.isEmpty, let first = list.first {
-            var d = draft
-            d.repoId = first.id
-            d.repoUrl = first.repoUrl
-            d.repoBranch = first.defaultBranch
-            // (or keeps your saved settings, when those were applied first);
-            // a repo with defaults of its own takes over the agent.
-            if d.agentOptions.isEmpty, F.repoDefaultsApply(d) {
-                d.agentOptions = F.optionsFromRepo(runtime: d.runtime, repo: first.raw)
+        adoptFirstRepoIfNeeded()
+    }
+
+    /// Local uses the checkout on the machine. Defer the pod repo and branch
+    /// together until both the list and a pod destination are available.
+    private func adoptFirstRepoIfNeeded() {
+        guard !isLocal, draft.repoId.isEmpty, let first = repos.first else { return }
+        draft.repoId = first.id
+        draft.repoUrl = first.repoUrl
+        if !editedBranch { draft.repoBranch = first.defaultBranch }
+
+        guard F.repoDefaultsApply(draft) else { return }
+        if !editedOptionKeys.isEmpty {
+            // Resolve the same defaults as a pick made after loading, then
+            // keep only explicit edits (including a cleared option). A model
+            // selected from a custom provider belongs to that provider.
+            let current = draft.agentOptions
+            var options = F.startingOptions(draft, runtime: draft.runtime, repo: first.raw,
+                                            saved: editingSavedOptions ? current : nil).options
+            let model = F.modelField(forRuntime: draft.runtime)
+            if F.modelProviderId(draft) != nil,
+               editedOptionKeys.contains(F.modelProviderKey) || editedOptionKeys.contains(model) {
+                editedOptionKeys.formUnion([F.modelProviderKey, model])
             }
-            draft = F.withRepoDefaults(d, repo: first.raw)
-            dropUnusableProvider()
+            for key in editedOptionKeys { options[key] = current[key] }
+            draft.agentOptions = options
+        } else if pickedRuntime || touchedRuntimes.contains(draft.runtime) {
+            // Keep the chosen agent. Its untouched options now have a repo to
+            // resolve against, just as if the runtime had been picked last.
+            draft.agentOptions = [:]
+            startFromSavedOptions()
+        } else {
+            seedOptionsIfNeeded()
+            draft = F.withRepoDefaults(draft, repo: first.raw)
         }
+        dropUnusableProvider()
     }
 
     private func loadHosts() async {

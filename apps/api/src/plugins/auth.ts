@@ -12,6 +12,7 @@ import { browserOriginAllowed } from "../utils/browser-origin.js";
 declare module "fastify" {
   interface FastifyRequest {
     user?: SessionUser;
+    authenticatedByApiKey?: boolean;
   }
 }
 
@@ -63,12 +64,19 @@ export async function requireDeploymentAdmin(req: FastifyRequest, reply: Fastify
  * (everyone, with auth disabled: the local dev user acts as the admin).
  */
 export async function callerIsDeploymentAdmin(req: FastifyRequest): Promise<boolean> {
-  if (isAuthDisabled()) return true;
-  if (!req.user) return false;
+  return (await deploymentAdminAccess(req)).allowed;
+}
+
+/** Keep the designated role distinct from the temporary founding-workspace grant. */
+export async function deploymentAdminAccess(req: FastifyRequest) {
+  if (isAuthDisabled()) return { designated: true, allowed: true };
+  if (!req.user) return { designated: false, allowed: false };
   const { isDeploymentAdmin, hasDeploymentAdmin, isFoundingWorkspaceAdmin } =
     await import("../services/sign-in-config-service.js");
-  if (await isDeploymentAdmin(req.user)) return true;
-  return !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id));
+  const designated = await isDeploymentAdmin(req.user);
+  const allowed =
+    designated || (!(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id)));
+  return { designated, allowed };
 }
 
 const SESSION_COOKIE_NAME = process.env.PUBLIC_URL?.startsWith("https://")
@@ -126,6 +134,7 @@ const PUBLIC_ROUTES = new Set([
   // MCP authenticates PATs / scoped run credentials itself, including read-only POSTs.
   "/api/mcp",
   "/api/health",
+  "/api/local/identity",
   "/api/config/schema.json",
   "/api/setup/status",
   "/api/notifications/vapid-public-key",
@@ -293,7 +302,8 @@ async function authPlugin(app: FastifyInstance) {
     }
 
     // PAT tokens (optio_pat_*) validated via api_keys table; session tokens via sessions table
-    const user = token.startsWith("optio_pat_")
+    req.authenticatedByApiKey = token.startsWith("optio_pat_");
+    const user = req.authenticatedByApiKey
       ? await validateApiKey(token)
       : await validateSession(token);
     if (!user) {

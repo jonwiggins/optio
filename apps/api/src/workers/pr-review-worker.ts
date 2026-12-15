@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
 import { runBudgetHold } from "../services/usage-budget-service.js";
@@ -32,13 +33,14 @@ import {
   sanitizeJson,
   stripNul,
 } from "@optio/shared";
-import { getAdapter } from "@optio/agent-adapters";
+import { getAdapter, OPENCODE_PROVIDER_KEYS, PI_PROVIDER_KEYS } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
-import { prReviews, prReviewRuns } from "../db/schema.js";
+import { prReviews, prReviewRuns, secrets } from "../db/schema.js";
 import { insertLog } from "../services/run-log-service.js";
 import { addUsage } from "../services/run-usage.js";
 import { getEventParser } from "../services/event-parsers.js";
 import * as repoPool from "../services/repo-pool-service.js";
+import { trustedWorktreeSetup } from "../services/task-worktree-setup.js";
 import * as podPool from "../services/agent-pod-pool.js";
 import { getRuntime } from "../services/container-service.js";
 import {
@@ -63,6 +65,10 @@ import {
 } from "../services/run-attachment.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
+import {
+  codexDefaultAuthMode,
+  claudeDefaultAuthMode,
+} from "../services/agent-credential-service.js";
 import { resolveSecretsForTask, retrieveSecretWithFallback } from "../services/secret-service.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -76,6 +82,22 @@ import { buildAgentEnvironment } from "../services/agent-environment-service.js"
 import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
 import { buildInitialClaudeStreamMessage } from "../services/pooled-agent-command.js";
 import { buildAgentCommand } from "./task-worker.js";
+
+// Credential rotation must also change the execution boundary. Only a
+// keyed digest reaches the pool, never the underlying secrets.
+function reviewCredentials(profile: unknown, ...envs: Record<string, string>[]) {
+  const root = process.env.OPTIO_ENCRYPTION_KEY;
+  if (!root) throw new Error("OPTIO_ENCRYPTION_KEY required for review pods");
+  const ordered = envs.map((env) =>
+    Object.keys(env)
+      .sort()
+      .map((key) => [key, env[key]]),
+  );
+  return createHmac("sha256", root)
+    .update("optio-review-credentials:v1:")
+    .update(JSON.stringify([profile, ordered]))
+    .digest("hex");
+}
 
 const bullmqOpts = getBullMQOptions();
 
@@ -243,6 +265,8 @@ export function startPrReviewWorker() {
       let slotHeld = false;
       let ended: RunEnd | null = null;
       try {
+        const context =
+          run.kind === "chat" ? await prReviewService.reviewChatContext(review, { run }) : null;
         const { getRepoByUrl } = await import("../services/repo-service.js");
         const repoConfig = await getRepoByUrl(review.repoUrl, review.workspaceId ?? undefined);
         if (!repoConfig) throw new Error(`Repo ${review.repoUrl} is not configured in Optio`);
@@ -261,7 +285,21 @@ export function startPrReviewWorker() {
 
         // ── Secret resolution ──────────────────────────────────────
         const workspaceId = review.workspaceId ?? null;
-        const userId = review.createdBy ?? null;
+        // A continuation can use only the credential scope established by
+        // the original review. Never re-enable owner fallback on a team turn.
+        const candidateOwner = context
+          ? context.credentialOwnerId
+          : await prReviewService.reviewCredentialOwner(review, run);
+        const privateNames = new Set(
+          candidateOwner
+            ? (
+                await db
+                  .select({ name: secrets.name })
+                  .from(secrets)
+                  .where(and(eq(secrets.scope, "user"), eq(secrets.userId, candidateOwner)))
+              ).map((s) => s.name)
+            : [],
+        );
 
         // Resolve agent + model via the shared resolver so the two review
         // entrypoints stay in sync. Metadata.model wins over repo defaults
@@ -279,21 +317,13 @@ export function startPrReviewWorker() {
         });
         const agentType = resolvedReview.agentType;
         const resolvedModel = resolvedReview.model;
-        const claudeAuthMode: "api-key" | "max-subscription" | "oauth-token" =
-          ((await retrieveSecretWithFallback("CLAUDE_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as any) ?? "api-key";
+        const claudeAuthMode = await claudeDefaultAuthMode(agentType, workspaceId);
         const codexAuthMode =
-          ((await retrieveSecretWithFallback("CODEX_AUTH_MODE", "global", workspaceId).catch(
-            () => null,
-          )) as "api-key" | "app-server" | null) ?? "api-key";
-        const codexAppServerUrl =
-          codexAuthMode === "app-server"
-            ? (((await retrieveSecretWithFallback(
-                "CODEX_APP_SERVER_URL",
-                "global",
+          agentType === "codex"
+            ? await codexDefaultAuthMode(
                 workspaceId,
-              ).catch(() => null)) as string | undefined) ?? undefined)
+                privateNames.has("CODEX_AUTH_MODE") ? candidateOwner : null,
+              )
             : undefined;
         const geminiAuthMode =
           ((await retrieveSecretWithFallback("GEMINI_AUTH_MODE", "global", workspaceId).catch(
@@ -363,9 +393,8 @@ export function startPrReviewWorker() {
           prompt: renderedPrompt,
           repoUrl: review.repoUrl,
           repoBranch: repoConfig.defaultBranch,
-          claudeAuthMode: claudeAuthMode as "api-key" | "max-subscription",
+          claudeAuthMode,
           codexAuthMode,
-          codexAppServerUrl,
           optioApiUrl,
           renderedPrompt,
           taskFileContent,
@@ -414,19 +443,35 @@ export function startPrReviewWorker() {
         const secretNames = [
           ...new Set([...agentConfig.requiredSecrets, ...(gitToken ? [gitToken] : [])]),
         ];
+        // Decide before reading values. An organization launch always passes
+        // null to every resolver, even if a private row appears after the
+        // inventory was read. Include every optional provider and git lookup.
+        const opencodeBaseUrl = repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl;
+        const inputs = [
+          ...secretNames,
+          ...(agentType === "codex" ? ["CODEX_AUTH_MODE"] : []),
+          ...(claudeAuthMode === "oauth-token" ? ["CLAUDE_CODE_OAUTH_TOKEN"] : []),
+          ...(agentType === "pi" ? PI_PROVIDER_KEYS : []),
+          ...(agentType === "opencode" && !opencodeBaseUrl ? OPENCODE_PROVIDER_KEYS : []),
+        ];
+        const credentialOwnerId = inputs.some((name) => privateNames.has(name))
+          ? candidateOwner
+          : null;
+        if (context && context.credentialOwnerId !== credentialOwnerId)
+          throw new Error("Review credentials changed. Start a new review to chat.");
         const resolvedSecrets = await repoRunSecrets({
           agentType,
           secretNames,
           repoUrl: review.repoUrl,
           workspaceId,
-          userId,
-          opencodeBaseUrl: repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+          userId: credentialOwnerId,
+          opencodeBaseUrl,
         });
         if (agentType === "pi")
           Object.assign(
             resolvedSecrets,
             await piProviderSecrets((name) =>
-              resolveSecretsForTask([name], review.repoUrl, workspaceId, userId)
+              resolveSecretsForTask([name], review.repoUrl, workspaceId, credentialOwnerId)
                 .then((values) => values[name])
                 .catch(() => null),
             ),
@@ -439,12 +484,12 @@ export function startPrReviewWorker() {
         if (repoConfig.extraPackages) allEnv.OPTIO_EXTRA_PACKAGES = repoConfig.extraPackages;
         if (repoConfig.setupCommands) allEnv.OPTIO_SETUP_COMMANDS = repoConfig.setupCommands;
 
-        if (agentType !== "pi" && claudeAuthMode === "oauth-token") {
+        if (claudeAuthMode === "oauth-token") {
           const oauthToken = await retrieveSecretWithFallback(
             "CLAUDE_CODE_OAUTH_TOKEN",
             "global",
             workspaceId,
-            userId,
+            credentialOwnerId,
           ).catch(() => null);
           if (oauthToken) {
             allEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
@@ -470,7 +515,8 @@ export function startPrReviewWorker() {
           podEnv,
           imageConfig,
           {
-            preferredPodId: run.lastPodId ?? undefined,
+            preferredPodId: context?.podId ?? run.lastPodId ?? undefined,
+            requirePreferredPod: !!context,
             maxAgentsPerPod,
             maxPodInstances,
             networkPolicy: repoConfig.networkPolicy ?? "unrestricted",
@@ -481,8 +527,29 @@ export function startPrReviewWorker() {
             dockerInDocker: repoConfig.dockerInDocker ?? false,
             secretProxy: repoConfig.secretProxy ?? false,
             workspaceId,
+            // Even an organization session stays in the original review's
+            // execution boundary. Changing credential scope requires a new pod.
+            ownerUserId: review.createdBy,
             isolationPurpose: "review",
+            credentialProfile: reviewCredentials(
+              [
+                repoConfig.id,
+                credentialOwnerId,
+                agentType,
+                repoConfig.networkPolicy,
+                repoConfig.dockerInDocker,
+                repoConfig.imagePreset,
+                claudeAuthMode,
+                codexAuthMode,
+                geminiAuthMode,
+                repoConfig.opencodeBaseUrl ?? opencodeDefaultBaseUrl,
+                allEnv.CLAUDE_CODE_OAUTH_TOKEN,
+              ],
+              resolvedSecrets,
+              podEnv,
+            ),
             reserveSlot: true,
+            run: { id: context?.id ?? run.id, podScope: repoConfig.podScope },
           },
         );
         repoPodId = pod.id;
@@ -502,7 +569,7 @@ export function startPrReviewWorker() {
 
         // ── Build command + start ────────────────────────────────
         const agentCommand = buildAgentCommand(agentType, allEnv, {
-          resumeSessionId: run.resumeSessionId ?? undefined,
+          resumeSessionId: context?.sessionId,
           isReview: true,
           maxTurnsReview: repoConfig.maxTurnsReview ?? undefined,
         });
@@ -512,7 +579,7 @@ export function startPrReviewWorker() {
         await db
           .update(prReviewRuns)
           .set({
-            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType })}::jsonb`,
+            metadata: sql`COALESCE(${prReviewRuns.metadata}, '{}'::jsonb) || ${JSON.stringify({ agentType, reviewPodBinding: prReviewService.reviewPodBinding(review, run.id, pod, credentialOwnerId) })}::jsonb`,
           })
           .where(eq(prReviewRuns.id, runId));
 
@@ -524,6 +591,7 @@ export function startPrReviewWorker() {
         // run's output from here on, and this one does so right away. The
         // run is `running` once its start is recorded.
         const started = await repoPool.startTaskInRepoPod(pod, run.id, agentCommand, allEnv, {
+          worktreeSetup: trustedWorktreeSetup(repoConfig, true),
           // The draft is read back from the worktree (`readReviewDraft`):
           // whatever is at its path before the agent runs — a file the repo
           // commits there, a previous attempt's — is not the agent's.
@@ -669,6 +737,14 @@ async function transitionRunFromActive(
     .where(and(eq(prReviewRuns.id, runId), inArray(prReviewRuns.state, ACTIVE_RUN_STATES)))
     .returning();
   if (!updated) return null;
+  if (updated.kind === "chat" && to === PrReviewRunState.FAILED) {
+    // The web UI renders assistant replies from the log stream and uses
+    // chat history to tell when the turn has finished.
+    const notice =
+      "This chat turn failed. Retry or start a new review with Re-review if the original session is unavailable.";
+    await prReviewService.finishReviewChat(updated, notice);
+    await appendRunLog(updated, notice, "stderr").catch(() => {});
+  }
   await publishEvent({
     type: "pr_review_run:state_changed",
     prReviewId: updated.prReviewId,
@@ -750,6 +826,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     runDir,
     hold,
     consumedBytes: input.claim.consumedBytes,
+    watchClaudeExit: agentType === "claude-code" && run.kind !== "chat",
     log,
     parse: (line) => parseEvent(line, runId),
     derive: (line) => digest.push(line),
@@ -852,6 +929,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
       try {
         if (run.kind === "chat") {
           await prReviewService.appendChatReplyFromRun(runId);
+          await prReviewService.finishReviewChat(completed);
         } else {
           await prReviewService.parseReviewOutput(
             runId,

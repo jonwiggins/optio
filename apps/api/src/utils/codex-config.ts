@@ -28,7 +28,7 @@ export const EXPORT_CODEX_HOME: readonly string[] = [
  * is stored and injected as `OPENAI_API_KEY`, but `codex exec` reads only
  * `CODEX_API_KEY` (a login in `$CODEX_HOME/auth.json` aside, which a run's own
  * home never has) and otherwise sends no credentials at all. Only for a run
- * that signs in with a key: a Bedrock or app-server run that happens to have
+ * that signs in with a key: a Bedrock run that happens to have
  * an OpenAI key in its env is left alone, and so is a `CODEX_API_KEY` the
  * work set itself.
  */

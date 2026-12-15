@@ -124,7 +124,7 @@ for (const [name, url] of screens) {
           ? {
               SIMCTL_CHILD_OPTIO_DEV_NEW_SESSION: "schedule",
               SIMCTL_CHILD_OPTIO_DEV_NEW_SESSION_TWEAKS:
-                "prompt=Prepare a daily engineering briefing for review,name=Morning engineering briefing",
+                "layout=compact,prompt=Check the storefront PRs for failing CI. Highlight anything blocking today's release.,name=Morning release brief",
             }
           : {}),
       },

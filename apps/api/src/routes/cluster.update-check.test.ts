@@ -44,6 +44,9 @@ beforeEach(async () => {
   fetchMock.mockReset().mockRejectedValue(new TypeError("fetch failed"));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("OPTIO_VERSION", "1.0.0");
+  vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
+  vi.stubEnv("OPTIO_UPDATE_CHECK", "true");
+  vi.stubEnv("OPTIO_INSTANCE_ID", undefined);
   mockPatchNamespacedDeployment.mockReset().mockResolvedValue({});
   app = await buildRouteTestApp(clusterRoutes, {
     user: { id: "u1", workspaceId: null, workspaceRole: "admin" },
@@ -88,14 +91,51 @@ describe("OPTIO_UPDATE_CHECK=false", () => {
 });
 
 describe("update check on (the default)", () => {
-  it("still rolls the Deployment on request", async () => {
+  it("retires direct image patching, even for a deployment admin", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/cluster/update",
       payload: { targetVersion: "1.2.0" },
     });
 
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain("update-plan");
+    expect(mockPatchNamespacedDeployment).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("read-only update preview", () => {
+  it("disables release checks even for admins when the deployment manages updates", async () => {
+    vi.stubEnv("OPTIO_UPDATE_CHECK", "false");
+    const res = await app.inject({ method: "GET", url: "/api/cluster/update-plan" });
     expect(res.statusCode).toBe(200);
-    expect(mockPatchNamespacedDeployment).toHaveBeenCalledTimes(1);
+    expect(res.json()).toMatchObject({
+      status: "disabled",
+      canApply: false,
+      blockers: ["managed"],
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("offers a redacted preview on desktops with sign-in disabled and refuses every update", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    vi.stubEnv("OPTIO_VERSION", "internal.hostname-123");
+    const res = await app.inject({ method: "GET", url: "/api/cluster/update-plan" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      status: "unknown",
+      canApply: false,
+      current: "dev",
+      blockers: expect.arrayContaining(["auth_disabled", "backup_unverified", "baseline_unknown"]),
+    });
+    expect(res.body).not.toContain("internal.hostname");
+    const apply = await app.inject({
+      method: "POST",
+      url: "/api/cluster/update",
+      payload: { targetVersion: "1.0.1" },
+    });
+    expect(apply.statusCode).toBe(409);
+    expect(mockPatchNamespacedDeployment).not.toHaveBeenCalled();
   });
 });

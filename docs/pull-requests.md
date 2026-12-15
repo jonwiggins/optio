@@ -46,14 +46,36 @@ the job on GitHub or GitLab in a new tab. The same control appears on task
 and review details and next to open PRs in Local and pod sessions. The PR
 number still opens the pull request.
 
-While open, the panel refreshes every 30 seconds. Use **Refresh checks** for
+While open, the panel polls every 30 seconds after successful reads. Use **Refresh checks** for
 an immediate update. Press Escape or click outside to close it. A fresh read
 can show a newer commit than the cached row. The panel is informational and
 has no effect on merge or retry decisions.
 
-`GET /api/pull-requests/checks?prUrl=…` reads only repositories registered in
-the active workspace. With sign-in off, this lookup is limited to repositories
+`GET /api/pull-requests/checks?prUrl=…` normally reads repositories registered
+in the active workspace. With sign-in off, this lookup is limited to repositories
 in the default workspace or with no workspace, even if the inbox shows more.
+
+On a deployment with **sign-in disabled**, a Local or pod session can also
+show checks for a private GitHub.com PR whose repository isn't in **Repos**.
+The session supplies its ID alongside the PR URL. Optio verifies the link
+belongs to that session, confirms its current head with GitHub, and reads
+the individual jobs and external statuses using the same access as the badge.
+This works for a bare `#123` that GitHub identified as a PR and for a merged
+PR tracked in a pod session.
+
+In a coding task’s **Overview**, Optio can also show checks for the primary
+PR it detected through a branch or tool call. The task and the PR record
+must identify the same repository and PR. For a Local task, the checkout
+on the paired machine must still report that repository as its remote.
+This also works for a pod task created by API with an unregistered repository.
+If detailed reads fail, Optio can show the badge’s results for that same commit. They may summarize entire workflows
+or omit external checks. **View checks on GitHub** opens the full list.
+
+For full details across the workspace, add the repository under **Repos**
+and give the installation or token read access to pull requests, checks
+and commit statuses. If the server lacks the checks endpoint, make
+sure the web app and API are running the same release.
+
 Task and review pages say **CI checks** when the watcher lacks a verdict.
 External status checks can exist even when the watcher saw no native runs.
 
@@ -68,6 +90,23 @@ GitLab reports pipeline jobs and downstream triggers, including manual jobs
 and allowed failures. A warning also appears if a source failed or the
 five-page limit on check runs, statuses or GitLab jobs may have omitted
 checks. CodeCommit has no native checks.
+
+## Fine-grained GitHub tokens for PR monitoring
+
+Include the repository in the token's access list. To monitor private PRs, grant
+**Pull requests** read access for the PR and its reviews, and **Actions** read
+access for [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository)
+when GitHub refuses the check-runs request. To see external
+[commit statuses](https://docs.github.com/en/rest/commits/statuses#list-commit-statuses-for-a-reference)
+in the checks panel, also grant **Commit statuses** read access. These are the
+permissions for monitoring. Agents that push changes and open PRs also need
+**Contents** and **Pull requests** write access.
+
+When a PR status read defers a task that's monitoring an open PR, look in the
+task log for **Could not refresh PR status**. Each warning shows when the
+reconciler can retry. A GitHub 403 can mean the token lacks a repository
+permission or that the API rate limit was reached. After correcting access,
+allow time for the next poll after the indicated deadline.
 
 ## Who "you" are
 

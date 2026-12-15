@@ -15,6 +15,7 @@ export interface RepoRecord {
   imagePreset: string | null;
   extraPackages: string | null;
   setupCommands: string | null;
+  worktreeSetup: typeof repos.$inferSelect.worktreeSetup;
   customDockerfile: string | null;
   autoMerge: boolean;
   cautiousMode: boolean;
@@ -40,6 +41,8 @@ export interface RepoRecord {
   maxConcurrentTasks: number;
   maxPodInstances: number;
   maxAgentsPerPod: number;
+  /** "repo" | "run"; null = the deployment's default (pod-isolation.ts). */
+  podScope: "repo" | "run" | null;
   reviewEnabled: boolean;
   reviewTrigger: string | null;
   reviewPromptTemplate: string | null;
@@ -114,7 +117,7 @@ export async function getRepo(id: string): Promise<RepoRecord | null> {
   return decryptRepoRow(repo);
 }
 
-async function getDefaultWorkspaceId(): Promise<string | null> {
+export async function getDefaultWorkspaceId(): Promise<string | null> {
   const [ws] = await db
     .select({ id: workspaces.id })
     .from(workspaces)
@@ -210,6 +213,7 @@ export async function updateRepo(
     imagePreset?: string;
     extraPackages?: string;
     setupCommands?: string;
+    worktreeSetup?: RepoRecord["worktreeSetup"];
     customDockerfile?: string | null;
     autoMerge?: boolean;
     defaultAgentType?: string;
@@ -227,6 +231,7 @@ export async function updateRepo(
     maxConcurrentTasks?: number;
     maxPodInstances?: number;
     maxAgentsPerPod?: number;
+    podScope?: "repo" | "run" | null;
     reviewEnabled?: boolean;
     reviewTrigger?: string;
     reviewPromptTemplate?: string | null;

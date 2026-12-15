@@ -7,6 +7,8 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
+  isDuplicateMcpNameError,
+  isCodexSignInError,
   stripNul,
 } from "@optio/shared";
 import { getEventParser } from "../services/event-parsers.js";
@@ -445,8 +447,15 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // Provisioning retry for recoverable errors
-            if (fromState === WorkflowRunState.RUNNING && !executionAttempted) {
+            // MCP conflicts and broken Codex defaults require a configuration
+            // change. Leave the normal retry budget intact for a manual retry.
+            const message = describeError(err);
+            if (
+              fromState === WorkflowRunState.RUNNING &&
+              !executionAttempted &&
+              !isDuplicateMcpNameError(message) &&
+              !isCodexSignInError(message)
+            ) {
               const MAX_PROVISIONING_RETRIES = 3;
               if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
                 log.warn(
@@ -459,7 +468,7 @@ export function startWorkflowWorker() {
                   workflowRunId,
                   fromState,
                   WorkflowRunState.FAILED,
-                  { errorMessage: describeError(err) },
+                  { errorMessage: message },
                   { startedAt: attemptStartedAt },
                 );
                 if (!failed) throw err;
@@ -492,8 +501,8 @@ export function startWorkflowWorker() {
                 WorkflowRunState.FAILED,
                 {
                   errorMessage: executionAttempted
-                    ? `Execution outcome unknown: ${describeError(err)}. Inspect before retrying.`
-                    : describeError(err),
+                    ? `Execution outcome unknown: ${message}. Inspect before retrying.`
+                    : message,
                   recoveryRequired: executionAttempted,
                   finishedAt: new Date(),
                 },

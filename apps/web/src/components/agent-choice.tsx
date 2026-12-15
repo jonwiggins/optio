@@ -10,6 +10,7 @@ import {
 } from "@optio/shared";
 import { useFeatures } from "@/hooks/use-features";
 import { cn } from "@/lib/utils";
+import { inputClass } from "@/components/ui/input";
 import { AgentIcon } from "@/components/brand-icon";
 import { AgentOptionsPicker, type AgentOptionsValues } from "@/components/agent-options-picker";
 import {
@@ -60,6 +61,7 @@ export interface AgentChoiceProps {
   modelOnly?: boolean;
   hideRefresh?: boolean;
   latestAliases?: boolean;
+  compact?: boolean;
   "aria-label"?: string;
 }
 
@@ -88,6 +90,7 @@ export function AgentChoice({
   modelOnly = false,
   hideRefresh = true,
   latestAliases = false,
+  compact = false,
   "aria-label": ariaLabel,
 }: AgentChoiceProps) {
   const { features } = useFeatures();
@@ -96,6 +99,53 @@ export function AgentChoice({
   );
   const disabled = offered.filter((r) => r.disabled);
   const label = (v: string) => choiceLabel(v, emptyLabel);
+  const picker = runtime !== TERMINAL && (
+    <AgentOptionsPicker
+      key={runtime}
+      compact={compact}
+      inputClass={compact ? inputClass({ size: "sm" }) : undefined}
+      providerModels={providerModels}
+      provider={providerForAgentType(runtime)}
+      values={agentOptions}
+      onChange={onOptionsChange}
+      runsOn={runsOn}
+      hostId={hostId}
+      modelOnly={modelOnly}
+      hideRefresh={hideRefresh}
+      latestAliases={latestAliases}
+    />
+  );
+
+  if (compact) {
+    return (
+      <div className="space-y-2">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="min-w-0 text-xs text-text-muted">
+            <span className="mb-1 flex items-center gap-1.5">
+              <AgentIcon runtime={runtime} /> Runtime
+            </span>
+            <select
+              className={inputClass({ size: "sm" })}
+              aria-label="Runtime"
+              value={runtime}
+              onChange={(e) => onRuntimeChange(e.target.value)}
+            >
+              {offered.map((r) => (
+                <option key={r.value} value={r.value} disabled={!!r.disabled}>
+                  {label(r.value)}
+                  {r.disabled && ` — ${r.disabled}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          {signIn}
+        </div>
+        {paramsNote ?? picker}
+        {runtime === TERMINAL ? <p className="text-xs text-text-muted">{note}</p> : footer}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       <div
@@ -147,18 +197,7 @@ export function AgentChoice({
           ) : (
             <>
               {signIn && <div className="mb-3">{signIn}</div>}
-              <AgentOptionsPicker
-                key={runtime}
-                providerModels={providerModels}
-                provider={providerForAgentType(runtime)}
-                values={agentOptions}
-                onChange={onOptionsChange}
-                runsOn={runsOn}
-                hostId={hostId}
-                modelOnly={modelOnly}
-                hideRefresh={hideRefresh}
-                latestAliases={latestAliases}
-              />
+              {picker}
             </>
           )}
           {footer}

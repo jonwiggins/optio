@@ -4,10 +4,10 @@
  */
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
-import { secretCredentialId } from "@optio/shared";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { secretCredentialId, CODEX_AUTH_MODE_ERROR } from "@optio/shared";
 import { db } from "../db/client.js";
-import { users } from "../db/schema.js";
+import { users, secrets } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import {
   AgentCredentialError,
@@ -17,8 +17,14 @@ import {
 } from "./agent-credential-service.js";
 import { createModelProvider } from "./model-provider-service.js";
 import type { Actor } from "./ownership.js";
-import { storeSecret } from "./secret-service.js";
+import { buildSecretAAD, encrypt, listSecrets, storeSecret } from "./secret-service.js";
+import { pooledAgentEnv } from "./pooled-agent-env.js";
 import { workResourcesError } from "./work-ownership.js";
+import { getClaudeAuthToken } from "./auth-service.js";
+
+vi.mock("./auth-service.js", () => ({
+  getClaudeAuthToken: vi.fn().mockReturnValue({ available: true, token: "synthetic-max" }),
+}));
 
 async function insertUser(name: string) {
   const [row] = await db
@@ -154,7 +160,7 @@ describe("agent credentials", () => {
         value: "not a url",
         owner: "workspace",
       }),
-    ).rejects.toThrow(/http\(s\) URL/);
+    ).rejects.toThrow(/app-server.*OPENAI_API_KEY/);
 
     // Storing again replaces the value but keeps the row (and the id a work holds).
     const again = await createAgentCredential(alice, {
@@ -166,6 +172,168 @@ describe("agent credentials", () => {
     });
     expect(again.id).toBe(mine.id);
   });
+
+  it.each([false, true])(
+    "Codex runs without implicit Claude credentials (explicit key: %s)",
+    async (explicit) => {
+      await storeSecret("OPENAI_API_KEY", "synthetic-openai");
+      await storeSecret("CODEX_AUTH_MODE", "api-key");
+      const [key] = (await listAgentCredentials(alice, "codex", "workspace")).credentials;
+      const agentOptions = explicit ? { credential: key.id } : null;
+      async function check() {
+        const env = await pooledAgentEnv({ agentRuntime: "codex", agentOptions }, "test", ws, null);
+        expect(env.OPENAI_API_KEY).toBe("synthetic-openai");
+        expect(
+          Object.keys(env).filter((k) => /^(ANTHROPIC_|CLAUDE_|OPTIO_AUTH_MODE)/.test(k)),
+        ).toEqual([]);
+        expect(getClaudeAuthToken).not.toHaveBeenCalled();
+      }
+      await check();
+      // Older setup versions wrote this even when only an OpenAI key was entered.
+      await storeSecret("CLAUDE_AUTH_MODE", "oauth-token");
+      await check();
+      await storeSecret("CLAUDE_CODE_OAUTH_TOKEN", "synthetic-token");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "api-key");
+      await storeSecret("ANTHROPIC_API_KEY", "synthetic-anthropic");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "max-subscription");
+      await check();
+      await storeSecret("CLAUDE_AUTH_MODE", "vertex-ai");
+      await storeSecret("CLAUDE_VERTEX_PROJECT_ID", "synthetic-project");
+      await check();
+    },
+  );
+
+  it("continues to supply a private Claude mode and token to Claude Code", async () => {
+    await storeSecret("CLAUDE_AUTH_MODE", "api-key");
+    await storeSecret("CLAUDE_AUTH_MODE", "oauth-token", "user", undefined, alice.userId);
+    await storeSecret(
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "synthetic-private",
+      "user",
+      undefined,
+      alice.userId,
+    );
+    await expect(
+      pooledAgentEnv({ agentRuntime: "claude-code", agentOptions: null }, "test", ws, alice.userId),
+    ).resolves.toMatchObject({
+      OPTIO_AUTH_MODE: "oauth-token",
+      CLAUDE_CODE_OAUTH_TOKEN: "synthetic-private",
+    });
+  });
+
+  it("refuses old Codex defaults and saved picks without hiding explicit alternatives", async () => {
+    const endpoint = "ws://private.invalid/never-echo";
+    await storeSecret("CODEX_AUTH_MODE", "app-server", "global");
+    await storeSecret("CODEX_APP_SERVER_URL", endpoint, "global");
+    await storeSecret("OPENAI_API_KEY", "explicit-key", "global");
+    const listed = await listAgentCredentials(alice, "codex", "workspace");
+    expect(listed.credentials.map((c) => [c.secretName, c.default])).toEqual([
+      ["OPENAI_API_KEY", false],
+    ]);
+    expect(listed.addable.map((c) => c.secretName)).toEqual(["OPENAI_API_KEY"]);
+    expect(JSON.stringify(listed)).not.toContain(endpoint);
+    const old = (await listSecrets("global")).find((s) => s.name === "CODEX_APP_SERVER_URL")!;
+    const use = { agentType: "codex", workspaceId: ws, runsOn: "pod" as const, ownerUserId: null };
+    for (const agentOptions of [null, { credential: secretCredentialId(old.id) }]) {
+      const error = await workResourcesError({ ...use, agentOptions, podSecrets: null }, null, ws);
+      expect(error).toMatch(/app-server.*OPENAI_API_KEY/);
+      expect(error).not.toContain(endpoint);
+      await expect(
+        pooledAgentEnv({ agentRuntime: "codex", agentOptions }, "test", ws, null),
+      ).rejects.toThrow(/app-server.*OPENAI_API_KEY/);
+    }
+    await expect(
+      resolveCredentialForWork({ ...use, runsOn: "local", agentOptions: null }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveCredentialForWork({ ...use, agentOptions: { modelProvider: ws } }),
+    ).resolves.toBeNull();
+    const env = await pooledAgentEnv(
+      { agentRuntime: "codex", agentOptions: { credential: listed.credentials[0].id } },
+      "test",
+      ws,
+      null,
+    );
+    expect(env.OPENAI_API_KEY).toBe("explicit-key");
+    expect(JSON.stringify(env)).not.toContain(endpoint);
+    await storeSecret("CODEX_AUTH_MODE", "api-key", "global");
+    await expect(resolveCredentialForWork({ ...use, agentOptions: null })).resolves.toBeNull();
+  });
+
+  it.each(["user", "workspace", "global"])(
+    "refuses unreadable and unrecognized %s Codex modes before validation or launch can fall through to a billable key",
+    async (scope) => {
+      const ownerUserId = alice.userId;
+      const use = {
+        agentType: "codex",
+        workspaceId: ws,
+        ownerUserId,
+        runsOn: "pod" as const,
+        agentOptions: null,
+      };
+      await storeSecret("OPENAI_API_KEY", "synthetic-key", "global");
+      const run = (agentOptions: Record<string, string> | null = null) =>
+        pooledAgentEnv({ agentRuntime: "codex", agentOptions }, "test", ws, ownerUserId);
+      // No mode at any scope still means API key.
+      await expect(run()).resolves.toMatchObject({ OPENAI_API_KEY: "synthetic-key" });
+      if (scope !== "global") await storeSecret("CODEX_AUTH_MODE", "api-key", "global");
+      const workspaceId = scope === "workspace" ? ws : null;
+      const storedScope = scope === "user" ? "user" : "global";
+      // Include legacy global rows associated with this workspace (#509).
+      const name = "CODEX_AUTH_MODE";
+      const blob = encrypt("never-echo-this", buildSecretAAD(name, storedScope, workspaceId));
+      const [row] = await db
+        .insert(secrets)
+        .values({
+          name,
+          scope: storedScope,
+          workspaceId,
+          userId: scope === "user" ? ownerUserId : null,
+          alg: blob.alg,
+          iv: blob.iv,
+          authTag: blob.authTag,
+          encryptedValue: blob.ciphertext,
+        })
+        .returning();
+      for (const unreadable of [false, true]) {
+        if (unreadable)
+          await db
+            .update(secrets)
+            .set({ authTag: Buffer.alloc(16) })
+            .where(eq(secrets.id, row.id));
+        await expect(
+          workResourcesError({ ...use, podSecrets: null }, ownerUserId, ws),
+        ).resolves.toEqual(CODEX_AUTH_MODE_ERROR);
+        await expect(run()).rejects.toThrow(CODEX_AUTH_MODE_ERROR);
+        const listed = await listAgentCredentials(alice, "codex", "me");
+        expect(listed.credentials[0]).toMatchObject({
+          secretName: "OPENAI_API_KEY",
+          default: false,
+        });
+        await expect(run({ credential: listed.credentials[0].id })).resolves.toMatchObject({
+          OPENAI_API_KEY: "synthetic-key",
+        });
+        await expect(
+          resolveCredentialForWork({ ...use, agentOptions: { modelProvider: ws } }),
+        ).resolves.toBeNull();
+        await expect(resolveCredentialForWork({ ...use, runsOn: "local" })).resolves.toBeNull();
+      }
+      if (scope === "user")
+        await expect(
+          resolveCredentialForWork({ ...use, ownerUserId: bob.userId }),
+        ).resolves.toBeNull();
+      if (scope === "workspace")
+        await expect(
+          resolveCredentialForWork({ ...use, workspaceId: (await insertWorkspace()).id }),
+        ).resolves.toBeNull();
+      if (scope !== "user") {
+        await storeSecret(name, "api-key", "user", undefined, ownerUserId);
+        await expect(run()).resolves.toMatchObject({ OPENAI_API_KEY: "synthetic-key" });
+      }
+    },
+  );
 
   it("a run gets the picked value when the work's owner may use it, and nothing else", async () => {
     const mine = await createAgentCredential(alice, {

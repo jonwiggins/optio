@@ -14,7 +14,13 @@ export async function sessionFrame(sessionId: string, frame: Record<string, unkn
     sessionId,
     stream: "stdout",
     logType:
-      frame.type === "text" ? "text" : frame.type === "user_message" ? "user_message" : "info",
+      frame.type === "text" ||
+      frame.type === "user_message" ||
+      frame.type === "error" ||
+      frame.type === "tool_use" ||
+      frame.type === "tool_result"
+        ? frame.type
+        : "info",
     content: String(frame.content ?? frame.description ?? frame.summary ?? frame.message ?? ""),
     metadata: { frame },
   });

@@ -279,6 +279,9 @@ test(
     const original = (await (await request.get("/api/optio/settings")).json()).settings;
     try {
       await page.goto("/settings#agents");
+      await page.getByRole("button", { name: "Choose tools" }).click();
+      await expect(page.getByText(/Review changes and PR merges require sign-in/)).toBeVisible();
+      await page.getByRole("button", { name: "Choose tools" }).click();
       const harness = page.getByRole("group", { name: "Assistant harness" });
       await expect(harness).toBeVisible();
       for (const runtime of [

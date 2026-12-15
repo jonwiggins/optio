@@ -104,6 +104,16 @@ describe("buildPooledAgentCommand", () => {
     expect(buildPooledAgentCommand("codex", {}, opts)[0]).toContain("Running test run (Codex)");
   });
 
+  it("passes Persistent through the pod's Codex reasoning effort option", () => {
+    const env = agentOptionsEnv("codex", {
+      copilotModel: "gpt-6.3-astra",
+      copilotEffort: "persistent",
+    });
+    expect(buildPooledAgentCommand("codex", env, opts).at(-1)).toContain(
+      `-m 'gpt-6.3-astra' -c 'model_reasoning_effort="persistent"'`,
+    );
+  });
+
   it("passes Codex its model and reasoning effort", () => {
     const env = agentOptionsEnv("codex", { copilotModel: "gpt-5.6-sol", copilotEffort: "high" });
     const lines = buildPooledAgentCommand("codex", env, opts);

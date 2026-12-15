@@ -422,13 +422,14 @@ public struct AgentLogEntry: Codable, Hashable, Sendable {
 
 public enum ClaudeAuthMode: String, Codable, Hashable, Sendable, CaseIterable {
     case apiKey = "api-key"
+    case oauthToken = "oauth-token"
     case maxSubscription = "max-subscription"
     case vertexAi = "vertex-ai"
     case bedrock = "bedrock"
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [ClaudeAuthMode] = [.apiKey, .maxSubscription, .vertexAi, .bedrock]
+    public static let allCases: [ClaudeAuthMode] = [.apiKey, .oauthToken, .maxSubscription, .vertexAi, .bedrock]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -3323,6 +3324,9 @@ public struct PullRequest: Codable, Hashable, Sendable {
     public let draft: Bool
     public let headSha: String
     public let baseBranch: String
+    /// The target repository, independent of the head fork.
+    public let baseRepo: String?
+    public let baseRepoId: String?
     /// The PR's head / source branch, when the platform reports it.
     public let headBranch: String?
     /// `owner/repo` the head branch lives in (differs from the base repo for a fork), when known.
@@ -3345,6 +3349,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         case draft = "draft"
         case headSha = "headSha"
         case baseBranch = "baseBranch"
+        case baseRepo = "baseRepo"
+        case baseRepoId = "baseRepoId"
         case headBranch = "headBranch"
         case headRepo = "headRepo"
         case url = "url"
@@ -3366,6 +3372,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         draft: Bool,
         headSha: String,
         baseBranch: String,
+        baseRepo: String? = nil,
+        baseRepoId: String? = nil,
         headBranch: String? = nil,
         headRepo: String? = nil,
         url: String,
@@ -3385,6 +3393,8 @@ public struct PullRequest: Codable, Hashable, Sendable {
         self.draft = draft
         self.headSha = headSha
         self.baseBranch = baseBranch
+        self.baseRepo = baseRepo
+        self.baseRepoId = baseRepoId
         self.headBranch = headBranch
         self.headRepo = headRepo
         self.url = url
@@ -3511,17 +3521,30 @@ public struct Review: Codable, Hashable, Sendable {
     }
 
     public let author: String
+    /// Provider identifiers for the reviewer and the commit they actually reviewed.
+    public let authorId: String?
+    public let commitId: String?
     public let state: State
     public let body: String
 
     private enum CodingKeys: String, CodingKey {
         case author = "author"
+        case authorId = "authorId"
+        case commitId = "commitId"
         case state = "state"
         case body = "body"
     }
 
-    public init(author: String, state: State, body: String) {
+    public init(
+        author: String,
+        authorId: String? = nil,
+        commitId: String? = nil,
+        state: State,
+        body: String
+    ) {
         self.author = author
+        self.authorId = authorId
+        self.commitId = commitId
         self.state = state
         self.body = body
     }
@@ -4030,6 +4053,11 @@ public struct LocalHost: Codable, Hashable, Sendable {
     /// Whether the connected daemon can refresh agent limits on request (Codex's
     /// usage pill refresh button). Live, so false whenever the host is offline.
     public let refreshLimits: Bool?
+    /// Whether the connected daemon can look up a Claude Code or Codex session
+    /// started outside Optio on the machine, so it can be claimed into Optio
+    /// (`POST /api/local/hosts/:id/claim`). Live, so false whenever the host is
+    /// offline.
+    public let claimSessions: Bool?
     /// A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
     /// when the machine is a workspace Optio started for a piece of work
     /// (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -4062,6 +4090,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         case modelProviders = "modelProviders"
         case awsProfiles = "awsProfiles"
         case refreshLimits = "refreshLimits"
+        case claimSessions = "claimSessions"
         case origin = "origin"
         case remoteWorkspaceId = "remoteWorkspaceId"
         case remoteWorkspaceName = "remoteWorkspaceName"
@@ -4089,6 +4118,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         modelProviders: Bool? = nil,
         awsProfiles: [String]? = nil,
         refreshLimits: Bool? = nil,
+        claimSessions: Bool? = nil,
         origin: LocalHostOrigin? = nil,
         remoteWorkspaceId: String? = nil,
         remoteWorkspaceName: String? = nil,
@@ -4114,6 +4144,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         self.modelProviders = modelProviders
         self.awsProfiles = awsProfiles
         self.refreshLimits = refreshLimits
+        self.claimSessions = claimSessions
         self.origin = origin
         self.remoteWorkspaceId = remoteWorkspaceId
         self.remoteWorkspaceName = remoteWorkspaceName
@@ -4266,6 +4297,8 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
         /// hooks) instead of starting a fresh one. Interactive unless the agent
         /// supports a headless resume (Claude Code: `claude -p --resume`).
         public let resumeSessionId: String?
+        /// Server-issued claim. The daemon validates the transcript and liveness again at spawn.
+        public let claimSession: Bool?
         /// Model override passed to the agent CLI (`--model` / `-m`), when set.
         public let model: String?
         /// Reasoning effort passed to the agent CLI, when set: Claude Code
@@ -4287,6 +4320,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             case prompt = "prompt"
             case mode = "mode"
             case resumeSessionId = "resumeSessionId"
+            case claimSession = "claimSession"
             case model = "model"
             case effort = "effort"
             case permissionMode = "permissionMode"
@@ -4299,6 +4333,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             prompt: String? = nil,
             mode: LocalAgentSessionMode? = nil,
             resumeSessionId: String? = nil,
+            claimSession: Bool? = nil,
             model: String? = nil,
             effort: String? = nil,
             permissionMode: LocalAgentPermissionMode? = nil,
@@ -4309,6 +4344,7 @@ public enum LocalTerminalSpec: Codable, Hashable, Sendable {
             self.prompt = prompt
             self.mode = mode
             self.resumeSessionId = resumeSessionId
+            self.claimSession = claimSession
             self.model = model
             self.effort = effort
             self.permissionMode = permissionMode
@@ -4965,6 +5001,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     case hello(HelloPayload)
     case limitsRefreshResult(LimitsRefreshResultPayload)
     case dirsResult(DirsResultPayload)
+    case sessionLookupResult(SessionLookupResultPayload)
     case credentialsResult(CredentialsResultPayload)
     case started(StartedPayload)
     case spawnError(SpawnErrorPayload)
@@ -5006,6 +5043,8 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let awsProfiles: [String]?
         /// The daemon answers `limits-refresh` (reads Codex's limits on request).
         public let refreshLimits: Bool?
+        /// The daemon answers `session-lookup` (finds a session to claim on the machine).
+        public let claimSessions: Bool?
         /// The daemon answers its terminals' queries (cursor position, device
         /// attributes, colors) itself and drops the viewers' answers: a program
         /// gets one answer however many screens watch, or none do.
@@ -5023,6 +5062,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case modelProviders = "modelProviders"
             case awsProfiles = "awsProfiles"
             case refreshLimits = "refreshLimits"
+            case claimSessions = "claimSessions"
             case answersQueries = "answersQueries"
         }
 
@@ -5038,6 +5078,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             modelProviders: Bool? = nil,
             awsProfiles: [String]? = nil,
             refreshLimits: Bool? = nil,
+            claimSessions: Bool? = nil,
             answersQueries: Bool? = nil
         ) {
             self.hostId = hostId
@@ -5051,6 +5092,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.modelProviders = modelProviders
             self.awsProfiles = awsProfiles
             self.refreshLimits = refreshLimits
+            self.claimSessions = claimSessions
             self.answersQueries = answersQueries
         }
     }
@@ -5096,6 +5138,32 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.dirs = dirs
             self.path = path
             self.error = error
+        }
+    }
+
+    public struct SessionLookupResultPayload: Codable, Hashable, Sendable {
+        public let requestId: String
+        public let session: LocalClaimableSession?
+        public let error: String?
+        public let code: LocalSessionLookupError?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case session = "session"
+            case error = "error"
+            case code = "code"
+        }
+
+        public init(
+            requestId: String,
+            session: LocalClaimableSession? = nil,
+            error: String? = nil,
+            code: LocalSessionLookupError? = nil
+        ) {
+            self.requestId = requestId
+            self.session = session
+            self.error = error
+            self.code = code
         }
     }
 
@@ -5449,6 +5517,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case "hello": self = .hello(try HelloPayload(from: decoder))
         case "limits-refresh-result": self = .limitsRefreshResult(try LimitsRefreshResultPayload(from: decoder))
         case "dirs-result": self = .dirsResult(try DirsResultPayload(from: decoder))
+        case "session-lookup-result": self = .sessionLookupResult(try SessionLookupResultPayload(from: decoder))
         case "credentials-result": self = .credentialsResult(try CredentialsResultPayload(from: decoder))
         case "started": self = .started(try StartedPayload(from: decoder))
         case "spawn-error": self = .spawnError(try SpawnErrorPayload(from: decoder))
@@ -5486,6 +5555,10 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case .dirsResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("dirs-result", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionLookupResult(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-lookup-result", forKey: .type)
             try payload.encode(to: encoder)
         case .credentialsResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -5583,6 +5656,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     case limitsRefresh(LimitsRefreshPayload)
     case transcriptRequest(TranscriptRequestPayload)
     case dirs(DirsPayload)
+    case sessionLookup(SessionLookupPayload)
     case pong
     /// Fallback for discriminator values this client does not know about yet.
     case unknown(AnyCodable)
@@ -5717,6 +5791,8 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     }
 
     public struct TranscriptRequestPayload: Codable, Hashable, Sendable {
+        /// Recheck a claimed history before any later backfill.
+        public let claimSession: Bool?
         public let subagentsOnly: Bool?
         public let requestId: String
         public let terminalId: String
@@ -5726,6 +5802,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         public let prompt: String?
 
         private enum CodingKeys: String, CodingKey {
+            case claimSession = "claimSession"
             case subagentsOnly = "subagentsOnly"
             case requestId = "requestId"
             case terminalId = "terminalId"
@@ -5735,6 +5812,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            claimSession: Bool? = nil,
             subagentsOnly: Bool? = nil,
             requestId: String,
             terminalId: String,
@@ -5742,6 +5820,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
             agentSessionId: String,
             prompt: String? = nil
         ) {
+            self.claimSession = claimSession
             self.subagentsOnly = subagentsOnly
             self.requestId = requestId
             self.terminalId = terminalId
@@ -5769,6 +5848,24 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
     }
 
+    public struct SessionLookupPayload: Codable, Hashable, Sendable {
+        public let requestId: String
+        public let sessionId: String
+        public let agent: LocalClaimAgent?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case sessionId = "sessionId"
+            case agent = "agent"
+        }
+
+        public init(requestId: String, sessionId: String, agent: LocalClaimAgent? = nil) {
+            self.requestId = requestId
+            self.sessionId = sessionId
+            self.agent = agent
+        }
+    }
+
     private enum DiscriminatorKey: String, CodingKey {
         case type
     }
@@ -5787,6 +5884,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         case "limits-refresh": self = .limitsRefresh(try LimitsRefreshPayload(from: decoder))
         case "transcript-request": self = .transcriptRequest(try TranscriptRequestPayload(from: decoder))
         case "dirs": self = .dirs(try DirsPayload(from: decoder))
+        case "session-lookup": self = .sessionLookup(try SessionLookupPayload(from: decoder))
         case "pong": self = .pong
         default: self = .unknown(try AnyCodable(from: decoder))
         }
@@ -5834,12 +5932,93 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("dirs", forKey: .type)
             try payload.encode(to: encoder)
+        case .sessionLookup(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-lookup", forKey: .type)
+            try payload.encode(to: encoder)
         case .pong:
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("pong", forKey: .type)
         case .unknown(let value):
             try value.encode(to: encoder)
         }
+    }
+}
+
+/// The agents whose sessions can be claimed: the two that resume by id.
+public enum LocalClaimAgent: String, Codable, Hashable, Sendable, CaseIterable {
+    case claudeCode = "claude-code"
+    case codex = "codex"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [LocalClaimAgent] = [.claudeCode, .codex]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = LocalClaimAgent(rawValue: raw) ?? .unknown
+    }
+}
+
+/// A session the machine found for `session-lookup`.
+public struct LocalClaimableSession: Codable, Hashable, Sendable {
+    public let agent: LocalClaimAgent
+    public let sessionId: String
+    /// The directory the session ran in, spelled as the allowlist spells it
+    /// (the transcript's `cwd`, under one of the machine's allowlisted dirs).
+    /// Absent with `code: "outside_allowlist"`, where `cwd` says where it ran.
+    public let dir: String?
+    /// The working directory the transcript recorded.
+    public let cwd: String
+    /// When the transcript was last written (ISO).
+    public let lastActivityAt: String?
+    /// Why the session looks open in another terminal (a live `claude` process
+    /// registered for it, a Codex holding its rollout open, a write in the last
+    /// minute), or absent. Claiming it then would put two agents on one
+    /// transcript.
+    public let live: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case dir = "dir"
+        case cwd = "cwd"
+        case lastActivityAt = "lastActivityAt"
+        case live = "live"
+    }
+
+    public init(
+        agent: LocalClaimAgent,
+        sessionId: String,
+        dir: String? = nil,
+        cwd: String,
+        lastActivityAt: String? = nil,
+        live: String? = nil
+    ) {
+        self.agent = agent
+        self.sessionId = sessionId
+        self.dir = dir
+        self.cwd = cwd
+        self.lastActivityAt = lastActivityAt
+        self.live = live
+    }
+}
+
+/// Why a session can't be claimed: no transcript for that id on the machine,
+/// it ran in a directory the machine doesn't share with Optio, or that
+/// directory is gone.
+public enum LocalSessionLookupError: String, Codable, Hashable, Sendable, CaseIterable {
+    case notFound = "not_found"
+    case outsideAllowlist = "outside_allowlist"
+    case dirMissing = "dir_missing"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [LocalSessionLookupError] = [.notFound, .outsideAllowlist, .dirMissing]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = LocalSessionLookupError(rawValue: raw) ?? .unknown
     }
 }
 

@@ -142,10 +142,12 @@ function WorkLinkMark({
 }
 
 export function WorkLinkBadge({
+  sessionId,
   link,
   status,
   size = "sm",
 }: {
+  sessionId?: string;
   link: WorkLink;
   status?: WorkLinkStatus;
   size?: "xs" | "sm";
@@ -187,6 +189,7 @@ export function WorkLinkBadge({
       </a>
       {checks && (
         <PrChecks
+          sessionId={sessionId}
           prUrl={prUrl}
           label={`CI checks for ${link.label}${status.checks ? `, ${status.checks}` : ""}`}
           className={cn(
@@ -202,11 +205,13 @@ export function WorkLinkBadge({
 }
 
 export function WorkLinkBadges({
+  sessionId,
   links,
   size = "sm",
   max,
   className,
 }: {
+  sessionId: string;
   links: WorkLink[];
   size?: "xs" | "sm";
   /** Initially show this many, with a toggle to expand and collapse the rest. */
@@ -223,7 +228,13 @@ export function WorkLinkBadges({
   return (
     <div className={cn("flex items-center gap-1 flex-wrap min-w-0", className)}>
       {shown.map((l) => (
-        <WorkLinkBadge key={l.url} link={l} status={statuses[l.url]} size={size} />
+        <WorkLinkBadge
+          key={l.url}
+          sessionId={sessionId}
+          link={l}
+          status={statuses[l.url]}
+          size={size}
+        />
       ))}
       {rest > 0 && (
         <button

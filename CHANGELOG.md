@@ -7,8 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-14
+
+### Added
+
+- Open a terminal beside chat in a repository-backed pod session. Split the view or reconnect to the same checkout. Choose **Start** to send the saved prompt once. If a budget hold or cancellation interrupts startup, copy the prompt back to the draft (#1007).
+- Pair one [Optio Local](docs/optio-local.md) daemon with several deployments at once. Give each deployment separate permissions to run commands, manage starting directories or refresh a Claude access token. Pause or disconnect one without stopping work on the others. Existing users approve the `default` pairing on the next `optio local up` after upgrading the CLI (#1008).
+- The subagent picker in Work shows each agent’s status, model, parent, tool calls and token usage. The picker supports keyboard navigation and returning to the main session (#981).
+- Workspace admins can give each new repository task and PR review a [dedicated pod](docs/pod-scope.md). Choose **One per run** under **Pods → Pod scaling** or set the deployment default with Helm `agent.podScope` or `OPTIO_POD_SCOPE`. Shared pods remain the default (#803).
+- Admins can [run setup commands in fresh worktrees](docs/tasks.md) on the default branch. Review worktrees require separate opt-in. A retry that reuses a checkout keeps files such as local dependencies (#989).
+- Overview and Ask Optio can [preview an update](docs/update-manifest.md) and explain what still needs attention. Installing updates remains a manual operation (#982).
+- Stable releases include a signed manifest for verifying the Helm chart and API and web images. A separate [operation journal](docs/update-operation.md) records approval and recovery state for future assisted upgrades (#985, #988).
+
 ### Security
 
+- Repository-backed pod agent sessions refuse to start a shell or an agent when they cannot enforce a repository’s network policy or legacy secret proxy. Chat shows tool activity summaries to keep raw tool inputs and results out of history (#1007).
+- When a review is required, auto-merge checks for an eligible reviewer’s explicit approval of the current commit and reads both GitHub checks and external statuses. Review-required GitLab merges stay manual (#983).
+- Changing budgets and using MCP to manage reviews require sign-in. You can still inspect accessible reviews and pull request checks with sign-in disabled (#987).
+- PR review follow-ups verify who can use the original session and credentials. Choose **Re-review** if Optio cannot verify an older session (#803).
+
+### Changed
+
+- Codex pods no longer offer app-server sign-in. [Migrate saved settings](docs/model-providers.md#migrating-codex-sign-in) to an OpenAI API key or configured provider, or run Codex on a paired machine. Optio stops on unreadable settings. Codex setup and runs no longer require Claude credentials (#992).
+- A task or review warns if Claude Code stays open and silent for a minute after a successful result. Automatic stopping is opt-in with `OPTIO_CLAUDE_RESULT_STOP_MS` (#990).
+
+### Fixed
+
+- Expand the [CI badge](docs/pull-requests.md#inspect-individual-ci-checks) on connected GitHub sessions and the primary PR in a coding task to see individual checks. With sign-in disabled, this also works for a private repository that the session knows about even if it is absent from the workspace’s repository list (#984, #986).
+- Conflicting MCP server names now stop setup with a clear error that keeps private identifiers out of logs. Resolve the conflict and retry manually (#991).
+- When two workspaces register the same repository URL, Work and pod setup use the connections assigned in the selected workspace (#993).
+
+## [0.28.0] - 2026-12-13
+
+### Security
+
+- Repo tasks and PR reviews clear inherited GitHub and GitLab token variables before applying the credentials for that run (#959).
 - New generic webhooks in the web UI get a signing key by default. Copy it before saving. After configuring existing senders, admins can [require signatures](docs/trigger-delivery.md#requiring-signatures-across-a-deployment) for all generic hooks with Helm `webhook.requireSigned: true`. Keyless deliveries then return HTTP 401.
 - Signed generic webhooks verify the exact HTTP body. Senders must sign the same bytes they send. Optio encrypts existing signing keys at startup and stores only digests of Pylon, Alertmanager, Datadog and Jenkins tokens. See [upgrade and rollback notes](docs/trigger-delivery.md#authenticating-incoming-hooks).
 - Optio Local authenticates Claude Code hooks with a separate random token for each terminal. Upgrade the CLI and restart the daemon to use it.
@@ -17,11 +50,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Helm can read the passwords for bundled PostgreSQL and Redis from Kubernetes Secrets you already manage. Set `postgresql.auth.existingSecret` or `redis.auth.existingSecret` in your values file (#906).
+- **Prompt keywords in New work and Prompts.** Claude Code and Codex prompts highlight commands, skills and modes and flag mismatches with the selected agent or environment. Insert Claude Code's `/goal` or ask Codex to create a goal. Codex pods can now load Optio skills from their run's own home. See [Prompt keywords and goals](docs/prompt-keywords.md).
+- **GPT-6.3 Astra and Persistent reasoning effort** are available for Codex. Optio keeps GPT-6.2 Sol as its fallback model.
+- **Claim a Claude Code or Codex session you started outside Optio.** Paste the session's resume key (the id in `claude --resume <id>` or `codex resume <id>`, or the command itself) into **Claim a session** on the Work list or on a machine on the Machines page, or run `optio local claim <id>` on the machine, and Optio continues it there as an Optio Local session you can watch and chat with from the web and the apps, earlier conversation included. The machine's daemon finds the session in the agent's own transcripts and resumes it in the directory it ran in, which must be one the machine shares with Optio (the dialog offers to add it). A session that still looks open in another terminal is refused. Close it there and wait at least a minute before trying again. `POST /api/local/hosts/:id/claim`; restart `optio local up` after upgrading the CLI. Claiming into a pod is not supported yet. See "Claim a session started outside Optio" in `docs/optio-local.md`.
 - On **Work → Active**, switch between the list and a board of ongoing sessions and runs. Cards move between status columns on refresh, and the board follows your search and filters.
+- **New work** has an optional **Compact** view on the web and iOS. Switch at the top without losing the draft. Standard remains the default. The browser and iOS app each remember your choice per account.
 - **Run retention: delete old run logs, transcripts and prompts (off by default).** A deployment admin sets it on Settings → Access → Run retention: Keep forever (the default) or Delete after N days (whole days, 1 to 36500). It is deployment-wide: every workspace, private work included. The housekeeping tick then deletes the logs, Local terminal transcripts (subagents' included), session chat and review chat of work that finished more than N days ago, and clears its prompts, results and errors; the run rows, their cost, the state history, a Job run's params and the audit trail stay, and a run whose PR is still open or whose outcome is unknown (`recovery_required`) is never touched, nor is the Local terminal (transcripts, subagents, screen) of a Local task or Job run in any of those states, nor a review's chat while its PR is open. The deployment's config can set it instead (Helm `retention.runLogsDays`, `OPTIO_RUN_LOG_RETENTION_DAYS`) and then wins: Settings shows it read-only and `PUT /api/deployment-settings` answers 409. The chart renders the variable only when the value is set. Changes are deployment-admin only and recorded in the action log. A task whose prompt was removed can no longer be queued again by any path (retry, redo, resume, force-restart, a chat message, bulk retry, Slack, the controller, the PR panel): create a new task instead. See `docs/log-retention.md` (#751).
 - **A deployment-wide usage and cost report.** Deployment admins get an **All workspaces** panel on `/usage`: pick a range of whole UTC days (up to 366) and group the usage ledger by workspace, person, repository, model, agent or month, then read the table or download it as CSV. The same report is `GET /api/admin/usage/report` (JSON) and `GET /api/admin/usage/report.csv`; both take the deployment admin role alone, whatever the caller's role in the current workspace, and every CSV download is recorded in the action log. CSV cells that a spreadsheet would read as a formula are prefixed with an apostrophe. See `docs/usage.md` (#758).
 - **Deployment admins as admins of every workspace.** Settings → Access → **Admins of every workspace** (`deployment-admins.all-workspaces`; off by default) makes the deployment admins — the group managed under Sign-in → Deployment admins — admins of every workspace, including ones they aren't members of. A deployment admin turns it on there, or the deployment's config sets it (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, Helm `auth.deploymentAdminsAllWorkspaces`, unset by default): when config sets it, config wins — `GET /api/deployment-settings` reports `source: "config"` with `configEnv`, `PUT` refuses a change with a 409 ("Set by OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES in the deployment config; change it there"), and Settings shows the value greyed out. A role read on every request, never stored as a membership, so removing someone from the group or turning the switch off removes the access. Each workspace's members list shows them with their emails (`deploymentAdmins` in `GET /api/workspaces/:id/members`), its activity log records the days they act there (`workspace.deployment_admin_access`; from the web, the CLI, a token, the controller MCP or a WebSocket), and `GET /api/workspaces` marks the workspaces they reach this way (`viaDeploymentAdmin`). Removing a deployment admin is now logged too (`sign_in.deployment_admin_removed`). Membership, not the grant, still decides whose private secrets a workspace admin may delete. See `docs/sign-in.md` (#766).
 - **Expand CI checks on a pull request.** See which jobs failed, which are still running and which passed, with direct links to GitHub and GitLab jobs. Open the CI chip on Pull requests, task and review details, or a session's PR badge.
+
+### Fixed
+
+- The Compact layout keeps fields visible on smaller laptops when the form shows Local or authentication warnings (#960).
+- Tasks waiting for plan approval no longer show a failure notice or suggest recovery (#971).
+- GitHub token status and replacement use the GitHub login when the profile has no display name (#972).
+- On Android, if you lose the connection after approving a request, the app still reminds you to check Work before trying again (#973).
+- When a task cannot read the status of an open PR, its log now explains why polling paused, when it will retry and how to resolve common GitHub or GitLab access errors (#975).
+- Requeued PR reviews recover their instructions. Manual reviews keep your prompt, even without a PR. Both skip planning mode (#976).
+
+### Changed
+
+- The README shows the current web and iOS workflows. The [software factory roadmap](docs/software-factory.md) describes planned features (#958).
+- The [Optio Local guide](docs/optio-local.md) explains how to sign in to Codex on paired machines and in pods. The previous instructions referred to a command the CLI never shipped (#974).
+- The [MCP guide](docs/controller-mcp.md) explains which hosts work without authentication, when API keys require sign-in and how to use SSH forwarding (#977).
 
 ## [0.27.0] - 2026-12-11
 

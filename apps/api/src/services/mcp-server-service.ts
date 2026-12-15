@@ -123,16 +123,10 @@ export async function getMcpServersForTask(
     .from(mcpServers)
     .where(and(...conditions));
 
-  // Repo-scoped servers override global ones with the same name
-  const byName = new Map<string, McpServerConfig>();
-  for (const row of rows) {
-    const config = mapRow(row);
-    const existing = byName.get(config.name);
-    if (!existing || (config.scope !== "global" && existing.scope === "global")) {
-      byName.set(config.name, config);
-    }
-  }
-  return Array.from(byName.values());
+  // Only a repo default can shadow a global one. Keep peers selectable by
+  // id so work can turn one off before we check the final set for conflicts.
+  const repoNames = new Set(rows.filter((r) => r.scope !== "global").map((r) => r.name));
+  return rows.filter((r) => r.scope !== "global" || !repoNames.has(r.name)).map(mapRow);
 }
 
 /** Whose secrets an MCP server's `${{NAME}}` references resolve against. */

@@ -15,6 +15,7 @@ type PrState = "open" | "merged" | "closed" | string | null | undefined;
  */
 export function PrStatusBar({
   prUrl,
+  taskId,
   headSha,
   checksStatus,
   reviewStatus,
@@ -22,6 +23,7 @@ export function PrStatusBar({
   actions,
 }: {
   prUrl?: string | null;
+  taskId?: string;
   headSha?: string | null;
   checksStatus?: ChecksStatus;
   reviewStatus?: ReviewStatus;
@@ -39,7 +41,7 @@ export function PrStatusBar({
   return (
     <div className="flex items-center gap-4 text-xs flex-wrap">
       {hasChecks && (
-        <PrChecks prUrl={prUrl} headSha={headSha}>
+        <PrChecks prUrl={prUrl} headSha={headSha} taskId={taskId}>
           {!known ? (
             "CI checks"
           ) : (

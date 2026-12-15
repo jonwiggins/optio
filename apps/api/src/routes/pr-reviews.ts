@@ -11,6 +11,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { normalizeRepoUrl, parsePrUrl } from "@optio/shared";
 import { requireRole } from "../plugins/auth.js";
+import { getSessionLinkChecks } from "../services/work-link-status-service.js";
 import { getRepoByUrl } from "../services/repo-service.js";
 import { listLogs } from "../services/run-log-service.js";
 import * as prReviewService from "../services/pr-review-service.js";
@@ -446,6 +447,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         response: {
           201: GenericResultSchema,
           400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
           404: ErrorResponseSchema,
         },
       },
@@ -461,7 +463,10 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to post review chat");
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        const forbidden = err instanceof Error && "statusCode" in err && err.statusCode === 403;
+        reply
+          .status(forbidden ? 403 : 400)
+          .send({ error: err instanceof Error ? err.message : String(err) });
       }
     },
   );
@@ -507,11 +512,16 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         operationId: "getPullRequestChecks",
         summary: "List individual CI checks for the current PR head",
         tags: ["Reviews & PRs"],
-        querystring: z.object({ prUrl: z.string().max(2048).url() }),
+        querystring: z.object({
+          prUrl: z.string().max(2048).url(),
+          sessionId: z.string().uuid().optional(),
+          taskId: z.string().uuid().optional(),
+        }),
         response: {
           200: z.object({
             headSha: z.string(),
             partial: z.boolean(),
+            sessionSnapshot: z.boolean().optional(),
             workflowsOnly: z.boolean().optional(),
             checks: z.array(
               z.object({
@@ -530,10 +540,15 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       reply.header("Cache-Control", "private, no-store");
       try {
-        const result =
+        const registered =
           req.user && !req.user.workspaceId
             ? null
             : await prReviewService.getPrChecks(req.query.prUrl, req.user?.workspaceId ?? null);
+        const result =
+          registered ??
+          (!req.user && (req.query.sessionId || req.query.taskId)
+            ? await getSessionLinkChecks(req.query)
+            : null);
         if (!result) return reply.status(404).send({ error: "PR unavailable in this workspace" });
         return reply.send(result);
       } catch {

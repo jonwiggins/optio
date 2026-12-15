@@ -6,7 +6,7 @@ import {
 } from "./git-platform/gitlab.js";
 import { loadResumeFacts, type ResumeFacts } from "./resume-facts.js";
 import { ciFailurePrompt, rebaseTarget } from "./resume-prompts.js";
-import { pullRequestBlocker } from "./auto-merge-guard.js";
+import { hasHeadApproval, matchesGitHubTarget, pullRequestBlocker } from "./auto-merge-guard.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { db } from "../db/client.js";
@@ -41,7 +41,7 @@ import {
 } from "@optio/shared";
 import * as taskService from "./task-service.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
-import { resetRunAttempt, stopPreviousAttempt } from "./run-log-service.js";
+import { insertLog, resetRunAttempt, stopPreviousAttempt } from "./run-log-service.js";
 import { classifyGitHubFailure, type GitHubFailure } from "./git-platform/github.js";
 import { logger } from "../logger.js";
 
@@ -332,13 +332,39 @@ async function applyDeferWithBackoff(
 ): Promise<ExecuteOutcome> {
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
-  const casResult = await casUpdate(tableForKind(snapshot.run.kind), id, version, {
+  const patch = {
     reconcileBackoffUntil: new Date(untilMs),
     reconcileAttempts: snapshot.run.status.reconcileAttempts + 1,
-  });
-  if (casResult === "stale") {
-    return { status: "stale", reason: "cas_failed_defer_backoff" };
+  };
+  const prError = snapshot.readErrors.find((e) => e.source === "pr");
+  const message = prError
+    ? ["Could not refresh PR status.", prError.summary].filter(Boolean).join(" ")
+    : null;
+  const retryAfter = patch.reconcileBackoffUntil.toISOString();
+  if (
+    message &&
+    snapshot.run.kind === "repo" &&
+    snapshot.run.status.state === TaskState.PR_OPENED
+  ) {
+    // Write the warning in the same transaction as the cooldown. A stale
+    // pass must not leave a line on a newer attempt of the task.
+    const row = await db.transaction(async (tx) => {
+      if ((await casUpdate("tasks", id, version, patch, tx)) === "stale") return null;
+      return insertLog(
+        { taskId: id },
+        { stream: "stderr", logType: "error", content: `${message} Retrying after ${retryAfter}.` },
+        tx,
+      );
+    });
+    if (!row) return { status: "stale", reason: "cas_failed_defer_backoff" };
+    await taskService
+      .publishTaskLogRow(id, row)
+      .catch(() => logger.warn({ runId: id }, "Could not publish PR read warning"));
+  } else {
+    const casResult = await casUpdate(tableForKind(snapshot.run.kind), id, version, patch);
+    if (casResult === "stale") return { status: "stale", reason: "cas_failed_defer_backoff" };
   }
+  if (message) logger.warn({ runId: id, message, retryAfter }, "reconcile.pr_read_failed");
   return { status: "applied", reason: "backoff_written" };
 }
 
@@ -503,7 +529,10 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   await recordObservedChecks(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
-  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {}).catch(() => null);
+  const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
+    workspaceId: spec.workspaceId,
+    server: true,
+  }).catch(() => null);
   if (!platformResult) {
     return { status: "error", reason: "no_platform", error: new Error("git platform unavailable") };
   }
@@ -513,19 +542,30 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     // since the decision. Never turn an API error into permission to merge.
     const pr = await platform.getPullRequest(ri, parsed.prNumber);
     if (pr.headSha !== headSha) return { status: "stale", reason: "pr_head_changed" };
+    if (
+      platform.type === "github" &&
+      (snapshot.pr?.targetMismatch ||
+        snapshot.pr?.baseRepoId !== pr.baseRepoId ||
+        !matchesGitHubTarget(ri, spec.repoUrl, status.prUrl, parsed.prNumber, pr))
+    ) {
+      return { status: "stale", reason: "pr_target_mismatch" };
+    }
     if (pr.merged || pr.state !== "open") {
       return { status: "stale", reason: "pr_state_changed" };
     }
     if (mergeStatusPending(pr.mergeStatus)) {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
     }
-    const blocker = pullRequestBlocker(pr, await platform.getReviews(ri, parsed.prNumber));
+    const reviews = await platform.getReviews(ri, parsed.prNumber);
+    const blocker = pullRequestBlocker(pr, reviews);
     if (blocker === "pr_not_mergeable" && platform.type === "gitlab") {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
     }
     if (blocker) return { status: "skipped", reason: blocker };
     const { determineCheckStatus } = await import("../workers/pr-watcher-worker.js");
-    const checksStatus = determineCheckStatus(await platform.getCIChecks(ri, headSha));
+    const checksStatus = determineCheckStatus(
+      await platform.getCIChecks(ri, headSha, { forMerge: true }),
+    );
     if (checksStatus === "pending" || checksStatus === "failing") {
       return { status: "stale", reason: `pr_checks_${checksStatus}` };
     }
@@ -550,6 +590,18 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
         return { status: "skipped", reason: "auto_merge_waiting_for_checks" };
       }
     }
+
+    const { currentMergePolicy } = await import("./reconcile-snapshot.js");
+    const policy = await currentMergePolicy(snapshot);
+    if (!policy || !snapshot.settings.autoMerge || snapshot.settings.cautiousMode)
+      return { status: "stale", reason: "merge_policy_changed" };
+    if (
+      (policy.reviewRequired ||
+        snapshot.settings.reviewEnabled ||
+        snapshot.settings.hasReviewSubtask) &&
+      !(await hasHeadApproval(platform, ri, reviews, headSha))
+    )
+      return { status: "skipped", reason: "current_approval_required" };
 
     // The platform enforces this SHA atomically if another push races the
     // final read. Manual merges omit it and retain their existing behavior.
@@ -874,10 +926,11 @@ async function casUpdate(
   id: string,
   version: Date,
   patch: Record<string, unknown>,
+  executor: Pick<typeof db, "update"> = db,
 ): Promise<"applied" | "stale"> {
   const payload = { ...patch, updatedAt: new Date() };
   if (table === "tasks") {
-    const rows = await db
+    const rows = await executor
       .update(tasks)
       .set(payload)
       .where(and(eq(tasks.id, id), updatedAtMatches(tasks.updatedAt, version)))
@@ -885,7 +938,7 @@ async function casUpdate(
     return rows.length > 0 ? "applied" : "stale";
   }
   if (table === "pr_reviews") {
-    const rows = await db
+    const rows = await executor
       .update(prReviews)
       .set(payload)
       .where(and(eq(prReviews.id, id), updatedAtMatches(prReviews.updatedAt, version)))
@@ -893,7 +946,7 @@ async function casUpdate(
     return rows.length > 0 ? "applied" : "stale";
   }
   if (table === "persistent_agents") {
-    const rows = await db
+    const rows = await executor
       .update(persistentAgents)
       .set(payload)
       .where(
@@ -902,7 +955,7 @@ async function casUpdate(
       .returning({ id: persistentAgents.id });
     return rows.length > 0 ? "applied" : "stale";
   }
-  const rows = await db
+  const rows = await executor
     .update(workflowRuns)
     .set(payload)
     .where(and(eq(workflowRuns.id, id), updatedAtMatches(workflowRuns.updatedAt, version)))

@@ -27,7 +27,7 @@ const FIELD_LABEL: Record<AgentCredentialMethodOption["input"], string> = {
 
 /**
  * `+` on the "Signed in with" row: store a sign-in secret for the agent — a
- * key, a token, an app-server URL — as the organization's or your own, and
+ * key or a token — as the organization's or your own, and
  * pick it. The value is sent once and never shown again. Bedrock is a model
  * provider, made in Settings.
  */
@@ -265,12 +265,12 @@ export function AddCredentialDialog({
               value={scopeOf(owner)}
               onChange={(v) => setOwner(ownerOf(v))}
               canOrg={isAdmin}
-              orgHint="Everyone's work in the workspace can sign in with it."
+              orgHint="Work across the deployment can sign in with it."
               privateHint="Only your work can sign in with it; picking it makes this work yours."
             />
             {!isAdmin && (
               <p className="text-[11px] text-text-muted/80">
-                Only admins add organization credentials.
+                Only deployment admins add shared credentials.
               </p>
             )}
 

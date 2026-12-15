@@ -11,8 +11,11 @@
  * them or take from them (`packages/shared/src/work/settings.ts`).
  */
 import {
+  connectionSkillNames,
+  customSkillNames,
   loadWithOverrides,
   type AgentContainerConfig,
+  type ConnectionProviderMcpConfig,
   type CustomSkillConfig,
   type InstalledSkillConfig,
   type McpServerConfig,
@@ -22,9 +25,14 @@ import {
   type WorkSettings,
 } from "@optio/shared";
 import type { logger } from "../logger.js";
-import { getConnectionsForTask, isSecretRef, listConnections } from "./connection-service.js";
 import {
-  connectionSlug,
+  connectionTools,
+  getConnectionsForTask,
+  isSecretRef,
+  listConnections,
+  type TaskConnection,
+} from "./connection-service.js";
+import {
   parseArgLines,
   parseEnvLines,
   renderEnvTemplates,
@@ -137,7 +145,7 @@ async function installedSkillsFor(input: AgentInput): Promise<InstalledSkillConf
   );
 }
 
-function connectionsFor(input: AgentInput): Promise<ResolvedConnection[]> {
+function connectionsFor(input: AgentInput): Promise<TaskConnection[]> {
   return getConnectionsForTask(
     scopeOf(input.repoUrl),
     input.agentType,
@@ -209,12 +217,10 @@ async function connectionValue(
  */
 async function connectionMcpEntry(
   conn: ResolvedConnection,
+  cfg: ConnectionProviderMcpConfig | string,
   input: AgentEnvironmentInput,
-): Promise<(McpEntry & { installCommand?: string }) | null> {
-  if (conn.providerSlug === "custom-mcp") return customMcpEntry(conn, input);
-  const cfg = conn.mcpConfig;
-  if (!cfg) return null;
-  if (cfg.enabledBy && conn.config[cfg.enabledBy] !== true) return null;
+): Promise<McpEntry & { installCommand?: string }> {
+  if (typeof cfg === "string") return customMcpEntry(conn, cfg, input);
   const env: Record<string, string> = {};
   const mapping = input.connectionSecrets === false ? {} : cfg.envMapping;
   for (const [envKey, configKey] of Object.entries(mapping)) {
@@ -244,10 +250,9 @@ async function connectionMcpEntry(
 /** A hand-written MCP server (the `custom-mcp` provider): command, args by line, `KEY=VALUE` env lines. */
 async function customMcpEntry(
   conn: ResolvedConnection,
+  command: string,
   input: AgentEnvironmentInput,
-): Promise<(McpEntry & { installCommand?: string }) | null> {
-  const command = typeof conn.config.command === "string" ? conn.config.command.trim() : "";
-  if (!command) return null;
+): Promise<McpEntry & { installCommand?: string }> {
   const raw = parseEnvLines(typeof conn.config.env === "string" ? conn.config.env : undefined);
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -311,14 +316,17 @@ export async function connectionShellEnv(
  * `.claude/skills/connection-<slug>/SKILL.md` with the frontmatter Claude
  * Code reads (name, description).
  */
-function connectionNoteFile(conn: ResolvedConnection): SetupFile | null {
+function connectionNoteFile(
+  conn: ResolvedConnection,
+  name: string,
+  skillsDir = ".claude/skills",
+): SetupFile | null {
   const note = conn.note?.trim();
   if (!note) return null;
-  const slug = connectionSlug(conn.connectionName);
   const description = `How to use ${conn.connectionName} (${conn.providerName})`;
   const content = [
     "---",
-    `name: connection-${slug}`,
+    `name: ${name}`,
     `description: ${JSON.stringify(description)}`,
     "---",
     "",
@@ -327,13 +335,68 @@ function connectionNoteFile(conn: ResolvedConnection): SetupFile | null {
     note,
     "",
   ].join("\n");
-  return { path: `.claude/skills/connection-${slug}/SKILL.md`, content };
+  return { path: `${skillsDir}/${name}/SKILL.md`, content };
+}
+
+const CONTROLLER_NAME = "optio-controller";
+
+type McpSource = {
+  kind: string;
+  id?: string;
+  ownerUserId?: string | null;
+  workspaceId?: string | null;
+};
+
+/** Check the exact keys we will render, before opening credentials or granting controller access. */
+function checkMcpNames(
+  workspaceId: string | null,
+  servers: McpServerConfig[],
+  connections: TaskConnection[],
+  controller: boolean,
+): void {
+  const seen = new Map<string, McpSource>();
+  const visible = (s: McpSource) =>
+    canUse(s.ownerUserId, null) && (!s.workspaceId || s.workspaceId === workspaceId);
+  function claim(name: string, source: McpSource) {
+    const prior = seen.get(name);
+    if (!prior) {
+      seen.set(name, source);
+      return;
+    }
+    // Worker errors may reach shared logs. Never include private row details,
+    // config, commands, paths or arbitrary text in the diagnostic.
+    const shared = visible(prior) && visible(source);
+    const label =
+      shared && /^[A-Za-z][A-Za-z0-9._ -]{0,23}$/.test(name) ? ` ${JSON.stringify(name)}` : "";
+    const describe = (s: McpSource) =>
+      shared && s.id ? `${s.kind} (${s.id.slice(0, 8)})` : s.kind;
+    throw new Error(
+      `Duplicate MCP name${label} from ${describe(prior)} and ${describe(source)}. ` +
+        "Rename one in Connections or turn one off for this work.",
+    );
+  }
+  for (const s of servers) {
+    claim(s.name, {
+      kind: s.scope === "global" ? "global MCP server" : "repo MCP server",
+      id: s.id,
+      ownerUserId: s.ownerUserId,
+      workspaceId: s.workspaceId,
+    });
+  }
+  for (const c of connections) {
+    claim(c.connectionName, {
+      kind: "connection",
+      id: c.connectionId,
+      ownerUserId: c.ownerUserId,
+      workspaceId: c.workspaceId,
+    });
+  }
+  if (controller) claim(CONTROLLER_NAME, { kind: "Optio controller" });
 }
 
 /**
- * The env every pod run of this work gets: `OPTIO_SETUP_FILES` (`.mcp.json`
- * — the MCP servers, then the connections, which win on a name clash — the
- * skills' files, and any `extraFiles` the runtime's adapter wants written),
+ * The env every pod run of this work gets: `OPTIO_SETUP_FILES` (`.mcp.json`,
+ * the skills' files, and any `extraFiles` the runtime's adapter wants written),
  * the MCP install commands, and the work's own setup commands. A command
  * (no agent runtime) gets only its setup commands and `extraFiles`.
  */
@@ -354,7 +417,29 @@ export async function buildAgentEnvironment(
         ])
       : [[], [], [], []];
 
+  const tools = connections.flatMap((conn) => {
+    const cfg = connectionTools(conn.providerSlug, conn.mcpConfig, conn.config);
+    return cfg ? [{ conn, cfg }] : [];
+  });
+  const access = input.settings?.controllerAccess;
+  const { controllerRunKind, runId } = input;
+  const controller =
+    agentType &&
+    input.connectionSecrets !== false &&
+    controllerRunKind &&
+    runId &&
+    (access === "read" || access === "manage");
+  checkMcpNames(
+    input.workspaceId,
+    servers,
+    tools.map(({ conn }) => conn),
+    !!controller,
+  );
+
   const setupFiles: SetupFile[] = [...extraFiles];
+  const home = runHome(input.runId);
+  // Codex discovers skills in its own home, even for a Job without a checkout.
+  const codexSkills = agentType === "codex" ? `${home.setupDir}/codex/skills` : undefined;
   const env: Record<string, string> = {};
   const install: string[] = [];
 
@@ -369,37 +454,36 @@ export async function buildAgentEnvironment(
     );
     install.push(...servers.flatMap((s) => (s.installCommand ? [s.installCommand] : [])));
   }
+  for (const { conn, cfg } of tools) {
+    const { installCommand, ...server } = await connectionMcpEntry(conn, cfg, input);
+    mcp[conn.connectionName] = server;
+    if (installCommand) install.push(installCommand);
+  }
+  const notes = connectionSkillNames(
+    connections
+      .filter((c) => c.note?.trim())
+      .map((c) => ({ id: c.connectionId, name: c.connectionName })),
+    agentType,
+  );
   for (const conn of connections) {
-    const entry = await connectionMcpEntry(conn, input);
-    if (entry) {
-      const { installCommand, ...server } = entry;
-      mcp[conn.connectionName] = server;
-      if (installCommand) install.push(installCommand);
-    }
-    const note = connectionNoteFile(conn);
+    const name = notes.names.get(conn.connectionId);
+    const note = name && connectionNoteFile(conn, name, codexSkills);
     if (note) setupFiles.push(note);
   }
-  const access = input.settings?.controllerAccess;
-  if (
-    agentType &&
-    input.connectionSecrets !== false &&
-    input.controllerRunKind &&
-    input.runId &&
-    (access === "read" || access === "manage")
-  ) {
+  if (controller) {
     const baseUrl =
       process.env.OPTIO_API_INTERNAL_URL ??
       process.env.OPTIO_API_URL ??
       `http://localhost:${process.env.API_PORT ?? "4000"}`;
     // A reserved name: a user connection must not shadow the controller.
-    mcp["optio-controller"] = {
+    mcp[CONTROLLER_NAME] = {
       command: "node",
       args: ["/opt/optio/controller-mcp.js"],
       env: {
         OPTIO_MCP_URL: `${baseUrl.replace(/\/$/, "")}/api/mcp`,
         OPTIO_MCP_TOKEN: await issueControllerToken({
-          kind: input.controllerRunKind,
-          id: input.runId,
+          kind: controllerRunKind,
+          id: runId,
           workspaceId: input.workspaceId,
           ownerUserId: input.ownerUserId,
           access,
@@ -415,28 +499,35 @@ export async function buildAgentEnvironment(
       content: JSON.stringify({ mcpServers: mcp }, null, 2),
       ...(sensitive ? { sensitive: true } : {}),
     });
-    if (agentType) Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, input.runId));
+    if (agentType) Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, home));
     log.info(
       { servers: servers.length, connections: connections.length },
       "Injecting MCP servers and connections",
     );
+  } else if (codexSkills && (skills.length || notes.names.size)) {
+    // A skill-only run needs CODEX_HOME just as one with MCP servers does.
+    Object.assign(env, harnessMcpFiles("codex", {}, setupFiles, home));
   } else if (writesOpencodeRunConfig(agentType)) {
     // OpenCode's own config carries its headless permissions, servers
     // or not (opencode-run-setup.ts).
-    Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, input.runId));
+    Object.assign(env, harnessMcpFiles(agentType, mcp, setupFiles, home));
   }
   // And its headless rules, in pods no adapter pre-seeded (opencode-run-setup.ts).
   withOpencodeRules(agentType, setupFiles);
   if (install.length > 0) env.OPTIO_MCP_INSTALL_COMMANDS = install.join(" && ");
 
   if (skills.length > 0) {
-    setupFiles.push(...buildSkillSetupFiles(skills));
-    log.info({ count: skills.length, agentType }, "Injecting custom skills");
+    // Reserve the entire directory, including files alongside SKILL.md.
+    const custom = customSkillNames(skills, agentType, notes.reserved);
+    const effective = skills.filter((skill) => custom.nameFor(skill.name));
+    setupFiles.push(...buildSkillSetupFiles(effective, codexSkills));
+    log.info({ count: effective.length, agentType }, "Injecting custom skills");
   }
   if (installed.length > 0) {
     const { readInstalledSkillFiles } = await import("../workers/skill-sync-worker.js");
     let injected = 0;
     for (const skill of installed) {
+      if (notes.reserved.has(skill.name)) continue;
       try {
         // From the database: synced on any instance, read on this one.
         const files = await readInstalledSkillFiles(skill.id, skill.resolvedSha);
@@ -460,7 +551,7 @@ export async function buildAgentEnvironment(
   }
 
   if (agentType === "pi") {
-    if (!env.OPTIO_PI_HOME) Object.assign(env, harnessMcpFiles("pi", {}, setupFiles, input.runId));
+    if (!env.OPTIO_PI_HOME) Object.assign(env, harnessMcpFiles("pi", {}, setupFiles, home));
     const piSetupDir = setupFiles
       .find((f) => f.path.endsWith("/pi/mcp.json"))!
       .path.slice(0, -"mcp.json".length);
@@ -493,7 +584,7 @@ function harnessMcpFiles(
   agentType: string,
   mcp: Record<string, McpEntry>,
   setupFiles: SetupFile[],
-  runId: string | null | undefined,
+  home: ReturnType<typeof runHome>,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   const sensitive = carriesEnv(mcp);
@@ -502,7 +593,6 @@ function harnessMcpFiles(
     content,
     ...(sensitive ? { sensitive: true } : {}),
   });
-  const home = runHome(runId);
   switch (agentType) {
     case "codex": {
       // Codex also writes its sessions into CODEX_HOME: always the run's own.

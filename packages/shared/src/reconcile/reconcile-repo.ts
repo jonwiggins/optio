@@ -38,6 +38,7 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
 
   // If any upstream world read failed, defer rather than act on stale data.
   // Exception: capacity reads are only needed in QUEUED.
+  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   const hasBlockingReadError = snapshot.readErrors.some((e) =>
     e.source === "capacity" ? status.state === TaskState.QUEUED : true,
   );
@@ -559,6 +560,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     !pr.draft &&
     pr.mergeable !== false &&
     pr.reviewStatus !== "changes_requested" &&
+    (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
+      (!!pr.headSha && pr.headApproved === true)) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {

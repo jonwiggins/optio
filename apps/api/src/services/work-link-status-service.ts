@@ -4,8 +4,10 @@ import {
   summarizeReviews,
   workLinkFromUrl,
   workLinkIdentity,
+  type CICheck,
   type GitPlatform,
   type RepoIdentifier,
+  type PrCheckDetails,
   type TicketSource,
   type WorkLink,
   type WorkLinkState,
@@ -18,6 +20,8 @@ import { logger } from "../logger.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { getRedisClient } from "./event-bus.js";
 import { getGitPlatformForRepo } from "./git-token-service.js";
+import type { CheckSource } from "./session-check-link.js";
+import { publicPrChecks } from "./pr-checks.js";
 import { retrieveSecret } from "./secret-service.js";
 
 /**
@@ -41,6 +45,15 @@ export interface WorkLinkStatusContext {
   workspaceId?: string | null;
 }
 
+/** The badge response stays summary-only. These rows never leave the cache via the URL batch endpoint. */
+type CachedStatus = WorkLinkStatus & {
+  snapshot?: (PrCheckDetails & { headSha: string }) | null;
+};
+
+function captureChecks(ctx: WorkLinkStatusContext, link: WorkLink): boolean {
+  return !ctx.userId && !ctx.workspaceId && isAuthDisabled() && link.provider === "github";
+}
+
 function cacheKey(ctx: WorkLinkStatusContext, link: WorkLink): string {
   // Access differs per user (a private repo one person can see), so the
   // cache is per user; the organization's token answers for everyone else.
@@ -61,11 +74,23 @@ function repoOf(link: WorkLink): { repoUrl: string; number: number } | null {
   return { repoUrl: m[1], number: Number(m[2]) };
 }
 
+function badgeSnapshot(headSha: string, checks: CICheck[]) {
+  return {
+    headSha,
+    partial: true,
+    checks: checks.slice(0, 100).map(({ name, status, conclusion }) => ({
+      name: name.slice(0, 512),
+      status: conclusion ?? status,
+    })),
+  };
+}
+
 async function prStatus(
   platform: GitPlatform,
   ri: RepoIdentifier,
   number: number,
-): Promise<Omit<WorkLinkStatus, "url">> {
+  capture: boolean,
+): Promise<Omit<CachedStatus, "url">> {
   const pr = await platform.getPullRequest(ri, number);
   const state: WorkLinkState = pr.merged
     ? "merged"
@@ -76,27 +101,38 @@ async function prStatus(
         : "open";
   if (state !== "open" && state !== "draft") return { state };
   const [checks, reviews] = await Promise.all([
-    pr.headSha ? platform.getCIChecks(ri, pr.headSha).catch(() => []) : Promise.resolve([]),
+    pr.headSha ? platform.getCIChecks(ri, pr.headSha).catch(() => null) : Promise.resolve(null),
     platform.getReviews(ri, number).catch(() => []),
   ]);
-  return { state, checks: summarizeChecks(checks), review: summarizeReviews(reviews) };
+  const status: Omit<CachedStatus, "url"> = {
+    state,
+    checks: summarizeChecks(checks ?? []),
+    review: summarizeReviews(reviews),
+  };
+  if (capture) {
+    // Only the badge's names and verdicts, for the exact head it read. The
+    // watcher can see fewer jobs than the registered repo detail endpoint.
+    status.snapshot = checks ? badgeSnapshot(pr.headSha, checks) : null;
+  }
+  return status;
 }
 
 async function gitLinkStatus(
   link: WorkLink,
   ctx: WorkLinkStatusContext,
-): Promise<Omit<WorkLinkStatus, "url">> {
+): Promise<Omit<CachedStatus, "url">> {
+  const capture = captureChecks(ctx, link);
   const target = repoOf(link);
   if (!target) return { state: null };
   const { platform, ri } = await getGitPlatformForRepo(target.repoUrl, {
     userId: ctx.userId ?? undefined,
     workspaceId: ctx.workspaceId,
   });
-  if (link.kind === "pr") return prStatus(platform, ri, target.number);
+  if (link.kind === "pr") return prStatus(platform, ri, target.number, capture);
   if (!platform.getIssue) return { state: null };
   const issue = await platform.getIssue(ri, target.number);
   // A bare `#N` on GitHub may be a PR; the issue endpoint says so.
-  if (issue.isPullRequest) return prStatus(platform, ri, target.number);
+  if (issue.isPullRequest) return prStatus(platform, ri, target.number, capture);
   return { state: issue.state === "closed" ? "done" : "open" };
 }
 
@@ -165,7 +201,7 @@ async function ticketLinkStatus(
   return { state: await provider.fetchTicketState(link.label, config) };
 }
 
-async function lookup(link: WorkLink, ctx: WorkLinkStatusContext): Promise<WorkLinkStatus> {
+async function lookup(link: WorkLink, ctx: WorkLinkStatusContext): Promise<CachedStatus> {
   try {
     const status =
       link.provider === "github" || link.provider === "gitlab"
@@ -206,6 +242,63 @@ export async function getWorkLinkStatuses(
   urls: string[],
   ctx: WorkLinkStatusContext,
 ): Promise<WorkLinkStatus[]> {
+  return (await readStatuses(urls, ctx)).map(({ snapshot: _snapshot, ...badge }) => badge);
+}
+
+/** On expansion, read individual jobs with the same access as the verified badge. */
+export async function getSessionLinkChecks(source: CheckSource) {
+  const { sessionCheckLink } = await import("./session-check-link.js");
+  const link = await sessionCheckLink(source);
+  if (!link) return null;
+  const target = repoOf(link);
+  if (!target) return null;
+  const ctx = { userId: null, workspaceId: null };
+  const { platform, ri } = await getGitPlatformForRepo(target.repoUrl, {
+    userId: undefined,
+    workspaceId: null,
+  });
+  const key = workLinkIdentity(link);
+  if (
+    ri.host !== "github.com" ||
+    ri.platform !== "github" ||
+    `https://github.com/${ri.owner}/${ri.repo}`.toLowerCase() !== target.repoUrl.toLowerCase()
+  )
+    return null;
+
+  // A merged or closed PR still has a head, even though its badge no longer polls CI.
+  const pr = await platform.getPullRequest(ri, target.number);
+  if (pr.number != null && pr.number !== target.number) return null;
+  if (pr.url) {
+    const confirmed = workLinkFromUrl(pr.url);
+    if (
+      !confirmed ||
+      confirmed.kind !== "pr" ||
+      confirmed.url !== pr.url ||
+      workLinkIdentity(confirmed) !== key
+    )
+      return null;
+  }
+  if (!pr.headSha) throw new Error("No PR head");
+  const details = await platform.getCheckDetails?.(ri, pr.headSha).catch(() => null);
+  if (details) return publicPrChecks(ri, pr.headSha, details);
+
+  // A partial result is useful when the token can only read the badge. Never
+  // serve a previous commit's jobs after a push, even with a warm cache.
+  const cached = await getRedisClient()
+    .get(cacheKey(ctx, link))
+    .catch(() => null);
+  if (cached) {
+    const { snapshot } = JSON.parse(cached) as CachedStatus;
+    if (snapshot && snapshot.headSha === pr.headSha) return { ...snapshot, sessionSnapshot: true };
+  }
+  const checks = await platform.getCIChecks(ri, pr.headSha);
+  return { ...badgeSnapshot(pr.headSha, checks), sessionSnapshot: true };
+}
+
+// Concurrent badge requests for the same viewer and PR share the provider read.
+const inFlight = new Map<string, Promise<CachedStatus>>();
+
+async function readStatuses(urls: string[], ctx: WorkLinkStatusContext): Promise<CachedStatus[]> {
   const links = new Map<string, WorkLink>();
   for (const url of urls) {
     const link = workLinkFromUrl(url);
@@ -219,13 +312,13 @@ export async function getWorkLinkStatuses(
     entries.map(([, link]) => redis.get(cacheKey(ctx, link)).catch(() => null)),
   );
 
-  const results: WorkLinkStatus[] = [];
+  const results: CachedStatus[] = [];
   const misses: [string, WorkLink][] = [];
   entries.forEach(([url, link], i) => {
     const hit = cached[i];
     if (hit) {
       try {
-        results.push({ ...(JSON.parse(hit) as WorkLinkStatus), url });
+        results.push({ ...(JSON.parse(hit) as CachedStatus), url });
         return;
       } catch {
         // Fall through to a fresh lookup.
@@ -242,11 +335,19 @@ export async function getWorkLinkStatuses(
   }
   const fresh = await mapLimit([...byIdentity.values()], CONCURRENCY, async (group) => {
     const [, link] = group[0];
-    const status = await lookup(link, ctx);
-    const { url: _url, ...body } = status;
-    await redis
-      .set(cacheKey(ctx, link), JSON.stringify(body), "EX", ttlFor(status))
-      .catch(() => undefined);
+    const key = cacheKey(ctx, link);
+    let read = inFlight.get(key);
+    if (!read) {
+      read = lookup(link, ctx)
+        .then(async (status) => {
+          const { url: _url, ...body } = status;
+          await redis.set(key, JSON.stringify(body), "EX", ttlFor(status)).catch(() => undefined);
+          return status;
+        })
+        .finally(() => inFlight.delete(key));
+      inFlight.set(key, read);
+    }
+    const { url: _url, ...body } = await read;
     return group.map(([url]) => ({ ...body, url }));
   });
   for (const statuses of fresh) results.push(...statuses);

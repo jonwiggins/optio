@@ -1,11 +1,12 @@
 import { UsageBudgetSchema, UsageResponseSchema } from "../schemas/usage.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { usageBudgets } from "../db/schema.js";
 import { getUsage, listUsageBudgets } from "../services/usage-service.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import { actorOf } from "../services/ownership.js";
 import { requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
@@ -19,6 +20,15 @@ import {
   reportRange,
   reportToCsv,
 } from "../services/usage-report-service.js";
+
+// Unlike ordinary local admin actions, a budget needs a real workspace
+// because admission charges work only to the workspace it actually uses.
+async function requireBudgetWorkspace(req: FastifyRequest, reply: FastifyReply) {
+  if (isAuthDisabled() || !req.user?.id || !req.user.workspaceId)
+    return reply
+      .status(403)
+      .send({ error: "To manage budgets, enable sign-in and sign in as a workspace admin." });
+}
 
 const BudgetBody = z
   .object({
@@ -97,23 +107,23 @@ export async function usageRoutes(rawApp: FastifyInstance) {
   app.post(
     "/api/usage/budgets",
     {
-      preHandler: [requireRole("admin")],
+      preHandler: [requireRole("admin"), requireBudgetWorkspace],
       schema: {
         tags: ["Analytics"],
         operationId: "saveUsageBudget",
+        description: "Requires a signed-in workspace admin.",
         summary: "Save a calendar-month usage budget",
         body: BudgetBody,
         response: {
           200: z.object({ budgets: z.array(UsageBudgetSchema) }),
           400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
         },
       },
     },
     async (req, reply) => {
       const actor = actorOf(req),
         b = req.body;
-      if (!actor.workspaceId)
-        return reply.status(400).send({ error: "Select an organization to configure budgets" });
       if (b.subjectKind !== "organization") {
         const [valid] = await db.execute(
           sql`SELECT 1 FROM usage_ledger WHERE workspace_id=${actor.workspaceId}::uuid AND subject_kind=${b.subjectKind} AND subject_id=${b.subjectId}::uuid LIMIT 1`,
@@ -132,13 +142,14 @@ export async function usageRoutes(rawApp: FastifyInstance) {
   app.delete(
     "/api/usage/budgets/:id",
     {
-      preHandler: [requireRole("admin")],
+      preHandler: [requireRole("admin"), requireBudgetWorkspace],
       schema: {
         tags: ["Analytics"],
         operationId: "deleteUsageBudget",
+        description: "Requires a signed-in workspace admin.",
         summary: "Remove a usage budget",
         params: z.object({ id: z.string().uuid() }),
-        response: { 204: z.void(), 404: ErrorResponseSchema },
+        response: { 204: z.void(), 403: ErrorResponseSchema, 404: ErrorResponseSchema },
       },
     },
     async (req, reply) => {

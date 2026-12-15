@@ -49,6 +49,11 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
   const [approvals, setApprovals] = useState<OptioPendingAction[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [userMessages, setUserMessages] = useState<(UserMessage & { requestId?: string })[]>([]);
+  const [savedPrompt, setSavedPrompt] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [recoverStart, setRecoverStart] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [blocked, setBlocked] = useState<"credentials" | "error" | null>(null);
   const [status, setStatus] = useState<SessionStatus>("connecting");
   const [model, setModelState] = useState<string>("sonnet");
   const [costUsd, setCostUsd] = useState(0);
@@ -72,6 +77,11 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     setStatus("connecting");
+    setSavedPrompt("");
+    setStarting(false);
+    setRecoverStart(false);
+    setProvisioning(false);
+    setBlocked(null);
 
     const ws = opts.readOnly
       ? null
@@ -149,9 +159,21 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
             });
             break;
           case "queue":
-            if (Array.isArray(msg.messages)) setQueuedMessages(msg.messages);
+            if (Array.isArray(msg.messages)) {
+              setQueuedMessages(msg.messages);
+              setStarting(false);
+              if (msg.cancelledStart) setRecoverStart(true);
+              if (msg.messages.length) setSavedPrompt("");
+            }
             break;
           case "status":
+            setSavedPrompt(typeof msg.savedPrompt === "string" ? msg.savedPrompt : "");
+            setStarting(false);
+            setRecoverStart(!!msg.recoverStart);
+            setProvisioning(!!msg.provisioning);
+            setBlocked(
+              msg.blocked === "credentials" || msg.blocked === "error" ? msg.blocked : null,
+            );
             if (typeof msg.runtime === "string") {
               queueSupported.current = true;
               setCanQueue(true);
@@ -214,6 +236,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
             }
             break;
           case "error":
+            setStarting(false);
             appendLive({
               content: msg.message ?? "Unknown error",
               stream: "stderr",
@@ -328,6 +351,16 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     setStatus("thinking");
   }, []);
   return {
+    savedPrompt,
+    recoverStart,
+    starting,
+    provisioning,
+    blocked,
+    start: () => {
+      if (!savedPrompt || starting || wsRef.current?.readyState !== WebSocket.OPEN) return;
+      setStarting(true);
+      wsRef.current.send(JSON.stringify({ type: "start" }));
+    },
     queuedMessages,
     canQueue,
     cancelQueued: (requestId: string) =>

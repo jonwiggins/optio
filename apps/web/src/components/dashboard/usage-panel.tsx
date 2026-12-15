@@ -58,25 +58,35 @@ function UsageMeter({
 
 export function UsagePanel({
   usage,
+  deploymentExpired = false,
   onRefresh,
 }: {
   usage: UsageData | null;
+  deploymentExpired?: boolean;
   onRefresh?: () => void | Promise<void>;
 }) {
-  if (!usage) return null;
+  if (!usage && !deploymentExpired) return null;
 
   // Determine which auth banners to show using per-token-type failure status.
   // Falls back to the legacy hasRecentAuthFailure for backward compat.
   const claudeFailure =
-    usage.authFailures?.claude ??
-    (usage.hasRecentAuthFailure ||
-      (!usage.available && (usage.error?.includes("401") || usage.error?.includes("expired"))));
-  const githubFailure = usage.authFailures?.github ?? false;
+    deploymentExpired ||
+    (usage?.authFailures?.claude ??
+      (usage?.hasRecentAuthFailure ||
+        (!usage?.available &&
+          (usage?.error?.includes("401") || usage?.error?.includes("expired")))));
+  const githubFailure = usage?.authFailures?.github ?? false;
 
   if (claudeFailure || githubFailure) {
     return (
       <div className="space-y-3">
-        {claudeFailure && <TokenRefreshBanner onSaved={onRefresh} />}
+        {claudeFailure && (
+          <TokenRefreshBanner
+            key={deploymentExpired ? "global" : "user"}
+            deployment={deploymentExpired}
+            onSaved={onRefresh}
+          />
+        )}
         {githubFailure && <GitHubTokenBanner onSaved={onRefresh} />}
       </div>
     );
@@ -84,7 +94,7 @@ export function UsagePanel({
 
   // Usage endpoint hit a non-auth issue (e.g. 429, network) and there's no
   // evidence of token failure — just hide the panel.
-  if (!usage.available) return null;
+  if (!usage?.available) return null;
 
   return (
     <div className="rounded-xl border border-border/50 bg-bg-card p-4">

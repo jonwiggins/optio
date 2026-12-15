@@ -72,7 +72,7 @@ function Sparkline({ values }: { values: number[] }) {
 }
 export default function UsagePage() {
   usePageTitle("Usage");
-  const { isDeploymentAdmin } = useCurrentUser();
+  const { authDisabled, isDeploymentAdmin } = useCurrentUser();
   const [query, setQuery] = useState<UsageQuery>({
     days: 30,
     kind: "all",
@@ -618,8 +618,9 @@ export default function UsagePage() {
             >
               {!data.budgets.length ? (
                 <PanelEmpty className="py-8 leading-relaxed">
-                  No budgets set. Administrators can set a monthly organization limit or select a
-                  person or work from the leaderboard.
+                  {authDisabled && !data.canManageBudgets
+                    ? "Monthly budgets require sign-in. Enable sign-in, then open Usage as a workspace admin to set limits."
+                    : "No budgets set. Administrators can set a monthly organization limit or select a person or work from the leaderboard."}
                 </PanelEmpty>
               ) : (
                 <div className="p-4 space-y-5">

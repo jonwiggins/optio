@@ -83,7 +83,22 @@ describe("PairMachineGuide", () => {
       await screen.findByText("optio login --server https://optio.example.com"),
     ).toBeInTheDocument();
     expect(screen.getByText("optio local up")).toBeInTheDocument();
+    expect(screen.getByText(/A shell can access files/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "optio local pair work --server https://optio.example.com --execute --remote-dirs",
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/only reaches Optio/)).not.toBeInTheDocument();
+  });
+
+  it("does not recommend sending credentials to a remote HTTP API", async () => {
+    vi.stubEnv("NEXT_PUBLIC_WS_URL", "");
+    (window as any).__OPTIO_CONFIG = { publicApiUrl: "http://optio.example.com" };
+    getAuthProviders.mockResolvedValue({ providers: [], authDisabled: false });
+    render(<PairMachineGuide hosts={[]} loading={false} />);
+    expect(await screen.findByText(/Remote pairing requires HTTPS/)).toBeInTheDocument();
+    expect(screen.queryByText(/optio login/)).not.toBeInTheDocument();
   });
 
   it("announces a machine that comes online after it opened — not one already there", async () => {

@@ -79,7 +79,13 @@ export function WorkRowView({ row, whereLabel }: { row: WorkRow; whereLabel?: st
           <OwnerChip row={row} viewerId={userId} className="shrink-0" />
           <ManagedChip managedBy={row.managedBy} className="shrink-0" />
         </div>
-        <WorkLinkBadges links={row.links ?? []} size="xs" max={4} className="relative z-10 mt-2" />
+        <WorkLinkBadges
+          sessionId={row.id}
+          links={row.links ?? []}
+          size="xs"
+          max={4}
+          className="relative z-10 mt-2"
+        />
         {row.note && (
           <p className="mt-1 truncate text-xs text-text-muted" title={row.note}>
             {row.note}

@@ -128,6 +128,7 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                       />
                     )}
                     <WorkLinkBadges
+                      sessionId={s.id}
                       links={s.links ?? []}
                       size="xs"
                       max={2}
@@ -150,11 +151,11 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                               className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs text-text-muted hover:text-text"
                             >
                               <Terminal className="h-3.5 w-3.5 shrink-0 text-primary/80" />
-                              Terminal {Number(pane) + 1}
+                              Terminal {Number(pane) + (s.agentRuntime ? 0 : 1)}
                             </button>
                             <button
                               type="button"
-                              aria-label={`Ungroup terminal ${Number(pane) + 1}`}
+                              aria-label={`Ungroup terminal ${Number(pane) + (s.agentRuntime ? 0 : 1)}`}
                               title="Close pane; keep the shell running"
                               onClick={() =>
                                 replaceLayout(

@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   AGENT_CREDENTIAL_OPTION_KEY,
   modelProviderIdFrom,
+  CODEX_AUTH_MODE_ERROR,
   secretCredentialId,
   secretIdFromCredential,
   type AgentCredential,
@@ -18,6 +19,7 @@ import {
   type VerifyAgentCredentialInput,
   type VerifyAgentCredentialResult,
 } from "@optio/shared";
+import { CODEX_APP_SERVER_ERROR } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
 import { secrets } from "../db/schema.js";
 import { listModelProviders } from "./model-provider-service.js";
@@ -28,7 +30,12 @@ import {
   isDeploymentAdmin,
   isFoundingWorkspaceAdmin,
 } from "./sign-in-config-service.js";
-import { retrieveSecretById, retrieveSecretWithFallback, storeSecret } from "./secret-service.js";
+import {
+  readSignInDefault,
+  retrieveSecretById,
+  retrieveSecretWithFallback,
+  storeSecret,
+} from "./secret-service.js";
 
 /**
  * Agent credentials: the sign-ins a piece of pod work can run with. The Who
@@ -105,18 +112,7 @@ const SPECS: Record<string, CredentialSpec[]> = {
       addable: false,
     },
   ],
-  codex: [
-    OPENAI_KEY,
-    {
-      secretName: "CODEX_APP_SERVER_URL",
-      method: "app-server",
-      label: "Codex app-server",
-      input: "url",
-      verifiable: false,
-      addable: true,
-      hint: "The URL of a Codex app-server signed in with a ChatGPT plan.",
-    },
-  ],
+  codex: [OPENAI_KEY],
   gemini: [
     {
       secretName: "GEMINI_API_KEY",
@@ -215,6 +211,7 @@ const MODE_OF: Record<string, Record<string, string>> = {
     ANTHROPIC_API_KEY: "api-key",
     CLAUDE_VERTEX_PROJECT_ID: "vertex-ai",
   },
+  // Recognize old defaults only to refuse them, never to offer them.
   codex: { OPENAI_API_KEY: "api-key", CODEX_APP_SERVER_URL: "app-server" },
   gemini: { GEMINI_API_KEY: "api-key", GOOGLE_CLOUD_PROJECT: "vertex-ai" },
 };
@@ -256,6 +253,39 @@ function secretCredential(
 }
 
 /**
+ * Codex signs in independently. Pi resolves its chosen provider separately.
+ * Neither should depend on Claude's token validation or receive its secrets.
+ */
+export async function claudeDefaultAuthMode(
+  agentType: string,
+  workspaceId: string | null,
+  ownerUserId?: string | null,
+): Promise<ClaudeAuthMode | undefined> {
+  if (agentType === "codex" || agentType === "pi") return undefined;
+  const mode = await retrieveSecretWithFallback(
+    "CLAUDE_AUTH_MODE",
+    "global",
+    workspaceId,
+    ownerUserId,
+  ).catch(() => null);
+  return (mode ?? "api-key") as ClaudeAuthMode;
+}
+
+/** Only an absent mode implies API-key sign-in. Bedrock is an explicit provider. */
+export async function codexDefaultAuthMode(
+  workspaceId?: string | null,
+  ownerUserId?: string | null,
+): Promise<"api-key"> {
+  const mode = await readSignInDefault("CODEX_AUTH_MODE", workspaceId, ownerUserId).catch(() => {
+    // Never include the encrypted value, mode, or storage error in run logs.
+    throw new AgentCredentialError(CODEX_AUTH_MODE_ERROR);
+  });
+  if (mode === "app-server") throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  if (mode !== null && mode !== "api-key") throw new AgentCredentialError(CODEX_AUTH_MODE_ERROR);
+  return "api-key";
+}
+
+/**
  * The secret name a run of this agent uses with no pick: the one the
  * deployment's `*_AUTH_MODE` selects (the owner's own mode first for private
  * work), or null for agents whose first stored secret is the default.
@@ -265,6 +295,13 @@ async function defaultSecretName(
   workspaceId: string | null,
   ownerUserId: string | null,
 ): Promise<string | null> {
+  // A broken default must not hide the user's explicit alternatives.
+  if (agentType === "codex") {
+    return codexDefaultAuthMode(workspaceId, ownerUserId).then(
+      () => "OPENAI_API_KEY",
+      () => null,
+    );
+  }
   const modeSecret = MODE_SECRET[agentType];
   if (!modeSecret) return null;
   const mode =
@@ -372,6 +409,9 @@ export async function createAgentCredential(
   actor: Actor,
   input: CreateAgentCredentialInput,
 ): Promise<AgentCredential> {
+  if (input.agentType === "codex" && input.secretName === "CODEX_APP_SERVER_URL") {
+    throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  }
   const spec = credentialSpec(input.agentType, input.secretName);
   if (!spec || !spec.addable) {
     throw new AgentCredentialError(
@@ -380,15 +420,6 @@ export async function createAgentCredential(
   }
   const value = input.value.trim();
   if (!value) throw new AgentCredentialError("Enter the value");
-  if (spec.input === "url") {
-    let ok = false;
-    try {
-      ok = /^https?:$/.test(new URL(value).protocol);
-    } catch {
-      ok = false;
-    }
-    if (!ok) throw new AgentCredentialError("Enter an http(s) URL");
-  }
   // The legacy "workspace" owner stores a deployment-wide global secret.
   if (input.owner === "workspace" && !isAuthDisabled()) {
     const allowed =
@@ -479,6 +510,9 @@ export async function verifyAgentCredential(
   input: VerifyAgentCredentialInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<VerifyAgentCredentialResult> {
+  if (input.agentType === "codex" && input.secretName === "CODEX_APP_SERVER_URL") {
+    return { valid: false, error: CODEX_APP_SERVER_ERROR };
+  }
   const spec = credentialSpec(input.agentType, input.secretName);
   if (!spec) {
     return {
@@ -525,7 +559,16 @@ export async function resolveCredentialForWork(
   use: CredentialUse,
 ): Promise<PickedCredential | null> {
   const raw = use.agentOptions?.[AGENT_CREDENTIAL_OPTION_KEY];
-  if (raw === undefined || raw === null || raw === "") return null;
+  if (raw === undefined || raw === null || raw === "") {
+    if (
+      use.agentType === "codex" &&
+      use.runsOn === "pod" &&
+      !modelProviderIdFrom(use.agentOptions)
+    ) {
+      await codexDefaultAuthMode(use.workspaceId, use.ownerUserId);
+    }
+    return null;
+  }
   const id = secretIdFromCredential(raw);
   if (!id) throw new AgentCredentialError('credential must be "secret:<id>"');
   if (modelProviderIdFrom(use.agentOptions)) {
@@ -541,14 +584,10 @@ export async function resolveCredentialForWork(
     throw new AgentCredentialError("The credential this work uses was removed — pick another");
   }
   const { row, value } = found;
-  const spec = credentialSpec(use.agentType, row.name);
-  if (!spec) {
-    throw new AgentCredentialError(`${row.name} isn't a credential ${use.agentType} takes`);
-  }
   if (row.scope === "user") {
     if (!row.userId || row.userId !== (use.ownerUserId ?? null)) {
       throw new AgentCredentialError(
-        `"${spec.label}" is one person's own credential — only work they own can use it`,
+        "This is one person's own credential — only work they own can use it",
       );
     }
   } else if (
@@ -556,6 +595,13 @@ export async function resolveCredentialForWork(
     (row.workspaceId && row.workspaceId !== (use.workspaceId ?? null))
   ) {
     throw new AgentCredentialError("The credential this work uses was removed — pick another");
+  }
+  if (use.agentType === "codex" && row.name === "CODEX_APP_SERVER_URL") {
+    throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
+  }
+  const spec = credentialSpec(use.agentType, row.name);
+  if (!spec) {
+    throw new AgentCredentialError(`${row.name} isn't a credential ${use.agentType} takes`);
   }
   return {
     id: secretCredentialId(row.id),
@@ -582,7 +628,6 @@ export interface CredentialRuntime {
   env: Record<string, string>;
   claudeAuthMode?: ClaudeAuthMode;
   codexAuthMode?: CodexAuthMode;
-  codexAppServerUrl?: string;
   geminiAuthMode?: GeminiAuthMode;
 }
 
@@ -597,7 +642,7 @@ export function credentialRuntime(
       return mode ? { env, claudeAuthMode: mode as ClaudeAuthMode } : { env };
     case "codex":
       if (mode === "app-server") {
-        return { env, codexAuthMode: "app-server", codexAppServerUrl: picked.value };
+        throw new AgentCredentialError(CODEX_APP_SERVER_ERROR);
       }
       return { env, codexAuthMode: "api-key" };
     case "gemini":

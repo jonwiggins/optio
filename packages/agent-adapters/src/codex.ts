@@ -4,7 +4,12 @@ import type {
   AgentResult,
   CodexAuthMode,
 } from "@optio/shared";
-import { TASK_BRANCH_PREFIX, priceForModel } from "@optio/shared";
+import {
+  TASK_BRANCH_PREFIX,
+  priceForModel,
+  CODEX_APP_SERVER_ERROR,
+  CODEX_AUTH_MODE_ERROR,
+} from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
 import { firstMatch, parseAllLines } from "./types.js";
 
@@ -35,6 +40,17 @@ const CODEX_MODEL_PRICING: Record<string, { input: number; output: number; cache
     "gpt-4.1-nano": { input: 0.1, output: 0.4, cachedInput: 0.025 },
   };
 
+// The bundled CLI supports the app-server subcommand, but no remote
+// app-server sign-in for `codex exec`. Never fall back to a billable key.
+export { CODEX_APP_SERVER_ERROR } from "@optio/shared";
+
+export function checkCodexAuthMode(mode?: string) {
+  if (mode === "app-server") throw new Error(CODEX_APP_SERVER_ERROR);
+  if (mode !== undefined && mode !== "api-key" && mode !== "bedrock") {
+    throw new Error(CODEX_AUTH_MODE_ERROR);
+  }
+}
+
 export class CodexAdapter implements AgentAdapter {
   readonly type = "codex";
   readonly displayName = "OpenAI Codex";
@@ -43,17 +59,16 @@ export class CodexAdapter implements AgentAdapter {
     availableSecrets: string[],
     codexAuthMode?: CodexAuthMode,
   ): { valid: boolean; missing: string[] } {
-    const required: string[] = [];
-    // In app-server mode, no OpenAI API key is needed — the CLI connects to
-    // a local app-server endpoint that handles auth via the user's ChatGPT plan.
-    if (codexAuthMode !== "app-server") {
-      required.push("OPENAI_API_KEY");
-    }
-    const missing = required.filter((s) => !availableSecrets.includes(s));
+    checkCodexAuthMode(codexAuthMode);
+    const missing =
+      codexAuthMode === "bedrock" || availableSecrets.includes("OPENAI_API_KEY")
+        ? []
+        : ["OPENAI_API_KEY"];
     return { valid: missing.length === 0, missing };
   }
 
   buildContainerConfig(input: AgentTaskInput): AgentContainerConfig {
+    checkCodexAuthMode(input.codexAuthMode);
     // Use the pre-rendered prompt from the template system, or fall back to raw prompt
     const prompt = input.renderedPrompt ?? this.buildPrompt(input);
 
@@ -79,11 +94,6 @@ export class CodexAdapter implements AgentAdapter {
       Object.assign(env, input.modelProviderEnv ?? {});
       if (input.codexProviderConfig?.length) {
         env.OPTIO_CODEX_PROVIDER_CONFIG = JSON.stringify(input.codexProviderConfig);
-      }
-    } else if (input.codexAuthMode === "app-server") {
-      env.OPTIO_CODEX_AUTH_MODE = "app-server";
-      if (input.codexAppServerUrl) {
-        env.OPTIO_CODEX_APP_SERVER_URL = input.codexAppServerUrl;
       }
     } else {
       env.OPTIO_CODEX_AUTH_MODE = "api-key";

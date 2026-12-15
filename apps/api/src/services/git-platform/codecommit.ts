@@ -135,17 +135,24 @@ export class CodeCommitPlatform implements GitPlatform {
     const reviews: Review[] = [];
 
     try {
+      const { pullRequest } = await client.send(
+        new GetPullRequestCommand({ pullRequestId: String(prNumber) }),
+      );
+      if (!pullRequest?.revisionId) throw new Error("No CodeCommit PR revision");
+      const commitId = pullRequest.pullRequestTargets?.[0]?.sourceCommit;
       const states = await client.send(
         new GetPullRequestApprovalStatesCommand({
           pullRequestId: String(prNumber),
-          revisionId: await this.latestRevisionId(client, prNumber),
+          revisionId: pullRequest.revisionId,
         }),
       );
       for (const a of states.approvals ?? []) {
         if (a.approvalState === "APPROVE") {
           reviews.push({
             author: shortenArn(a.userArn),
+            authorId: a.userArn,
             state: "APPROVED",
+            commitId,
             body: "",
           });
         }
@@ -155,20 +162,18 @@ export class CodeCommitPlatform implements GitPlatform {
     }
 
     // PR-level (non-inline) comments synthesize into COMMENTED reviews
-    try {
-      const comments = await collectPrComments(client, prNumber);
-      for (const comment of comments) {
-        if (comment.location) continue; // inline — surfaced via getInlineComments
-        const body = comment.content ?? "";
-        if (!body.trim()) continue;
-        reviews.push({
-          author: shortenArn(comment.authorArn),
-          state: body.startsWith("**[CHANGES REQUESTED]**") ? "CHANGES_REQUESTED" : "COMMENTED",
-          body,
-        });
-      }
-    } catch (err) {
-      logger.debug({ err, prNumber }, "Failed to fetch CodeCommit PR comments for reviews");
+    // A missing page can hide a change request. Let lookup errors block auto-merge.
+    const comments = await collectPrComments(client, prNumber);
+    for (const comment of comments) {
+      if (comment.location) continue; // inline — surfaced via getInlineComments
+      const body = comment.content ?? "";
+      if (!body.trim()) continue;
+      reviews.push({
+        author: shortenArn(comment.authorArn),
+        authorId: comment.authorArn,
+        state: body.startsWith("**[CHANGES REQUESTED]**") ? "CHANGES_REQUESTED" : "COMMENTED",
+        body,
+      });
     }
 
     return reviews;
@@ -418,12 +423,6 @@ export class CodeCommitPlatform implements GitPlatform {
 
   // ── Internal helpers ──────────────────────────────────────────────────────
 
-  private async latestRevisionId(client: CodeCommitClient, prNumber: number): Promise<string> {
-    const res = await client.send(new GetPullRequestCommand({ pullRequestId: String(prNumber) }));
-    const id = res.pullRequest?.revisionId;
-    if (!id) throw new Error(`CodeCommit pull request ${prNumber} has no revisionId`);
-    return id;
-  }
   async listBranches(
     ri: RepoIdentifier,
     opts?: { search?: string; perPage?: number },

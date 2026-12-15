@@ -92,6 +92,7 @@ const podPool = vi.hoisted(() => ({
   acquireSlot: vi.fn(),
   releaseSlot: vi.fn(),
   idlePods: vi.fn(),
+  retireIdleRepoPods: vi.fn(),
   reconcileActiveCounts: vi.fn(),
 }));
 vi.mock("./agent-pod-pool.js", () => podPool);
@@ -222,6 +223,14 @@ function provisionNewPod(opts: { instanceIndex?: number; workspaceLookup?: unkno
 
 beforeEach(() => {
   for (const fn of Object.values(podPool)) fn.mockReset();
+  podPool.acquireSlot.mockResolvedValue(repoPod());
+  podPool.retireIdleRepoPods.mockImplementation(
+    async (pods: RepoPod[], _cutoff: Date, destroy: () => Promise<boolean>) => {
+      if (!(await destroy())) return false;
+      for (const pod of pods) await podPool.deletePod(pod.id);
+      return true;
+    },
+  );
 });
 
 // ── resolveImage ────────────────────────────────────────────────────
@@ -1092,6 +1101,27 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(mockRuntimeCreate).not.toHaveBeenCalled();
   });
 
+  it("isolates a bare run without creating a home PVC or requesting shared caches", async () => {
+    const { getSharedDirectoriesForRepo } = await import("./shared-directory-service.js");
+    vi.stubEnv("OPTIO_RUNTIME", "kubernetes");
+    try {
+      provisionNewPod();
+      mockRuntimeCreate.mockResolvedValue({ id: "k8s-id", name: "run-pod" });
+      for (const id of ["one", "two"]) {
+        await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, { run: { id, podScope: "run" } });
+      }
+      const [a, b] = mockRuntimeCreate.mock.calls.map(([spec]) => spec);
+      expect(a.name).not.toBe(b.name);
+      expect(a.labels["optio.isolation"]).not.toBe(b.labels["optio.isolation"]);
+      expect(a.volumes).toBeUndefined();
+      expect(a.extraVolumes).toBeUndefined();
+      expect(getSharedDirectoriesForRepo).not.toHaveBeenCalled();
+      expect(b.volumes).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("defaults to 2 agents per pod and a single pod instance", async () => {
     podPool.pickPod.mockResolvedValueOnce(repoPod());
 
@@ -1328,6 +1358,23 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {
+    const script = buildTaskStartScript(
+      taskId,
+      { ...env, OPTIO_WORK_SETUP_COMMANDS: "./extra" },
+      agent,
+      {
+        worktreeSetup: { defaultBranch: "main", commands: "npm ci --ignore-scripts" },
+        runToken: "tok",
+      },
+    );
+    const at = script.indexOf("npm ci --ignore-scripts");
+    expect(at).toBeGreaterThan(script.indexOf(`cd /workspace/tasks/${taskId}`));
+    expect(at).toBeLessThan(script.indexOf('echo "tok" >'));
+    expect(at).toBeLessThan(script.indexOf("Running setup commands"));
+    expect(at).toBeLessThan(script.indexOf(agent[1]));
+  });
+
   it("hands the agent to the supervisor in the task's run home and marks the env warm on success", () => {
     const script = buildTaskStartScript(taskId, env, agent);
     expect(script).toContain(
@@ -1380,6 +1427,25 @@ describe("the task start script (the run protocol)", () => {
       expect(script.indexOf(removal)).toBeLessThan(script.indexOf(agent[1]));
     }
     expect(buildTaskStartScript(taskId, env, agent)).not.toContain("review-draft.json");
+  });
+
+  it("clears pod-level GITHUB_TOKEN and GITLAB_TOKEN unless supplied by the run", () => {
+    const withoutTokens = buildTaskStartScript(taskId, env, agent);
+    expect(withoutTokens).toContain("unset GITHUB_TOKEN GITLAB_TOKEN");
+    expect(withoutTokens).not.toContain("export GITHUB_TOKEN=");
+    expect(withoutTokens).not.toContain("export GITLAB_TOKEN=");
+
+    const withTokens = buildTaskStartScript(
+      taskId,
+      { ...env, GITHUB_TOKEN: "run-gh-tok", GITLAB_TOKEN: "run-gl-tok" },
+      agent,
+    );
+    const unsetIdx = withTokens.indexOf("unset GITHUB_TOKEN GITLAB_TOKEN");
+    const ghExportIdx = withTokens.indexOf("export GITHUB_TOKEN='run-gh-tok'");
+    const glExportIdx = withTokens.indexOf("export GITLAB_TOKEN='run-gl-tok'");
+    expect(unsetIdx).toBeGreaterThan(-1);
+    expect(ghExportIdx).toBeGreaterThan(unsetIdx);
+    expect(glExportIdx).toBeGreaterThan(unsetIdx);
   });
 });
 

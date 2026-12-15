@@ -1,3 +1,4 @@
+import { editPairing, type Pairing } from "../config/pairings.js";
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -6,7 +7,7 @@ import { loadLocalConfig, saveLocalConfig } from "../config/local-store.js";
 import { detectRepoUrl } from "./git-remote.js";
 
 /**
- * The Optio Local directory allowlist in `local.json`: the directories this
+ * The directory allowlist for one Local pairing: the directories this
  * machine offers as places to run work. `optio local add|remove` edit it
  * here, and the daemon edits it when Optio asks (a `dirs` frame from the
  * Machines page or the New work form). The daemon re-reads the file for
@@ -28,6 +29,9 @@ export interface DirChange {
 }
 
 export interface DirOptions {
+  pairing?: Pairing;
+  /** Recheck the socket after asynchronous git detection. */
+  active?: () => boolean;
   /** Base for a relative `dir` (the CLI's cwd). */
   cwd?: string;
   /**
@@ -74,21 +78,21 @@ export async function addAllowedDir(dir: string, opts: DirOptions = {}): Promise
   }
 
   const repoUrl = await detectRepoUrl(path);
-  const config = loadLocalConfig();
-  const existing = config.dirs.find((d) => d.path === path);
-  if (existing) {
-    if (repoUrl) existing.repoUrl = repoUrl;
-    else delete existing.repoUrl;
-  } else {
-    config.dirs.push(repoUrl ? { path, repoUrl } : { path });
-  }
-  saveLocalConfig(config);
-  return {
-    path,
-    ...(repoUrl ? { repoUrl } : {}),
-    alreadyAdded: Boolean(existing),
-    dirs: config.dirs,
-  };
+  return editDirs(opts, (config) => {
+    const existing = config.dirs.find((d) => d.path === path);
+    if (existing) {
+      if (repoUrl) existing.repoUrl = repoUrl;
+      else delete existing.repoUrl;
+    } else {
+      config.dirs.push(repoUrl ? { path, repoUrl } : { path });
+    }
+    return {
+      path,
+      ...(repoUrl ? { repoUrl } : {}),
+      alreadyAdded: Boolean(existing),
+      dirs: config.dirs,
+    };
+  });
 }
 
 /** Take `dir` off the allowlist. A directory that has since been deleted can still be removed. */
@@ -100,12 +104,21 @@ export function removeAllowedDir(dir: string, opts: DirOptions = {}): DirChange 
   } catch {
     // Gone from disk — still allow removing its entry.
   }
+  return editDirs(opts, (config) => {
+    const before = config.dirs.length;
+    config.dirs = config.dirs.filter((d) => d.path !== resolved && d.path !== raw);
+    if (config.dirs.length === before) {
+      throw new DirAllowlistError(`${raw} is not in the allowlist`);
+    }
+    return { path: resolved, dirs: config.dirs };
+  });
+}
+
+function editDirs(opts: DirOptions, change: (config: { dirs: LocalHostDir[] }) => DirChange) {
+  if (opts.active && !opts.active()) throw new DirAllowlistError("Connection changed");
+  if (opts.pairing) return editPairing(opts.pairing, change);
   const config = loadLocalConfig();
-  const before = config.dirs.length;
-  config.dirs = config.dirs.filter((d) => d.path !== resolved && d.path !== raw);
-  if (config.dirs.length === before) {
-    throw new DirAllowlistError(`${raw} is not in the allowlist`);
-  }
+  const result = change(config);
   saveLocalConfig(config);
-  return { path: resolved, dirs: config.dirs };
+  return result;
 }

@@ -23,6 +23,25 @@ describe("viewOf: who may create and change work", () => {
     expect(v.isAdmin).toBe(false);
   });
 
+  it.each([
+    ["member", true, true, true],
+    ["admin", false, true, true],
+    ["admin", false, false, false],
+    ["viewer", true, false, false],
+    ["viewer", true, undefined, false],
+    ["member", true, undefined, true],
+  ] as const)(
+    "follows the server's deployment secret permission for role %s, designated=%s, permission=%s",
+    (role, deploymentAdmin, canManageDeploymentSecrets, expected) => {
+      const v = viewOf({
+        user: { ...user(role), deploymentAdmin, canManageDeploymentSecrets },
+        authDisabled: false,
+        loaded: true,
+      });
+      expect(v.canManageDeploymentSecrets).toBe(expected);
+    },
+  );
+
   it("members and admins may", () => {
     expect(viewOf({ user: user("member"), authDisabled: false, loaded: true }).canMutate).toBe(
       true,
@@ -43,6 +62,7 @@ describe("viewOf: who may create and change work", () => {
     expect(v.canMutate).toBe(true);
     expect(v.isViewer).toBe(false);
     expect(v.isAdmin).toBe(true);
+    expect(v.canManageDeploymentSecrets).toBe(true);
   });
 });
 

@@ -24,6 +24,7 @@ import {
 import { useOptioChatStore, type OptioConversationStore } from "@/hooks/use-optio-chat";
 import { useOptioConnection } from "@/hooks/use-optio-connection";
 import { useDictation } from "@/hooks/use-dictation";
+import { InstanceUpdateCard } from "@/components/instance-update-card";
 import { ActionCard } from "./action-card.js";
 import { api } from "@/lib/api-client";
 import { QueuedMessages } from "@/components/queued-messages";
@@ -362,7 +363,9 @@ export function OptioConversation({
                       <OptioMark className="h-3.5 w-3.5 text-primary" />
                       Optio Agent
                     </div>
-                    {msg.action ? (
+                    {msg.instanceUpdate ? (
+                      <InstanceUpdateCard plan={msg.instanceUpdate} />
+                    ) : msg.action ? (
                       <ActionCard
                         action={msg.action}
                         disabled={!connected || busy}

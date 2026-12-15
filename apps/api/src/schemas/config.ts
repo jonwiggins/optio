@@ -207,7 +207,7 @@ const PromptManifestSchema = z.object({ ...base("Prompt"), spec: PromptSpecSchem
 
 /**
  * The settings a Repo manifest may name — what `PATCH /api/repos/:id` takes,
- * minus the Slack webhook (a credential). Only the named ones are managed.
+ * minus the Slack webhook and worktree setup (explicit admin opt-in).
  */
 export const RepoSettingsSchema = z
   .object({
@@ -244,6 +244,10 @@ export const RepoSettingsSchema = z
     maxConcurrentTasks: z.number().int().min(1).max(50).optional(),
     maxPodInstances: z.number().int().min(1).max(20).optional(),
     maxAgentsPerPod: z.number().int().min(1).max(50).optional(),
+    podScope: z
+      .enum(["repo", "run"])
+      .optional()
+      .describe("`run` gives every task and PR review its own pod; `repo` shares one per repo"),
     reviewEnabled: z.boolean().optional(),
     reviewTrigger: z.enum(["manual", "on_pr", "on_ci_pass"]).optional(),
     reviewPromptTemplate: z.string().nullable().optional(),

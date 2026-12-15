@@ -556,6 +556,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
   }
 
   async killRun(_handle: ContainerHandle, input: RunKillInput): Promise<boolean> {
+    if (input.afterResult) return false; // No pod-side quiet/exit check here.
     if (!RUN_SIGNALS.includes(input.signal)) throw new Error(`Unsupported signal: ${input.signal}`);
     const dir = this.runDir(input.runId);
     // A run with an exit file is over, whatever its process is still doing

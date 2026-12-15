@@ -405,6 +405,7 @@ export const repos = pgTable(
     imagePreset: text("image_preset").default("base"),
     extraPackages: text("extra_packages"), // comma-separated
     setupCommands: text("setup_commands"), // shell commands run at pod startup after clone
+    worktreeSetup: jsonb("worktree_setup").$type<{ commands: string; reviews?: boolean }>(),
     customDockerfile: text("custom_dockerfile"), // full Dockerfile override (advanced)
     autoMerge: boolean("auto_merge").notNull().default(false),
     cautiousMode: boolean("cautious_mode").notNull().default(false),
@@ -432,6 +433,9 @@ export const repos = pgTable(
     maxConcurrentTasks: integer("max_concurrent_tasks").notNull().default(2),
     maxPodInstances: integer("max_pod_instances").notNull().default(1),
     maxAgentsPerPod: integer("max_agents_per_pod").notNull().default(2),
+    // What the repo's pods are shared across: "repo" (a worktree per run) or
+    // "run" (a pod per run). Null = the deployment's OPTIO_POD_SCOPE.
+    podScope: text("pod_scope").$type<"repo" | "run">(),
     reviewEnabled: boolean("review_enabled").notNull().default(false),
     reviewTrigger: text("review_trigger").default("on_ci_pass"), // "manual" | "on_pr" | "on_ci_pass"
     reviewPromptTemplate: text("review_prompt_template"), // null = use default
@@ -719,6 +723,10 @@ export const sessionChatTurns = pgTable(
       .notNull()
       .references(() => interactiveSessions.id, { onDelete: "cascade" }),
     requestId: uuid("request_id").notNull(),
+    // Only an authenticated Ask panel can supply a preview origin. A null
+    // login alone must never imply an auth-disabled local turn.
+    loginSessionId: uuid("login_session_id"),
+    localPreview: boolean("local_preview").notNull().default(false),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -1514,6 +1522,7 @@ export const wsUpgradeTokens = pgTable(
   {
     tokenHash: text("token_hash").primaryKey(),
     userId: uuid("user_id").notNull(),
+    loginSessionId: uuid("login_session_id"),
     workspaceId: uuid("workspace_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },

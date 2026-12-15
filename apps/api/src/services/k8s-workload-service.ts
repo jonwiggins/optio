@@ -117,12 +117,29 @@ export class K8sWorkloadManager {
     spec: ContainerSpec;
     homePvcSize?: string;
     homePvcStorageClass?: string;
+    /**
+     * Delete the home / workspace PVCs when the StatefulSet is deleted or
+     * scaled down (`persistentVolumeClaimRetentionPolicy`), instead of
+     * keeping them for the next pod — for a pod that serves one run.
+     */
+    deleteVolumesWithPods?: boolean;
   }): Promise<{ name: string; replicas: number }> {
     const { name, spec, homePvcSize, homePvcStorageClass } = opts;
     // A spec with user-namespace-only privileges (the privileged DinD pod)
     // must carry hostUsers: false, and the stored StatefulSet must still say
     // so before any pod of it is allowed to exist (checkStoredUserNamespace).
     const needsUserNamespace = assertUserNamespaceForPrivileges(spec);
+    // Check what the API actually stored. A cluster without PVC retention
+    // support can silently drop the policy on an otherwise valid request.
+    const checkStored = async (stored: V1StatefulSet, justCreated = false) => {
+      if (needsUserNamespace) await this.checkStoredUserNamespace(name, stored);
+      if (!opts.deleteVolumesWithPods) return;
+      const policy = stored.spec?.persistentVolumeClaimRetentionPolicy;
+      if (policy?.whenDeleted === "Delete" && policy.whenScaled === "Delete") return;
+      // Remove only our own empty set. An existing one might have data.
+      if (justCreated && stored.spec?.replicas === 0) await this.deleteStatefulSet(name);
+      throw new Error("Pod scope run requires StatefulSet PVC retention policy support");
+    };
 
     logger.info({ name, serviceAccountName: spec.serviceAccountName }, "ensureStatefulSet called");
 
@@ -172,7 +189,7 @@ export class K8sWorkloadManager {
         });
         logger.info({ name }, "StatefulSet pod template updated");
       }
-      if (needsUserNamespace) await this.checkStoredUserNamespace(name, stored);
+      await checkStored(stored);
 
       return {
         name,
@@ -208,10 +225,9 @@ export class K8sWorkloadManager {
       "optio.type": "repo-statefulset",
     };
 
-    // The privileged spec starts at zero replicas: no pod exists until the
-    // stored template has been read back with hostUsers: false; the caller
-    // then scales it up.
-    const initialReplicas = needsUserNamespace ? 0 : 1;
+    // Start at zero when a safety or retention setting must be checked
+    // before the first pod and its claims are created. The caller scales up.
+    const initialReplicas = needsUserNamespace || opts.deleteVolumesWithPods ? 0 : 1;
     sts.spec = {
       serviceName: name,
       replicas: initialReplicas,
@@ -220,6 +236,9 @@ export class K8sWorkloadManager {
       selector: { matchLabels },
       template: podTemplate,
       volumeClaimTemplates: this.buildVolumeClaimTemplates(homePvcSize, homePvcStorageClass),
+      ...(opts.deleteVolumesWithPods
+        ? { persistentVolumeClaimRetentionPolicy: { whenDeleted: "Delete", whenScaled: "Delete" } }
+        : {}),
     };
 
     logger.info(
@@ -236,7 +255,7 @@ export class K8sWorkloadManager {
         body: sts,
       });
       logger.info({ name }, "StatefulSet created successfully");
-      if (needsUserNamespace) await this.checkStoredUserNamespace(name, created);
+      await checkStored(created, true);
     } catch (err: unknown) {
       logger.error({ err, name, namespace: this.namespace }, "Error creating StatefulSet");
       // Another API replica may have created it concurrently (409 Conflict)
@@ -246,7 +265,7 @@ export class K8sWorkloadManager {
           name,
           namespace: this.namespace,
         });
-        if (needsUserNamespace) await this.checkStoredUserNamespace(name, existing);
+        await checkStored(existing);
         return { name, replicas: existing.spec?.replicas ?? 0 };
       }
       throw err;
@@ -325,11 +344,15 @@ export class K8sWorkloadManager {
 
   /**
    * Delete a StatefulSet and its headless Service.
-   * PVCs created by volumeClaimTemplates are NOT deleted (they persist for reuse).
+   * Shared PVCs persist for reuse. Run-scoped PVCs follow their deletion policy.
    */
   async deleteStatefulSet(name: string): Promise<void> {
     try {
-      await this.appsApi.deleteNamespacedStatefulSet({ name, namespace: this.namespace });
+      await this.appsApi.deleteNamespacedStatefulSet({
+        name,
+        namespace: this.namespace,
+        propagationPolicy: "Foreground",
+      });
       logger.info({ name }, "StatefulSet deleted");
     } catch (err: unknown) {
       if (!this.isNotFoundError(err)) throw err;
