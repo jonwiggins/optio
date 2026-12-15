@@ -8,6 +8,8 @@ import type {
   RunAttachInput,
   RunAttachment,
   RunKillInput,
+  RunProbe,
+  RunProbeInput,
   RunStartInput,
   RunStartResult,
   RunStdinInput,
@@ -215,6 +217,10 @@ export class DockerContainerRuntime implements ContainerRuntime {
 
   killRun(handle: ContainerHandle, input: RunKillInput): Promise<boolean> {
     return execRunProtocol.killRun(this, handle, input);
+  }
+
+  probeRun(handle: ContainerHandle, input: RunProbeInput): Promise<RunProbe | null> {
+    return execRunProtocol.probeRun(this, handle, input);
   }
 
   async destroy(handle: ContainerHandle): Promise<void> {

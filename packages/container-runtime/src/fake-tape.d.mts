@@ -29,6 +29,8 @@ export type AgentPlan =
       init: Record<string, unknown>;
       hang: boolean;
       sleepMs: number;
+      /** `[[mock:busy:MS]]`: MS of work that prints nothing, before any sleep. */
+      busyMs: number;
       /** `[[mock:ticks:N:MS]]`: N numbered assistant text events, MS apart, after init. */
       ticks: { count: number; everyMs: number };
       /** `[[mock:mark:N:TEXT]]`: an assistant text event TEXT right after tick N. */

@@ -7,6 +7,7 @@ import type {
   DependencyObservation,
 } from "./types.js";
 import { readExecution } from "./attachment.js";
+import { assessStall, describeStall } from "../utils/is-stalled.js";
 
 /**
  * Pure decision function for Repo Task runs (tasks table).
@@ -357,18 +358,26 @@ function decideRunning(snapshot: WorldSnapshot): RepoAction {
     };
   }
 
-  // Stall detection: only while an instance streams the run.
+  // Stall detection: only while an instance streams the run. The snapshot
+  // has already told silence from quiet work (`assessStall`).
   if (snapshot.heartbeat.isStale) {
     return {
       kind: "transition",
       to: TaskState.FAILED,
       statusPatch: {
-        errorMessage: `Agent stalled: no activity for ${Math.round(
-          snapshot.heartbeat.silentForMs / 1000,
-        )}s`,
+        errorMessage: describeStall(
+          {
+            silentForMs: snapshot.heartbeat.silentForMs,
+            staleReason: snapshot.heartbeat.staleReason ?? "silent",
+          },
+          { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
+        ),
       },
       trigger: "stall_detected",
-      reason: "heartbeat_stale",
+      reason:
+        snapshot.heartbeat.staleReason === "quiet_work_limit"
+          ? "quiet_work_limit_reached"
+          : "heartbeat_stale",
     };
   }
 
@@ -468,7 +477,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   // The agent still streaming is the one on the PR (a conflicts or CI
   // resume starts on a PR that is already open): what is wrong with the PR
   // is its job, and the next pass judges the result. The lease renews on a
-  // timer, not on output, so only recent activity keeps a hung agent from
+  // timer, not on output, so only recent activity (its output, or its
+  // processes working through a silent command) keeps a hung agent from
   // holding the PR forever.
   const lease = snapshot.execution?.attachLeaseUntil;
   const lastActivity = snapshot.heartbeat.lastActivityAt;
@@ -476,7 +486,14 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     lease &&
     lease.getTime() > snapshot.now.getTime() &&
     lastActivity &&
-    snapshot.now.getTime() - lastActivity.getTime() < snapshot.settings.stallThresholdMs
+    !assessStall(
+      { lastActivityAt: lastActivity, lastProgressAt: snapshot.heartbeat.lastProgressAt },
+      snapshot.now,
+      {
+        thresholdMs: snapshot.settings.stallThresholdMs,
+        quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs,
+      },
+    ).isStale
   ) {
     return { kind: "noop", reason: "agent_still_running" };
   }

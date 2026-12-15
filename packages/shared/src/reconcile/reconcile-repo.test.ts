@@ -482,6 +482,109 @@ describe("reconcileRepo — RUNNING", () => {
     }
   });
 
+  it("stall detected → FAILED names the silence", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          isStale: true,
+          silentForMs: 572_000,
+          staleReason: "silent",
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      reason: "heartbeat_stale",
+      statusPatch: { errorMessage: "Agent stalled: no activity for 572s" },
+    });
+  });
+
+  it("quiet work (issue #1014): silent past the threshold, processes working → healthy", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        pod: { podName: "p1", phase: "running", lastError: null },
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toEqual({ kind: "noop", reason: "running_healthy" });
+  });
+
+  it("processes busy past the quiet-work limit → FAILED, and the message says so", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 1_800_000),
+          lastProgressAt: new Date(NOW.getTime() - 5_000),
+          isStale: true,
+          silentForMs: 1_800_000,
+          staleReason: "quiet_work_limit",
+        },
+      },
+    );
+    s.settings = { ...s.settings, stallQuietWorkLimitMs: 1_800_000 };
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      reason: "quiet_work_limit_reached",
+      statusPatch: {
+        errorMessage:
+          "Agent stalled: no output for 1800s. Its processes were still working, past the quiet-work limit of 1800s",
+      },
+    });
+  });
+
+  it("a cancel still wins over quiet work", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING, controlIntent: "cancel" },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({ kind: "transition", to: TaskState.CANCELLED });
+  });
+
+  it("a dead pod still fails a run that was working quietly", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        pod: { podName: "p1", phase: "terminated", lastError: "OOMKilled" },
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "running_pod_died",
+    });
+  });
+
   it("pod died → FAILED", () => {
     const s = snapshot(
       {},
@@ -661,6 +764,30 @@ describe("reconcileRepo — PR_OPENED", () => {
     const action = reconcileRepo(s);
     expect(action.kind).toBe("transition");
     if (action.kind === "transition") expect(action.to).toBe(TaskState.NEEDS_ATTENTION);
+  });
+
+  it("an attached agent working through a silent command still holds the PR", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ mergeable: false, checksStatus: "failing" }),
+      execution: attachedExecution,
+      heartbeat: {
+        ...heartbeatSilentFor(572_000),
+        lastProgressAt: new Date(NOW.getTime() - 20_000),
+      },
+    });
+    s.settings = { ...s.settings, stallQuietWorkLimitMs: 1_800_000 };
+    expect(reconcileRepo(s)).toMatchObject({ kind: "noop", reason: "agent_still_running" });
+    // Without the allowance, or once the work stopped, the PR is acted on.
+    const off = { ...s, settings: { ...s.settings, stallQuietWorkLimitMs: 0 } };
+    expect(reconcileRepo(off).reason).not.toBe("agent_still_running");
+    const stopped = {
+      ...s,
+      heartbeat: {
+        ...heartbeatSilentFor(900_000),
+        lastProgressAt: new Date(NOW.getTime() - 300_000),
+      },
+    };
+    expect(reconcileRepo(stopped).reason).not.toBe("agent_still_running");
   });
 
   it("an attached agent with no recorded activity does not hold back the PR", () => {

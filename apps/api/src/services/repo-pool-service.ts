@@ -15,6 +15,7 @@ import {
   type PodScope,
 } from "./pod-isolation.js";
 import { getRuntime } from "./container-service.js";
+import { stallLimits } from "./stall-settings.js";
 import type { ContainerHandle, ContainerSpec, RepoImageConfig } from "@optio/shared";
 import type { RunStartResult } from "@optio/container-runtime";
 import {
@@ -40,7 +41,7 @@ import {
   PROXIED_SECRET_ENV_VARS,
   type SecretProxySecrets,
 } from "./envoy-sidecar.js";
-import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
+import { parseIntEnv } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
@@ -1541,10 +1542,12 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
  * of tasks that reference that pod via lastPodId and are running/provisioning
  * or still have an instance streaming an agent that is active (a PR-state task
  * can). The lease renews on a timer, so activity is what lets a hung agent's
- * pod be reaped.
+ * pod be reaped: its output, or its processes working through a silent
+ * command (`assessStall`'s rule, in SQL).
  */
 export async function reconcileActiveTaskCounts(): Promise<number> {
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
+  const { thresholdMs, quietWorkLimitMs } = stallLimits();
+  const quietLimitMs = Math.max(thresholdMs, quietWorkLimitMs ?? 0);
   const rows = await db
     .select({ podId: tasks.lastPodId, n: sql<number>`count(*)::int` })
     .from(tasks)
@@ -1553,7 +1556,14 @@ export async function reconcileActiveTaskCounts(): Promise<number> {
         ${tasks.state} IN ('running', 'provisioning')
         OR (
           ${tasks.attachLeaseUntil} > now()
-          AND ${tasks.lastActivityAt} > now() - ${stallThresholdMs} * interval '1 millisecond'
+          AND (
+            ${tasks.lastActivityAt} > now() - ${thresholdMs} * interval '1 millisecond'
+            OR (
+              ${tasks.lastProgressAt} > ${tasks.lastActivityAt}
+              AND ${tasks.lastProgressAt} > now() - ${thresholdMs} * interval '1 millisecond'
+              AND ${tasks.lastActivityAt} > now() - ${quietLimitMs} * interval '1 millisecond'
+            )
+          )
         )
       )`,
     )

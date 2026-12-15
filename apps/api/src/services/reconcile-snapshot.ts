@@ -23,7 +23,7 @@ import {
   PrReviewRunState,
   PersistentAgentState,
   type PersistentAgentPodLifecycle,
-  DEFAULT_STALL_THRESHOLD_MS,
+  assessStall,
   effectivePrSettings,
   getOffPeakInfo,
   parseIntEnv,
@@ -48,6 +48,7 @@ import type {
   PersistentAgentRunSpec,
   PersistentAgentRunStatus,
   RunExecution,
+  StallLimits,
 } from "@optio/shared";
 import { classifyGitHubFailure, GitHubApiError } from "./git-platform/github.js";
 import { classifyGitLabFailure, GitLabApiError } from "./git-platform/gitlab.js";
@@ -56,6 +57,7 @@ import { determineCheckStatus, determineReviewStatus } from "../workers/pr-watch
 import { hasHeadApproval, matchesGitHubTarget, policyRepoUrl } from "./auto-merge-guard.js";
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
+import { stallLimits } from "./stall-settings.js";
 import { logger } from "../logger.js";
 
 /**
@@ -132,13 +134,18 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     countRecentAutoResumes(ref.id).catch(() => 0),
   ]);
 
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
+  // The repo's own threshold over the deployment's (issue #1014: only the
+  // deployment's used to reach here, so a repo's longer one never applied).
+  const limits = stallLimits(repoConfig);
   // Local tasks have no server-side activity feed; the daemon owns liveness.
+  // A failed policy read cannot say which threshold applies: this pass
+  // decides no stall, the next one reads again.
   const heartbeat = computeHeartbeat(
     row.lastActivityAt ?? null,
-    row.state === TaskState.RUNNING && row.runTarget !== "local",
-    stallThresholdMs,
+    row.state === TaskState.RUNNING && row.runTarget !== "local" && repoConfig !== undefined,
+    limits.thresholdMs,
     now,
+    { lastProgressAt: row.lastProgressAt ?? null, limitMs: limits.quietWorkLimitMs },
   );
 
   const offPeak = getOffPeakInfo(now);
@@ -167,7 +174,8 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     },
     heartbeat,
     settings: {
-      stallThresholdMs,
+      stallThresholdMs: limits.thresholdMs,
+      stallQuietWorkLimitMs: limits.quietWorkLimitMs,
       // A task's own PR follow-through ("Works until merged") wins over the
       // repo's; null on the task means the repo decides. Cautious mode still
       // holds back the merge either way (reconcile-repo).
@@ -509,6 +517,7 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
       offPeakOnly: repos.offPeakOnly,
       maxConcurrentTasks: repos.maxConcurrentTasks,
       maxAutoResumes: repos.maxAutoResumes,
+      stallThresholdMs: repos.stallThresholdMs,
     })
     .from(repos)
     .where(and(inWorkspace, hasName));
@@ -531,7 +540,28 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
     offPeakOnly: row?.offPeakOnly ?? false,
     maxConcurrentTasks: row?.maxConcurrentTasks ?? 2,
     maxAutoResumes: row?.maxAutoResumes ?? null,
+    // Failing a run as stalled gives up its work, so registrations that
+    // disagree get the most patient of their thresholds.
+    stallThresholdMs: registrations.reduce<number | null>(
+      (longest, r) =>
+        r.stallThresholdMs != null && r.stallThresholdMs > (longest ?? 0)
+          ? r.stallThresholdMs
+          : longest,
+      null,
+    ),
   };
+}
+
+/**
+ * What a repo run is judged stalled by: its repo's threshold as registered
+ * in its workspace, and the deployment's quiet-work limit. The worker that
+ * watches the run's processes reads the same numbers the snapshot does.
+ */
+export async function loadStallLimits(
+  repoUrl: string,
+  workspaceId: string | null,
+): Promise<StallLimits> {
+  return stallLimits(await loadRepoSettings(repoUrl, workspaceId));
 }
 
 // ── Standalone snapshot ─────────────────────────────────────────────────────
@@ -569,15 +599,17 @@ async function buildStandaloneSnapshot(ref: RunRef): Promise<WorldSnapshot | nul
     }),
   ]);
 
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
+  // A Job has no repo: the deployment's threshold.
+  const limits = stallLimits();
   // The worker writes the attempt's last agent event (else the claim stands
   // in for it). Local runs are exempt: the daemon owns liveness and
   // interactive sessions idle by design.
   const heartbeat = computeHeartbeat(
     latest(row.lastActivityAt, row.startedAt),
     row.state === WorkflowRunState.RUNNING && workflowRow.runTarget !== "local",
-    stallThresholdMs,
+    limits.thresholdMs,
     now,
+    { lastProgressAt: row.lastProgressAt ?? null, limitMs: limits.quietWorkLimitMs },
   );
 
   const snapshot: WorldSnapshot = {
@@ -596,7 +628,8 @@ async function buildStandaloneSnapshot(ref: RunRef): Promise<WorldSnapshot | nul
     },
     heartbeat,
     settings: {
-      stallThresholdMs,
+      stallThresholdMs: limits.thresholdMs,
+      stallQuietWorkLimitMs: limits.quietWorkLimitMs,
       autoMerge: false,
       cautiousMode: false,
       autoResume: false,
@@ -660,24 +693,38 @@ function loadStandaloneRun(
 
 // ── Heartbeat helper ────────────────────────────────────────────────────────
 
+/**
+ * A run's heartbeat. With `quietWork` (repo tasks and Job runs, whose
+ * workers watch their processes), a run silent past the threshold is not
+ * stale while its processes were seen working, up to the limit
+ * (`assessStall`); without it, silence alone decides.
+ */
 function computeHeartbeat(
   lastActivityAt: Date | null,
   isRunning: boolean,
   thresholdMs: number,
   now: Date,
-) {
+  quietWork?: { lastProgressAt: Date | null; limitMs?: number },
+): WorldSnapshot["heartbeat"] {
+  const lastProgressAt = quietWork?.lastProgressAt ?? null;
   if (!isRunning || !lastActivityAt) {
     return {
       lastActivityAt,
+      lastProgressAt,
       isStale: false,
       silentForMs: 0,
     };
   }
-  const silentForMs = Math.max(0, now.getTime() - lastActivityAt.getTime());
+  const stall = assessStall({ lastActivityAt, lastProgressAt }, now, {
+    thresholdMs,
+    quietWorkLimitMs: quietWork?.limitMs,
+  });
   return {
     lastActivityAt,
-    isStale: silentForMs >= thresholdMs,
-    silentForMs,
+    lastProgressAt,
+    isStale: stall.isStale,
+    silentForMs: stall.silentForMs,
+    staleReason: stall.staleReason,
   };
 }
 
@@ -721,8 +768,6 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
     loadActiveReviewRun(row.id),
   ]);
 
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
-
   const snapshot: WorldSnapshot = {
     now,
     run: runWithAuto,
@@ -735,7 +780,7 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
     },
     heartbeat: { lastActivityAt: null, isStale: false, silentForMs: 0 },
     settings: {
-      stallThresholdMs,
+      stallThresholdMs: stallLimits().thresholdMs,
       autoMerge: false,
       cautiousMode: false,
       autoResume: false,

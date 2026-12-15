@@ -8,14 +8,13 @@ import {
   transition,
   InvalidTransitionError,
   normalizeRepoUrl,
-  DEFAULT_STALL_THRESHOLD_MS,
-  parseIntEnv,
   toLocalAgentKind,
   stripNul,
   type CreateTaskInput,
   type WorkSettings,
 } from "@optio/shared";
 import { publishEvent } from "./event-bus.js";
+import { stallThresholdMs } from "./stall-settings.js";
 import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 import { visibleOwner, type Actor } from "./ownership.js";
 import { repoDefaultBranch } from "./repo-service.js";
@@ -471,6 +470,8 @@ async function writeTransition(
   // Stall detection: set lastActivityAt when entering running, reset substate when leaving
   if (toState === TaskState.RUNNING) {
     updateFields.lastActivityAt = new Date();
+    // A new attempt: what the last one's processes did is not its work.
+    updateFields.lastProgressAt = null;
     updateFields.activitySubstate = "active";
   }
   if (currentState === TaskState.RUNNING && toState !== TaskState.RUNNING) {
@@ -1038,6 +1039,20 @@ export async function updateTaskActivity(taskId: string, at: Date) {
 }
 
 /**
+ * The task's processes were seen working while its output was silent
+ * (services/run-progress.ts): the reconciler reads `last_progress_at` as
+ * quiet work, and `updated_at` moves as it does for output, so the stale
+ * sweep leaves a working run alone. Only for the attempt the hold `token`
+ * streams: a hold that lost its run (queued again, taken) writes nothing.
+ */
+export async function recordTaskProgress(taskId: string, token: string, at: Date) {
+  await db
+    .update(tasks)
+    .set({ lastProgressAt: at, updatedAt: at })
+    .where(and(eq(tasks.id, taskId), eq(tasks.attachedBy, token)));
+}
+
+/**
  * Get the effective stall threshold for a repo.
  * Priority: per-repo override → env var → hardcoded default.
  */
@@ -1046,10 +1061,7 @@ export function getStallThresholdForRepo(
     stallThresholdMs?: number | null;
   } | null,
 ): number {
-  if (repoConfig?.stallThresholdMs != null) {
-    return repoConfig.stallThresholdMs;
-  }
-  return parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
+  return stallThresholdMs(repoConfig);
 }
 
 /**

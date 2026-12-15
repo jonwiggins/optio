@@ -392,6 +392,49 @@ describe("FakeContainerRuntime run protocol", () => {
     expect(existsSync(join(a.runDirectory(killed), RUN_FILES.exit))).toBe(false);
   }, 15_000);
 
+  it("probeRun sees a quietly working agent's CPU time advance, and a waiting agent's stand still", async () => {
+    const working = await start("typecheck [[mock:busy:20000]]");
+    const waiting = await start("wait [[mock:sleep:20000]]");
+    const output = (runId: string) =>
+      readFileSync(join(a.runDirectory(runId), RUN_FILES.output), "utf8");
+    for (let i = 0; i < 200 && !(output(working) && output(waiting)); i++) await sleep(50);
+    const read = async (runId: string) => {
+      const probe = await a.probeRun(handle, { runId, runDir: `${RUN_DIR}/${runId}` });
+      expect(probe).not.toBeNull();
+      return probe!;
+    };
+    const cpuMs = (from: { cpuTicks: number }, to: { cpuTicks: number; ticksPerSecond: number }) =>
+      ((to.cpuTicks - from.cpuTicks) * 1000) / to.ticksPerSecond;
+
+    // However loaded the machine is, the working agent gets CPU time sooner
+    // or later; over the same stretch the waiting one uses next to none.
+    const first = { working: await read(working), waiting: await read(waiting) };
+    let last = first;
+    for (let i = 0; i < 150 && cpuMs(first.working, last.working) < 300; i++) {
+      await sleep(100);
+      last = { working: await read(working), waiting: await read(waiting) };
+    }
+    expect(last.working).toMatchObject({
+      pid: first.working.pid,
+      startTime: first.working.startTime,
+    });
+    expect(last.working.uptimeMs).toBeGreaterThan(first.working.uptimeMs);
+    expect(cpuMs(first.working, last.working)).toBeGreaterThanOrEqual(300);
+    expect(cpuMs(first.waiting, last.waiting) * 4).toBeLessThan(cpuMs(first.working, last.working));
+    // Neither printed anything meanwhile: the output is still the init event alone.
+    expect(output(working).trim().split("\n")).toHaveLength(1);
+
+    // A working agent still stops at once, and an ended run has no reading.
+    const input = { runId: working, runDir: `${RUN_DIR}/${working}` };
+    expect(await a.killRun(handle, { ...input, signal: "TERM" })).toBe(true);
+    for (let i = 0; i < 200 && !existsSync(join(a.runDirectory(working), RUN_FILES.exit)); i++) {
+      await sleep(20);
+    }
+    expect(readFileSync(join(a.runDirectory(working), RUN_FILES.exit), "utf8").trim()).toBe("143");
+    expect(await a.probeRun(handle, input)).toBeNull();
+    expect(await a.probeRun(handle, { runId: randomUUID(), runDir: RUN_DIR })).toBeNull();
+  }, 40_000);
+
   it("a kill-style utility exec and destroy reach protocol runs too", async () => {
     const runId = await start("stuck [[mock:hang]]");
     await sleep(150);
