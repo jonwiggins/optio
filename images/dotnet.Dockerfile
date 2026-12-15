@@ -10,6 +10,11 @@ ENV DOTNET_ROOT="/usr/share/dotnet"
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
 ENV DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=1
+ENV DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1
+ENV DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+ENV NUGET_XMLDOC_MODE=skip
+ENV MSBUILDTERMINALLOGGER=off
+ENV DOTNET_INSTALL_DIR="/usr/share/dotnet"
 
 # .NET SDKs: the current LTS (10.0) and STS (11.0) side by side in
 # /usr/share/dotnet, from Microsoft's release archives. SHA-512s from each
@@ -19,7 +24,10 @@ ENV DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK=1
 # `|| exit 1` makes a failed download or check inside the loop fail the build.
 ARG DOTNET_SDK_10_VERSION=10.0.405
 ARG DOTNET_SDK_11_VERSION=11.0.101
-RUN apt-get update && apt-get install -y --no-install-recommends libicu74 libssl3t64 zlib1g \
+ARG DOTNET_INSTALL_COMMIT=ee83f9c42135205be4e0503bd472b6f99c9b7d51
+ARG DOTNET_INSTALL_SHA256=082f7685e156738a1b2e2ed8381a621870d4ce8e8c59278034556f05c186eb2e
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libicu74 libssl3t64 zlib1g libgssapi-krb5-2 tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && dotnet_arch="$(dpkg --print-architecture)" \
     && case "$dotnet_arch" in \
@@ -41,6 +49,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libicu74 libssl
         || exit 1; \
     done \
     && ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet \
+    && curl -fsSL "https://raw.githubusercontent.com/dotnet/install-scripts/${DOTNET_INSTALL_COMMIT}/src/dotnet-install.sh" -o /tmp/dotnet-install.sh \
+    && echo "$DOTNET_INSTALL_SHA256  /tmp/dotnet-install.sh" | sha256sum -c - \
+    && install -m 0755 /tmp/dotnet-install.sh /usr/local/bin/dotnet-install \
+    && rm /tmp/dotnet-install.sh \
+    && chown -R agent:agent /usr/share/dotnet \
     && dotnet --list-sdks
 
 USER agent
