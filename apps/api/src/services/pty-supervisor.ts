@@ -48,6 +48,11 @@ function finish(ok) {
   if (finished) return;
   finished = true;
   if (launched) tmux("-N", "kill-server");
+  // Discard the private login as soon as its process ends. The existing
+  // run-home sweeper also removes all these files after a crash.
+  if (launched && codex) {
+    try { fs.unlinkSync(path.join(home, "auth.json")); } catch {}
+  }
   process.exitCode = ok ? 0 : 1;
   emit(ok ? "done" : "failed", { ...totals, model });
 }

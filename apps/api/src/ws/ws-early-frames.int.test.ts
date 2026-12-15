@@ -429,6 +429,75 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     }
   });
 
+  it("recovers native attention on reconnect and records only sanitized output after verified completion", async () => {
+    const { createSession, endSession, listSessionChatEvents } =
+      await import("../services/interactive-session-service.js");
+    const { runHarnessSession } = await import("../services/session-harness-service.js");
+    const { latestSessionTurn } = await import("../services/session-turn-service.js");
+    const { getRuntime } = await import("../services/container-service.js");
+    vi.stubEnv("OPTIO_AGENT_TERMINAL", "true");
+    const session = await createSession({
+      userId,
+      workspaceId,
+      agentRuntime: "claude-code",
+      repoUrl: "https://github.com/it-org/pty",
+    });
+    const rt = getRuntime();
+    const start = vi.spyOn(rt, "startRun").mockResolvedValueOnce({ pid: 123, output: "" });
+    const output = new PassThrough();
+    const attach = vi.spyOn(rt, "attachRun").mockResolvedValueOnce({
+      output,
+      exit: Promise.resolve({ kind: "exited", code: 0 }),
+      close() {},
+    });
+    const path = "/ws/sessions/" + session.id + "/chat";
+    const chat = new Client(path);
+    let again: InstanceType<typeof Client> | undefined;
+    let running: Promise<unknown> | undefined;
+    try {
+      await chat.next((f) => f.type === "status");
+      running = runHarnessSession(session.id, "check the project");
+      output.write('{"type":"working"}\n{"type":"needs_input"}\n');
+      const blocked = await chat.next(
+        (f) => f.type === "agent_terminal" && f.state === "needs_input",
+      );
+      expect(start.mock.calls[0][1].script).toContain(
+        'terminal.mjs" claude-code ' + blocked.turnId,
+      );
+      await chat.close();
+      again = new Client(path);
+      await again.next(
+        (f) =>
+          f.type === "agent_terminal" && f.turnId === blocked.turnId && f.state === "needs_input",
+      );
+      output.end(
+        '{"type":"working"}\n{"type":"tool_use","text":"private-tool"}\n{"type":"tool_result","text":"private-tool"}\n{"type":"text","text":"Verified reply"}\n{"type":"done","inputTokens":12,"outputTokens":3,"model":"gpt-6.3-astra"}\n',
+      );
+      await running;
+      await again.next((f) => f.type === "agent_terminal" && f.state === "ended");
+      const saved = await listSessionChatEvents(session.id);
+      expect(saved.map((e) => e.content)).toEqual([
+        "check the project",
+        "Running a tool",
+        "Tool returned a result",
+        "Verified reply\n",
+      ]);
+      expect(JSON.stringify([saved, again.frames])).not.toContain("private-tool");
+      expect(await latestSessionTurn(session.id)).toMatchObject({
+        state: "completed",
+        usage: { inputTokens: 12, outputTokens: 3, costBasis: "estimated" },
+      });
+    } finally {
+      output.end();
+      await running;
+      await again?.close();
+      await chat.close();
+      start.mockRestore();
+      attach.mockRestore();
+      vi.unstubAllEnvs();
+      await endSession(session.id);
+    }
+  });
   it("shows safe tool activity without tool input, output or credentials in live or saved chat", async () => {
     const { createSession, endSession, listSessionChatEvents } =
       await import("../services/interactive-session-service.js");
