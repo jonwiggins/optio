@@ -77,6 +77,9 @@ test("task and Local URLs share live session controls and complete task context 
       await expect(
         workspace.locator("header").first().getByText("Running", { exact: true }),
       ).toBeVisible();
+      await expect(
+        workspace.getByRole("button", { name: "Switch work", exact: true }),
+      ).toBeVisible();
       await expect(workspace.getByText("Agent looks stuck", { exact: false })).toHaveCount(0);
       await expect(workspace.getByPlaceholder("Agent is running...")).toHaveCount(0);
       await expect(

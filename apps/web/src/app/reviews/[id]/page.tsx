@@ -551,7 +551,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                 </div>
               )}
               {hasDraft && !verdictCollapsed && (
-                <div className="shrink-0 border-b border-border bg-bg-card max-h-[55vh] overflow-y-auto">
+                <div className="shrink-0 border-b border-border bg-bg-card max-h-[55%] overflow-y-auto">
                   <div className="page-column pb-4 space-y-4">
                     {/* Verdict */}
                     <div>

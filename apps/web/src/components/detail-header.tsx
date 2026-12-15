@@ -68,6 +68,7 @@ export function DetailHeader({
               </h1>
               {state && <StateBadge state={state} isStalled={isStalled} prUrl={prUrl} />}
               {extraBadges}
+              {!subtitle && switchWork && <WorkSwitcher />}
             </div>
             {metaItems && metaItems.length > 0 && (
               <div className="flex items-center gap-x-4 gap-y-2 mt-2 text-xs text-text-muted flex-wrap">
