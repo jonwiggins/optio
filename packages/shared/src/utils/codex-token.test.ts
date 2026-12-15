@@ -21,6 +21,17 @@ describe("codexTokenInfo", () => {
     }
   });
 
+  it.each(["prefixhttps://api.openai.com/v1", "https://api.openai.com/v1suffix"])(
+    "rejects non-exact audiences in strings and arrays (%s)",
+    (value) => {
+      for (const aud of [value, ["other", value]]) {
+        expect(() => codexTokenInfo(token({ aud }))).toThrow(
+          /^Invalid Codex ChatGPT access token$/,
+        );
+      }
+    },
+  );
+
   it("rejects API keys, ID tokens, malformed accounts and unsafe dates without echoing input", () => {
     for (const value of [
       "sk-private",

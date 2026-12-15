@@ -9,9 +9,12 @@ export function codexTokenInfo(token: string): { accountId: string; expiresAt: n
     if (token.length <= 32_768 && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
       const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
       const accountId = claims["https://api.openai.com/auth"]?.chatgpt_account_id;
-      const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+      const exactAudience = "https://api.openai.com/v1";
+      const validAudience = Array.isArray(claims.aud)
+        ? claims.aud.some((value: unknown) => value === exactAudience)
+        : claims.aud === exactAudience;
       if (
-        aud.includes("https://api.openai.com/v1") &&
+        validAudience &&
         typeof accountId === "string" &&
         /^[a-zA-Z0-9_-]{1,128}$/.test(accountId) &&
         Number.isSafeInteger(claims.exp) &&
