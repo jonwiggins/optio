@@ -36,7 +36,13 @@ import { WorkRowView } from "@/components/work-row";
 import { ClaimSessionButton } from "@/components/local/claim-session";
 import { WorkListSkeleton } from "@/components/skeleton";
 import { countByOwner, inOwnerFilter, parseOwnerFilter, type OwnerFilter } from "@/lib/owner";
-import { countWork, inView, sessionScreenTarget, type WorkView } from "@/lib/work-feed";
+import {
+  matchesWork,
+  countWork,
+  inView,
+  sessionScreenTarget,
+  type WorkView,
+} from "@/lib/work-feed";
 
 /**
  * The one list. Every kind of work — PR tasks, jobs, automations, terminals,
@@ -126,14 +132,14 @@ function WorkList() {
 
   const scopedRows = useMemo(() => inOwnerFilter(rows, owner, userId), [rows, owner, userId]);
   const counts = useMemo(() => countWork(scopedRows), [scopedRows]);
-  const sessionScreen = useMemo(() => sessionScreenTarget(rows), [rows]);
-  const sessionsWaiting = rows.filter(
-    (r) => r.source === "local-terminal" && r.status === "needs_you",
+  const sessionScreen = useMemo(() => sessionScreenTarget(scopedRows), [scopedRows]);
+  const sessionsWaiting = scopedRows.filter(
+    (r) =>
+      (r.source === "local-terminal" || r.source === "pod-session") && r.status === "needs_you",
   ).length;
   const ownerCounts = useMemo(() => countByOwner(rows, userId), [rows, userId]);
   const showOwnerFilter = ownerCounts.private + ownerCounts.others > 0;
   const visible = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     return scopedRows.filter(
       (r) =>
         inView(r, view) &&
@@ -143,17 +149,7 @@ function WorkList() {
             : statusFilter === "waiting"
               ? r.status === "waiting" && r.source !== "persistent-agent"
               : r.status === statusFilter)) &&
-        (!needle ||
-          [
-            r.name,
-            r.where.detail,
-            r.who,
-            r.statusLabel,
-            r.note,
-            ...(r.links ?? []).flatMap((link) => [link.label, link.url]),
-          ]
-            .filter(Boolean)
-            .some((s) => String(s).toLowerCase().includes(needle))),
+        matchesWork(r, q),
     );
   }, [scopedRows, view, q, statusFilter]);
   const viewCount = (id: WorkView) => scopedRows.filter((r) => inView(r, id)).length;
@@ -223,7 +219,7 @@ function WorkList() {
                 title={
                   sessionScreen.status === "needs_you"
                     ? `Open the session screen at "${sessionScreen.name}", which is waiting on you`
-                    : "Open the session screen — every session on your machines, one click apart"
+                    : `Open session “${sessionScreen.name}”`
                 }
               >
                 <SquareTerminal /> Sessions

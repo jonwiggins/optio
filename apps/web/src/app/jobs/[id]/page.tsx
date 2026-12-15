@@ -261,6 +261,7 @@ export default function WorkflowDetailPage({ params }: { params: Promise<{ id: s
   return (
     <>
       <DetailHeader
+        switchWork
         icon={
           <AgentAvatar
             runtime={workflow.agentRuntime}

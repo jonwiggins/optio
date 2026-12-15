@@ -197,6 +197,7 @@ export default function LocalAutomationPage() {
   return (
     <>
       <DetailHeader
+        switchWork
         icon={<ResolvedWorkAvatar id={id} runtime={blueprint.agent ?? "terminal"} />}
         title={blueprint.name}
         subtitle={

@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Send, Square, Bot, Loader2 } from "lucide-react";
 import { ActionCard } from "@/components/optio-chat/action-card";
 import { QueuedMessages } from "@/components/queued-messages";
+import { ChatInput } from "./chat-box";
 import { LogViewer } from "@/components/log-viewer";
 import { useSessionLogs } from "@/hooks/use-session-logs";
 
@@ -90,18 +91,6 @@ export function SessionChat({
       return;
     if (!session.sendMessage(text)) return;
     setInput("");
-    requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-      }
-    });
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      handleSend();
-    }
   };
 
   const label =
@@ -264,16 +253,12 @@ export function SessionChat({
                 )}
               <QueuedMessages messages={session.queuedMessages} onCancel={session.cancelQueued} />
               <div className="flex items-end gap-2 rounded-xl border border-border bg-bg px-3 py-2.5 transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
-                <textarea
-                  ref={textareaRef}
-                  aria-label="Message the agent"
+                <ChatInput
+                  inputRef={textareaRef}
+                  label="Message the agent"
                   value={input}
-                  onChange={(e) => {
-                    setInput(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
-                  }}
-                  onKeyDown={handleKeyDown}
+                  onChange={setInput}
+                  onSend={handleSend}
                   disabled={disabled}
                   placeholder={
                     session.status === "thinking"
