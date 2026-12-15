@@ -157,7 +157,8 @@ describe("interrupt", () => {
     expect(row.finishedAt).not.toBeNull();
 
     expect(await leaseHolder(turnLeaseKey(turnId))).toBe(INSTANCE_ID);
-    await finishSessionTurn(turnId, false);
+    // Even a successful receipt racing the interrupt cannot override it.
+    await finishSessionTurn(turnId, true);
     const [done] = await db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, turnId));
     expect(done.state).toBe("interrupted");
     expect(await leaseHolder(turnLeaseKey(turnId))).toBeNull();

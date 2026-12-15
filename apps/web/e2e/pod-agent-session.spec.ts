@@ -182,7 +182,9 @@ test("a viewer cannot restore a terminal from an agent session URL", async ({ pa
     await page.route(`**/api/sessions/${id}`, async (route) => {
       const res = await route.fetch();
       const body = await res.json();
-      await route.fulfill({ json: { ...body, session: { ...body.session, userId: viewer } } });
+      await route.fulfill({
+        json: { ...body, agentTerminal: true, session: { ...body.session, userId: viewer } },
+      });
     });
     const sockets: string[] = [];
     page.on("websocket", (ws) => {
@@ -191,6 +193,7 @@ test("a viewer cannot restore a terminal from an agent session URL", async ({ pa
     await page.goto(`/work/${id}?terminals=1`);
     await expect(page.getByText("No saved chat history.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Open terminal here" })).toHaveCount(0);
+    await expect(page.getByRole("radio", { name: "Terminal" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "End Session" })).toHaveCount(0);
     await expect(page.getByLabel("Message the agent")).toHaveCount(0);
     await expect(page.locator("[data-session-pane]")).toHaveCount(0);
@@ -257,3 +260,98 @@ for (const stop of ["budget", "cancel"] as const) {
     }
   });
 }
+
+test("the agent terminal follows the active turn while Chat keeps its draft and controls", async ({
+  page,
+  request,
+}) => {
+  const id = await create(request);
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "22222222-2222-4222-8222-222222222222";
+  try {
+    const messages: string[] = [];
+    const sockets: WebSocketRoute[] = [];
+    const inputs: string[][] = [];
+    const chats: WebSocketRoute[] = [];
+    const send = (frame: Record<string, unknown>) => chats.at(-1)!.send(JSON.stringify(frame));
+    const state = (turnId: string, state: string) =>
+      send({ type: "agent_terminal", turnId, state });
+    await page.route(`**/api/sessions/${id}`, async (route) => {
+      const body = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...body, agentTerminal: true } });
+    });
+    await page.routeWebSocket(`**/ws/sessions/${id}/chat*`, (ws) => {
+      chats.push(ws);
+      send({ type: "status", status: "ready", savedPrompt: prompt, runtime: "codex" });
+      ws.onMessage((raw) => messages.push(JSON.parse(String(raw)).type));
+    });
+    await page.routeWebSocket(`**/ws/sessions/${id}/terminal*`, (ws) => {
+      sockets.push(ws);
+      const input: string[] = [];
+      inputs.push(input);
+      ws.onMessage((raw) => {
+        if (!String(raw).includes('"resize"')) input.push(String(raw));
+      });
+    });
+    await page.goto(`/work/${id}`);
+    const terminal = page.getByRole("radio", { name: "Terminal" });
+    const chat = page.getByRole("radio", { name: "Chat" });
+    const draft = page.getByLabel("Message the agent");
+    const screen = page.getByRole("region", { name: "Agent terminal" });
+    await expect(chat).toBeChecked();
+    await draft.fill("Remember this draft");
+    await terminal.click();
+    await expect(page.getByText(/Start the saved prompt/)).toBeVisible();
+    expect(sockets).toHaveLength(0);
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await expect.poll(() => messages).toEqual(["start"]);
+    send({ type: "status", status: "thinking", runtime: "codex" });
+    state(first, "starting");
+    await expect(page.getByText("Starting the agent…")).toBeVisible();
+    expect(sockets).toHaveLength(0);
+    state(first, "working");
+    await expect.poll(() => sockets.length).toBe(1);
+    expect(new URL(sockets[0]!.url()).search).toBe(`?terminal=agent&turnId=${first}`);
+    await expect(screen.getByText(/Attaching/)).toBeVisible();
+    await screen.locator("textarea").focus();
+    await page.keyboard.type("x");
+    expect(inputs[0]).toEqual([]);
+    sockets[0]!.send(JSON.stringify({ type: "terminal_ready" }));
+    sockets[0]!.send(Buffer.from("Codex interactive terminal\r\n"));
+    await expect(screen.locator(".xterm-rows")).toContainText("Codex interactive terminal");
+    await screen.locator("textarea").focus();
+    await page.keyboard.type("y");
+    await expect.poll(() => inputs[0]).toEqual(["y"]);
+    await chat.click();
+    await expect(screen).toHaveCount(0);
+    await expect(draft).toHaveValue("Remember this draft");
+    await expect(page.getByText("Live agent terminal")).toBeVisible();
+    state(first, "stalled");
+    await expect(page.getByText("No recent activity")).toBeVisible();
+    state(first, "needs_input");
+    await expect(page.getByText("The agent needs input")).toBeVisible();
+    await page.getByRole("button", { name: "Open terminal", exact: true }).click();
+    await expect.poll(() => sockets.length).toBe(2);
+    state(second, "working");
+    await expect.poll(() => sockets.length).toBe(3);
+    expect(new URL(sockets[2]!.url()).search).toBe(`?terminal=agent&turnId=${second}`);
+    sockets[2]!.send(JSON.stringify({ type: "terminal_ready" }));
+    sockets[2]!.send(Buffer.from("Second turn\r\n"));
+    state(first, "ended");
+    await expect(screen.locator(".xterm-rows")).toContainText("Second turn");
+    expect(inputs[2]).toEqual([]);
+    await page.getByRole("button", { name: "Interrupt", exact: true }).click();
+    await expect.poll(() => messages).toEqual(["start", "interrupt"]);
+    await sockets[2]!.close({ code: 4403 });
+    await expect(screen.getByText("Session access ended")).toBeVisible();
+    await expect(screen.locator(".xterm-rows")).not.toContainText("Second turn");
+    state(second, "ended");
+    send({ type: "status", status: "idle", runtime: "codex" });
+    await expect(screen).toHaveCount(0);
+    await expect(draft).toHaveValue("Remember this draft");
+    expect(chats).toHaveLength(1);
+    expect(sockets).toHaveLength(3);
+  } finally {
+    await request.post(`${API}/api/sessions/${id}/end`);
+  }
+});

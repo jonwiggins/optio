@@ -1,3 +1,4 @@
+import { agentTerminalEnabled } from "../services/agent-terminal.js";
 import {
   subagentHistoryParams,
   subagentHistoryQuery,
@@ -80,6 +81,7 @@ const SessionDetailResponseSchema = z
   .object({
     session: InteractiveSessionSchema,
     modelConfig: SessionModelConfigSchema.nullable(),
+    agentTerminal: z.boolean().optional(),
   })
   .describe("Session + repo model configuration");
 
@@ -265,7 +267,11 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
         // Non-critical
       }
 
-      reply.send({ session, modelConfig });
+      reply.send({
+        session,
+        modelConfig,
+        ...(agentTerminalEnabled(session) ? { agentTerminal: true } : {}),
+      });
     },
   );
 

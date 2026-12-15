@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Switch between Chat and the live Codex or Claude Code terminal during interactive repository pod turns. Deployments can enable this with `OPTIO_AGENT_TERMINAL=true`. Chat flags native input requests and stalled turns.
+
 ## [0.29.0] - 2026-12-14
 
 ### Added

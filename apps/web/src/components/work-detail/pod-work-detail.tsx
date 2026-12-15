@@ -3,6 +3,10 @@
 import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { flushSync } from "react-dom";
+import { SessionViewToggle } from "@/components/local/session-view-toggle";
+import type { SessionView } from "@/components/local/session-view";
+import { revealPane } from "./pane-controls";
 import { OpenTerminalButton } from "@/components/open-terminal-button";
 import {
   parsePodTerminals,
@@ -69,6 +73,13 @@ export function PodWorkDetail({ id }: { id: string }) {
   const replaceLayout = (href: string) => router.replace(rememberSessionLayout(href));
   const searchParams = useSearchParams();
   const terminalPanes = parsePodTerminals(searchParams);
+  const [agentTerminal, setAgentTerminal] = useState(false);
+  const [view, setView] = useState<SessionView>("transcript");
+  const agentPane = useRef<HTMLDivElement>(null);
+  const changeView = (next: SessionView) => {
+    revealPane(agentPane.current);
+    setView(next);
+  };
   const [session, setSession] = useState<any>(null);
   const [modelConfig, setModelConfig] = useState<{
     claudeModel: string;
@@ -93,6 +104,7 @@ export function PodWorkDetail({ id }: { id: string }) {
         api.getSessionPrs(id).catch(() => ({ prs: [] })),
       ]);
       setSession(sessionRes.session);
+      setAgentTerminal(sessionRes.agentTerminal === true);
       if ((sessionRes as any).modelConfig) {
         setModelConfig((sessionRes as any).modelConfig);
         // The session's model, unless one is already picked.
@@ -124,6 +136,7 @@ export function PodWorkDetail({ id }: { id: string }) {
       Promise.all([api.getSession(id), api.getSessionPrs(id).catch(() => ({ prs: [] }))])
         .then(([sessionRes, prsRes]) => {
           setSession(sessionRes.session);
+          setAgentTerminal(sessionRes.agentTerminal === true);
           setPrs(prsRes.prs);
         })
         .catch(() => {});
@@ -138,6 +151,8 @@ export function PodWorkDetail({ id }: { id: string }) {
     });
   }, []);
   const handleTerminalSelection = useCallback((text: string) => {
+    // A selection from a checkout shell belongs in the Chat draft, never in a live TUI.
+    flushSync(() => setView("transcript"));
     sendToAgentRef.current?.(text);
   }, []);
 
@@ -200,6 +215,7 @@ export function PodWorkDetail({ id }: { id: string }) {
     onSendToAgent: handleTerminalSelection,
   };
   const isActive = session.state === "active";
+  const interactive = isActive && agentTerminal && repoAgent && canChat;
   const repoName = session.repoUrl?.replace("https://github.com/", "") ?? "Unknown";
   const displayCost = liveCost > 0 ? liveCost : session.costUsd ? parseFloat(session.costUsd) : 0;
 
@@ -226,6 +242,7 @@ export function PodWorkDetail({ id }: { id: string }) {
         )
       }
       state={session.state}
+      views={interactive && <SessionViewToggle view={view} onChange={changeView} />}
       actions={
         links.length > 0 ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -357,19 +374,28 @@ export function PodWorkDetail({ id }: { id: string }) {
             <SessionChat {...chatProps} readOnly={!canChat} onCostUpdate={handleCostUpdate} />
           ) : (
             <SplitPane
-              leftLabel="Chat"
-              rightLabel="Terminal"
+              leftLabel={interactive ? "Agent" : "Chat"}
+              rightLabel={interactive ? "Checkout shell" : "Terminal"}
               revealRightKey={terminalPanes.join(",")}
               left={
-                <ErrorBoundary label="Session chat">
-                  <SessionChat
-                    {...chatProps}
-                    readOnly={!canChat}
-                    selectedModel={repoAgent ? undefined : selectedModel}
-                    onCostUpdate={handleCostUpdate}
-                    onSendToAgent={handleSendToAgentRegister}
-                  />
-                </ErrorBoundary>
+                <div className="h-full" ref={agentPane}>
+                  <ErrorBoundary label="Session chat">
+                    <SessionChat
+                      {...chatProps}
+                      readOnly={!canChat}
+                      selectedModel={repoAgent ? undefined : selectedModel}
+                      onCostUpdate={handleCostUpdate}
+                      onSendToAgent={handleSendToAgentRegister}
+                      agentView={interactive ? view : undefined}
+                      onChangeView={changeView}
+                      renderAgentTerminal={(turnId) => (
+                        <ErrorBoundary label="Agent terminal" key={turnId}>
+                          <SessionTerminal sessionId={id} agentTurnId={turnId} />
+                        </ErrorBoundary>
+                      )}
+                    />
+                  </ErrorBoundary>
+                </div>
               }
               right={
                 !shells || (repoAgent && !terminalPanes.length) ? null : (

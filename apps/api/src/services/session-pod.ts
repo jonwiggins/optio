@@ -34,6 +34,31 @@ export async function sessionRepo(session: Session) {
 
 type SessionRepo = Awaited<ReturnType<typeof sessionRepo>>;
 
+function sessionScope(session: Session) {
+  return {
+    workspaceId: session.workspaceId,
+    ownerUserId: session.userId,
+    credentialProfile: { runtime: session.agentRuntime, options: session.agentOptions },
+  };
+}
+
+/** Validate the original binding even during cleanup after the session ended.
+ * Never provision a new pod for a reconnect or a stop request. */
+export async function boundSessionPod(session: Session) {
+  if (!session.podId || !session.agentRuntime) throw new Error("Session pod unavailable");
+  const pod = await getPod(session.podId);
+  if (
+    !pod?.podName ||
+    pod.state !== "ready" ||
+    pod.pool !== "standalone" ||
+    pod.poolKey !== session.id ||
+    pod.workspaceId !== session.workspaceId ||
+    pod.isolationKey !== podIsolationKey(sessionScope(session))
+  )
+    throw new Error("Session pod no longer available");
+  return pod;
+}
+
 /** A shell shares its own agent's checkout, including during a turn. Never use
  * a bare pod id as authority, or consume the slot reserved for the agent. */
 export async function sessionPod(
@@ -42,26 +67,8 @@ export async function sessionPod(
   purpose: "turn" | "terminal",
 ) {
   if (!session.agentRuntime || session.state !== "active") throw new Error("Session is not active");
-  const scope = {
-    workspaceId: session.workspaceId,
-    ownerUserId: session.userId,
-    credentialProfile: { runtime: session.agentRuntime, options: session.agentOptions },
-  };
-  if (purpose === "terminal" && session.podId) {
-    // A reconnect must not silently replace a lost checkout, nor follow
-    // a stale reference into somebody else's execution boundary.
-    const pod = await getPod(session.podId);
-    if (
-      !pod?.podName ||
-      pod.state !== "ready" ||
-      pod.pool !== "standalone" ||
-      pod.poolKey !== session.id ||
-      pod.workspaceId !== session.workspaceId ||
-      pod.isolationKey !== podIsolationKey(scope)
-    )
-      throw new Error("Session pod no longer available");
-    return pod;
-  }
+  if (purpose === "terminal" && session.podId) return boundSessionPod(session);
+  const scope = sessionScope(session);
   const pod = await getOrCreateWorkflowPod(session.id, {
     ...scope,
     maxAgentsPerPod: 1,

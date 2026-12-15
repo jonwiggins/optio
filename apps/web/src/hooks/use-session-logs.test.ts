@@ -217,6 +217,40 @@ describe("useSessionLogs", () => {
     expect(result.current.logs[0].content).toBe("live frame");
   });
 
+  it("requires a fresh terminal announcement after a chat disconnect", async () => {
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useSessionLogs("session-1"));
+    try {
+      const first = FakeWebSocket.instances[0];
+      const live = {
+        type: "agent_terminal",
+        turnId: "11111111-1111-4111-8111-111111111111",
+        state: "working",
+      };
+      await act(async () => {
+        first.simulateOpen();
+        first.simulateMessage(live);
+      });
+      expect(result.current.agentTerminal?.turnId).toBe(live.turnId);
+      act(() => first.onclose?.({ code: 1006 }));
+      expect(result.current.agentTerminal).toBeNull();
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      const next = FakeWebSocket.instances[1];
+      act(() => {
+        next.simulateOpen();
+        first.simulateMessage(live);
+      });
+      expect(result.current.agentTerminal).toBeNull();
+      act(() => next.simulateMessage({ ...live, state: "needs_input" }));
+      expect(result.current.agentTerminal?.state).toBe("needs_input");
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("closes the WebSocket on unmount", () => {
     const { unmount } = renderHook(() => useSessionLogs("session-1"));
     const ws = FakeWebSocket.instances[0];

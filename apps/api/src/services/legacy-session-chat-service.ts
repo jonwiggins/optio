@@ -470,7 +470,10 @@ export async function recordSessionUsage(turnId: string, sessionId: string, usag
         usage: {
           ...prior,
           ...(cost != null
-            ? { costUsd: Math.max(cost, Number(prior.costUsd ?? 0)), costBasis: "reported" }
+            ? {
+                costUsd: Math.max(cost, Number(prior.costUsd ?? 0)),
+                costBasis: usage.costBasis ?? "reported",
+              }
             : {}),
           ...(usage.inputTokens != null
             ? { inputTokens: Math.max(usage.inputTokens, Number(prior.inputTokens ?? 0)) }
