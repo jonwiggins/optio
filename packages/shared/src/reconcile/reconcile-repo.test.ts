@@ -819,6 +819,30 @@ describe("reconcileRepo — PR_OPENED", () => {
     expect(action.kind).not.toBe("launchReview");
   });
 
+  it("steady passing + catch-up already launched this passing episode (marker set) → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: true,
+        hasActiveReviewSubtask: false,
+        hasReviewForPr: false,
+        reviewCatchupDone: true,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
   it("steady passing + review already covers PR → noop", () => {
     const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
       pr: makePr({ checksStatus: "passing" }),

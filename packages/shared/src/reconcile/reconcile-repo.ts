@@ -551,7 +551,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     snapshot.settings.reviewEnabled &&
     snapshot.settings.reviewTrigger === "on_ci_pass" &&
     snapshot.settings.hasActiveReviewSubtask === false &&
-    snapshot.settings.hasReviewForPr === false
+    snapshot.settings.hasReviewForPr === false &&
+    snapshot.settings.reviewCatchupDone !== true
   ) {
     return { kind: "launchReview", reason: "ci_passing_no_review_catchup" };
   }

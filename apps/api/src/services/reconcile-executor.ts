@@ -211,6 +211,9 @@ async function applyRepoTransition(
     reconcileBackoffUntil: null,
     reconcileAttempts: 0,
     ...(action.statusPatch ?? {}),
+    ...(action.statusPatch?.prChecksStatus === "failing"
+      ? { metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb` }
+      : {}),
   };
   if (action.clearControlIntent) {
     patch.controlIntent = null;
@@ -443,6 +446,12 @@ async function applyResumeAgent(
   if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
+  await db
+    .update(tasks)
+    .set({
+      metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb`,
+    })
+    .where(eq(tasks.id, taskId));
   const { prompt, trigger, jobSuffix, freshSession } = buildResumeContext(action.resumeReason, {
     prLabel,
     reviewComments: status.prReviewComments ?? "",
@@ -499,6 +508,12 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   const { launchReview } = await import("./review-service.js");
   try {
     await launchReview(taskId);
+    await db
+      .update(tasks)
+      .set({
+        metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":true}'::jsonb`,
+      })
+      .where(eq(tasks.id, taskId));
     // The checks this pass read go on the row now that it has acted on them.
     await recordObservedChecks(snapshot);
     return { status: "applied", reason: "review_launched" };
