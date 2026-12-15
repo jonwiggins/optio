@@ -206,6 +206,9 @@ function runColumns() {
     autoResume: boolean("auto_resume"),
     autoMerge: boolean("auto_merge"),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }), // stall detection: last parsed agent event
+    // Stall detection: the last time the run's processes were seen working
+    // while its output was silent (services/run-progress.ts).
+    lastProgressAt: timestamp("last_progress_at", { withTimezone: true }),
     activitySubstate: taskActivitySubstateEnum("activity_substate").notNull().default("active"),
     workspaceId: uuid("workspace_id"), // nullable for backward compat; new tasks should always set this
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
@@ -1059,6 +1062,8 @@ export const workflowRuns = pgTable("workflow_runs", {
   maxRetries: integer("max_retries"),
   // Stall detection: the attempt's last agent event.
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
+  // …and the last time its processes were seen working through a silence.
+  lastProgressAt: timestamp("last_progress_at", { withTimezone: true }),
   // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
   // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
   // set) | "exited". consumed_bytes: how much of the pod-side output file

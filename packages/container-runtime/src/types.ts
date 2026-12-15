@@ -93,6 +93,34 @@ export interface RunKillInput {
   };
 }
 
+export interface RunProbeInput {
+  runId: string;
+  runDir: string;
+  /** Give up on a probe that has not answered by then (default 10 s). */
+  timeoutMs?: number;
+}
+
+/**
+ * One reading of what a run's processes have done so far. Two readings of
+ * the same supervisor (`pid` and `startTime`: one attempt) say how much CPU
+ * its process tree used between them — the evidence that a run whose output
+ * is silent is working, which neither a running pod nor an open stream is.
+ */
+export interface RunProbe {
+  /** The supervisor the reading is about. */
+  pid: number;
+  /** The supervisor's start time (field 22 of /proc/<pid>/stat), as its pid file holds it. */
+  startTime: string;
+  /**
+   * CPU time the supervisor and its descendants have used, in clock ticks,
+   * their reaped children's included.
+   */
+  cpuTicks: number;
+  ticksPerSecond: number;
+  /** The container's own clock at the reading, in ms (only differences mean anything). */
+  uptimeMs: number;
+}
+
 export interface ContainerRuntime {
   create(spec: ContainerSpec): Promise<ContainerHandle>;
   status(handle: ContainerHandle): Promise<ContainerStatus>;
@@ -115,4 +143,9 @@ export interface ContainerRuntime {
   deliverStdin(handle: ContainerHandle, input: RunStdinInput): Promise<void>;
   /** Signals the run's process group; true when something was there to signal. */
   killRun(handle: ContainerHandle, input: RunKillInput): Promise<boolean>;
+  /**
+   * Reads how much CPU the run's process tree has used. Null when there is
+   * nothing to measure: no live supervisor, or a runtime that cannot tell.
+   */
+  probeRun(handle: ContainerHandle, input: RunProbeInput): Promise<RunProbe | null>;
 }

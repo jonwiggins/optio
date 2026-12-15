@@ -94,6 +94,21 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
       lastActivityAt: old,
       updatedAt: new Date(),
     });
+    // A worker streams this one (a live attachment lease): its silence is the
+    // reconciler's to judge, by its own stall threshold, not this sweep's.
+    const podStreamed = await insertTask({
+      state: "running",
+      updatedAt: old,
+      attachedBy: "api-1/hold",
+      attachLeaseUntil: new Date(Date.now() + 60_000),
+    });
+    // …and this one is silent but its processes are working.
+    const podQuietWork = await insertTask({
+      state: "running",
+      lastActivityAt: old,
+      lastProgressAt: new Date(Date.now() - 20_000),
+      updatedAt: new Date(),
+    });
 
     await sweepPods();
 
@@ -128,6 +143,15 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
     expect(await getTask(podSilent.id)).toMatchObject({
       state: "running",
       activitySubstate: "stalled",
+    });
+    expect(await getTask(podStreamed.id)).toMatchObject({
+      state: "running",
+      worktreeState: null,
+      updatedAt: old,
+    });
+    expect(await getTask(podQuietWork.id)).toMatchObject({
+      state: "running",
+      activitySubstate: "active",
     });
   });
 });

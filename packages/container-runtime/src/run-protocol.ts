@@ -35,6 +35,9 @@
  *            appended and `__OPTIO_STDIN_CLOSED__`
  *   kill     signal the supervisor's process group (only a given pid's, when
  *            the caller names the attempt it means)
+ *   probe    the CPU time the supervisor's process tree has used so far, as
+ *            `__OPTIO_RUN_PROBE__:<pid>:<starttime>:<ticks>:<hz>:<uptime>`:
+ *            two readings tell a silent run that is working from a stuck one
  *
  * Stdin bytes travel over the exec's stdin, never in the script or its
  * environment (an argv is at most 128 KiB). The pod's pid 1 must reap: the
@@ -52,6 +55,7 @@ import type {
   RunAttachment,
   RunExit,
   RunKillInput,
+  RunProbe,
   RunSignal,
   RunStartResult,
 } from "./types.js";
@@ -59,6 +63,7 @@ import type {
 export const RUN_STARTED_MARKER = "__OPTIO_RUN_STARTED__";
 export const RUN_EXIT_MARKER = "__OPTIO_RUN_EXIT__";
 export const RUN_LOST_MARKER = "__OPTIO_RUN_LOST__";
+export const RUN_PROBE_MARKER = "__OPTIO_RUN_PROBE__";
 export const STDIN_DELIVERED_MARKER = "__OPTIO_STDIN_DELIVERED__";
 /** What the deliver script prints instead when the run's stdin is already closed. */
 export const STDIN_CLOSED_MARKER = "__OPTIO_STDIN_CLOSED__";
@@ -420,6 +425,70 @@ export function killRunScript(
   ].join("\n");
 }
 
+/**
+ * The awk program of the probe: every process's parent and CPU time, from
+ * /proc/<pid>/stat lines whose `(comm)` is gone, then the sum over the
+ * supervisor and its descendants. A line that does not read as numbers (a
+ * process name holding a newline) is skipped. No single quote in it: it
+ * travels inside one.
+ */
+const PROBE_AWK = [
+  // utime + stime, and the same of every child already reaped (cutime + cstime).
+  `$1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { parent[$1] = $3; cpu[$1] = $13 + $14 + $15 + $16 }`,
+  `END {`,
+  `  if (!(root in parent)) exit`,
+  `  tree[root] = 1`,
+  `  do { grew = 0; for (p in parent) if (!(p in tree) && (parent[p] in tree)) { tree[p] = 1; grew = 1 } } while (grew)`,
+  `  total = 0`,
+  `  for (p in tree) total += cpu[p]`,
+  `  printf "%d", total`,
+  `}`,
+].join("\n");
+
+/**
+ * The probe script: the CPU time the live supervisor's process tree has
+ * used so far, with the supervisor's identity and the container's clock.
+ * The tree is walked by parent pid — an agent runs its tool calls in
+ * sessions and process groups of their own, so neither would find a commit
+ * hook's typecheck — and a process's time moves into its parent's when it
+ * is reaped, so the sum only grows while the tree is whole. A process name
+ * is data: the `(comm)` is cut at its last `) `, whatever it holds. No live
+ * supervisor (the run ended, the pod restarted, the pid was reused) prints
+ * `none`.
+ */
+export function probeRunScript(runDir: string): string {
+  const d = shellQuote(assertRunDir(runDir));
+  return [
+    `d=${d}`,
+    ...RUN_ALIVE_HELPER,
+    `pid=$(optio_run_pid "$d") || { echo "${RUN_PROBE_MARKER}:none"; exit 0; }`,
+    `read -r _optio_pid start < "$d/${RUN_FILES.pid}"`,
+    `ticks=$(cat /proc/[0-9]*/stat 2>/dev/null | LC_ALL=C sed 's/^\\([0-9]*\\) (.*) /\\1 /' | LC_ALL=C awk -v root="$pid" '${PROBE_AWK}')`,
+    `echo "${RUN_PROBE_MARKER}:$pid:$start:\${ticks:-none}:$(getconf CLK_TCK 2>/dev/null || echo 100):$(cut -d' ' -f1 /proc/uptime 2>/dev/null)"`,
+  ].join("\n");
+}
+
+const PROBE_LINE = new RegExp(
+  `^${RUN_PROBE_MARKER}:(\\d+):(\\d+):(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)$`,
+  "m",
+);
+
+/** Parses a probe script's reading, or null when it has none (or it is not one). */
+export function parseRunProbe(output: string): RunProbe | null {
+  const m = output.match(PROBE_LINE);
+  if (!m) return null;
+  const pid = Number.parseInt(m[1], 10);
+  const cpuTicks = Number.parseInt(m[3], 10);
+  const ticksPerSecond = Number.parseInt(m[4], 10);
+  const uptimeMs = Math.round(Number.parseFloat(m[5]) * 1000);
+  if (pid < 2 || ticksPerSecond < 1) return null;
+  if (![pid, cpuTicks, ticksPerSecond, uptimeMs].every(Number.isSafeInteger)) return null;
+  return { pid, startTime: m[2], cpuTicks, ticksPerSecond, uptimeMs };
+}
+
+/** How long a probe's exec gets to answer before it is given up on. */
+const PROBE_TIMEOUT_MS = 10_000;
+
 /** Reads a whole stream as a string. */
 function collect(stream: NodeJS.ReadableStream): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -648,5 +717,30 @@ export const execRunProtocol = {
     }
     const stdout = await collect(session.stdout);
     return stdout.includes("killed");
+  },
+
+  async probeRun(
+    rt: Pick<ContainerRuntime, "exec">,
+    handle: ContainerHandle,
+    input: { runDir: string; timeoutMs?: number },
+  ): Promise<RunProbe | null> {
+    const session = await rt.exec(handle, ["bash", "-c", probeRunScript(input.runDir)], {
+      tty: false,
+    });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      // A reading that takes this long is no reading: the caller asks again.
+      const stdout = await Promise.race([
+        collect(session.stdout),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), input.timeoutMs ?? PROBE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      return stdout === null ? null : parseRunProbe(stdout);
+    } finally {
+      if (timer) clearTimeout(timer);
+      session.close();
+    }
   },
 };

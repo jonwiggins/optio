@@ -24,9 +24,11 @@ export function activityFlusher(write: (at: Date) => Promise<unknown>, intervalM
     flushedAt = Date.now();
   };
   return {
-    /** Note a parsed agent event; only the kinds that are signs of life count. */
-    mark(eventType: string) {
-      if (ACTIVITY_EVENTS.has(eventType)) pendingAt = new Date();
+    /** Note a parsed agent event; only the kinds that are signs of life count (true when it did). */
+    mark(eventType: string): boolean {
+      if (!ACTIVITY_EVENTS.has(eventType)) return false;
+      pendingAt = new Date();
+      return true;
     },
     /** Write the latest sign of life once the interval since the last write has passed. */
     async maybeFlush() {

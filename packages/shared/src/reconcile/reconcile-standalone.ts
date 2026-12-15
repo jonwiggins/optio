@@ -7,6 +7,7 @@ import type {
   StandaloneRunStatus,
 } from "./types.js";
 import { readExecution } from "./attachment.js";
+import { describeStall } from "../utils/is-stalled.js";
 
 /**
  * Pure decision function for Standalone Task runs (workflow_runs).
@@ -297,20 +298,28 @@ function decideRunning(snapshot: WorldSnapshot): StandaloneAction {
     };
   }
 
-  // Stall detection.
+  // Stall detection. The snapshot has already told silence from quiet work
+  // (`assessStall`).
   if (snapshot.heartbeat.isStale) {
     return {
       kind: "transition",
       to: WorkflowRunState.FAILED,
       statusPatch: {
         recoveryRequired: true,
-        errorMessage: `Agent stalled: no activity for ${Math.round(
-          snapshot.heartbeat.silentForMs / 1000,
-        )}s`,
+        errorMessage: describeStall(
+          {
+            silentForMs: snapshot.heartbeat.silentForMs,
+            staleReason: snapshot.heartbeat.staleReason ?? "silent",
+          },
+          { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
+        ),
         finishedAt: snapshot.now,
       },
       trigger: "stall_detected",
-      reason: "heartbeat_stale",
+      reason:
+        snapshot.heartbeat.staleReason === "quiet_work_limit"
+          ? "quiet_work_limit_reached"
+          : "heartbeat_stale",
     };
   }
 

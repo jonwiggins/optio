@@ -61,6 +61,45 @@ describe("reconcileActiveTaskCounts", () => {
     expect((await getPod(pod.id))!.activeCount).toBe(0);
   });
 
+  it("keeps a pod busy while a pr_opened agent works through a silent command", async () => {
+    const pod = await repoPod();
+    await task(pod.id, {
+      state: "pr_opened",
+      attachedBy: "api-1",
+      attachLeaseUntil: sql`now() + interval '60 seconds'`,
+      lastActivityAt: sql`now() - interval '10 minutes'`,
+      lastProgressAt: sql`now() - interval '20 seconds'`,
+    });
+
+    await reconcileActiveTaskCounts();
+
+    expect((await getPod(pod.id))!.activeCount).toBe(1);
+  });
+
+  it("frees a pod whose silent pr_opened agent stopped working, or worked past the quiet-work limit", async () => {
+    const stopped = await repoPod();
+    await task(stopped.id, {
+      state: "pr_opened",
+      attachedBy: "api-1",
+      attachLeaseUntil: sql`now() + interval '60 seconds'`,
+      lastActivityAt: sql`now() - interval '20 minutes'`,
+      lastProgressAt: sql`now() - interval '10 minutes'`,
+    });
+    const spinning = await repoPod();
+    await task(spinning.id, {
+      state: "pr_opened",
+      attachedBy: "api-1",
+      attachLeaseUntil: sql`now() + interval '60 seconds'`,
+      lastActivityAt: sql`now() - interval '1 day'`,
+      lastProgressAt: sql`now() - interval '20 seconds'`,
+    });
+
+    await reconcileActiveTaskCounts();
+
+    expect((await getPod(stopped.id))!.activeCount).toBe(0);
+    expect((await getPod(spinning.id))!.activeCount).toBe(0);
+  });
+
   it("frees a pod whose non-running task has no live attachment", async () => {
     const pod = await repoPod();
     await task(pod.id, {

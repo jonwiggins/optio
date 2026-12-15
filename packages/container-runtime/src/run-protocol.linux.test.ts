@@ -8,7 +8,15 @@
  */
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,6 +27,8 @@ import {
   attachRunScript,
   deliverStdinScript,
   killRunScript,
+  parseRunProbe,
+  probeRunScript,
   startRunPrelude,
   superviseAgent,
 } from "./run-protocol.js";
@@ -378,6 +388,125 @@ describeLinux("the run protocol scripts under bash", () => {
       // The real process is still there: end it.
       execFileSync("kill", ["-KILL", "--", `-${pid}`]);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  /** One reading of a run's process tree, which must be there. */
+  function reading(runDir: string) {
+    const probe = parseRunProbe(bash(probeRunScript(runDir)));
+    expect(probe).not.toBeNull();
+    return probe!;
+  }
+
+  /**
+   * Readings of `runDir` (and of `beside`, at the same moments) until its
+   * tree has used `cpuMs` more CPU, however loaded the machine is: the CPU
+   * each used meanwhile, in ms.
+   */
+  async function cpuUsedUntil(runDir: string, cpuMs: number, beside?: string) {
+    const first = { run: reading(runDir), beside: beside ? reading(beside) : null };
+    let last = first;
+    const used = (from: { cpuTicks: number }, to: { cpuTicks: number; ticksPerSecond: number }) =>
+      ((to.cpuTicks - from.cpuTicks) * 1000) / to.ticksPerSecond;
+    for (let i = 0; i < 100 && used(first.run, last.run) < cpuMs; i++) {
+      await sleep(100);
+      last = { run: reading(runDir), beside: beside ? reading(beside) : null };
+    }
+    expect(last.run.pid).toBe(first.run.pid);
+    expect(last.run.startTime).toBe(first.run.startTime);
+    expect(last.run.uptimeMs).toBeGreaterThan(first.run.uptimeMs);
+    return {
+      run: used(first.run, last.run),
+      beside: first.beside && last.beside ? used(first.beside, last.beside) : 0,
+    };
+  }
+
+  it("the probe tells quiet work from a stuck command (issue #1014)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-proto-"));
+    const working = join(dir, "working");
+    const stuck = join(dir, "stuck");
+    try {
+      // Like an agent's tool call: a command in a session of its own, some
+      // levels below the agent, that prints nothing while it works.
+      const workingPid = start(
+        working,
+        [
+          "echo '{\"init\":1}'",
+          `setsid bash -c 'bash -c "while :; do :; done"' & echo $! > "$OPTIO_RUN_DIR/command"; wait`,
+        ],
+        "",
+      );
+      // (Not `sleep 1000`: other tests here check that none is left behind.)
+      const stuckPid = start(
+        stuck,
+        [
+          "echo '{\"init\":1}'",
+          `setsid bash -c 'sleep 300' & echo $! > "$OPTIO_RUN_DIR/command"; wait`,
+        ],
+        "",
+      );
+      await sleep(200);
+      const probe = reading(working);
+      expect(probe).toMatchObject({ pid: workingPid, ticksPerSecond: expect.any(Number) });
+      expect(probe.startTime).toBe(
+        readFileSync(join(working, RUN_FILES.pid), "utf8").trim().split(" ")[1],
+      );
+      expect(reading(stuck).pid).toBe(stuckPid);
+
+      // Measured side by side: each run's reading is its own tree's alone.
+      const used = await cpuUsedUntil(working, 300, stuck);
+      expect(used.run).toBeGreaterThanOrEqual(300);
+      expect(used.beside * 4).toBeLessThan(used.run);
+    } finally {
+      for (const runDir of [working, stuck]) {
+        // The command left the supervisor's process group (setsid) and leads
+        // its own: end that group, then the supervisor's.
+        const command = existsSync(join(runDir, "command"))
+          ? readFileSync(join(runDir, "command"), "utf8").trim()
+          : "";
+        if (/^\d+$/.test(command)) spawnSync("kill", ["-KILL", "--", `-${command}`]);
+        bash(killRunScript(runDir, "KILL"));
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("the probe reads a process's name as data, whatever it holds", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-proto-"));
+    const runDir = join(dir, "run");
+    // The kernel reports a script by its file name: `pid (a) S 1 (b) R …`.
+    const hostile = join(dir, "a) S 1 (b");
+    writeFileSync(hostile, "#!/bin/bash\nwhile :; do :; done\n");
+    chmodSync(hostile, 0o755);
+    try {
+      start(runDir, ["echo '{\"init\":1}'", `'${hostile}'`], "");
+      await sleep(200);
+      expect((await cpuUsedUntil(runDir, 200)).run).toBeGreaterThanOrEqual(200);
+    } finally {
+      bash(killRunScript(runDir, "KILL"));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("the probe has nothing to say about a run that ended, was lost, or is another attempt's", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-proto-"));
+    const runDir = join(dir, "run");
+    try {
+      expect(parseRunProbe(bash(probeRunScript(runDir)))).toBeNull();
+      start(runDir, ["echo '{\"init\":1}'", "sleep 300"], "");
+      const pid = Number(readFileSync(join(runDir, RUN_FILES.pid), "utf8").split(" ")[0]);
+      expect(parseRunProbe(bash(probeRunScript(runDir)))!.pid).toBe(pid);
+      // A reused pid after a pod restart: same pid, other start time.
+      const pidFile = readFileSync(join(runDir, RUN_FILES.pid), "utf8");
+      writeFileSync(join(runDir, RUN_FILES.pid), `${pid} 1\n`);
+      expect(parseRunProbe(bash(probeRunScript(runDir)))).toBeNull();
+      writeFileSync(join(runDir, RUN_FILES.pid), pidFile);
+      expect(bash(killRunScript(runDir, "TERM")).trim()).toBe("killed");
+      await attach(attachRunScript(runDir, 0));
+      expect(parseRunProbe(bash(probeRunScript(runDir)))).toBeNull();
+    } finally {
+      bash(killRunScript(runDir, "KILL"));
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);

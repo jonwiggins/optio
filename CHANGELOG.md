@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A task or Job agent waiting on a long, quiet command (a commit hook that typechecks the repository, a test suite) is no longer failed as stalled while the command is working. Optio now reads the CPU time of the run's processes while its output is silent; a command that is neither printing nor working still stalls at the threshold, and one that stays busy without output for 30 minutes (`OPTIO_STALL_QUIET_WORK_LIMIT_MS`) is stopped. A repository's own stall threshold now applies to the decision that fails a run, not only to the **stalled** flag. See [stall detection](docs/reconciliation.md#stall-detection-silence-and-quiet-work) (#1014).
+
 ## [0.29.0] - 2026-12-14
 
 ### Added

@@ -27,6 +27,14 @@ export const MAX_CACHE_SIZE_TOTAL_GI = 200;
 export const DEFAULT_STALL_THRESHOLD_MS = 300_000; // 5 minutes
 
 /**
+ * How long a silent run may be kept alive by its processes still working
+ * (`assessStall`), counted from its last output: a process that stays busy
+ * without ever printing is failed as stalled once this has passed. Override
+ * with `OPTIO_STALL_QUIET_WORK_LIMIT_MS`; 0 counts output only.
+ */
+export const DEFAULT_STALL_QUIET_WORK_LIMIT_MS = 1_800_000; // 30 minutes
+
+/**
  * Max length for K8s resource names.
  */
 const K8S_NAME_MAX = 63;

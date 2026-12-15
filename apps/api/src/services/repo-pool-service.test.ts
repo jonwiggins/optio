@@ -53,6 +53,7 @@ vi.mock("../db/schema.js", () => ({
     lastPodId: "lastPodId",
     attachLeaseUntil: "attachLeaseUntil",
     lastActivityAt: "lastActivityAt",
+    lastProgressAt: "lastProgressAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -594,12 +595,20 @@ describe("reconcileActiveTaskCounts", () => {
       .mocked(sql)
       .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
     expect(filter).toBeDefined();
+    // Recent output, or processes working through a silence (within the
+    // threshold, and the silence within the quiet-work limit).
     expect(filter!.slice(1)).toEqual([
       "lastPodId",
       "state",
       "attachLeaseUntil",
       "lastActivityAt",
       120_000,
+      "lastProgressAt",
+      "lastActivityAt",
+      "lastProgressAt",
+      120_000,
+      "lastActivityAt",
+      1_800_000,
     ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
     expect(filter![0].join("?")).toContain("> now()");
