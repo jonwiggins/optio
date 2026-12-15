@@ -2477,6 +2477,8 @@ sealed interface LocalDaemonMessage {
         val terminals: List<LocalDaemonTerminalSync>,
         /** The machine has a Claude Code login the server may ask for (see `credentials`). */
         val claudeCredentials: Boolean? = null,
+        /** Only a daemon explicitly paired for Codex may answer Codex requests. */
+        val codexCredentials: Boolean? = null,
         /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
         val transcriptBackfill: Boolean? = null,
         val subagentBackfill: Boolean? = null,
@@ -2523,6 +2525,7 @@ sealed interface LocalDaemonMessage {
 
     @Serializable
     data class CredentialsResult(
+        val agent: String? = null,
         val requestId: String,
         val token: String? = null,
         val expiresAt: String? = null,
@@ -2757,6 +2760,7 @@ sealed interface LocalServerMessage {
     @Serializable
     data class Credentials(
         val requestId: String,
+        val agent: String? = null,
     ) : LocalServerMessage
 
     @Serializable
