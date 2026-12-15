@@ -9,6 +9,11 @@ import type { UserMessage } from "@/components/log-viewer";
 
 export type SessionStatus = "connecting" | "ready" | "thinking" | "idle" | "error" | "disconnected";
 
+interface AgentTerminal {
+  turnId: string | null;
+  state: "starting" | "working" | "needs_input" | "stalled" | "ended";
+}
+
 interface ChatEventWire {
   taskId: string;
   timestamp: string;
@@ -43,6 +48,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
   const [approvals, setApprovals] = useState<OptioPendingAction[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [userMessages, setUserMessages] = useState<(UserMessage & { requestId?: string })[]>([]);
+  const [agentTerminal, setAgentTerminal] = useState<AgentTerminal | null>(null);
   const [savedPrompt, setSavedPrompt] = useState("");
   const [starting, setStarting] = useState(false);
   const [recoverStart, setRecoverStart] = useState(false);
@@ -71,6 +77,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     setStatus("connecting");
+    setAgentTerminal(null);
     setSavedPrompt("");
     setStarting(false);
     setRecoverStart(false);
@@ -107,12 +114,14 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
       ws.onclose = (event) => {
         if (disposed) return;
         setStatus("disconnected");
+        setAgentTerminal(null);
         if (event.code !== 4403 && event.code !== 4401)
           reconnectTimer = setTimeout(() => setConnectionAttempt((n) => n + 1), 2000);
       };
       ws.onerror = () => setStatus("error");
 
       ws.onmessage = (raw) => {
+        if (disposed) return;
         let msg: any;
         try {
           msg = JSON.parse(raw.data);
@@ -120,6 +129,14 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
           return;
         }
         switch (msg.type) {
+          case "agent_terminal":
+            // Ignore a delayed end notification for an earlier turn.
+            setAgentTerminal((current) =>
+              msg.state === "ended" && msg.turnId && current && current.turnId !== msg.turnId
+                ? current
+                : { state: msg.state, turnId: msg.turnId },
+            );
+            break;
           case "history":
             if (Array.isArray(msg.frames) && msg.frames.length === 0) {
               pendingLive.length = 0;
@@ -345,6 +362,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     setStatus("thinking");
   }, []);
   return {
+    agentTerminal,
     savedPrompt,
     recoverStart,
     starting,

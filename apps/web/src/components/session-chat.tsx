@@ -1,7 +1,8 @@
 "use client";
 import { revealPane } from "./work-detail/pane-controls";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionView } from "./local/session-view";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractWorkLinks, type WorkLink } from "@optio/shared";
 import Link from "next/link";
 
@@ -19,6 +20,9 @@ interface SessionChatProps {
   repoUrl?: string;
   readOnly?: boolean;
   repoAgent?: boolean;
+  agentView?: SessionView;
+  onChangeView?: (view: SessionView) => void;
+  renderAgentTerminal?: (turnId: string) => ReactNode;
   initialPrompt?: string;
   onLinks?: (links: WorkLink[]) => void;
   selectedModel?: string;
@@ -37,6 +41,9 @@ export function SessionChat({
   repoUrl,
   readOnly = false,
   repoAgent = false,
+  agentView,
+  onChangeView,
+  renderAgentTerminal,
   initialPrompt,
   onLinks,
   onCostUpdate,
@@ -116,7 +123,7 @@ export function SessionChat({
     () => podTranscript(logs, session.userMessages, initialPrompt),
     [logs, session.userMessages, initialPrompt],
   );
-  return (
+  const conversation = (
     <SessionConversation
       runtime={runtime}
       entries={entries}
@@ -226,5 +233,78 @@ export function SessionChat({
         )
       }
     />
+  );
+
+  if (!agentView || readOnly) return conversation;
+
+  const terminal = session.connected ? session.agentTerminal : null;
+  const liveTurn =
+    terminal?.turnId && ["working", "needs_input", "stalled"].includes(terminal.state)
+      ? terminal.turnId
+      : null;
+  const screen = agentView === "screen";
+  const attention =
+    terminal?.state === "needs_input"
+      ? "The agent needs input"
+      : terminal?.state === "stalled"
+        ? "No recent activity"
+        : null;
+  const starting = terminal?.state === "starting" || session.starting || session.provisioning;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {(screen || liveTurn || starting) && (
+        <div className="flex shrink-0 items-center gap-3 border-b border-border bg-bg-card/40 px-3 py-2 text-xs text-text-muted">
+          <span role="status" className="flex-1">
+            {attention ??
+              (liveTurn
+                ? "Live agent terminal"
+                : starting
+                  ? "Starting the agent…"
+                  : !session.connected
+                    ? "Connecting to the session…"
+                    : session.savedPrompt
+                      ? "Start the saved prompt or send a message to open the terminal."
+                      : "The terminal opens during a turn. Send a message below to begin.")}
+          </span>
+          {!screen && liveTurn && (
+            <button
+              type="button"
+              className="text-primary hover:underline"
+              onClick={() => onChangeView?.("screen")}
+            >
+              Open terminal
+            </button>
+          )}
+          {screen && liveTurn && session.approvals.length > 0 && (
+            <button
+              type="button"
+              className="text-primary hover:underline"
+              onClick={() => onChangeView?.("transcript")}
+            >
+              Review approval
+            </button>
+          )}
+          {screen && liveTurn && (
+            <button
+              type="button"
+              className="text-error hover:underline"
+              onClick={session.interrupt}
+            >
+              Interrupt
+            </button>
+          )}
+        </div>
+      )}
+      {/* Keep the chat socket, draft and scroll position. Detach xterm on
+          view changes and key it to a turn so old input never follows a queue. */}
+      <div className="min-h-0 flex-1" hidden={screen && !!liveTurn}>
+        {conversation}
+      </div>
+      {screen && liveTurn && (
+        <div className="min-h-0 flex-1" aria-label="Agent terminal" role="region">
+          {renderAgentTerminal?.(liveTurn)}
+        </div>
+      )}
+    </div>
   );
 }
