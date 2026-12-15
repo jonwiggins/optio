@@ -127,6 +127,32 @@ describe("an error row whose real pod is running", () => {
   });
 });
 
+describe("non-repo pools", () => {
+  it.each(["standalone", "persistent-agent"] as const)(
+    "pickPod heals a running pod's error row in the %s pool too",
+    async (pool) => {
+      const k = nextKey();
+      const row = await errorRow(k, { pool });
+
+      const picked = await podPool.pickPod(pool, k, {
+        isolationKey: "test-boundary",
+        maxAgentsPerPod: 2,
+        maxPodInstances: 1,
+        create: async () => {
+          throw new Error("a running pod must be healed instead of creating one");
+        },
+      });
+
+      expect(picked.id).toBe(row.id);
+      expect(picked.state).toBe("ready");
+      expect(await podPool.getPod(row.id)).toMatchObject({
+        state: "ready",
+        errorMessage: null,
+      });
+    },
+  );
+});
+
 describe("an error row whose real pod is not running keeps the current behaviour", () => {
   it("statefulset: still throws Pod needs recovery and keeps the row", async () => {
     const k = nextKey();
