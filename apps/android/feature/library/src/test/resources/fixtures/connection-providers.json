@@ -128,7 +128,7 @@
       },
       "requiredSecrets": ["LINEAR_API_KEY"],
       "mcpConfig": {
-        "args": ["-y", "mcp-linear"],
+        "args": ["-y", "@tacticlaunch/mcp-linear"],
         "command": "npx",
         "envMapping": {
           "LINEAR_API_KEY": "LINEAR_API_KEY"
