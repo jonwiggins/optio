@@ -134,9 +134,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     countRecentAutoResumes(ref.id).catch(() => 0),
     // Does a pr_reviews row already cover this task's PR (live or submitted)?
     // Only coding tasks own their PR; the review-repo catch-up needs this.
-    row.taskType === "coding" && row.prUrl
-      ? loadReviewCoversPr(row.prUrl)
-      : Promise.resolve(false),
+    row.taskType === "coding" && row.prUrl ? loadReviewCoversPr(row.prUrl) : Promise.resolve(false),
     row.taskType === "coding"
       ? loadActiveReviewSubtask(ref.id).catch(() => false)
       : Promise.resolve(false),
@@ -193,7 +191,8 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       hasReviewSubtask,
       hasReviewForPr: reviewCoversPr,
       hasActiveReviewSubtask: activeReviewSubtask,
-      reviewCatchupDone: (row.metadata as { ciPassReviewed?: unknown } | null)?.ciPassReviewed === true,
+      reviewCatchupDone:
+        (row.metadata as { ciPassReviewed?: unknown } | null)?.ciPassReviewed === true,
       recentAutoResumeCount,
     },
     readErrors,

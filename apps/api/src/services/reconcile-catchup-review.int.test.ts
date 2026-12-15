@@ -95,8 +95,11 @@ async function pass(taskId: string) {
 }
 
 async function marker(taskId: string) {
-  const [row] = await db.select({ metadata: tasks.metadata }).from(tasks).where(eq(tasks.id, taskId));
-  return (row.metadata as Record<string, unknown> | null)?.ciPassReviewed;
+  const [row] = await db
+    .select({ metadata: tasks.metadata })
+    .from(tasks)
+    .where(eq(tasks.id, taskId));
+  return row.metadata?.ciPassReviewed;
 }
 
 describe("on_ci_pass catch-up episode marker", () => {
@@ -144,7 +147,7 @@ describe("on_ci_pass catch-up episode marker", () => {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_requested_auto_resume",
-      } as Parameters<typeof executeAction>[0],
+      },
       snapshot,
     );
     expect(outcome.status).toBe("applied");

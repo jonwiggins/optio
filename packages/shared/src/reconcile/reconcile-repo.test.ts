@@ -767,8 +767,7 @@ describe("reconcileRepo — PR_OPENED", () => {
     });
     const action = reconcileRepo(s);
     expect(action.kind).toBe("launchReview");
-    if (action.kind === "launchReview")
-      expect(action.reason).toBe("ci_passing_no_review_catchup");
+    if (action.kind === "launchReview") expect(action.reason).toBe("ci_passing_no_review_catchup");
   });
 
   it("steady passing + completed review subtask but no coverage → launchReview", () => {
@@ -792,8 +791,7 @@ describe("reconcileRepo — PR_OPENED", () => {
     });
     const action = reconcileRepo(s);
     expect(action.kind).toBe("launchReview");
-    if (action.kind === "launchReview")
-      expect(action.reason).toBe("ci_passing_no_review_catchup");
+    if (action.kind === "launchReview") expect(action.reason).toBe("ci_passing_no_review_catchup");
   });
 
   it("steady passing + active review subtask → noop", () => {

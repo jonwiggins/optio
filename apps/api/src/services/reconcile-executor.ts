@@ -212,7 +212,9 @@ async function applyRepoTransition(
     reconcileAttempts: 0,
     ...(action.statusPatch ?? {}),
     ...(action.statusPatch?.prChecksStatus === "failing"
-      ? { metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb` }
+      ? {
+          metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb`,
+        }
       : {}),
   };
   if (action.clearControlIntent) {
