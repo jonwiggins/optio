@@ -92,17 +92,29 @@ export function SubagentRailGroup({
   const total = agents?.length ?? count;
   if (total === 0 && !open) return null;
   return (
-    <div className="ml-5 mt-0.5 mb-1 border-l border-border/70 pl-2">
+    <>
       <button
+        type="button"
+        data-subagent-toggle=""
+        aria-label={total == null ? "Subagents" : `Subagents ${total}`}
+        title={open ? "Hide subagents" : "Show subagents"}
         aria-expanded={open}
         onClick={() => setExpanded(!open)}
-        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-text-muted hover:bg-bg-hover hover:text-text"
+        className={cn(
+          "absolute right-2 flex h-6 max-w-16 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium tabular-nums text-text-muted hover:bg-bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-primary aria-expanded:bg-primary/10 aria-expanded:text-text-heading",
+          local ? "top-7" : "top-3",
+        )}
       >
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />} Subagents{" "}
-        {total != null && <span className="tabular-nums opacity-65">{total}</span>}
+        <GitFork className="size-3 shrink-0" />
+        {total != null && <span className="truncate">{total}</span>}
+        {open ? (
+          <ChevronDown className="size-3 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3 shrink-0" />
+        )}
       </button>
       {open && (
-        <div className="ml-1.5">
+        <div className="ml-5 my-1 border-l border-border/70 pl-1.5">
           {agents?.length === 0 && (
             <span className="text-xs text-text-muted">No recorded subagents</span>
           )}
@@ -133,7 +145,7 @@ export function SubagentRailGroup({
               </>
             );
             const style = cn(
-              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs",
+              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs",
               a.parentId && "pl-4",
               selected
                 ? "bg-primary/10 text-primary"
@@ -165,6 +177,6 @@ export function SubagentRailGroup({
           })}
         </div>
       )}
-    </div>
+    </>
   );
 }

@@ -79,6 +79,7 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                 {rows.map((s) => (
                   <div
                     key={s.id}
+                    className="relative group/session"
                     data-session-group={s.id === id && panes.length ? s.id : undefined}
                   >
                     <Link
@@ -91,7 +92,7 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                       }}
                       aria-current={s.id === id ? "page" : undefined}
                       className={cn(
-                        "block rounded-xl border border-transparent px-2.5 py-2.5 transition-colors",
+                        "block rounded-xl border border-transparent px-2.5 py-1.5 transition-colors group-has-[[data-subagent-toggle]]/session:pr-18",
                         s.id === id
                           ? "sidebar-link-active text-text-heading"
                           : "text-text-muted hover:bg-bg-hover/60 hover:text-text",
@@ -107,13 +108,13 @@ export function PodSessionRail({ onNavigate }: { onNavigate?: () => void }) {
                         <AgentAvatar
                           origin={{ spawnedBy: s.assistant ? "optio" : "manual" }}
                           runtime={s.agentRuntime ?? "terminal"}
-                          className="h-6 w-6 mr-1"
+                          className="h-5 w-5"
                         />
                         <span className="truncate text-[13px] font-medium">
                           {s.title || s.branch}
                         </span>
                       </div>
-                      <div className="mt-0.5 truncate pl-3.5 font-mono text-[10px] text-text-muted/80">
+                      <div className="truncate pl-10.5 font-mono text-[10px] text-text-muted/80">
                         {s.repoUrl
                           ? s.repoUrl.split("/").slice(-2).join("/")
                           : (s.agentRuntime ?? "Pod")}

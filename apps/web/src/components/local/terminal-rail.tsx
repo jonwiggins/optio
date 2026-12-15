@@ -374,7 +374,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                 {g.items.length}
               </span>
             </div>
-            <div className="px-1.5 space-y-1">
+            <div className="px-1.5 space-y-0.5">
               {g.items.map((t) => {
                 const active = t.id === activeId;
                 const links = collectWorkLinks(t);
@@ -383,6 +383,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                 return (
                   <div
                     key={t.id}
+                    className="relative group/session"
                     data-session-group={active && splitChildren.length ? t.id : undefined}
                   >
                     <div
@@ -399,7 +400,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                       }}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "relative w-full text-left px-2.5 py-2.5 rounded-xl border transition-colors group cursor-pointer",
+                        "relative w-full text-left px-2.5 py-1.5 rounded-xl border transition-colors group cursor-pointer",
                         active
                           ? "text-text-heading border-transparent sidebar-link-active"
                           : inSplit
@@ -408,7 +409,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                       )}
                     >
                       <div className="flex items-start gap-2 min-w-0">
-                        <LocalSessionIcon terminal={t} className="mt-0.5 mr-1 h-7 w-7" />
+                        <LocalSessionIcon terminal={t} className="mt-0.5 h-6 w-6" />
                         <div className="min-w-0 flex-1">
                           <div className="flex min-w-0 items-center gap-1.5 pr-18">
                             <span
@@ -434,14 +435,14 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                             )}
                           </div>
                           <div
-                            className="mt-0.5 truncate font-mono text-[10px] text-text-muted/80"
+                            className="mt-0.5 truncate font-mono text-[10px] text-text-muted/80 group-has-[[data-subagent-toggle]]/session:pr-16"
                             title={t.dir}
                           >
                             {dirTail(t.dir)}
                           </div>
                         </div>
                       </div>
-                      <div className="absolute right-1.5 top-2.5 flex items-center gap-0.5">
+                      <div className="absolute right-1.5 top-1 flex items-center gap-0.5">
                         {deleteButton(t)}
                         {canSplit && shown.size < MAX_PANES && (
                           <button
@@ -477,7 +478,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
                           <Pin className={cn("w-3.5 h-3.5", t.pinnedAt && "fill-current")} />
                         </button>
                       </div>
-                      <div className="mt-1.5 flex min-w-0 items-center gap-2 text-[10px] text-text-muted/70">
+                      <div className="mt-1 flex min-w-0 items-center gap-2 text-[10px] text-text-muted/70 group-has-[[data-subagent-toggle]]/session:pr-16">
                         <span
                           className="flex min-w-0 flex-1 items-center gap-1"
                           title={hostName.get(t.hostId)}
