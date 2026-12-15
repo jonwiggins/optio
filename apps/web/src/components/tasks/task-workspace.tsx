@@ -30,7 +30,6 @@ import {
   Moon,
   Bot,
   ArrowLeft,
-  Send,
   AlertCircle,
   AlertTriangle,
   Eye,
@@ -42,7 +41,7 @@ import { BRAND_LABEL, PrIcon, TriggerIcon, brandFor } from "@/components/brand-i
 import { toast } from "sonner";
 import { useOptioChatStore } from "@/hooks/use-optio-chat";
 import { Button } from "@/components/ui/button";
-import { SplitPane } from "@/components/split-pane";
+import { RunPanes } from "@/components/work-detail/run-panes";
 import { Segmented } from "@/components/ui/segmented";
 import { SectionCard } from "@/components/ui/section-card";
 import { Dialog } from "@/components/ui/dialog";
@@ -50,7 +49,6 @@ import { LogMarkdown } from "@/components/log-markdown";
 import { AgentIcon } from "@/components/brand-icon";
 import { TaskRelations } from "./task-relations";
 import { TaskLocalSession } from "./task-local-session";
-import { inputClass } from "@/components/ui/input";
 
 type LocalPane = Omit<ComponentProps<typeof TerminalPane>, "onTitle" | "embedded">;
 
@@ -306,6 +304,7 @@ export function TaskWorkspace({
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="task-workspace">
       <DetailHeader
+        switchWork
         icon={
           <ResolvedWorkAvatar
             id={id}
@@ -506,12 +505,8 @@ export function TaskWorkspace({
       )}
 
       <div className="min-h-0 flex-1">
-        <SplitPane
-          leftLabel="Session"
-          rightLabel="Details"
-          defaultLeftPct={70}
-          storageKey="optio-task-detail-split"
-          left={
+        <RunPanes
+          session={
             <>
               {" "}
               {/* Log panel */}
@@ -579,22 +574,17 @@ export function TaskWorkspace({
                           </span>
                         </div>
                         <div className="flex gap-2 items-center">
-                          <input
-                            value={resumePrompt}
-                            onChange={(e) => setResumePrompt(e.target.value)}
-                            onKeyDown={(e) => e.key === "Enter" && handleResume()}
-                            placeholder="Send feedback or modifications to the plan..."
-                            className={inputClass({ className: "flex-1" })}
-                          />
-                          <Button
-                            variant="secondary"
-                            onClick={handleResume}
-                            disabled={!resumePrompt.trim() || actionLoading}
-                            title="Send feedback to the agent"
-                          >
-                            <Send />
-                            <span className="hidden sm:inline">Send Feedback</span>
-                          </Button>
+                          <div className="min-w-0 flex-1">
+                            <ChatComposer
+                              value={resumePrompt}
+                              onChange={setResumePrompt}
+                              onSend={handleResume}
+                              sending={actionLoading}
+                              placeholder="Send feedback or modifications to the plan..."
+                              sendLabel="Send Feedback"
+                              sendTitle="Send feedback to the agent"
+                            />
+                          </div>
                           <button
                             onClick={handleApprovePlan}
                             disabled={actionLoading}
@@ -612,47 +602,28 @@ export function TaskWorkspace({
                       </div>
                     ) : (
                       /* Resume bar (for non-running or resumable tasks) */
-                      <div className="flex gap-2 items-center">
-                        <input
-                          value={resumePrompt}
-                          onChange={(e) => setResumePrompt(e.target.value)}
-                          onKeyDown={(e) => e.key === "Enter" && handleResume()}
-                          placeholder={
-                            canResume
-                              ? "Send follow-up instructions to the agent..."
-                              : isActive
-                                ? "Agent is running..."
-                                : "Task has ended"
-                          }
-                          disabled={!canResume}
-                          className={inputClass({
-                            className: "flex-1 disabled:cursor-not-allowed",
-                          })}
-                        />
-                        <button
-                          onClick={handleResume}
-                          disabled={!canResume || !resumePrompt.trim() || actionLoading}
-                          title={
-                            !task.sessionId && isTerminal
-                              ? "No session to resume — the agent didn't produce a session ID"
-                              : canResume
-                                ? "Resume the agent with these instructions"
-                                : "Task must be in a resumable state"
-                          }
-                          className={cn(
-                            "px-3 py-2 rounded-md text-sm font-medium transition-colors disabled:opacity-30 disabled:cursor-not-allowed",
-                            canResume
-                              ? "bg-primary text-white hover:bg-primary-hover"
-                              : "bg-bg-hover text-text-muted",
-                          )}
-                        >
-                          {actionLoading ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Send className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
+                      <ChatComposer
+                        value={resumePrompt}
+                        onChange={setResumePrompt}
+                        onSend={handleResume}
+                        sending={actionLoading}
+                        sendLabel="Resume"
+                        placeholder={
+                          canResume
+                            ? "Send follow-up instructions to the agent..."
+                            : isActive
+                              ? "Agent is running..."
+                              : "Task has ended"
+                        }
+                        disabled={!canResume}
+                        sendTitle={
+                          !task.sessionId && isTerminal
+                            ? "No session to resume — the agent didn't produce a session ID"
+                            : canResume
+                              ? "Resume the agent with these instructions"
+                              : "Task must be in a resumable state"
+                        }
+                      />
                     )}
                     {isTerminal && !task.sessionId && !canMessage && (
                       <p className="text-[10px] text-text-muted/50 mt-1">
@@ -664,7 +635,7 @@ export function TaskWorkspace({
               </div>
             </>
           }
-          right={
+          details={
             <div className="flex h-full min-h-0 flex-col bg-bg-subtle/30">
               <div className="shrink-0 border-b border-border/70 p-3">
                 <Segmented

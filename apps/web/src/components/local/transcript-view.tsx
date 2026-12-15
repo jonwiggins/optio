@@ -31,8 +31,9 @@ import {
 import { AgentIcon } from "@/components/brand-icon";
 import { cn } from "@/lib/utils";
 import { LogMarkdown } from "@/components/log-markdown";
-import { CHAT_WIDTH_PX, DEFAULT_CHAT_FONT_SIZE, useChatDisplayStore } from "./chat-display-store";
-import { ChatDisplayControls } from "./chat-display-controls";
+import { SessionExport } from "../work-detail/session-export";
+import { SearchField } from "../ui/search-field";
+import { ChatDisplayControls, useChatDisplay } from "./chat-display-controls";
 
 const TOOL_ICONS: Record<string, typeof Wrench> = {
   Bash: Terminal,
@@ -266,21 +267,25 @@ export function TranscriptView({
     setShowLatest(!stickToBottom.current);
   };
 
-  const fontSize = useChatDisplayStore((s) => s.fontSize);
-  const width = useChatDisplayStore((s) => s.width);
-  useEffect(() => useChatDisplayStore.getState().hydrate(), []);
-
-  // ⌘/Ctrl + = / − / 0 while the chat has focus: font size, like a browser's zoom.
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-    const store = useChatDisplayStore.getState();
-    if (e.key === "=" || e.key === "+") store.stepFontSize(1);
-    else if (e.key === "-") store.stepFontSize(-1);
-    else if (e.key === "0") store.setFontSize(DEFAULT_CHAT_FONT_SIZE);
-    else return;
-    e.preventDefault();
-  };
-
+  const display = useChatDisplay();
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      needle
+        ? entries.filter((entry) =>
+            [entry.text, entry.toolName, entry.detail, entry.role].some((value) =>
+              value?.toLowerCase().includes(needle),
+            ),
+          )
+        : [],
+    [entries, needle],
+  );
+  function closeSearch() {
+    setSearch(false);
+    setQuery("");
+  }
   const stepsCount = blocks.reduce((n, b) => n + (b.kind === "steps" ? 1 : 0), 0);
   const displayControls = (
     <>
@@ -293,6 +298,28 @@ export function TranscriptView({
           {allSteps ? "Collapse" : "Expand"} all steps
         </button>
       )}
+      <button
+        title="Search conversation"
+        aria-label="Search conversation"
+        aria-expanded={search}
+        className="rounded p-1 text-text-muted hover:bg-bg-hover"
+        onClick={(e) => {
+          if (compact) e.currentTarget.closest("details")?.removeAttribute("open");
+          if (search) closeSearch();
+          else setSearch(true);
+        }}
+      >
+        <Search className="h-3.5 w-3.5" />
+      </button>
+      <SessionExport
+        entries={() =>
+          entries.map((entry) => ({
+            time: entry.at,
+            label: [entry.role, entry.toolName ?? entry.kind].join(" "),
+            text: [entry.text, entry.detail].filter(Boolean).join("\n"),
+          }))
+        }
+      />
       <ChatDisplayControls className="ml-auto" />
     </>
   );
@@ -322,7 +349,13 @@ export function TranscriptView({
 
   return (
     <div
-      onKeyDown={onKeyDown}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "f") {
+          e.preventDefault();
+          setSearch(true);
+        } else if (e.key === "Escape" && search) closeSearch();
+        else display.onKeyDown(e);
+      }}
       className={cn("relative h-full min-h-0 flex flex-col bg-bg", className)}
     >
       {compact ? (
@@ -354,7 +387,43 @@ export function TranscriptView({
           {displayControls}
         </div>
       )}
+      {search && (
+        <div className="flex items-center gap-2 px-3 py-2">
+          <SearchField
+            className="flex-1"
+            size="sm"
+            label="Find in conversation"
+            autoFocus
+            value={query}
+            onChange={setQuery}
+          />
+          <button onClick={closeSearch} className="text-xs text-primary">
+            Done
+          </button>
+        </div>
+      )}
+      {needle && (
+        <div className="flex-1 overflow-auto px-4 py-2">
+          <div className="mx-auto space-y-3" style={display.style}>
+            <p role="status" className="text-xs text-text-muted">
+              {matches.length} matching entries
+            </p>
+            {matches.map((entry) => (
+              <div key={entry.seq} className="border-b border-border pb-3">
+                <div className="text-xs text-text-muted">
+                  {entry.role} · {entry.toolName ?? entry.kind}
+                </div>
+                <div className="whitespace-pre-wrap break-words">{entry.text}</div>
+                {entry.detail && (
+                  <pre className="whitespace-pre-wrap break-all">{entry.detail}</pre>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div
+        hidden={!!needle}
         ref={scrollRef}
         onScroll={onScroll}
         tabIndex={-1}
@@ -364,7 +433,7 @@ export function TranscriptView({
         <div
           ref={columnRef}
           className={cn("mx-auto px-4 @xl:px-6 flex flex-col gap-5", compact ? "py-3" : "py-6")}
-          style={{ fontSize, maxWidth: CHAT_WIDTH_PX[width] ?? "none" }}
+          style={display.style}
           data-testid="local-transcript-column"
         >
           {blocks.map((block) =>
@@ -389,7 +458,7 @@ export function TranscriptView({
           )}
         </div>
       </div>
-      {showLatest && (
+      {showLatest && !needle && (
         <button
           type="button"
           aria-label="Scroll to latest message"

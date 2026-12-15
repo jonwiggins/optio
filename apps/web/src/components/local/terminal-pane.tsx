@@ -1,4 +1,5 @@
 "use client";
+import { WorkSwitcher } from "../work-detail/work-switcher";
 
 import { LocalSubagents } from "../subagent-inspector";
 
@@ -92,6 +93,7 @@ export function TerminalPane({
   chrome,
   onDeleted,
   onTitle,
+  onTerminal,
   embedded = false,
 }: {
   terminalId: string;
@@ -100,6 +102,7 @@ export function TerminalPane({
   chrome: PaneChrome;
   /** Primary pane: navigate away after a delete. */
   onDeleted?: () => void;
+  onTerminal?: (terminal: any) => void;
   onTitle?: (title: string) => void;
   /** A task workspace supplies the identity and workflow actions above this session. */
   embedded?: boolean;
@@ -171,6 +174,10 @@ export function TerminalPane({
     toast.success("You'll be pinged when this session needs you");
   };
 
+  useEffect(() => {
+    if (terminal) onTerminal?.(terminal);
+  }, [terminal, onTerminal]);
+
   const fetchTerminal = useCallback(async () => {
     try {
       const res = await api.getLocalTerminal(terminalId);
@@ -204,7 +211,7 @@ export function TerminalPane({
   const linkedTaskId = terminal?.taskId;
   const linkedRunId = terminal?.workflowRunId;
   useEffect(() => {
-    if (!hasTerminal) return;
+    if (!hasTerminal || embedded) return;
     if (linkedTaskId) {
       setRunHref({ href: `/work/${linkedTaskId}`, label: "Open task" });
       return;
@@ -216,7 +223,7 @@ export function TerminalPane({
         .then((res) => {
           if (!cancelled) {
             setRunHref({
-              href: `/jobs/${res.run.workflowId}/runs/${res.run.id}`,
+              href: `/jobs/${res.run.workflowId}/runs/${res.run.id}?session=${terminalId}`,
               label: "Open run",
             });
           }
@@ -228,7 +235,7 @@ export function TerminalPane({
     }
     setRunHref(null);
     return undefined;
-  }, [hasTerminal, linkedTaskId, linkedRunId]);
+  }, [hasTerminal, linkedTaskId, linkedRunId, embedded, terminalId]);
 
   const handleStart = async () => {
     setBusy(true);
@@ -485,7 +492,7 @@ export function TerminalPane({
           size="sm"
           onClick={handleResume}
           disabled={busy}
-          title="Open this session again as an interactive chat (claude --resume)"
+          title="Open this session again as an interactive chat"
           aria-label="Resume chat"
         >
           {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />}
@@ -608,6 +615,7 @@ export function TerminalPane({
               <ArrowLeft className="h-4 w-4" />
             </Link>
           )}
+          {variant === "primary" && <WorkSwitcher />}
           <LocalSessionIcon terminal={terminal} className="mr-2 h-7 w-7" />
           <h1 className="flex min-w-0 overflow-hidden">
             <TitleEditor

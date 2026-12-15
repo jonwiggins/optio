@@ -17,7 +17,6 @@ import {
   ArrowLeft,
   DollarSign,
   Server,
-  Send,
   Pause,
   Play,
   RotateCcw,
@@ -34,6 +33,11 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { DetailHeader } from "@/components/detail-header";
 import { Segmented } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
+import { SearchField } from "@/components/ui/search-field";
+import { SessionExport } from "@/components/work-detail/session-export";
+import { ChatDisplayControls, useChatDisplay } from "@/components/local/chat-display-controls";
+import { ChatComposer } from "@/components/chat-box";
+import { SplitPane } from "@/components/split-pane";
 import { inputClass } from "@/components/ui/input";
 import { AgentIcon } from "@/components/brand-icon";
 import { ManagedBanner } from "@/components/ui/managed-banner";
@@ -231,6 +235,7 @@ export default function AgentDetailPage() {
   return (
     <>
       <DetailHeader
+        switchWork
         icon={
           <AgentAvatar
             origin={{ spawnedBy: "optio" }}
@@ -376,90 +381,116 @@ function ChatTab({
   submitMessage: () => void;
   sending: boolean;
 }) {
+  const display = useChatDisplay();
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
   const reversedMessages = [...messages].reverse();
+  const visible = reversedMessages.filter(
+    (m) =>
+      !needle ||
+      [m.body, m.senderName, m.senderType].some((value) => value?.toLowerCase().includes(needle)),
+  );
 
   return (
-    <div className="grid lg:grid-cols-2 gap-4">
-      {/* Messages column */}
-      <div className="flex flex-col h-[min(640px,75dvh)] border border-border/70 rounded-xl bg-bg-card/40 overflow-hidden">
-        <div className="px-4 py-3 border-b border-border/70 text-xs font-semibold text-text-muted flex items-center gap-2">
-          <Inbox className="w-3.5 h-3.5" /> Inbox
-        </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
-          {reversedMessages.length === 0 ? (
-            <div className="text-text-muted text-sm">
-              No messages yet. Send one below to wake the agent.
+    <div className="h-[min(720px,75dvh)] overflow-hidden rounded-xl border border-border/70 bg-bg-card/40">
+      <SplitPane
+        leftLabel="Inbox"
+        rightLabel="Live activity"
+        storageKey="optio-agent-detail-split"
+        defaultLeftPct={50}
+        left={
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="flex flex-wrap items-center gap-2 border-b border-border p-2">
+              <SearchField
+                size="sm"
+                className="min-w-32 flex-1"
+                label="Search inbox"
+                value={query}
+                onChange={setQuery}
+              />
+              <ChatDisplayControls />
+              <SessionExport
+                entries={() =>
+                  reversedMessages.map((m) => ({
+                    time: m.receivedAt,
+                    label: [m.senderType, m.senderName, m.broadcasted ? "broadcast" : null]
+                      .filter(Boolean)
+                      .join(" "),
+                    text: m.body,
+                  }))
+                }
+              />
             </div>
-          ) : (
-            reversedMessages.map((m) => (
-              <div
-                key={m.id}
-                className={cn(
-                  "rounded-xl px-4 py-3 text-sm border",
-                  m.senderType === "user"
-                    ? "bg-primary/10 border-primary/20"
-                    : m.senderType === "agent"
-                      ? "bg-bg border-border"
-                      : "bg-bg border-border/50 italic text-text-muted",
-                )}
-              >
-                <div className="flex items-center gap-2 text-xs text-text-muted mb-1">
-                  <span className="font-mono">
-                    {m.senderType}:{m.senderName ?? "unknown"}
-                  </span>
-                  {m.broadcasted ? (
-                    <span className="px-1.5 py-0.5 rounded bg-warning/20 text-warning text-[10px]">
-                      broadcast
-                    </span>
-                  ) : null}
-                  <span className="ml-auto">{formatRelativeTime(m.receivedAt)}</span>
-                </div>
-                <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                  {m.body}
-                </div>
-                {m.processedAt ? (
-                  <div className="text-[10px] text-text-muted/70 mt-1">
-                    Processed {formatRelativeTime(m.processedAt)}
+            <div
+              onKeyDown={display.onKeyDown}
+              tabIndex={0}
+              className="flex-1 overflow-y-auto overscroll-contain p-4"
+            >
+              <div className="mx-auto space-y-3" style={display.style}>
+                {visible.length === 0 ? (
+                  <div className="text-text-muted text-sm">
+                    {needle
+                      ? "No matching messages"
+                      : "No messages yet. Send one below to wake the agent."}
                   </div>
                 ) : (
-                  <div className="text-[10px] text-warning mt-1">Pending</div>
+                  visible.map((m) => (
+                    <div
+                      key={m.id}
+                      className={cn(
+                        "rounded-xl px-4 py-3 border",
+                        m.senderType === "user"
+                          ? "bg-primary/10 border-primary/20"
+                          : m.senderType === "agent"
+                            ? "bg-bg border-border"
+                            : "bg-bg border-border/50 italic text-text-muted",
+                      )}
+                    >
+                      <div className="flex items-center gap-2 text-xs text-text-muted mb-1">
+                        <span className="font-mono">
+                          {m.senderType}:{m.senderName ?? "unknown"}
+                        </span>
+                        {m.broadcasted ? (
+                          <span className="px-1.5 py-0.5 rounded bg-warning/20 text-warning text-[10px]">
+                            broadcast
+                          </span>
+                        ) : null}
+                        <span className="ml-auto">{formatRelativeTime(m.receivedAt)}</span>
+                      </div>
+                      <div className="whitespace-pre-wrap break-words leading-relaxed">
+                        {m.body}
+                      </div>
+                      {m.processedAt ? (
+                        <div className="text-[10px] text-text-muted/70 mt-1">
+                          Processed {formatRelativeTime(m.processedAt)}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-warning mt-1">Pending</div>
+                      )}
+                    </div>
+                  ))
                 )}
               </div>
-            ))
-          )}
-        </div>
-        <div className="border-t border-border p-3">
-          <textarea
-            className={inputClass({ className: "min-h-[60px]" })}
-            placeholder={`Message ${agent.name}…`}
-            value={draft}
-            disabled={agent.state === "archived"}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                submitMessage();
-              }
-            }}
-          />
-          <div className="flex items-center justify-between mt-2">
-            <div className="text-[11px] text-text-muted">⌘/Ctrl+Enter to send</div>
-            <Button
-              size="sm"
-              onClick={submitMessage}
-              disabled={sending || !draft.trim() || agent.state === "archived"}
-            >
-              {sending ? <Loader2 className="animate-spin" /> : <Send />}
-              Send
-            </Button>
+            </div>
+            <div className="border-t border-border p-3">
+              <ChatComposer
+                value={draft}
+                onChange={setDraft}
+                onSend={submitMessage}
+                placeholder={`Message ${agent.name}…`}
+                sending={sending}
+                disabled={agent.state === "archived"}
+              />
+              <div className="mt-2 text-[11px] text-text-muted">
+                {agent.state === "archived"
+                  ? "This agent is archived."
+                  : "Enter to send · Shift + Enter for a new line"}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
-
-      {/* Live activity — same widget Tasks / Jobs / Reviews use */}
-      <div className="h-[640px] flex flex-col">
-        <LogViewer externalLogs={liveLogs} />
-      </div>
+        }
+        right={<LogViewer embedded externalLogs={liveLogs} />}
+      />
     </div>
   );
 }
