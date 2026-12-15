@@ -283,9 +283,10 @@ export function PodWorkDetail({ id }: { id: string }) {
           {isActive && canMutate && !session.agentRuntime && modelConfig && (
             <select
               aria-label="Chat model"
+              title={selectedModel}
               value={selectedModel}
               onChange={(event) => setSelectedModel(event.target.value)}
-              className={inputClass({ size: "sm", className: "w-auto max-w-20 @xl:max-w-40" })}
+              className={inputClass({ size: "sm", className: "w-auto max-w-24 @xl:max-w-40" })}
             >
               {modelConfig.availableModels.map((model) => (
                 <option key={model} value={model}>
