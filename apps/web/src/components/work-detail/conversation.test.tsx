@@ -17,13 +17,14 @@ const session = {
       stream: "stdout",
       timestamp,
       logType: "tool_use",
-      metadata: { toolName: "Bash" },
+      metadata: { toolName: "Bash", toolUseId: "abc" },
     },
     { content: "27 passed", stream: "stdout", timestamp, logType: "tool_result" },
     { content: "Release ready", stream: "stdout", timestamp, logType: "text" },
   ],
   userMessages: [{ text: "Check release", timestamp, status: "sent" }],
   status: "thinking",
+  model: "test-model",
   connected: true,
   capped: false,
   queuedMessages: [],
@@ -75,9 +76,12 @@ it("uses Local's conversation rows and reading width for pod messages and their 
   const podReply = screen.getByText("Release ready").closest("[data-role=assistant]");
   expect(podReply?.outerHTML).toBe(localReply?.outerHTML);
   expect(screen.getByText("Check release").closest("[data-role=user]")).toBeVisible();
-  expect(screen.getByText("27 passed").closest("[data-role=tool]")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: /Bash/ }));
+  expect(screen.getByText("test-model")).toBeVisible();
+  expect(screen.getByTestId("local-transcript")).toBeVisible();
+  expect(screen.getByPlaceholderText("Reply to the agent…")).toBeVisible();
   expect(screen.queryByText("27 passed")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Bash/ }));
+  expect(screen.getByText("27 passed").closest("[data-role=tool]")).toBeVisible();
   expect(container.querySelector("[data-conversation-column]")).toHaveStyle({ maxWidth: "1024px" });
   expect(container.querySelector("[data-composer-panel]>div")).toHaveStyle({ maxWidth: "1024px" });
 });

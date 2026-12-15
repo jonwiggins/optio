@@ -357,8 +357,8 @@ export function PodWorkDetail({ id }: { id: string }) {
             <SessionChat {...chatProps} readOnly={!canChat} onCostUpdate={handleCostUpdate} />
           ) : (
             <SplitPane
-              leftLabel={repoAgent ? "Chat and agent output" : "Chat"}
-              rightLabel={repoAgent ? "Checkout shell" : "Terminal"}
+              leftLabel="Chat"
+              rightLabel="Terminal"
               revealRightKey={terminalPanes.join(",")}
               left={
                 <ErrorBoundary label="Session chat">

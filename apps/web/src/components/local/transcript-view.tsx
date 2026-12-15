@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LocalTranscriptEntry } from "@optio/shared";
 import { codexQuestions, codexReplyDisplayText } from "@optio/shared";
 import {
@@ -189,7 +189,15 @@ export function TranscriptView({
   runtime,
   className,
   compact = false,
+  progress,
+  tools,
+  empty,
+  working = live,
 }: {
+  progress?: ReactNode;
+  tools?: ReactNode;
+  empty?: ReactNode;
+  working?: boolean;
   entries: LocalTranscriptEntry[];
   live: boolean;
   runtime: string | null | undefined;
@@ -219,7 +227,7 @@ export function TranscriptView({
   useEffect(() => {
     const el = scrollRef.current;
     const column = columnRef.current;
-    if (!el || !column) return;
+    if (!el || !column || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => {
       if (stickToBottom.current) el.scrollTop = el.scrollHeight;
       setShowLatest(el.scrollHeight - el.scrollTop - el.clientHeight >= 48);
@@ -262,6 +270,7 @@ export function TranscriptView({
       search={search}
       onSearch={() => (search ? closeSearch() : setSearch(true))}
     >
+      {tools}
       {stepsCount > 0 && (
         <button
           type="button"
@@ -291,17 +300,22 @@ export function TranscriptView({
           className,
         )}
       >
-        <span className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/15 bg-primary/10 text-primary">
-          <MessagesSquare className="w-5 h-5" />
-        </span>
-        <p className="font-medium text-text-heading">
-          {live ? "Your conversation starts here" : "No conversation recorded"}
-        </p>
-        <p className="max-w-xs text-xs leading-relaxed">
-          {live
-            ? "Messages and activity appear as the agent works. You can switch to Terminal at any time."
-            : "Switch to Terminal to view this session’s output."}
-        </p>
+        {tools}
+        {empty ?? (
+          <>
+            <span className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/15 bg-primary/10 text-primary">
+              <MessagesSquare className="w-5 h-5" />
+            </span>
+            <p className="font-medium text-text-heading">
+              {live ? "Your conversation starts here" : "No conversation recorded"}
+            </p>
+            <p className="max-w-xs text-xs leading-relaxed">
+              {live
+                ? "Messages and activity appear as the agent works."
+                : "Switch to Terminal to view this session’s output."}
+            </p>
+          </>
+        )}
       </div>
     );
   }
@@ -375,7 +389,7 @@ export function TranscriptView({
                 key={`steps-${itemSeq(block.items[0]!)}-${allSteps}`}
                 items={block.items}
                 defaultOpen={allSteps}
-                working={live && block === blocks[blocks.length - 1]}
+                working={working && block === blocks[blocks.length - 1]}
               />
             ) : (
               <TranscriptItemRow key={itemSeq(block.item)} item={block.item} runtime={runtime} />
@@ -384,7 +398,7 @@ export function TranscriptView({
           {live && !compact && (
             <div className="flex items-center gap-2 text-[0.85em] text-text-muted py-2 pl-10">
               <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-              Session in progress
+              {progress ?? "Session in progress"}
             </div>
           )}
         </ConversationColumn>
@@ -420,6 +434,15 @@ function TranscriptItemRow({
   if (item.kind === "tool") return <ToolCallRow use={item.use} result={item.result} />;
   const entry = item.entry;
   if (entry.kind === "thinking") return <ThinkingRow entry={entry} />;
+  if (entry.role === "system" && entry.isError)
+    return (
+      <div
+        role="alert"
+        className="ml-10 whitespace-pre-wrap break-words rounded-lg border border-error/30 bg-error/5 px-3 py-2 text-sm text-error"
+      >
+        {entry.text}
+      </div>
+    );
   if (entry.role === "system") return <SystemRow entry={entry} />;
   if (entry.role === "user") {
     return entry.source === "prompt" ? <PromptRow entry={entry} /> : <UserRow entry={entry} />;

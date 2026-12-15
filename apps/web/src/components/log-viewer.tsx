@@ -4,8 +4,7 @@ import { Fragment, useEffect, useRef, useState, useCallback, useMemo } from "rea
 import { useLogs, type LogEntry } from "@/hooks/use-logs";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
-import type { SubagentBatch, LocalTranscriptEntry } from "@optio/shared";
-import { ChildTranscript, SubagentInspector } from "./subagent-inspector";
+import { useLogSubagents } from "./work-detail/log-subagents";
 import { SessionExport } from "./work-detail/session-export";
 import { useChatDisplay } from "./local/chat-display-controls";
 import { LogMarkdown } from "./log-markdown";
@@ -25,7 +24,6 @@ import {
 } from "lucide-react";
 
 import {
-  ComposerPanel,
   ConversationColumn,
   ConversationToolbar,
   LatestButton,
@@ -95,7 +93,6 @@ export interface UserMessage {
 interface LogViewerProps {
   runtime?: string | null;
   /** Edge-to-edge within a session workspace. */
-  subagentOwner?: string;
   embedded?: boolean;
   taskId?: string;
   externalLogs?: {
@@ -106,17 +103,6 @@ interface LogViewerProps {
   };
   userMessages?: UserMessage[];
   /**
-   * Sticky strip rendered ABOVE the existing toolbar. Use for connection
-   * status, cost meters, model pickers, "Thinking..." indicators —
-   * anything that belongs to the data source rather than the viewer itself.
-   */
-  status?: import("react").ReactNode;
-  /**
-   * Sticky footer rendered BELOW the log content. Used by the session and
-   * agent-chat surfaces to attach a message composer to the log stream.
-   */
-  composer?: import("react").ReactNode;
-  /**
    * Override the default "Waiting for output..." empty message. Use to
    * frame the empty state in the caller's voice (e.g. a session's
    * "Ask the agent..." prompt).
@@ -126,40 +112,16 @@ interface LogViewerProps {
 
 export function LogViewer({
   runtime,
-  subagentOwner,
   embedded = false,
   taskId,
   externalLogs,
   userMessages,
-  status,
-  composer,
   emptyMessage,
 }: LogViewerProps) {
   const display = useChatDisplay();
   const internal = useLogs(taskId ?? "");
   const { logs: allLogs, connected, capped, clear } = externalLogs ?? internal;
-  const { logs, children } = useMemo(() => {
-    const logs: LogEntry[] = [];
-    const children = new Map<
-      string,
-      { agent: SubagentBatch["agent"]; entries: Map<number, LocalTranscriptEntry> }
-    >();
-    for (const log of allLogs) {
-      const frame = log.metadata?.frame as { type?: string; batch?: SubagentBatch } | undefined;
-      const batch = (log.metadata?.subagent ?? (frame?.type === "subagent" && frame.batch)) as
-        SubagentBatch | undefined;
-      if (!batch?.agent?.id || !Array.isArray(batch.entries)) {
-        logs.push(log);
-        continue;
-      }
-      const child = children.get(batch.agent.id) ?? { agent: batch.agent, entries: new Map() };
-      child.agent = batch.agent;
-      for (const entry of batch.entries) child.entries.set(entry.seq, entry);
-      children.set(child.agent.id, child);
-    }
-    return { logs, children };
-  }, [allLogs]);
-  const childAgents = useMemo(() => Array.from(children.values(), (c) => c.agent), [children]);
+  const { logs, inspector } = useLogSubagents(allLogs, taskId);
   const containerRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showThinking, setShowThinking] = useState(false);
@@ -393,9 +355,6 @@ export function LogViewer({
       )}
 
       {/* Toolbar */}
-      {status && (
-        <div className="text-xs text-text-muted px-3 pt-1.5 @xl:px-5 bg-bg-card/15">{status}</div>
-      )}
       <ConversationToolbar
         search={searchOpen}
         searchTitle="Search (Ctrl+F)"
@@ -409,21 +368,7 @@ export function LogViewer({
           }
         }}
       >
-        {children.size > 0 && (
-          <SubagentInspector
-            owner={subagentOwner ?? taskId ?? children.keys().next().value!}
-            agents={childAgents}
-            history={(agent) => (
-              <ChildTranscript
-                runtime={agent.runtime}
-                entries={Array.from(children.get(agent.id)!.entries.values()).sort(
-                  (a, b) => a.seq - b.seq,
-                )}
-              />
-            )}
-          />
-        )}
-
+        {inspector}
         <SessionExport
           serverExport={
             taskId
@@ -666,7 +611,6 @@ export function LogViewer({
           />
         )}
       </div>
-      {composer && <ComposerPanel hint="Reply to this session">{composer}</ComposerPanel>}
     </div>
   );
 }

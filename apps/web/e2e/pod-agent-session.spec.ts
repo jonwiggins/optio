@@ -93,13 +93,25 @@ test("agent output stays distinct from reconnectable checkout shells during a tu
     expect(messages).toEqual([]);
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(
-      page
-        .getByRole("region", { name: "Chat and agent output" })
-        .getByText("Provisioning checkout…"),
+      page.getByRole("region", { name: "Chat", exact: true }).getByText("Provisioning checkout…"),
     ).toBeVisible();
     attach(shells.at(-1)!);
     await expect(shell.getByText("Provisioning checkout…")).toHaveCount(0);
     send({ type: "status", status: "thinking", provisioning: false });
+    for (let i = 0; i < 6; i++) {
+      send({
+        type: "chat_event",
+        event: { timestamp: new Date().toISOString(), type: "tool_use", content: "Running a tool" },
+      });
+      send({
+        type: "chat_event",
+        event: {
+          timestamp: new Date().toISOString(),
+          type: "tool_result",
+          content: "Tool returned a result",
+        },
+      });
+    }
     send({
       type: "chat_event",
       event: {
@@ -110,6 +122,12 @@ test("agent output stays distinct from reconnectable checkout shells during a tu
     });
     await expect(page.getByText("Agent working", { exact: true })).toBeVisible();
     await expect(page.getByText(/retry handler already covers/)).toBeVisible();
+    const transcript = page.getByTestId("local-transcript");
+    await expect(transcript.locator('[data-role="steps"]')).toContainText("6 tool calls");
+    await expect(transcript.locator('[data-role="tool"]')).toHaveCount(0);
+    await page.getByRole("button", { name: "Expand all steps" }).click();
+    await expect(transcript.locator('[data-role="tool"]')).toHaveCount(6);
+    await page.getByRole("button", { name: "Collapse all steps" }).click();
     await expect(shell.locator(".xterm-rows")).toContainText("/workspace/repo");
     await page.screenshot({ path: info.outputPath("repo-session.png") });
     const initial = shells.length;
@@ -139,7 +157,7 @@ test("agent output stays distinct from reconnectable checkout shells during a tu
     await expect(page.getByRole("button", { name: "Start", exact: true })).toHaveCount(0);
     expect(messages.map((raw) => JSON.parse(raw).type)).toEqual(["start"]);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Chat and agent output" }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(draft).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,

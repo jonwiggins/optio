@@ -4,11 +4,10 @@ import { useMemo, useState } from "react";
 import { pendingCodexQuestions, type LocalTranscriptEntry } from "@optio/shared";
 import { CodexQuestionCard } from "./codex-question-card";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
-import { api } from "@/lib/api-client";
-import { ChatComposer } from "@/components/chat-box";
 
-import { ComposerPanel } from "../work-detail/conversation";
+import { api } from "@/lib/api-client";
+
+import { SessionReply } from "../work-detail/session-conversation";
 
 /**
  * The reply box under a Local session's Chat face: what you type goes to the
@@ -52,11 +51,15 @@ export function LocalChatComposer({
   };
 
   return (
-    <ComposerPanel
+    <SessionReply
       className={className}
       compact={compact}
       testId="local-chat-composer"
-      hint="Reply to this session"
+      working={working && !questions.length}
+      value={value}
+      onChange={setValue}
+      onSend={send}
+      sending={sending}
     >
       {questions.length > 0 && (
         <div className="max-h-64 overflow-y-auto space-y-2">
@@ -65,27 +68,13 @@ export function LocalChatComposer({
           ))}
         </div>
       )}
-      {questions.length > 0 ? (
+      {questions.length > 0 && (
         <div className="text-[11px] text-success" role="status">
           {questions.length === 1
             ? "1 question needs your answer"
             : `${questions.length} questions need your answers`}
         </div>
-      ) : (
-        working && (
-          <div className="flex items-center gap-1.5 text-[11px] text-text-muted">
-            <Loader2 className="w-3 h-3 animate-spin" />
-            The agent is working — your message will queue
-          </div>
-        )
       )}
-      <ChatComposer
-        value={value}
-        onChange={setValue}
-        onSend={send}
-        sending={sending}
-        placeholder="Reply to the agent…"
-      />
-    </ComposerPanel>
+    </SessionReply>
   );
 }

@@ -50,7 +50,7 @@ import { TitleEditor } from "./title-editor";
 import { LocalSessionIcon } from "./session-icon";
 import { SessionLimitsPills, SessionUsageChip } from "./usage-chips";
 import { useLocalTranscript } from "./use-transcript";
-import { TranscriptView } from "./transcript-view";
+import { SessionConversation } from "../work-detail/session-conversation";
 import { SessionViewToggle } from "./session-view-toggle";
 import { canShowChat, resolveSessionView, type SessionView } from "./session-view";
 import { LocalChatComposer } from "./chat-composer";
@@ -818,24 +818,22 @@ export function TerminalPane({
               : "Loading session…"}
           </div>
         ) : view === "transcript" ? (
-          <div className="flex-1 min-h-0 flex flex-col">
-            <div className="flex-1 min-h-0">
-              <TranscriptView
-                runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
-                entries={transcript.entries}
-                live={!isDead}
-                compact={compact}
-              />
-            </div>
-            {terminal.state === "running" && (
-              <LocalChatComposer
-                entries={transcript.entries}
-                terminalId={terminal.id}
-                working={terminal.attentionState === "working"}
-                compact={compact}
-              />
-            )}
-          </div>
+          <SessionConversation
+            runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+            entries={transcript.entries}
+            live={!isDead}
+            compact={compact}
+            composer={
+              terminal.state === "running" && (
+                <LocalChatComposer
+                  entries={transcript.entries}
+                  terminalId={terminal.id}
+                  working={terminal.attentionState === "working"}
+                  compact={compact}
+                />
+              )
+            }
+          />
         ) : queued ? (
           <div
             className="flex-1 min-h-0 bg-[#09090b] flex flex-col items-center justify-center gap-2 px-6 text-center"
