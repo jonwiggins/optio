@@ -7,7 +7,7 @@ import { useWorkflowRunLogs } from "@/hooks/use-workflow-run-logs";
 import { LogViewer } from "@/components/log-viewer";
 import { TokenRefreshBanner, GitHubTokenBanner } from "@/components/token-refresh-banner";
 import { ResolvedWorkAvatar } from "@/components/resolved-work-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 
 import { WorkflowRunPipelineTimeline } from "@/components/workflow-run-pipeline-timeline";
 import { LocalSessionGroup } from "@/components/work-detail/local-session-group";
@@ -34,7 +34,6 @@ import {
   ChevronRight,
   AlertCircle,
   Braces,
-  Laptop,
 } from "lucide-react";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -202,58 +201,49 @@ export default function WorkflowRunDetailPage({
   const hasParams = run.params && Object.keys(run.params).length > 0;
 
   return (
-    <div className="flex flex-col h-full">
-      <DetailHeader
-        switchWork
-        compact
-        icon={<ResolvedWorkAvatar id={runId} />}
-        title={run.title ?? `Run ${run.id.slice(0, 8)}`}
-        subtitle={
-          <Link
-            href={`/jobs/${workflowId}`}
-            className="inline-flex items-center gap-1 hover:text-primary"
-          >
-            <ArrowLeft className="w-3 h-3" />
-            {workflow?.name ?? "Job"}
-          </Link>
-        }
-        state={run.state}
-        metaItems={
-          [
-            isLocalRun ? (
-              <>
-                <Laptop className="w-3 h-3" />
-                your machine
-              </>
-            ) : run.podName ? (
-              "Optio pod"
-            ) : null,
-            run.modelUsed ? (
-              <>
-                <Bot className="w-3 h-3" />
-                {run.modelUsed}
-              </>
-            ) : null,
-            duration ? (
-              <>
-                <Clock className="w-3 h-3" />
-                {duration}
-              </>
-            ) : (
-              <>
-                <Clock className="w-3 h-3" />
-                {formatRelativeTime(run.createdAt)}
-              </>
-            ),
-            run.retryCount > 0 ? (
-              <>
-                <RotateCcw className="w-3 h-3" />
-                retry {run.retryCount}
-              </>
-            ) : null,
-          ].filter(Boolean) as React.ReactNode[]
-        }
-        rightSlot={
+    <RunWorkspace
+      local={isLocalRun}
+      icon={<ResolvedWorkAvatar id={runId} />}
+      title={run.title ?? `Run ${run.id.slice(0, 8)}`}
+      subtitle={
+        <Link
+          href={`/jobs/${workflowId}`}
+          className="inline-flex items-center gap-1 hover:text-primary"
+        >
+          <ArrowLeft className="w-3 h-3" />
+          {workflow?.name ?? "Job"}
+        </Link>
+      }
+      state={run.state}
+      metaItems={
+        [
+          run.modelUsed ? (
+            <>
+              <Bot className="w-3 h-3" />
+              {run.modelUsed}
+            </>
+          ) : null,
+          duration ? (
+            <>
+              <Clock className="w-3 h-3" />
+              {duration}
+            </>
+          ) : (
+            <>
+              <Clock className="w-3 h-3" />
+              {formatRelativeTime(run.createdAt)}
+            </>
+          ),
+          run.retryCount > 0 ? (
+            <>
+              <RotateCcw className="w-3 h-3" />
+              retry {run.retryCount}
+            </>
+          ) : null,
+        ].filter(Boolean) as React.ReactNode[]
+      }
+      rightSlot={
+        <>
           <button
             onClick={refresh}
             className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted transition-colors"
@@ -261,29 +251,25 @@ export default function WorkflowRunDetailPage({
           >
             <RefreshCw className="w-4 h-4" />
           </button>
-        }
-        actions={
-          <>
-            {canRetry && (
-              <button
-                onClick={handleRetry}
-                disabled={actionLoading}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs hover:bg-primary/20 transition-colors disabled:opacity-50"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Retry
-              </button>
-            )}
-            {canCancel && (
-              <Button variant="danger" size="sm" onClick={handleCancel} disabled={actionLoading}>
-                <StopCircle />
-                Cancel
-              </Button>
-            )}
-          </>
-        }
-      />
-
+          {canRetry && (
+            <button
+              onClick={handleRetry}
+              disabled={actionLoading}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary/10 text-primary text-xs hover:bg-primary/20 transition-colors disabled:opacity-50"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Retry
+            </button>
+          )}
+          {canCancel && (
+            <Button variant="danger" size="sm" onClick={handleCancel} disabled={actionLoading}>
+              <StopCircle />
+              Cancel
+            </Button>
+          )}
+        </>
+      }
+    >
       {/* GitHub credential recovery — distinct from the Claude token banner */}
       {classifiedError?.recovery === "github-token" && (
         <div className="shrink-0 border-b border-border bg-bg-card">
@@ -483,6 +469,6 @@ export default function WorkflowRunDetailPage({
           }
         />
       </div>
-    </div>
+    </RunWorkspace>
   );
 }

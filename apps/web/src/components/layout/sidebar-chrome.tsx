@@ -173,21 +173,19 @@ function SessionShortcuts({ kind }: { kind: "local" | "pod" }) {
         <ChevronDown className="ml-auto h-3 w-3 transition-transform group-open/shortcuts:rotate-180" />
       </summary>
       <div className="mt-3 space-y-2">
+        <div className="flex justify-between gap-2">
+          <span>Switch session</span>
+          <kbd>⌃⇧↑↓</kbd>
+        </div>
+        <div className="flex justify-between gap-2">
+          <span>Next needs you</span>
+          <kbd>⌃⇧↵</kbd>
+        </div>
         {kind === "local" && (
-          <>
-            <div className="flex justify-between gap-2">
-              <span>Switch session</span>
-              <kbd>⌃⇧↑↓</kbd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>Next needs you</span>
-              <kbd>⌃⇧↵</kbd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>Open side by side</span>
-              <kbd>⇧click</kbd>
-            </div>
-          </>
+          <div className="flex justify-between gap-2">
+            <span>Open side by side</span>
+            <kbd>⇧click</kbd>
+          </div>
         )}
         <div className="flex justify-between gap-2">
           <span>Hide sessions</span>

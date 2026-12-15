@@ -7,6 +7,8 @@ test("Job desktop and phone views and work switcher", async ({ page, request }) 
   await page.setViewportSize({ width: 1440, height: 950 });
   await page.goto("/jobs/" + job.id + "/runs/" + runs[0].id);
   const detail = page.getByText("Pipeline timeline", { exact: true });
+  await expect(detail).toBeHidden();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
   await expect(detail).toBeVisible();
   await expect(page.getByRole("separator", { name: /Resize session and details/i })).toBeVisible();
   await page.getByRole("button", { name: "Switch work", exact: true }).first().click();

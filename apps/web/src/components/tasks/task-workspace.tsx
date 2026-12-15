@@ -8,9 +8,10 @@ import { LogViewer } from "@/components/log-viewer";
 import { PipelineTimeline } from "@/components/pipeline-timeline";
 import { ActivityFeed } from "@/components/activity-feed";
 import { ResolvedWorkAvatar } from "@/components/resolved-work-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import { PrStatusBar } from "@/components/pr-status-bar";
 import { TaskPrs } from "./task-prs";
+import { ComposerPanel } from "@/components/work-detail/conversation";
 import { ChatComposer } from "@/components/chat-box";
 import { TokenRefreshBanner, GitHubTokenBanner } from "@/components/token-refresh-banner";
 import { TerminalPane } from "@/components/local/terminal-pane";
@@ -29,7 +30,6 @@ import {
   Clock,
   Moon,
   Bot,
-  ArrowLeft,
   AlertCircle,
   AlertTriangle,
   Eye,
@@ -302,90 +302,86 @@ export function TaskWorkspace({
     (task.state === "failed" || task.state === "needs_attention");
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="task-workspace">
-      <DetailHeader
-        switchWork
-        icon={
-          <ResolvedWorkAvatar
-            id={id}
-            runtime={task.agentType}
-            fallback={
-              task.runTarget === "local"
-                ? { spawnedBy: "task" }
-                : task.ticketSource
-                  ? { spawnedBy: "ticket", ticketSource: task.ticketSource }
-                  : undefined
-            }
-          />
-        }
-        compact
-        title={task.title}
-        state={task.state}
-        prUrl={task.prUrl}
-        isStalled={!isLocalTask && stallInfo?.isStalled}
-        metaItems={[
-          <Link href="/work" className="inline-flex items-center gap-1 hover:text-primary">
-            <ArrowLeft className="h-3 w-3" /> Work
-          </Link>,
-          <>
-            <GitBranch className="h-3 w-3" />
-            {repoName}
-          </>,
-          <span className="inline-flex items-center gap-1.5 capitalize">
-            <AgentIcon runtime={task.agentType} className="h-3.5 w-3.5" />
-            {task.agentType.replaceAll("-", " ")}
-          </span>,
-          <>
-            <Clock className="h-3 w-3" />
-            {formatRelativeTime(task.createdAt)}
-          </>,
-        ]}
-        rightSlot={
-          <>
-            {task.prUrl && (
-              <a
-                href={task.prUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-text-muted hover:text-text"
-              >
-                <PrIcon state={task.prState} className="h-3.5 w-3.5" />
-                PR #{task.prNumber ?? "?"}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-            {canStart && (
-              <Button size="sm" onClick={handleRetry} disabled={actionLoading}>
-                <Play />
-                Start
-              </Button>
-            )}
-            {canRetry && (
-              <Button size="sm" onClick={handleRetry} disabled={actionLoading}>
-                <RotateCcw />
-                Retry
-              </Button>
-            )}
-            {canCancel && (
-              <Button variant="ghost" size="sm" onClick={handleCancel} disabled={actionLoading}>
-                <XCircle />
-                Cancel task
-              </Button>
-            )}
-            <Button variant="ghost" size="sm" onClick={refresh} aria-label="Refresh task">
-              <RefreshCw />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setShowActions(true)}
-              aria-label="Task actions"
+    <RunWorkspace
+      testId="task-workspace"
+      local={isLocalTask}
+      icon={
+        <ResolvedWorkAvatar
+          id={id}
+          runtime={task.agentType}
+          fallback={
+            task.runTarget === "local"
+              ? { spawnedBy: "task" }
+              : task.ticketSource
+                ? { spawnedBy: "ticket", ticketSource: task.ticketSource }
+                : undefined
+          }
+        />
+      }
+      title={task.title}
+      state={task.state}
+      prUrl={task.prUrl}
+      isStalled={!isLocalTask && stallInfo?.isStalled}
+      metaItems={[
+        <>
+          <GitBranch className="h-3 w-3" />
+          {repoName}
+        </>,
+        <span className="inline-flex items-center gap-1.5 capitalize">
+          <AgentIcon runtime={task.agentType} className="h-3.5 w-3.5" />
+          {task.agentType.replaceAll("-", " ")}
+        </span>,
+        <span className="hidden @xl:inline-flex items-center gap-1">
+          <Clock className="h-3 w-3" />
+          {formatRelativeTime(task.createdAt)}
+        </span>,
+      ]}
+      rightSlot={
+        <>
+          {task.prUrl && (
+            <a
+              href={task.prUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2 @xl:px-3 py-1.5 text-xs text-text-muted hover:text-text"
             >
-              <MoreHorizontal />
+              <PrIcon state={task.prState} className="h-3.5 w-3.5" />
+              PR #{task.prNumber ?? "?"}
+              <ExternalLink className="hidden @xl:block h-3 w-3" />
+            </a>
+          )}
+          {canStart && (
+            <Button size="sm" onClick={handleRetry} disabled={actionLoading}>
+              <Play />
+              Start
             </Button>
-          </>
-        }
-      />
+          )}
+          {canRetry && (
+            <Button size="sm" onClick={handleRetry} disabled={actionLoading}>
+              <RotateCcw />
+              Retry
+            </Button>
+          )}
+          {canCancel && (
+            <Button variant="ghost" size="sm" onClick={handleCancel} disabled={actionLoading}>
+              <XCircle />
+              Cancel task
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={refresh} aria-label="Refresh task">
+            <RefreshCw />
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowActions(true)}
+            aria-label="Task actions"
+          >
+            <MoreHorizontal />
+          </Button>
+        </>
+      }
+    >
       {sessionPicker && (
         <div className="shrink-0 border-b border-border px-4 py-2">{sessionPicker}</div>
       )}
@@ -535,14 +531,19 @@ export function TaskWorkspace({
                     </div>
                   ) : (
                     <ErrorBoundary label="Log viewer">
-                      <LogViewer embedded taskId={id} userMessages={userMessages} />
+                      <LogViewer
+                        embedded
+                        runtime={task.agentType}
+                        taskId={id}
+                        userMessages={userMessages}
+                      />
                     </ErrorBoundary>
                   )}
                 </div>
 
                 {/* Message / Resume bar */}
                 {!isLocalTask && (
-                  <div className="shrink-0 border-t border-border bg-bg-card px-4 py-2.5">
+                  <ComposerPanel>
                     {canMessage && !isPlanReview ? (
                       /* Unified chat bar. For running claude-code tasks the message is
                  delivered mid-turn via stream-json stdin; for stopped tasks
@@ -630,7 +631,7 @@ export function TaskWorkspace({
                         Resume unavailable — no session was captured for this task.
                       </p>
                     )}
-                  </div>
+                  </ComposerPanel>
                 )}
               </div>
             </>
@@ -933,7 +934,7 @@ export function TaskWorkspace({
           </div>
         </Dialog>
       )}
-    </div>
+    </RunWorkspace>
   );
 }
 

@@ -101,7 +101,9 @@ test("pod terminal panes have their own streams and only group in the current vi
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/sessions/${session.id}`);
     await expect(page).toHaveURL(new RegExp(`/work/${session.id}$`));
-    await page.getByTitle("Hide Terminal", { exact: true }).click();
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.locator('[data-session-pane="pod-main"]')).toBeHidden();
     await page.getByRole("button", { name: "Open terminal here", exact: true }).click();
     await expect(page).toHaveURL(/terminals=1$/);
     await expect(page.locator('[data-session-pane="pod-1"]')).toBeVisible();

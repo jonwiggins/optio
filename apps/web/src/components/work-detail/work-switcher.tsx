@@ -10,7 +10,7 @@ import { IfCanMutate } from "@/components/role-gate";
 import { Dialog } from "@/components/ui/dialog";
 import { SearchField } from "@/components/ui/search-field";
 
-export function WorkSwitcher() {
+export function WorkSwitcher({ inSession = false }: { inSession?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -19,10 +19,11 @@ export function WorkSwitcher() {
         aria-haspopup="dialog"
         aria-label="Switch work"
         title="Switch work"
-        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-muted hover:bg-bg-hover hover:text-text"
+        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-text-muted hover:bg-bg-hover hover:text-text"
         onClick={() => setOpen(true)}
       >
-        <ArrowLeftRight className="h-3.5 w-3.5" /> Switch work
+        <ArrowLeftRight className="h-3.5 w-3.5" />{" "}
+        <span className={inSession ? "hidden @3xl:inline" : undefined}>Switch work</span>
       </button>
       {open && <WorkDialog close={() => setOpen(false)} />}
     </>

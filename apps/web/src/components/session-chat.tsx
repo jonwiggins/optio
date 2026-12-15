@@ -4,15 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractWorkLinks, type WorkLink } from "@optio/shared";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
-import { Send, Square, Bot, Loader2 } from "lucide-react";
+import { Bot, Loader2 } from "lucide-react";
 import { ActionCard } from "@/components/optio-chat/action-card";
 import { QueuedMessages } from "@/components/queued-messages";
-import { ChatInput } from "./chat-box";
+import { ChatComposer } from "./chat-box";
 import { LogViewer } from "@/components/log-viewer";
 import { useSessionLogs } from "@/hooks/use-session-logs";
 
 interface SessionChatProps {
   sessionId: string;
+  runtime?: string | null;
   repoUrl?: string;
   readOnly?: boolean;
   repoAgent?: boolean;
@@ -40,6 +41,7 @@ interface SessionChatProps {
  */
 export function SessionChat({
   sessionId,
+  runtime,
   selectedModel,
   repoUrl,
   readOnly = false,
@@ -112,6 +114,7 @@ export function SessionChat({
   return (
     <div className="h-full flex flex-col">
       <LogViewer
+        runtime={runtime}
         subagentOwner={sessionId}
         embedded
         externalLogs={{
@@ -252,51 +255,28 @@ export function SessionChat({
                   </button>
                 )}
               <QueuedMessages messages={session.queuedMessages} onCancel={session.cancelQueued} />
-              <div className="flex items-end gap-2 rounded-xl border border-border bg-bg px-3 py-2.5 transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
-                <ChatInput
-                  inputRef={textareaRef}
-                  label="Message the agent"
-                  value={input}
-                  onChange={setInput}
-                  onSend={handleSend}
-                  disabled={disabled}
-                  placeholder={
-                    session.status === "thinking"
-                      ? session.canQueue
-                        ? "Queue another message…"
-                        : "Agent is working…"
-                      : disabled
-                        ? "Reconnecting…"
-                        : "Ask the agent…"
-                  }
-                  rows={1}
-                  className="min-h-[28px] max-h-[160px] min-w-0 flex-1 resize-none border-0 bg-transparent py-1 text-sm text-text outline-none placeholder:text-text-muted/60 disabled:cursor-not-allowed"
-                />
-                {session.status === "thinking" && (
-                  <button
-                    onClick={session.interrupt}
-                    className="shrink-0 p-2 rounded-lg bg-error/10 text-error hover:bg-error/20 transition-colors"
-                    title="Interrupt"
-                  >
-                    <Square className="w-4 h-4" />
-                  </button>
-                )}
-                {(session.status !== "thinking" || session.canQueue) && (
-                  <button
-                    onClick={handleSend}
-                    disabled={!input.trim() || disabled}
-                    className={cn(
-                      "shrink-0 p-2 rounded-lg transition-colors",
-                      input.trim() && !disabled
-                        ? "bg-primary text-white hover:bg-primary-hover"
-                        : "bg-bg-card text-text-muted/40 border border-border",
-                    )}
-                    title="Send (Enter)"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
+              <ChatComposer
+                onInterrupt={session.status === "thinking" ? session.interrupt : undefined}
+                interruptWithoutDraft
+                interruptLabel="Interrupt"
+                sendTitle="Send (Enter)"
+                hideSend={session.status === "thinking" && !session.canQueue}
+                inputRef={textareaRef}
+                label="Message the agent"
+                value={input}
+                onChange={setInput}
+                onSend={handleSend}
+                disabled={disabled}
+                placeholder={
+                  session.status === "thinking"
+                    ? session.canQueue
+                      ? "Queue another message…"
+                      : "Agent is working…"
+                    : disabled
+                      ? "Reconnecting…"
+                      : "Ask the agent…"
+                }
+              />
             </div>
           )
         }

@@ -20,13 +20,10 @@ import {
   type WorkLink,
 } from "@optio/shared";
 import { usePageTitle } from "@/hooks/use-page-title";
-import { useRailStore } from "@/components/local/rail-store";
 import { api } from "@/lib/api-client";
 import { toast } from "sonner";
-import Link from "next/link";
 import { cn, formatRelativeTime, formatDuration } from "@/lib/utils";
 import {
-  ArrowLeft,
   Terminal,
   Loader2,
   FolderGit2,
@@ -38,14 +35,13 @@ import {
   AlertTriangle,
   DollarSign,
   X,
-  PanelLeftOpen,
 } from "lucide-react";
 import { PrIcon } from "@/components/brand-icon";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import dynamic from "next/dynamic";
 
 const SessionTerminal = dynamic(
@@ -73,7 +69,6 @@ export function PodWorkDetail({ id }: { id: string }) {
   const replaceLayout = (href: string) => router.replace(rememberSessionLayout(href));
   const searchParams = useSearchParams();
   const terminalPanes = parsePodTerminals(searchParams);
-  const railCollapsed = useRailStore((s) => s.collapsed);
   const [session, setSession] = useState<any>(null);
   const [modelConfig, setModelConfig] = useState<{
     claudeModel: string;
@@ -191,6 +186,7 @@ export function PodWorkDetail({ id }: { id: string }) {
   const shells = canMutate && !session.assistant && (!session.agentRuntime || (repoAgent && owner));
   const canChat = canMutate && (!repoAgent || !!owner);
   const chatProps = {
+    runtime: session.agentRuntime,
     repoAgent,
     initialPrompt: repoAgent ? session.initialPrompt : undefined,
     sessionId: id,
@@ -208,138 +204,119 @@ export function PodWorkDetail({ id }: { id: string }) {
   const displayCost = liveCost > 0 ? liveCost : session.costUsd ? parseFloat(session.costUsd) : 0;
 
   return (
-    <div className="@container h-full flex flex-col">
-      <DetailHeader
-        switchWork
-        icon={
-          <AgentAvatar
-            origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}
-            runtime={session.agentRuntime ?? "terminal"}
-            className="h-8 w-8"
+    <RunWorkspace
+      icon={
+        <AgentAvatar
+          origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}
+          runtime={session.agentRuntime ?? "terminal"}
+          className="h-8 w-8"
+        />
+      }
+      title={
+        canMutate && (authDisabled || !session.userId || session.userId === userId) ? (
+          <TitleEditor
+            kind="pod"
+            terminalId={id}
+            title={session.title || session.branch || `Session ${session.id.slice(0, 8)}`}
+            onSaved={(updated) => setSession((previous: any) => ({ ...previous, ...updated }))}
+            inputClassName="text-base font-semibold tracking-tight"
           />
-        }
-        compact
-        title={
-          canMutate && (authDisabled || !session.userId || session.userId === userId) ? (
-            <TitleEditor
-              kind="pod"
-              terminalId={id}
-              title={session.title || session.branch || `Session ${session.id.slice(0, 8)}`}
-              onSaved={(updated) => setSession((previous: any) => ({ ...previous, ...updated }))}
-              inputClassName="text-xl font-semibold"
-            />
-          ) : (
-            session.title || session.branch || `Session ${session.id.slice(0, 8)}`
-          )
-        }
-        subtitle={
-          <Link href="/work" className="inline-flex items-center gap-1 hover:text-primary">
-            <ArrowLeft className="w-3 h-3" />
-            Work
-          </Link>
-        }
-        state={session.state}
-        actions={
-          links.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {prs.map((pr: any) => (
-                <PrBadge key={pr.id} sessionId={id} pr={pr} />
-              ))}
-              <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={6} />
-            </div>
-          ) : undefined
-        }
-        metaItems={[
+        ) : (
+          session.title || session.branch || `Session ${session.id.slice(0, 8)}`
+        )
+      }
+      state={session.state}
+      actions={
+        links.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {prs.map((pr: any) => (
+              <PrBadge key={pr.id} sessionId={id} pr={pr} />
+            ))}
+            <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={6} />
+          </div>
+        ) : undefined
+      }
+      metaItems={[
+        session.agentRuntime && (
           <>
             <Terminal className="w-3 h-3" />
-            {session.agentRuntime ?? "Pod session"}
-          </>,
-          session.repoUrl && (
-            <span key="repo" className="inline-flex items-center gap-1 font-mono">
-              <FolderGit2 className="w-3 h-3" />
-              {repoName}
-            </span>
-          ),
-          <>
-            <Clock className="w-3 h-3" />
-            Started {formatRelativeTime(session.createdAt)}
-            {isActive && (
-              <span className="text-primary"> · {formatDuration(session.createdAt)}</span>
-            )}
-          </>,
-        ]}
-        rightSlot={
-          <>
-            {railCollapsed && (
-              <button
-                type="button"
-                aria-label="Show sessions"
-                title="Show sessions"
-                onClick={() => useRailStore.getState().setCollapsed(false)}
-                className="hidden md:inline-flex rounded-md p-1.5 text-text-muted hover:text-text"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            )}
-            {isActive && shells && (
-              <OpenTerminalButton
-                disabled={terminalPanes.length >= 2}
-                onClick={() => {
-                  const next = (["1", "2"] as PodTerminalPane[]).find(
-                    (p) => !terminalPanes.includes(p),
-                  );
-                  if (next) replaceLayout(podTerminalsHref(id, [...terminalPanes, next]));
-                }}
-              />
-            )}
-            {!session.agentRuntime && (
-              <SessionShareButton kind="pod" id={id} ownerId={session.userId} />
-            )}
-            {/* Live cost counter */}
-            {displayCost > 0 && (
-              <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
-                <DollarSign className="w-3 h-3" />
-                {displayCost.toFixed(4)}
-              </span>
-            )}
-
-            {/* Model selector */}
-            {isActive && canMutate && !session.agentRuntime && modelConfig && (
-              <select
-                aria-label="Chat model"
-                value={selectedModel}
-                onChange={(event) => setSelectedModel(event.target.value)}
-                className={inputClass({ size: "sm", className: "w-auto max-w-40" })}
-              >
-                {modelConfig.availableModels.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {/* PR indicator in header */}
-            {prs.length > 0 && (
-              <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
-                <PrIcon colored={false} className="w-3 h-3" />
-                {prs.length} PR{prs.length > 1 ? "s" : ""}
-              </span>
-            )}
-
-            {isActive && canMutate && (owner || !session.userId) && (
-              <button
-                onClick={() => setShowEndWarning(true)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-bg-card border border-border text-text-muted hover:text-error hover:border-error/30 transition-colors"
-              >
-                <StopCircle className="w-3.5 h-3.5" />
-                End Session
-              </button>
-            )}
+            {session.agentRuntime}
           </>
-        }
-      />
+        ),
+        session.repoUrl && (
+          <span key="repo" className="inline-flex items-center gap-1 font-mono">
+            <FolderGit2 className="w-3 h-3" />
+            {repoName}
+          </span>
+        ),
+        <>
+          <Clock className="w-3 h-3" />
+          Started {formatRelativeTime(session.createdAt)}
+          {isActive && <span className="text-primary"> · {formatDuration(session.createdAt)}</span>}
+        </>,
+      ]}
+      rightSlot={
+        <>
+          {isActive && shells && (
+            <OpenTerminalButton
+              disabled={terminalPanes.length >= 2}
+              onClick={() => {
+                const next = (["1", "2"] as PodTerminalPane[]).find(
+                  (p) => !terminalPanes.includes(p),
+                );
+                if (next) replaceLayout(podTerminalsHref(id, [...terminalPanes, next]));
+              }}
+            />
+          )}
+          {!session.agentRuntime && (
+            <SessionShareButton kind="pod" id={id} ownerId={session.userId} />
+          )}
+          {/* Live cost counter */}
+          {displayCost > 0 && (
+            <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
+              <DollarSign className="w-3 h-3" />
+              {displayCost.toFixed(4)}
+            </span>
+          )}
 
+          {/* Model selector */}
+          {isActive && canMutate && !session.agentRuntime && modelConfig && (
+            <select
+              aria-label="Chat model"
+              value={selectedModel}
+              onChange={(event) => setSelectedModel(event.target.value)}
+              className={inputClass({ size: "sm", className: "w-auto max-w-20 @xl:max-w-40" })}
+            >
+              {modelConfig.availableModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* PR indicator in header */}
+          {prs.length > 0 && (
+            <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
+              <PrIcon colored={false} className="w-3 h-3" />
+              {prs.length} PR{prs.length > 1 ? "s" : ""}
+            </span>
+          )}
+
+          {isActive && canMutate && (owner || !session.userId) && (
+            <button
+              aria-label="End Session"
+              title="End Session"
+              onClick={() => setShowEndWarning(true)}
+              className="flex items-center gap-1.5 px-2 py-2 rounded-lg text-xs font-medium text-text-muted hover:text-error hover:border-error/30 transition-colors"
+            >
+              <StopCircle className="w-3.5 h-3.5" />
+              <span className="hidden @xl:inline">End Session</span>
+            </button>
+          )}
+        </>
+      }
+    >
       <SessionRecoveryStatus kind="pod" id={id} />
       {/* End session warning dialog */}
       {showEndWarning && (
@@ -379,7 +356,7 @@ export function PodWorkDetail({ id }: { id: string }) {
             <SessionChat {...chatProps} readOnly={!canChat} onCostUpdate={handleCostUpdate} />
           ) : (
             <SplitPane
-              leftLabel={repoAgent ? "Chat and agent output" : "Agent Chat"}
+              leftLabel={repoAgent ? "Chat and agent output" : "Chat"}
               rightLabel={repoAgent ? "Checkout shell" : "Terminal"}
               revealRightKey={terminalPanes.join(",")}
               left={
@@ -478,7 +455,7 @@ export function PodWorkDetail({ id }: { id: string }) {
           </div>
         )}
       </div>
-    </div>
+    </RunWorkspace>
   );
 }
 
