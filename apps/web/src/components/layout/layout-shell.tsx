@@ -124,10 +124,14 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                   sessionKind={inLocalTerminal ? "local" : "pod"}
                 >
                   <Suspense fallback={null}>
-                    <TerminalRail
-                      key={JSON.stringify([user?.id, user?.workspaceId])}
-                      onNavigate={closeSidebar}
-                    />
+                    {/* Mount once the workspace key is known. A provisional rail would
+                        lose typed filters as soon as the identity request resolves. */}
+                    {loaded && (
+                      <TerminalRail
+                        key={JSON.stringify([user?.id, user?.workspaceId])}
+                        onNavigate={closeSidebar}
+                      />
+                    )}
                   </Suspense>
                 </ResizableSessionRail>
               ) : (
