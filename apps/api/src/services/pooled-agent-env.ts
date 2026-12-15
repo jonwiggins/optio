@@ -1,3 +1,4 @@
+import type { PairedWork } from "./paired-codex.js";
 import { getAdapter, OPENCODE_PLACEHOLDER_KEY } from "@optio/agent-adapters";
 import { opencodeProviderSecrets } from "./opencode-provider-secrets.js";
 import { piProviderSecrets } from "./pi-provider-secrets.js";
@@ -27,6 +28,7 @@ export async function pooledAgentEnv(
   prompt: string,
   workspaceId: string | null,
   ownerUserId: string | null,
+  pairedWork?: PairedWork,
 ): Promise<Record<string, string>> {
   const adapter = getAdapter(agent.agentRuntime);
   // A model provider (Bedrock) picked for the work replaces the agent's own
@@ -59,7 +61,27 @@ export async function pooledAgentEnv(
         adapter,
         agent,
         secret,
-        (names) => resolveSecretsForTask(names, "", workspaceId, ownerUserId),
+        async (names) => {
+          try {
+            return await resolveSecretsForTask(names, "", workspaceId, ownerUserId);
+          } catch (err) {
+            if (
+              pairedWork &&
+              agent.agentRuntime === "codex" &&
+              !credential &&
+              err instanceof Error &&
+              err.message === "Secret not found: OPENAI_API_KEY (scope: global)"
+            ) {
+              const { pairedCodexLogin } = await import("./paired-codex.js");
+              const login = await pairedCodexLogin(
+                { userId: ownerUserId, workspaceId },
+                pairedWork,
+              );
+              if (login) return { OPTIO_PAIRED_CODEX: login };
+            }
+            throw err;
+          }
+        },
         credential,
       );
   const claudeAuthMode = providerRuntime
