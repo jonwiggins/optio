@@ -193,6 +193,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       hasReviewSubtask,
       hasReviewForPr: reviewCoversPr,
       hasActiveReviewSubtask: activeReviewSubtask,
+      reviewCatchupDone: (row.metadata as { ciPassReviewed?: unknown } | null)?.ciPassReviewed === true,
       recentAutoResumeCount,
     },
     readErrors,
