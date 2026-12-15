@@ -217,6 +217,7 @@ export default function AgentDetailPage() {
 
   return (
     <RunWorkspace
+      backHref="/work?view=agents"
       icon={
         <AgentAvatar
           origin={{ spawnedBy: "optio" }}

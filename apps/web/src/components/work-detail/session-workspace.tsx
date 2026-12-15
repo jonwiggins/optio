@@ -26,6 +26,7 @@ export function SessionHeader({
   controls,
   footer,
   primary = true,
+  backHref = "/work",
   testId,
 }: {
   identity: ReactNode;
@@ -33,6 +34,7 @@ export function SessionHeader({
   controls: ReactNode;
   footer?: ReactNode;
   primary?: boolean;
+  backHref?: string;
   testId?: string;
 }) {
   const collapsed = useRailStore((s) => s.collapsed);
@@ -58,11 +60,9 @@ export function SessionHeader({
                 </button>
               )}
               <Link
-                href="/work"
-                className={
-                  "rounded-lg p-2 text-text-muted hover:bg-bg-hover hover:text-text " +
-                  (collapsed ? "" : "md:hidden")
-                }
+                href={backHref}
+                className="shrink-0 rounded-lg p-2 text-text-muted hover:bg-bg-hover hover:text-text"
+                title="Back to Work"
                 aria-label="Back to Work"
               >
                 <ArrowLeft className="size-4" />
@@ -89,6 +89,7 @@ export function SessionHeader({
 export function RunWorkspace({
   children,
   testId,
+  backHref,
   icon,
   title,
   subtitle,
@@ -104,6 +105,7 @@ export function RunWorkspace({
 }: {
   children: ReactNode;
   testId?: string;
+  backHref?: string;
   icon: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
@@ -119,6 +121,7 @@ export function RunWorkspace({
   return (
     <SessionWorkspace testId={testId}>
       <SessionHeader
+        backHref={backHref}
         identity={
           <>
             {icon}
