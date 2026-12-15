@@ -341,6 +341,7 @@ export async function runHarnessSession(
       attached.close();
     }
   } catch (err) {
+    await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
     const message = err instanceof Error ? err.message : "Session failed";
     blocked =
@@ -355,7 +356,6 @@ export async function runHarnessSession(
       blocked,
       message,
     });
-    await stopRun?.().catch(() => {});
   } finally {
     clearTimeout(timer);
     stopWatch?.();

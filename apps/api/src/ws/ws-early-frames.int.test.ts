@@ -33,6 +33,7 @@ import {
   prReviews,
   agentPods,
   sessionChatEvents,
+  sessionChatTurns,
   taskEvents,
   taskLogs,
   users,
@@ -429,6 +430,39 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     }
   });
 
+  it("stops the exact orphaned turn even without a Redis terminal hint", async () => {
+    const { createSession, endSession } =
+      await import("../services/interactive-session-service.js");
+    const { recoverSessionTurns } = await import("../services/session-turn-service.js");
+    const { sessionPod } = await import("../services/session-pod.js");
+    const { getRuntime } = await import("../services/container-service.js");
+    const session = await createSession({
+      userId,
+      workspaceId,
+      agentRuntime: "codex",
+      repoUrl: "https://github.com/it-org/orphan",
+    });
+    await sessionPod(session, undefined, "turn");
+    const [turn] = await db
+      .insert(sessionChatTurns)
+      .values({ sessionId: session.id, requestId: randomUUID(), promptHash: "x", state: "running" })
+      .returning();
+    const kill = vi.spyOn(getRuntime(), "killRun").mockResolvedValueOnce(true);
+    try {
+      await recoverSessionTurns();
+      expect(kill).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          runId: turn.id,
+          signal: "TERM",
+          runDir: expect.stringContaining(turn.id),
+        }),
+      );
+    } finally {
+      kill.mockRestore();
+      await endSession(session.id);
+    }
+  });
   it("recovers native attention on reconnect and records only sanitized output after verified completion", async () => {
     const { createSession, endSession, listSessionChatEvents } =
       await import("../services/interactive-session-service.js");

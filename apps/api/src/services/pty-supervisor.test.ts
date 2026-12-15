@@ -19,7 +19,13 @@ afterEach(() => {
 function run(
   runtime: "codex" | "claude-code",
   events: unknown[],
-  options: { fork?: unknown[]; stop?: string; maxTurns?: number; timeStep?: number } = {},
+  options: {
+    fork?: unknown[];
+    stop?: string;
+    maxTurns?: number;
+    timeStep?: number;
+    refuseShutdown?: boolean;
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "pty-test-"));
   temp.push(dir);
@@ -35,7 +41,8 @@ echo "${privateText}"
 case "$*" in
   *new-session*) [ ! -f hook ] || cp hook "$OPTIO_PTY_STOP"; exit 0 ;;
   *has-session*-t*) [ -f polled ] && exit 1; touch polled; exit 0 ;;
-  *kill-server*) exit 0 ;;
+  *kill-server*) touch killing; exit ${options.refuseShutdown ? 1 : 0} ;;
+  *has-session*) [ -f killing ] && exit ${options.refuseShutdown ? 0 : 1}; exit 1 ;;
   *) exit 1 ;;
 esac
 `,
@@ -83,7 +90,8 @@ esac
   expect(commands).toContain(`-L optio-agent-${turn} -f /dev/null new-session -d -s agent`);
   expect(commands).toContain("prefix None");
   expect(commands).toContain("unbind -a");
-  expect(commands.trim()).toMatch(/kill-server$/);
+  expect(commands.trim()).toMatch(/kill-server\n.*has-session$/);
+  if (options.refuseShutdown) expect(commands.match(/kill-server/g)).toHaveLength(3);
   expect(result.status).toBe(lines.at(-1).type === "done" ? 0 : 1);
   return { lines, types: lines.map((line) => line.type), final: lines.at(-1) };
 }
@@ -226,5 +234,60 @@ it("reports a stall before the hard timeout and never treats it as completion", 
     "working",
     "stalled",
     "failed",
+  ]);
+});
+
+it("fails the turn if tmux refuses to shut down", () => {
+  expect(
+    run("codex", [header, start, event("task_complete", { turn_id: "current" })], {
+      refuseShutdown: true,
+    }).final.type,
+  ).toBe("failed");
+});
+
+it("drains large Claude transcripts after Stop before accepting final output or error", () => {
+  const tool = {
+    type: "user",
+    message: { content: [{ type: "tool_result", content: "x".repeat(4500000) }] },
+  };
+  const last = {
+    type: "assistant",
+    message: {
+      id: "last",
+      usage: { output_tokens: 35 },
+      content: [{ type: "text", text: "Final answer" }],
+    },
+  };
+  const result = run("claude-code", [assistant, tool, last], { stop: root });
+  expect(result.lines.at(-2)).toMatchObject({ type: "text", text: "Final answer" });
+  expect(result.final).toMatchObject({ type: "done", outputTokens: 43 });
+  expect(
+    run("claude-code", [assistant, tool, { ...last, isApiErrorMessage: true }], { stop: root })
+      .final.type,
+  ).toBe("failed");
+});
+
+it("keeps a question visible through telemetry and unrelated tool results", () => {
+  const { types } = run("codex", [
+    header,
+    start,
+    {
+      type: "response_item",
+      payload: { type: "function_call", name: "request_user_input", call_id: "question" },
+    },
+    event("token_count"),
+    event("new_telemetry"),
+    { type: "response_item", payload: { type: "function_call_output", call_id: "other" } },
+    { type: "response_item", payload: { type: "function_call_output", call_id: "question" } },
+    event("task_complete", { turn_id: "current" }),
+  ]);
+  expect(types).toEqual([
+    "working",
+    "tool_use",
+    "needs_input",
+    "tool_result",
+    "working",
+    "tool_result",
+    "done",
   ]);
 });

@@ -38,20 +38,13 @@ export async function rememberTerminalState(turnId: string, state: TerminalState
 }
 
 export async function stopOrphanTerminal(sessionId: string, turnId: string) {
-  // The marker is per turn and outlives any terminal supervisor.
-  if (!(await getRedisClient().exists(key(turnId)))) return;
+  // The turn row and original pod binding survive a Redis restart.
   const { getSession } = await import("./interactive-session-service.js");
   const session = await getSession(sessionId);
   if (!session?.podId || !session.agentRuntime || !session.repoUrl || session.assistant) return;
-  const { getPod, podHandle } = await import("./agent-pod-pool.js");
-  const pod = await getPod(session.podId);
-  if (
-    !pod?.podName ||
-    pod.pool !== "standalone" ||
-    pod.poolKey !== session.id ||
-    pod.workspaceId !== session.workspaceId
-  )
-    return;
+  const { podHandle } = await import("./agent-pod-pool.js");
+  const { boundSessionPod } = await import("./session-pod.js");
+  const pod = await boundSessionPod(session);
   const { getRuntime } = await import("./container-service.js");
   const { runHome } = await import("../utils/harness-config.js");
   await getRuntime().killRun(podHandle(pod), {

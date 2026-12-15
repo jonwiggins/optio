@@ -38,16 +38,35 @@ function state(next) {
   status = next;
 }
 
-function tmux(...args) {
+// Status/control events and usage telemetry are not agent progress.
+function progress() {
+  activity = Date.now();
+  state("working");
+}
+
+function tmuxStatus(...args) {
   return spawnSync("tmux", ["-L", socket, ...args], {
     stdio: "ignore", timeout: 3000, killSignal: "SIGKILL",
-  }).status === 0;
+  }).status;
+}
+
+function tmux(...args) {
+  return tmuxStatus(...args) === 0;
+}
+
+function shutdown() {
+  // A failed spawn or a timeout is not evidence of a stopped server.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const killed = tmux("-N", "kill-server");
+    if (tmuxStatus("-N", "has-session") === 1) return killed;
+  }
+  return false;
 }
 
 function finish(ok) {
   if (finished) return;
   finished = true;
-  if (launched) tmux("-N", "kill-server");
+  if (launched && !shutdown()) ok = false;
   // Discard the private login as soon as its process ends. The existing
   // run-home sweeper also removes all these files after a crash.
   if (launched && codex) {
@@ -72,10 +91,12 @@ function rememberModel(value) {
 let lastReply = "";
 function reply(text) {
   if (typeof text !== "string" || !text.trim()) return;
+  progress();
   lastReply = text;
   emit("text", { text: text.slice(0, 100000) });
 }
 
+let pendingQuestion;
 let currentTurn;
 let turnStarted = false;
 let complete = false;
@@ -85,14 +106,25 @@ function codexEvent(row) {
   if (row.type === "turn_context") rememberModel(p.model);
   if (row.type === "response_item") {
     if (["function_call","custom_tool_call","local_shell_call","web_search_call"].includes(p.type)) {
+      if (status !== "needs_input") progress();
       emit("tool_use");
-      if (["request_user_input","request_user_input_async"].includes(p.name)) state("needs_input");
+      if (["request_user_input","request_user_input_async"].includes(p.name)) {
+        pendingQuestion = p.call_id;
+        state("needs_input");
+      }
     }
-    if (["function_call_output","custom_tool_call_output"].includes(p.type)) emit("tool_result");
+    if (["function_call_output","custom_tool_call_output"].includes(p.type)) {
+      if (!pendingQuestion || pendingQuestion === p.call_id) {
+        pendingQuestion = undefined;
+        progress();
+      }
+      emit("tool_result");
+    }
   }
   if (row.type !== "event_msg") return;
   switch (p.type) {
     case "task_started":
+      progress();
       turnStarted = true;
       currentTurn = p.turn_id;
       break;
@@ -118,6 +150,7 @@ function codexEvent(row) {
     case "exec_approval_request":
     case "apply_patch_approval_request":
     case "request_user_input":
+      pendingQuestion ??= p.call_id;
       state("needs_input");
       break;
     case "token_count": {
@@ -139,6 +172,7 @@ const assistantIds = new Set();
 const billed = new Set();
 function claudeEvent(row) {
   if (row.isSidechain || !row.message || (row.sessionId && row.sessionId !== rootId)) return;
+  if (row.type === "user" || row.type === "assistant") progress();
   const message = row.message;
   if (row.type === "assistant") {
     if (row.isApiErrorMessage || row.error) throw Error();
@@ -214,7 +248,7 @@ function readTranscript() {
   // interpret the tail of an oversized record as an independent JSON event.
   for (let i = 0; i < 64; i++) {
     const n = fs.readSync(fd, chunk, 0, chunk.length);
-    if (!n) break;
+    if (!n) return !pending && !skip;
     const lines = (pending + decoder.decode(chunk.subarray(0, n), { stream: true })).split("\n");
     pending = lines.pop();
     for (const line of lines) {
@@ -235,8 +269,6 @@ function readTranscript() {
         rememberModel(meta.model);
       }
       if (!row) continue;
-      activity = Date.now();
-      state("working");
       if (codex) codexEvent(row);
       else claudeEvent(row);
       if (complete) return;
@@ -280,7 +312,9 @@ async function run() {
     if (finished) return;
     if (Date.now() - started >= 20 * 60_000) return finish(false);
     readTranscript();
-    if (complete || (!codex && stopped(stop))) return finish(true);
+    // Stop can already be present while a large tool result is still being
+    // read. Require EOF on a read after Stop, including the last reply/usage.
+    if (complete || (!codex && stopped(stop) && readTranscript())) return finish(true);
     if (!tmux("-N", "has-session", "-t", "=agent")) return finish(false);
     if (fs.existsSync(blocked)) {
       fs.unlinkSync(blocked);
