@@ -26,19 +26,13 @@ interface UseSessionLogsOpts {
 const HISTORICAL_LIMIT = 5000;
 
 /**
- * Adapter hook: opens the session chat WebSocket, normalizes its events into
- * the same { logs, connected, capped, clear } shape that LogViewer's
- * externalLogs prop expects, plus exposes the session-specific affordances
- * (sendMessage, interrupt, status, model, cost, userMessages) that the
- * surrounding chat shell needs.
+ * Supplies session history and live events to the shared conversation, and
+ * owns pod-specific controls such as approvals, queuing and interruption.
  *
  * Loads persisted chat history from `GET /api/sessions/:id/chat` first, then
  * connects the WebSocket for live tail. Live events that arrive before
  * history resolves are buffered and deduplicated against history on merge —
  * mirrors the pattern used by `useLogs` and `useWorkflowRunLogs`.
- *
- * One ChatEvent maps to one LogEntry, so LogViewer's full grouping / search /
- * filter / time-gap rendering works for sessions with no special-casing.
  */
 export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {}) {
   const [queuedMessages, setQueuedMessages] = useState<{ requestId: string; content: string }[]>(

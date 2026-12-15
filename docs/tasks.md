@@ -28,6 +28,8 @@ Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled 
 
 ## Working in a session on the web
 
+Local and pod agent chats share the same conversation view. Expand steps to see intermediate messages and tool calls, or search the conversation to find text inside collapsed steps. Repository pods record generic tool notices to keep commands and their output private.
+
 **Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The Sessions sidebar gathers Local terminals, pod sessions, Tasks, Job runs and persistent agents. An open PR review appears alongside them. Find other reviews under Pull requests and recurring definitions under Work. Search and keyboard navigation stay available as you move between session types.
 
 | Work                                    | Where to look                              | What stays specific to this work                                                  |
