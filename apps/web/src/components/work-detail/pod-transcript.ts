@@ -43,12 +43,6 @@ export function podTranscript(
           } else {
             entry.role = "tool";
             entry.isError = meta?.isError === true || event.stream === "stderr";
-            // Redacted pod frames have no ids. Only join adjacent anonymous
-            // pairs, never guess across turns or an identified call.
-            const previous = entries.at(-1);
-            if (!entry.toolUseId && previous?.kind === "tool_use" && !previous.toolUseId) {
-              previous.toolUseId = entry.toolUseId = "pair:" + previous.seq;
-            }
           }
           break;
         }
@@ -63,6 +57,28 @@ export function podTranscript(
       }
     }
     entries.push(entry);
+  }
+  // Repo pods omit IDs and legacy Claude supplies one only on the call.
+  // Reserve explicit matches first, even when the result arrives later.
+  const identifiedResults = new Set(
+    entries.filter((e) => e.kind === "tool_result" && e.toolUseId).map((e) => e.toolUseId),
+  );
+  let outstanding = 0;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.role === "user") outstanding = 0;
+    if (entry.kind === "tool_use") outstanding++;
+    if (entry.kind !== "tool_result") continue;
+    const call = entries[index - 1];
+    if (
+      !entry.toolUseId &&
+      outstanding === 1 &&
+      call?.kind === "tool_use" &&
+      !identifiedResults.has(call.toolUseId)
+    ) {
+      call.toolUseId ??= "pair:" + call.seq;
+      entry.toolUseId = call.toolUseId;
+    }
+    outstanding = Math.max(0, outstanding - 1);
   }
   return entries;
 }

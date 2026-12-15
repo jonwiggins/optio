@@ -42,3 +42,14 @@ it("keeps repeated tool IDs separate across turns and surfaces errors", () => {
   expect(entries[4]).toMatchObject({ toolUseId: entries[3]?.toolUseId, isError: true });
   expect(entries[5]).toMatchObject({ role: "system", isError: true, text: "Agent stopped" });
 });
+
+it("does not guess among parallel calls or steal a later explicit match", () => {
+  const first = { ...call, metadata: { toolUseId: "a" } };
+  const second = { ...call, metadata: { toolUseId: "b" } };
+  const parallel = podTranscript([first, second, result, result], []);
+  expect(parallel[2]?.toolUseId).toBeNull();
+  expect(parallel[3]?.toolUseId).toBeNull();
+  const explicit = podTranscript([first, result, { ...result, metadata: first.metadata }], []);
+  expect(explicit[1]?.toolUseId).toBeNull();
+  expect(explicit[2]?.toolUseId).toBe(explicit[0]?.toolUseId);
+});

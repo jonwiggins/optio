@@ -101,6 +101,14 @@ export function SessionChat({
               : session.blocked
                 ? "Blocked"
                 : "Waiting for input";
+  const progress = (
+    <>
+      <span role="status">{label}</span>
+      {session.connected && session.model && (
+        <span className="ml-2 font-mono">{session.model}</span>
+      )}
+    </>
+  );
   const disabled = !session.connected || session.queuedMessages.length >= 20;
 
   const { logs, inspector } = useLogSubagents(session.logs, sessionId);
@@ -113,7 +121,7 @@ export function SessionChat({
       runtime={runtime}
       entries={entries}
       tools={inspector}
-      progress={<span role="status">{label}</span>}
+      progress={progress}
       live={!readOnly}
       working={!readOnly && session.status === "thinking"}
       empty={
@@ -159,11 +167,7 @@ export function SessionChat({
             onSend={handleSend}
             disabled={disabled}
           >
-            {!entries.length && (
-              <span className="text-[11px] text-text-muted" role="status">
-                {label}
-              </span>
-            )}
+            {!entries.length && <span className="text-[11px] text-text-muted">{progress}</span>}
             {session.capped && (
               <div className="text-xs text-text-muted">Older messages are hidden.</div>
             )}

@@ -311,7 +311,7 @@ export function TranscriptView({
             </p>
             <p className="max-w-xs text-xs leading-relaxed">
               {live
-                ? "Messages and activity appear as the agent works. You can switch to Terminal at any time."
+                ? "Messages and activity appear as the agent works."
                 : "Switch to Terminal to view this session’s output."}
             </p>
           </>
