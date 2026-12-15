@@ -1,4 +1,5 @@
 "use client";
+import { focusSessionPane } from "../work-detail/pane-controls";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -317,9 +318,7 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
         );
       } else if (id === activeId || (!target?.work && shown.has(id))) {
         const paneId = target?.work?.source === "pod-session" ? "pod-main" : id;
-        const pane = document.querySelector<HTMLElement>(`[data-session-pane="${paneId}"]`);
-        pane?.scrollIntoView({ block: "nearest" });
-        pane?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+        focusSessionPane(paneId);
       } else {
         router.push(target?.href ?? terminalWorkHref(target ?? { id }));
       }

@@ -14,6 +14,7 @@ vi.mock("lucide-react", () => ({
   PanelRightClose: (props: any) => <span data-testid="panel-right-close" {...props} />,
 }));
 
+import { revealPane } from "./work-detail/pane-controls";
 import { SplitPane } from "./split-pane";
 
 describe("SplitPane", () => {
@@ -104,6 +105,31 @@ describe("SplitPane", () => {
     expect(handle).toHaveAttribute("aria-valuenow", "15");
     fireEvent.keyDown(handle, { key: "ArrowLeft" });
     expect(handle).toHaveAttribute("aria-valuenow", "15");
+  });
+
+  it("reveals the same draft before transferring focus from a terminal", () => {
+    render(
+      <SplitPane
+        left={<textarea defaultValue="keep me" />}
+        right={
+          <button
+            onClick={() => {
+              const draft = screen.getByDisplayValue("keep me");
+              revealPane(draft);
+              draft.focus();
+            }}
+          >
+            Return to draft
+          </button>
+        }
+      />,
+    );
+    const draft = screen.getByRole("textbox");
+    fireEvent.click(screen.getByTitle("Hide Chat"));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByText("Return to draft"));
+    expect(screen.getByRole("textbox")).toBe(draft);
+    expect(draft).toHaveFocus();
   });
 
   it("reveals a hidden terminal when another shell opens", () => {

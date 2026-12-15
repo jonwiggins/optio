@@ -1,4 +1,5 @@
 "use client";
+import { revealPane } from "./work-detail/pane-controls";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractWorkLinks, type WorkLink } from "@optio/shared";
@@ -76,6 +77,7 @@ export function SessionChat({
   // Terminal can route highlighted text into our composer.
   const sendToAgent = useCallback((text: string) => {
     setInput((prev) => (prev ? `${prev}\n\n${text}` : text));
+    revealPane(textareaRef.current);
     textareaRef.current?.focus();
   }, []);
   useEffect(() => {

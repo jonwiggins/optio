@@ -113,6 +113,15 @@ test("pod terminal panes have their own streams and only group in the current vi
         .getByRole("button", { name: "Terminal 2", exact: true }),
     ).toBeVisible();
     await expect.poll(() => streams.some((url) => url.endsWith("/terminal?terminal=1"))).toBe(true);
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    const grouped = page.locator('[data-session-pane="pod-1"]');
+    await expect(grouped).toBeHidden();
+    await page
+      .locator(`[data-session-group="${session.id}"]`)
+      .getByRole("button", { name: "Terminal 2", exact: true })
+      .click();
+    await expect(grouped).toBeVisible();
+    await expect(grouped.locator(".xterm-helper-textarea")).toBeFocused();
     await page.screenshot({ path: "/tmp/optio-session-panes-pod.png" });
     const other = await context.newPage();
     await other.goto(`/sessions/${session.id}?terminals=2#chat`);

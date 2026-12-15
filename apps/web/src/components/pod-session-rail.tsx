@@ -1,4 +1,5 @@
 "use client";
+import { focusSessionPane } from "./work-detail/pane-controls";
 import { useRouter } from "next/navigation";
 import { Terminal, X } from "lucide-react";
 import { rememberSessionLayout } from "@/hooks/use-session-layout";
@@ -18,9 +19,7 @@ export function PodTerminalGroup({
   const router = useRouter();
   const replaceLayout = (href: string) => router.replace(rememberSessionLayout(href));
   const focus = (pane: string) => {
-    const el = document.querySelector<HTMLElement>(`[data-session-pane="pod-${pane}"]`);
-    el?.scrollIntoView({ block: "nearest" });
-    el?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    focusSessionPane(`pod-${pane}`);
     onNavigate?.();
   };
   return (

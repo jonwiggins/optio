@@ -1,7 +1,7 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { PaneControls } from "./work-detail/pane-controls";
+import { PaneControls, REVEAL_PANE } from "./work-detail/pane-controls";
 import { SessionViews } from "./local/session-view-toggle";
 import { useContext, useState, useRef, useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
@@ -62,6 +62,22 @@ export function SplitPane({
     const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 640));
     observer.observe(containerRef.current);
     return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const reveal = (event: Event) => {
+      const side =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-split-side]")?.dataset.splitSide
+          : undefined;
+      if (side !== "right" && side !== "left") return;
+      event.stopPropagation();
+      setActive(side);
+      setCollapsed((current) => (current === side ? "none" : current));
+    };
+    container.addEventListener(REVEAL_PANE, reveal);
+    return () => container.removeEventListener(REVEAL_PANE, reveal);
   }, []);
   useEffect(() => {
     if (revealRightKey) {
@@ -224,6 +240,7 @@ function Pane({
   return (
     <section
       aria-label={label}
+      data-split-side={side}
       aria-hidden={hidden}
       inert={hidden}
       className={cn(
