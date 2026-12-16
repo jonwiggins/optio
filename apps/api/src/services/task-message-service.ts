@@ -12,8 +12,11 @@ export interface SendMessageInput {
   workspaceId?: string;
 }
 
-export async function sendMessage(input: SendMessageInput) {
-  const [message] = await db
+export async function sendMessage(
+  input: SendMessageInput,
+  exec: Pick<typeof db, "insert" | "update"> = db,
+) {
+  const [message] = await exec
     .insert(taskMessages)
     .values({
       taskId: input.taskId,
@@ -25,7 +28,7 @@ export async function sendMessage(input: SendMessageInput) {
     .returning();
 
   // Update tasks.lastMessageAt
-  await db
+  await exec
     .update(tasks)
     .set({ lastMessageAt: new Date(), updatedAt: new Date() })
     .where(eq(tasks.id, input.taskId));

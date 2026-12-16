@@ -169,25 +169,31 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         }
       }
 
-      const message = await messageService.sendMessage({
-        taskId: id,
+      const input = {
         content,
         mode,
         userId: req.user?.id,
         workspaceId: task.workspaceId ?? undefined,
-      });
-
-      // Record the message arrival itself (non-transitioning event) so the
-      // task timeline shows user input even for the running-delivery path.
-      // The interrupt subtype is preserved when applicable.
-      const messageTrigger = mode === "interrupt" ? "user_interrupt" : "user_message";
-      await taskService.recordTaskEvent(
-        id,
-        task.state,
-        messageTrigger,
-        content.slice(0, 200),
-        req.user?.id,
-      );
+      };
+      const localResume = !isRunning && task.runTarget === "local";
+      const message = localResume
+        ? await taskService.queueLocalChat(task, input)
+        : await messageService.sendMessage({ taskId: id, ...input });
+      if (!message) {
+        return reply
+          .status(409)
+          .send({ error: "Local task changed before the message was queued." });
+      }
+      if (!localResume) {
+        const trigger = mode === "interrupt" ? "user_interrupt" : "user_message";
+        await taskService.recordTaskEvent(
+          id,
+          task.state,
+          trigger,
+          content.slice(0, 200),
+          req.user?.id,
+        );
+      }
 
       const userDisplayName = req.user?.displayName ?? null;
       await publishEvent({
@@ -210,16 +216,13 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         // Stopped + resumable: transition to queued and enqueue a resume run
         // with the user's message as the new prompt. The agent picks up from
         // the stored session id (if any) so context is preserved.
-        const preview = content.slice(0, 200);
-        const localMessageId = task.runTarget === "local" ? message.id : undefined;
-        if (localMessageId) {
-          if (!(await taskService.queueLocalChat(task, localMessageId, preview))) {
-            return reply
-              .status(409)
-              .send({ error: "Local task changed before the message was queued." });
-          }
-        } else {
-          await taskService.transitionTask(id, TaskState.QUEUED, "user_message_resume", preview);
+        if (!localResume) {
+          await taskService.transitionTask(
+            id,
+            TaskState.QUEUED,
+            "user_message_resume",
+            content.slice(0, 200),
+          );
         }
         await taskQueue.add(
           "process-task",
@@ -227,7 +230,7 @@ export async function messageRoutes(rawApp: FastifyInstance) {
             taskId: id,
             resumeSessionId: task.sessionId ?? undefined,
             resumePrompt: content,
-            localMessageId,
+            localMessageId: localResume ? message.id : undefined,
           },
           {
             jobId: `${id}-chat-${Date.now()}`,

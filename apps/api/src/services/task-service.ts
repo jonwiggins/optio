@@ -1,3 +1,4 @@
+import { sendMessage, type SendMessageInput } from "./task-message-service.js";
 import { sameLocalDispatch, type LocalChat } from "./local-chat.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
@@ -411,15 +412,14 @@ export async function transitionTask(
   return written.updatedTask;
 }
 
-/** Commit the message and the original session together with the new attempt. */
+/** A rejected resume must leave no inbox message or timeline entry. */
 export async function queueLocalChat(
   task: typeof tasks.$inferSelect,
-  messageId: string,
-  preview: string,
+  input: Omit<SendMessageInput, "taskId">,
 ) {
-  const written = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [current] = await tx
-      .select({ id: tasks.id })
+      .select()
       .from(tasks)
       .where(
         and(
@@ -432,24 +432,35 @@ export async function queueLocalChat(
         ),
       )
       .for("update");
-    if (!current) return null;
-    return writeTransition(
+    if (!current || isPromptPruned(current)) return null;
+    const message = await sendMessage({ ...input, taskId: task.id }, tx);
+    const preview = input.content.slice(0, 200);
+    await recordTaskEvent(
+      task.id,
+      current.state,
+      input.mode === "interrupt" ? "user_interrupt" : "user_message",
+      preview,
+      input.userId,
+      tx,
+    );
+    const written = await writeTransition(
       tx,
       task.id,
       TaskState.QUEUED,
       "user_message_resume",
       preview,
       undefined,
-      { messageId, sessionId: task.sessionId },
+      { messageId: message.id, sessionId: current.sessionId },
     );
+    return { written, message };
   });
-  if (!written) return false;
-  await announceTransition(written);
-  return true;
+  if (!result) return null;
+  await announceTransition(result.written);
+  return result.message;
 }
 
 /** A failed dispatcher cannot write an error onto a new attempt or a sibling's terminal. */
-export async function failQueuedLocalChat(task: typeof tasks.$inferSelect, message: string) {
+export async function failQueuedLocalTask(task: typeof tasks.$inferSelect, message: string) {
   const written = await db.transaction(async (tx) => {
     const [current] = await tx
       .update(tasks)
@@ -1011,8 +1022,9 @@ export async function recordTaskEvent(
   trigger: string,
   message?: string,
   userId?: string,
+  exec: Pick<typeof db, "insert"> = db,
 ) {
-  await db.insert(taskEvents).values({
+  await exec.insert(taskEvents).values({
     taskId,
     fromState: currentState as any,
     toState: currentState as any,

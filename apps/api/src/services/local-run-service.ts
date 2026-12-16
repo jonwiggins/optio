@@ -389,7 +389,7 @@ export async function dispatchLocalTask(
         ),
       );
     if (!message?.content) {
-      await failLocalTask(task, "The Local resume message is unavailable.");
+      await taskService.failQueuedLocalTask(task, "The Local resume message is unavailable.");
       return null;
     }
     opts = { resumePrompt: message.content, resumeSessionId: chat.sessionId ?? undefined };
@@ -432,7 +432,7 @@ export async function dispatchLocalTask(
         });
   if ("error" in resolved) {
     log.warn({ error: resolved.error }, "local task cannot be dispatched");
-    await failLocalTask(task, resolved.error);
+    await taskService.failQueuedLocalTask(task, resolved.error);
     return null;
   }
 
@@ -493,7 +493,7 @@ export async function dispatchLocalTask(
     }
     const message = err instanceof Error ? err.message : String(err);
     log.warn({ err }, "local task spawn failed");
-    await failLocalTask(task, message);
+    await taskService.failQueuedLocalTask(task, message);
     return null;
   }
 }
@@ -598,12 +598,6 @@ async function pinDefinition(
   return fresh?.localHostId
     ? { localHostId: fresh.localHostId, localDir: fresh.localDir ?? made.localDir }
     : made;
-}
-
-async function failLocalTask(task: TaskRow, message: string): Promise<void> {
-  if (localChat(task)) return taskService.failQueuedLocalChat(task, message);
-  await taskService.updateTaskResult(task.id, undefined, message);
-  await taskService.tryTransitionTask(task.id, TaskState.FAILED, "local_dispatch_failed", message);
 }
 
 /**

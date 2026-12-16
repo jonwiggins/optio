@@ -8,6 +8,11 @@ import * as terminals from "../services/local-terminal-service.js";
 import * as hosts from "../services/local-host-service.js";
 import { dispatchLocalTask } from "../services/local-run-service.js";
 import { eq } from "drizzle-orm";
+import { TaskState } from "@optio/shared";
+import * as bus from "../services/event-bus.js";
+import * as runLog from "../services/run-log-service.js";
+import * as messages from "../services/task-message-service.js";
+import { getTaskEvents, transitionTask } from "../services/task-service.js";
 import { getRedisClient } from "../services/event-bus.js";
 import { reconcileQueue } from "../services/reconcile-queue.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
@@ -77,13 +82,15 @@ async function fixture(sessionId: string | null = randomUUID()) {
     return id ? terminals.getTerminal(id) : null;
   }
 
+  const post = () =>
+    app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/message`,
+      payload: { content },
+    });
   async function send() {
     try {
-      return await app.inject({
-        method: "POST",
-        url: `/api/tasks/${task.id}/message`,
-        payload: { content },
-      });
+      return await post();
     } finally {
       await app.close();
     }
@@ -107,7 +114,7 @@ async function fixture(sessionId: string | null = randomUUID()) {
       ...(sessionId ? { resumeSessionId: sessionId } : {}),
     },
   };
-  return { task, host, sessionId, content, send, queue, rows, parked, expected };
+  return { task, host, sessionId, content, post, send, queue, rows, parked, expected };
 }
 
 it.each([randomUUID(), null])(
@@ -279,5 +286,100 @@ it.each(["redo", "insert failure", "host failure", "sibling wins"])(
     else expect(current).toMatchObject({ state: "queued", errorMessage: null });
     if (scenario === "sibling wins") expect(await f.parked()).toMatchObject(f.expected);
     else expect(await f.rows()).toHaveLength(0);
+  },
+);
+
+it.each(["completion", "second message"])(
+  "leaves no chat side effects when %s wins",
+  async (winner) => {
+    const f = await fixture();
+    const publish = vi.spyOn(bus, "publishEvent");
+    // Let a competing operation finish after the first request reads the stopped task.
+    const check = vi.spyOn(messages, "canMessageTask").mockImplementationOnce(async () => {
+      if (winner === "completion")
+        await transitionTask(f.task.id, TaskState.COMPLETED, "pr_merged");
+      else expect((await f.post()).statusCode).toBe(202);
+      return true;
+    });
+    try {
+      expect((await f.send()).statusCode).toBe(409);
+      const count = winner === "completion" ? 0 : 1;
+      expect(await messages.listMessages(f.task.id)).toHaveLength(count);
+      const events = await getTaskEvents(f.task.id);
+      for (const trigger of ["user_message", "user_message_resume"])
+        expect(events.filter((e) => e.trigger === trigger)).toHaveLength(count);
+      expect(
+        publish.mock.calls.filter(([e]) => e.type === "task:message" && e.taskId === f.task.id),
+      ).toHaveLength(count);
+      const current = await getTask(f.task.id);
+      if (!count) expect(current?.lastMessageAt).toEqual(f.task.lastMessageAt);
+      else expect(current?.lastMessageAt).toBeInstanceOf(Date);
+    } finally {
+      check.mockRestore();
+      publish.mockRestore();
+      for (const job of await taskQueue.getJobs(["waiting"]))
+        if (job.data.taskId === f.task.id) await job.remove();
+    }
+  },
+);
+
+it("rolls back the message and timeline when the queue transition fails", async () => {
+  const f = await fixture();
+  const publish = vi.spyOn(bus, "publishEvent");
+  const reset = vi
+    .spyOn(runLog, "resetRunAttempt")
+    .mockRejectedValueOnce(new Error("queue transition failed"));
+  try {
+    expect((await f.send()).statusCode).toBe(500);
+    expect(reset).toHaveBeenCalledOnce();
+    expect(await messages.listMessages(f.task.id)).toHaveLength(0);
+    expect(await getTaskEvents(f.task.id)).toHaveLength(0);
+    expect(await getTask(f.task.id)).toMatchObject({
+      state: "pr_opened",
+      lastMessageAt: f.task.lastMessageAt,
+    });
+    expect(
+      publish.mock.calls.some(([e]) => e.type === "task:message" && e.taskId === f.task.id),
+    ).toBe(false);
+  } finally {
+    reset.mockRestore();
+    publish.mockRestore();
+  }
+});
+
+it.each(["returns no host", "throws"])(
+  "preserves a newer chat when ordinary Local host lookup %s",
+  async (failure) => {
+    const f = await fixture();
+    await transitionTask(f.task.id, TaskState.QUEUED, "retry");
+    // Leave the new chat in the queue until the old job has finished its lookup.
+    vi.stubEnv("OPTIO_MAX_CONCURRENT", "1");
+    const worker = startTaskWorker();
+    let messageId: string | undefined;
+    const lookup = vi.spyOn(hosts, "getHost").mockImplementationOnce(async () => {
+      await transitionTask(f.task.id, TaskState.CANCELLED, "user_cancel");
+      messageId = (await f.queue()).messageId;
+      if (failure === "throws") throw new Error("old lookup failed");
+      return null;
+    });
+    try {
+      const job = await taskQueue.add("process-task", { taskId: f.task.id });
+      await vi.waitFor(async () => expect(await job.getState()).toMatch(/^(completed|failed)$/), {
+        timeout: 5000,
+      });
+      expect(messageId).toBeTruthy();
+      const current = await getTask(f.task.id);
+      expect(current).toMatchObject({
+        state: "queued",
+        errorMessage: null,
+        metadata: { localChatResume: { messageId, sessionId: f.sessionId } },
+      });
+      expect(await job.isCompleted()).toBe(true);
+      expect(await dispatchLocalTask(current)).toMatchObject(f.expected);
+    } finally {
+      lookup.mockRestore();
+      vi.unstubAllEnvs();
+      await worker.close();
+    }
   },
 );

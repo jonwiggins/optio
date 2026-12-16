@@ -168,7 +168,7 @@ export function startTaskWorker() {
       // pod), not provisioning's: no provisioning retry, as when the task
       // was already `running` for it.
       let startAttempted = false;
-      let chatTask: typeof tasks.$inferSelect | undefined;
+      let localTask: typeof tasks.$inferSelect | undefined;
 
       try {
         // Verify task is in queued state before proceeding
@@ -182,7 +182,7 @@ export function startTaskWorker() {
         if (currentTask.runTarget === "local") {
           const chat = localChat(currentTask);
           if (job.data.localMessageId && job.data.localMessageId !== chat?.messageId) return;
-          if (chat) chatTask = currentTask;
+          localTask = currentTask;
         }
 
         // A task whose prompt the run retention removed never starts an agent
@@ -890,8 +890,8 @@ export function startTaskWorker() {
           claim: { consumedBytes: 0, execState: "started", pid: started.pid },
         });
       } catch (err) {
-        if (chatTask) {
-          await taskService.failQueuedLocalChat(chatTask, describeError(err));
+        if (localTask) {
+          await taskService.failQueuedLocalTask(localTask, describeError(err));
           return;
         }
         // State race errors mean another worker claimed the task — not a real failure
