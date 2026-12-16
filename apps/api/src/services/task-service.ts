@@ -1,3 +1,4 @@
+import { sameLocalDispatch, type LocalChat } from "./local-chat.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
@@ -42,12 +43,12 @@ export class StateRaceError extends Error {
   }
 }
 
-/** Caller-supplied task metadata without the run retention's `retention` key. */
-function withoutRetentionMarker(
+/** Keep service-owned markers out of caller-supplied task metadata. */
+function withoutServiceMarkers(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  if (!metadata || !Object.hasOwn(metadata, "retention")) return metadata;
-  const { retention: _retention, ...rest } = metadata;
+  if (!metadata) return metadata;
+  const { retention: _retention, localChatResume: _chat, ...rest } = metadata;
   return rest;
 }
 
@@ -85,7 +86,7 @@ export async function createTask(
       ticketExternalId: input.ticketExternalId,
       // `retention` is the run retention's own marker (services/pruned-run.ts):
       // never taken from a caller, who could otherwise lock their own task.
-      metadata: withoutRetentionMarker(input.metadata),
+      metadata: withoutServiceMarkers(input.metadata),
       maxRetries: input.maxRetries ?? 3,
       priority: input.priority ?? 100,
       createdBy: input.createdBy ?? undefined,
@@ -410,6 +411,63 @@ export async function transitionTask(
   return written.updatedTask;
 }
 
+/** Commit the message and the original session together with the new attempt. */
+export async function queueLocalChat(
+  task: typeof tasks.$inferSelect,
+  messageId: string,
+  preview: string,
+) {
+  const written = await db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, task.id),
+          eq(tasks.runTarget, "local"),
+          eq(tasks.state, task.state),
+          task.localTerminalId
+            ? eq(tasks.localTerminalId, task.localTerminalId)
+            : isNull(tasks.localTerminalId),
+        ),
+      )
+      .for("update");
+    if (!current) return null;
+    return writeTransition(
+      tx,
+      task.id,
+      TaskState.QUEUED,
+      "user_message_resume",
+      preview,
+      undefined,
+      { messageId, sessionId: task.sessionId },
+    );
+  });
+  if (!written) return false;
+  await announceTransition(written);
+  return true;
+}
+
+/** A failed dispatcher cannot write an error onto a new attempt or a sibling's terminal. */
+export async function failQueuedLocalChat(task: typeof tasks.$inferSelect, message: string) {
+  const written = await db.transaction(async (tx) => {
+    const [current] = await tx
+      .update(tasks)
+      .set({ errorMessage: stripNul(message) })
+      .where(sameLocalDispatch(task))
+      .returning({ id: tasks.id });
+    if (!current) return null;
+    return writeTransition(
+      tx,
+      task.id,
+      TaskState.FAILED,
+      "local_dispatch_failed",
+      stripNul(message),
+    );
+  });
+  if (written) await announceTransition(written);
+}
+
 /**
  * `transitionTask` inside a claim (`withClaimLock`): the CAS and its event
  * row on the claim's transaction, so they commit with it, and the
@@ -446,6 +504,7 @@ async function writeTransition(
   trigger: string,
   message?: string,
   userId?: string,
+  chat?: LocalChat,
 ) {
   const [task] = await exec.select().from(tasks).where(eq(tasks.id, id));
   if (!task) throw new Error(`Task not found: ${id}`);
@@ -500,6 +559,14 @@ async function writeTransition(
   // Store the reason when a task needs attention so the UI can display it
   if (toState === TaskState.NEEDS_ATTENTION) {
     updateFields.errorMessage = message || trigger;
+  }
+  if (chat) {
+    // The previous terminal has exited. Its late callbacks belong to the previous attempt.
+    updateFields.localTerminalId = null;
+    const marker = JSON.stringify({ localChatResume: chat });
+    updateFields.metadata = sql`coalesce(${tasks.metadata}, '{}'::jsonb) || ${marker}::jsonb`;
+  } else if (task.metadata?.localChatResume != null) {
+    updateFields.metadata = sql`${tasks.metadata} - 'localChatResume'`;
   }
   // Reset fields when retrying/re-queuing
   if (toState === TaskState.QUEUED) {
@@ -798,8 +865,11 @@ export async function updateTaskPr(
   if (current) await ensurePrimaryPrRow(id, current.repoUrl, prUrl, source);
 }
 
-export async function updateTaskSession(id: string, sessionId: string) {
-  await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
+export async function updateTaskSession(id: string, sessionId: string, terminalId?: string) {
+  await db
+    .update(tasks)
+    .set({ sessionId, updatedAt: new Date() })
+    .where(and(eq(tasks.id, id), terminalId ? eq(tasks.localTerminalId, terminalId) : undefined));
 }
 
 export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {
@@ -879,6 +949,8 @@ export async function forceRedoTask(id: string) {
           .set({
             state: TaskState.QUEUED,
             sessionId: null,
+            metadata:
+              task.runTarget === "local" ? sql`${tasks.metadata} - 'localChatResume'` : undefined,
             containerId: null,
             localTerminalId: null,
             prUrl: null,

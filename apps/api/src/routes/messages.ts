@@ -134,6 +134,16 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
       }
 
+      if (!isRunning && task.runTarget === "local" && task.localTerminalId) {
+        const { getTerminal } = await import("../services/local-terminal-service.js");
+        const terminal = await getTerminal(task.localTerminalId);
+        if (terminal && ["pending", "launching", "running"].includes(terminal.state)) {
+          return reply
+            .status(409)
+            .send({ error: "Wait for the current Local terminal to finish." });
+        }
+      }
+
       // Mid-turn messaging (running) requires the claude-code stream-json
       // stdin bridge. Resume-from-chat re-enqueues the task and doesn't care
       // about the agent type — any agent can receive the message as a resume
@@ -200,18 +210,24 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         // Stopped + resumable: transition to queued and enqueue a resume run
         // with the user's message as the new prompt. The agent picks up from
         // the stored session id (if any) so context is preserved.
-        await taskService.transitionTask(
-          id,
-          TaskState.QUEUED,
-          "user_message_resume",
-          content.slice(0, 200),
-        );
+        const preview = content.slice(0, 200);
+        const localMessageId = task.runTarget === "local" ? message.id : undefined;
+        if (localMessageId) {
+          if (!(await taskService.queueLocalChat(task, localMessageId, preview))) {
+            return reply
+              .status(409)
+              .send({ error: "Local task changed before the message was queued." });
+          }
+        } else {
+          await taskService.transitionTask(id, TaskState.QUEUED, "user_message_resume", preview);
+        }
         await taskQueue.add(
           "process-task",
           {
             taskId: id,
             resumeSessionId: task.sessionId ?? undefined,
             resumePrompt: content,
+            localMessageId,
           },
           {
             jobId: `${id}-chat-${Date.now()}`,

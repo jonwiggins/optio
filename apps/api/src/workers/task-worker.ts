@@ -1,3 +1,4 @@
+import { localChat } from "../services/local-chat.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -167,6 +168,7 @@ export function startTaskWorker() {
       // pod), not provisioning's: no provisioning retry, as when the task
       // was already `running` for it.
       let startAttempted = false;
+      let chatTask: typeof tasks.$inferSelect | undefined;
 
       try {
         // Verify task is in queued state before proceeding
@@ -175,6 +177,12 @@ export function startTaskWorker() {
         if (!currentTask || currentTask.state !== "queued") {
           log.info({ state: currentTask?.state }, "Skipping — task is not in queued state");
           return;
+        }
+
+        if (currentTask.runTarget === "local") {
+          const chat = localChat(currentTask);
+          if (job.data.localMessageId && job.data.localMessageId !== chat?.messageId) return;
+          if (chat) chatTask = currentTask;
         }
 
         // A task whose prompt the run retention removed never starts an agent
@@ -882,6 +890,10 @@ export function startTaskWorker() {
           claim: { consumedBytes: 0, execState: "started", pid: started.pid },
         });
       } catch (err) {
+        if (chatTask) {
+          await taskService.failQueuedLocalChat(chatTask, describeError(err));
+          return;
+        }
         // State race errors mean another worker claimed the task — not a real failure
         if (err instanceof taskService.StateRaceError) {
           log.info({ err: String(err) }, "Lost state race, skipping");
