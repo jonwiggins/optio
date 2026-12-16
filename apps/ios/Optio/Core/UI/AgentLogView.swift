@@ -168,6 +168,14 @@ enum TranscriptMetrics {
         /// At the end, or with nothing to scroll.
         var atEnd: Bool { distanceFromEnd <= 12 }
 
+        /// A drag can coincide with a resize (keyboard dismissal or streamed
+        /// content). Let the gesture own the offset through deceleration.
+        func pinDuringGesture(from old: Scroll, pinned: Bool) -> Bool {
+            if offset < old.offset { return atEnd && pinned }
+            if offset > old.offset { return atEnd }
+            return pinned
+        }
+
         /// The offset in this geometry that shows what `old` showed at its top,
         /// when the content has been laid out again at another width: the same
         /// fraction of the way through, kept inside what can be scrolled.
@@ -413,8 +421,9 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
             content
         }
         .scrollPosition($position)
-        .defaultScrollAnchor(follows ? .bottom : .top)
-        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(follows ? .bottom : .top, for: .initialOffset)
+        .defaultScrollAnchor(follows ? .bottom : .top, for: .alignment)
+        .scrollDismissesKeyboard(.immediately)
         .onScrollPhaseChange { _, phase in tracker.phase = phase }
         .onScrollGeometryChange(for: TranscriptMetrics.Scroll.self) { geometry in
             TranscriptMetrics.Scroll(
@@ -423,6 +432,13 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
                 visibleMaxY: geometry.visibleRect.maxY
             )
         } action: { old, new in
+            switch tracker.phase {
+            case .tracking, .interacting, .decelerating:
+                let next = new.pinDuringGesture(from: old, pinned: pinned)
+                if next != pinned { pinned = next }
+                return
+            default: break
+            }
             guard old.content != new.content || old.container != new.container || old.bottom != new.bottom else {
                 // Only the offset moved. The reader's own scrolling (or a tap on
                 // the status bar) takes them off the end; arriving there pins.
@@ -440,7 +456,7 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
             // A rotation or a fold animates the scroll view itself: that isn't the reader moving.
             if old.container != new.container { tracker.ownScrollUntil = Date().addingTimeInterval(0.8) }
             if pinned {
-                if old.content.height == 0 || reflowed || reduceMotion {
+                if old.content.height == 0 || old.container != new.container || old.bottom != new.bottom || reduceMotion {
                     position.scrollTo(edge: .bottom)
                 } else {
                     tracker.ownScrollUntil = Date().addingTimeInterval(0.6)
@@ -473,7 +489,6 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
     /// A scroll that isn't this view's own glide to the end.
     private var moving: Bool {
         switch tracker.phase {
-        case .tracking, .interacting, .decelerating: return true
         case .animating: return Date() > tracker.ownScrollUntil
         default: return false
         }
@@ -512,7 +527,7 @@ private struct LegacyTranscriptScroll<Content: View>: View {
                 }
                 .coordinateSpace(name: Self.space)
                 .defaultScrollAnchor(follows ? .bottom : .top)
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
                 .onPreferenceChange(TranscriptEndKey.self) { endY in
                     pinned = endY <= container.size.height + 12
                 }
