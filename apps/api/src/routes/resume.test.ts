@@ -11,6 +11,7 @@ const mockTransitionTask = vi.fn();
 vi.mock("../services/task-service.js", () => ({
   getTask: (...args: unknown[]) => mockGetTask(...args),
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),
+  clearTaskPrLifecycle: vi.fn(),
 }));
 
 const mockQueueAdd = vi.fn().mockResolvedValue(undefined);

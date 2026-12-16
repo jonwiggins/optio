@@ -206,6 +206,12 @@ export async function messageRoutes(rawApp: FastifyInstance) {
           "user_message_resume",
           content.slice(0, 200),
         );
+        // Fresh run: drop the previous run's PR lifecycle fields so reconcile's
+        // RUNNING promotion (pr_url_set_while_running) can't misread the old
+        // PR as just detected while the resumed agent is still working (see
+        // taskService.clearTaskPrLifecycle). detectTaskPrs re-establishes the
+        // primary at run end.
+        await taskService.clearTaskPrLifecycle(id);
         await taskQueue.add(
           "process-task",
           {

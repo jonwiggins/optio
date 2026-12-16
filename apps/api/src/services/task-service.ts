@@ -802,6 +802,35 @@ export async function updateTaskSession(id: string, sessionId: string) {
   await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
 }
 
+/**
+ * Drop the PR lifecycle fields (the primary URL and its review/check state)
+ * from a task row. Call when a stopped task is queued again for a follow-up
+ * run (resume / restart / retry / chat-message resume): the fields belong to
+ * the PREVIOUS run, and on a resumed run they read as if that old PR had just
+ * been detected — reconcile's RUNNING promotion (pr_url_set_while_running)
+ * would flip the task to pr_opened while its agent is still working, and the
+ * scheduler counts the task as holding no slot (fork incident 2026-12).
+ *
+ * The PR itself isn't lost: task_prs keeps the history, force-restart gets its
+ * "you have an existing PR" context from the in-memory row before this runs,
+ * and detectTaskPrs re-establishes the primary at run end (same head branch →
+ * same PR, otherwise a new one).
+ */
+export async function clearTaskPrLifecycle(id: string) {
+  await db
+    .update(tasks)
+    .set({
+      prUrl: null,
+      prNumber: null,
+      prState: null,
+      prChecksStatus: null,
+      prReviewStatus: null,
+      prReviewComments: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(tasks.id, id));
+}
+
 export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {
   // Agent text (a result, a stderr tail) can carry a NUL, which a text column can't hold.
   await db
