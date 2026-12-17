@@ -247,6 +247,13 @@ agent:
   pvc:
     storageClass: ""  # Empty = cluster default storage class
     size: 10Gi
+    # Each repo pod gets two claims of this size: /home/agent and /workspace.
+    # true puts both on one claim, so a pod attaches one disk instead of two.
+    # Cloud nodes can attach few disks (often 8 on 4 vCPUs), and that can cap
+    # the pods per node before CPU or memory does. Only StatefulSets created
+    # afterwards use it: they start with empty directories, and the old claims
+    # are kept for you to delete.
+    singleVolume: false
     accessModes:
       - ReadWriteOnce
   # Kubernetes scheduling constraints for agent pods.
