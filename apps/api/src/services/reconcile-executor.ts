@@ -435,11 +435,12 @@ async function applyResumeAgent(
   // They take seconds to read: a task that moved on meanwhile (another pass
   // already resumed it) is stale, not resumed twice.
   const facts = await loadResumeFacts(snapshot, action.resumeReason);
-  // A CI resume records the failure it acts on in that same check, so one
-  // failure is resumed once: the resumed task is back in pr_opened as soon
-  // as its agent starts, the PR still failing until the agent pushes, and a
-  // row that still said "pending" would resume it again on every pass.
-  const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
+  // A CI or review resume records the status it acts on in that same check,
+  // so one failure or change request is resumed once: the resumed task is
+  // back in pr_opened as soon as its agent starts, the PR still failing or
+  // requesting changes until the agent pushes, and a row that still said
+  // "pending" or "none" would resume it again on every pass.
+  const consumed = CONSUMED_RESUME_PATCH[action.resumeReason] ?? null;
   if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
@@ -468,6 +469,7 @@ async function applyResumeAgent(
     if (consumed) {
       await versionStillMatches("tasks", taskId, status.updatedAt, {
         prChecksStatus: status.prChecksStatus,
+        prReviewStatus: status.prReviewStatus,
       }).catch(() => false);
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -869,7 +871,15 @@ async function applyRequeueRun(
 }
 
 /** The run's row is still at the snapshot's version (a CAS that writes nothing). */
-const CI_FAILING = { prChecksStatus: "failing" } as const;
+const CONSUMED_RESUME_PATCH: Partial<
+  Record<
+    Extract<RepoAction, { kind: "resumeAgent" }>["resumeReason"],
+    { prChecksStatus?: string | null; prReviewStatus?: string | null }
+  >
+> = {
+  ci_failure: { prChecksStatus: "failing" },
+  review: { prReviewStatus: "changes_requested" },
+};
 
 /**
  * Put the checks status this pass read from the PR on the task row, under
@@ -887,18 +897,18 @@ async function recordObservedChecks(snapshot: WorldSnapshot): Promise<boolean> {
 
 /**
  * Whether the row is still at `version`, as a write that leaves the version
- * alone. `checks` (task rows) goes on the row in that same statement.
+ * alone. `consumed` (task rows) goes on the row in that same statement.
  */
 async function versionStillMatches(
   table: "tasks" | "workflow_runs" | "pr_reviews" | "persistent_agents",
   id: string,
   version: Date,
-  checks?: { prChecksStatus: string | null } | null,
+  consumed?: { prChecksStatus?: string | null; prReviewStatus?: string | null } | null,
 ): Promise<boolean> {
-  if (checks) {
+  if (consumed) {
     const rows = await db
       .update(tasks)
-      .set({ prChecksStatus: checks.prChecksStatus, updatedAt: sql`${tasks.updatedAt}` })
+      .set({ ...consumed, updatedAt: sql`${tasks.updatedAt}` })
       .where(and(eq(tasks.id, id), updatedAtMatches(tasks.updatedAt, version)))
       .returning({ id: tasks.id });
     return rows.length > 0;

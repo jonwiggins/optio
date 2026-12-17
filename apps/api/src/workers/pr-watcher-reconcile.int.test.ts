@@ -18,7 +18,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { and, asc, eq } from "drizzle-orm";
 import type { Worker } from "bullmq";
 import { parseRepoUrl, TaskState } from "@optio/shared";
-import type { CICheck, PullRequest } from "@optio/shared";
+import type { CICheck, PullRequest, Review } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskEvents, tasks } from "../db/schema.js";
 import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
@@ -46,6 +46,9 @@ vi.mock("../services/git-token-service.js", () => ({
 const PENDING: CICheck[] = [{ name: "test", status: "in_progress", conclusion: null }];
 const FAILING: CICheck[] = [{ name: "test", status: "completed", conclusion: "failure" }];
 const PASSING: CICheck[] = [{ name: "test", status: "completed", conclusion: "success" }];
+const CHANGES_REQUESTED: Review[] = [
+  { author: "reviewer", state: "CHANGES_REQUESTED", body: "Fix the tests" },
+];
 
 let pr: PullRequest;
 let checks: CICheck[];
@@ -291,6 +294,76 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
 
     expect(await rowOf(task.id)).toMatchObject({ state: "failed", prChecksStatus: "failing" });
     expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+});
+
+describe("a PR whose review requests changes, seen by the watcher first", () => {
+  it("resumes the agent when the repo auto-resumes", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({ state: "pr_opened", prReviewStatus: "none" });
+
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+
+    expect((await rowOf(task.id)).state).toBe("queued");
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain("Fix the tests");
+  });
+
+  it("resumes once when the watcher polled several times before the reconciler ran", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+
+    await reconciler.pause();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await pollPrs();
+    await pollPrs();
+    reconciler.resume();
+    await settled();
+
+    expect((await rowOf(task.id)).state).toBe("queued");
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+  });
+
+  it("resumes once while the PR still shows the same change request", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+    });
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "changes_requested",
+    });
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+  });
+
+  it("asks for a person once when the repo does not auto-resume", async () => {
+    const task = await taskWithOpenPr({ autoResume: false });
+    await watcherTick();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "needs_attention",
+      prReviewStatus: "changes_requested",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested"]);
     expect(await resumeJobsFor(task.id)).toHaveLength(0);
   });
 });
