@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 
 import {
   DEFAULT_PROMPT_TEMPLATE,
+  DEFAULT_PR_REVIEW_PROMPT_TEMPLATE,
   DEFAULT_REVIEW_PROMPT_TEMPLATE,
   builtinPromptTemplates,
   renderPromptTemplate,
@@ -268,6 +269,36 @@ describe("the built-in prompts are constants", () => {
         if (platform === "gitlab") expect(out).toContain("5. Review the changes for:");
       }
     }
+  });
+
+  it("never ask for a test run: the review worktree is the repo's branch, not the PR (#1039)", () => {
+    // taskWorktreeSetupLines builds the review worktree from origin/<repoBranch>,
+    // so a test run there exercises the base branch — #1039: the result says
+    // nothing about the PR, yet the prompts reported it as "verify the changes
+    // work" (and the review prompt's own guidelines forbade test suites).
+    for (const template of [DEFAULT_REVIEW_PROMPT_TEMPLATE, DEFAULT_PR_REVIEW_PROMPT_TEMPLATE]) {
+      expect(template).not.toContain("Run the test suite");
+      expect(template).not.toContain("{{TEST_COMMAND}}");
+      expect(template).toContain("does not contain the PR");
+    }
+    const review = renderPromptTemplate(DEFAULT_REVIEW_PROMPT_TEMPLATE, {
+      PR_NUMBER: "7",
+      TASK_FILE: ".optio/review-context.md",
+      TEST_COMMAND: "pnpm test",
+    });
+    expect(review).not.toContain("pnpm test");
+    expect(review).toContain("3. Review the code changes for:");
+    expect(review).toContain("4. Submit your review:");
+    const prReview = renderPromptTemplate(DEFAULT_PR_REVIEW_PROMPT_TEMPLATE, {
+      PR_NUMBER: "7",
+      TASK_FILE: ".optio/review-context.md",
+      OUTPUT_PATH: ".optio/review-draft.json",
+      REPO_NAME: "g/app",
+      TEST_COMMAND: "pnpm test",
+    });
+    expect(prReview).not.toContain("pnpm test");
+    expect(prReview).toContain("4. Review the code changes for:");
+    expect(prReview).toContain("5. Write your review as a JSON file");
   });
 });
 
