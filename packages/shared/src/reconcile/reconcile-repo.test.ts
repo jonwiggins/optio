@@ -462,6 +462,19 @@ describe("reconcileRepo — RUNNING", () => {
     if (action.kind === "transition") expect(action.to).toBe(TaskState.PR_OPENED);
   });
 
+  it("a PR inherited from the previous run does not promote a freshly queued run", () => {
+    const s = snapshot(
+      {},
+      {
+        state: TaskState.RUNNING,
+        prUrl: "https://github.com/acme/repo/pull/1",
+        prInherited: true,
+      },
+    );
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("noop");
+  });
+
   it("stall detected → FAILED", () => {
     const s = snapshot(
       {},

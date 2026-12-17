@@ -25,7 +25,6 @@ vi.mock("../services/task-service.js", () => ({
     input.agentType || "claude-code",
   TaskInputError: class TaskInputError extends Error {},
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),
-  clearTaskPrLifecycle: vi.fn(),
   forceRedoTask: (...args: unknown[]) => mockForceRedoTask(...args),
   getTaskLogs: (...args: unknown[]) => mockGetTaskLogs(...args),
   getTaskEvents: (...args: unknown[]) => mockGetTaskEvents(...args),

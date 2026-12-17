@@ -12,6 +12,7 @@ import {
   parseIntEnv,
   toLocalAgentKind,
   stripNul,
+  withPrInherited,
   type CreateTaskInput,
   type WorkSettings,
 } from "@optio/shared";
@@ -508,6 +509,11 @@ async function writeTransition(
     updateFields.completedAt = null;
     updateFields.startedAt = null;
     updateFields.containerId = null;
+    // Keep the primary PR on the row (an attached PR may live on any branch
+    // and can't be re-found by branch detection), but mark it as this run's
+    // inheritance so reconcile doesn't promote on it before a new detection.
+    // Written in this transaction so the returned row and storage agree.
+    updateFields.metadata = withPrInherited(task.metadata, Boolean(task.prUrl));
   }
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
@@ -792,7 +798,14 @@ export async function updateTaskPr(
   const prNumber = prNumberFromUrl(prUrl) ?? undefined;
   await db
     .update(tasks)
-    .set({ prUrl, ...(prNumber != null && { prNumber }), updatedAt: new Date() })
+    .set({
+      prUrl,
+      ...(prNumber != null && { prNumber }),
+      // This write is a detection in the current run: the old primary is no
+      // longer merely inherited, so reconcile may promote on the new one.
+      metadata: withPrInherited(current?.metadata, false),
+      updatedAt: new Date(),
+    })
     .where(eq(tasks.id, id));
   // Every PR of a task has a task_prs row, the primary included.
   if (current) await ensurePrimaryPrRow(id, current.repoUrl, prUrl, source);
@@ -800,35 +813,6 @@ export async function updateTaskPr(
 
 export async function updateTaskSession(id: string, sessionId: string) {
   await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
-}
-
-/**
- * Drop the PR lifecycle fields (the primary URL and its review/check state)
- * from a task row. Call when a stopped task is queued again for a follow-up
- * run (resume / restart / retry / chat-message resume): the fields belong to
- * the PREVIOUS run, and on a resumed run they read as if that old PR had just
- * been detected — reconcile's RUNNING promotion (pr_url_set_while_running)
- * would flip the task to pr_opened while its agent is still working, and the
- * scheduler counts the task as holding no slot (fork incident 2026-12).
- *
- * The PR itself isn't lost: task_prs keeps the history, force-restart gets its
- * "you have an existing PR" context from the in-memory row before this runs,
- * and detectTaskPrs re-establishes the primary at run end (same head branch →
- * same PR, otherwise a new one).
- */
-export async function clearTaskPrLifecycle(id: string) {
-  await db
-    .update(tasks)
-    .set({
-      prUrl: null,
-      prNumber: null,
-      prState: null,
-      prChecksStatus: null,
-      prReviewStatus: null,
-      prReviewComments: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(tasks.id, id));
 }
 
 export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {

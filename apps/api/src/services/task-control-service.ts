@@ -64,16 +64,12 @@ export async function controlTask(
     );
     if (task.prUrl) data = { ...data, restartFromBranch: true };
     else if (task.lastPodId) data = { ...data, reuseWorktree: true };
-    // Fresh run: no stale PR fields for reconcile's RUNNING promotion (see
-    // clearTaskPrLifecycle). task.prUrl was already read for the branch flags.
-    await taskService.clearTaskPrLifecycle(id);
+    // The queued transition marks the kept primary as inherited in the same
+    // write, so the returned row and the stored row cannot disagree.
   } else if (action === "resume") {
     await taskService.transitionTask(id, TaskState.QUEUED, "user_resume", opts.prompt);
-    // Fresh run: drop the previous run's PR lifecycle fields so reconcile's
-    // RUNNING promotion can't misread the old PR as just detected (see
-    // clearTaskPrLifecycle). restartFromBranch above reads task.prUrl from the
-    // in-memory row, which is unaffected.
-    await taskService.clearTaskPrLifecycle(id);
+    // The primary stays on the row (also for PRs attached on any branch);
+    // transitionTask marks it inherited so reconcile won't promote on it.
     data = {
       ...data,
       resumeSessionId: task.sessionId,
@@ -82,7 +78,6 @@ export async function controlTask(
   } else {
     const prompt = opts.prompt ?? buildRestartPrompt(task);
     await taskService.transitionTask(id, TaskState.QUEUED, "force_restart", prompt.slice(0, 200));
-    await taskService.clearTaskPrLifecycle(id);
     data = { ...data, resumePrompt: prompt, restartFromBranch: !!task.prUrl };
   }
   await taskQueue.add("process-task", data, {

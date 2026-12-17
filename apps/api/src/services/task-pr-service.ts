@@ -26,6 +26,7 @@ import {
   type RepoIdentifier,
   type TaskPr,
   type TaskPrSource,
+  withPrInherited,
 } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskPrs, tasks } from "../db/schema.js";
@@ -326,7 +327,12 @@ export async function adoptTaskPrs(
     primaryUrl = adopted[0].url;
     await db
       .update(tasks)
-      .set({ prUrl: primaryUrl, prNumber: adopted[0].number, updatedAt: new Date() })
+      .set({
+        prUrl: primaryUrl,
+        prNumber: adopted[0].number,
+        metadata: withPrInherited(task.metadata, false),
+        updatedAt: new Date(),
+      })
       .where(eq(tasks.id, taskId));
   }
   if (adopted.length) {

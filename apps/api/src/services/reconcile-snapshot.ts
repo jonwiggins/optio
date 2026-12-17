@@ -29,6 +29,7 @@ import {
   parseIntEnv,
   parsePrUrl,
   parseRepoUrl,
+  isPrInherited,
 } from "@optio/shared";
 import type {
   RunRef,
@@ -261,6 +262,7 @@ function loadRepoRun(row: typeof tasks.$inferSelect, ref: RunRef): Run {
   const status: RepoRunStatus = {
     state: row.state as TaskState,
     prUrl: row.prUrl ?? null,
+    prInherited: isPrInherited(row.metadata),
     prNumber: row.prNumber ?? null,
     prState: (row.prState as RepoRunStatus["prState"]) ?? null,
     prChecksStatus: (row.prChecksStatus as RepoRunStatus["prChecksStatus"]) ?? null,

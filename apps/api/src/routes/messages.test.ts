@@ -7,13 +7,11 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 const mockGetTask = vi.fn();
 const mockRecordTaskEvent = vi.fn();
 const mockTransitionTask = vi.fn();
-const mockClearTaskPrLifecycle = vi.fn();
 
 vi.mock("../services/task-service.js", () => ({
   getTask: (...args: unknown[]) => mockGetTask(...args),
   recordTaskEvent: (...args: unknown[]) => mockRecordTaskEvent(...args),
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),
-  clearTaskPrLifecycle: (...args: unknown[]) => mockClearTaskPrLifecycle(...args),
 }));
 
 const mockQueueAdd = vi.fn();
@@ -276,11 +274,10 @@ describe("POST /api/tasks/:id/message", () => {
       // deliveredAt is stamped immediately for the resume path.
       expect(res.json().message.deliveredAt).not.toBeNull();
 
-      // Regression (resume with a stale prUrl): the resumed run must not carry
-      // the previous run's PR into reconcile's RUNNING promotion. The chat
-      // resume clears the PR lifecycle fields like force-restart does; the
-      // PR is re-detected (same branch → same PR, else a new one) at run end.
-      expect(mockClearTaskPrLifecycle).toHaveBeenCalledWith("task-1");
+      // Regression (resume with a stale prUrl): the queued transition above
+      // marks the existing PR as inherited in the same write, so reconcile's
+      // RUNNING promotion cannot mistake it for a just-detected PR. The marker
+      // and the stored row are asserted in task-control-service.int.test.ts.
     },
   );
 
