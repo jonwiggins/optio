@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `agent.pvc.singleVolume` keeps a repo pod's home and workspace on one claim instead of two, so a node that can attach few disks fits more repo pods. Off by default; existing StatefulSets keep the claims they were created with.
+
 ## [0.29.1] - 2026-12-16
 
 ### Added

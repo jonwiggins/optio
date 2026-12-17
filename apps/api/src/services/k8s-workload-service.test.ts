@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ContainerSpec } from "@optio/shared";
 import {
   K8sWorkloadManager,
@@ -107,6 +107,125 @@ describe("rootless mode (OPTIO_ROOTLESS, issue #532)", () => {
     );
     const initNames = (template.spec.initContainers ?? []).map((c: { name: string }) => c.name);
     expect(initNames).toEqual(["custom-init"]);
+  });
+});
+
+describe("single volume (OPTIO_AGENT_SINGLE_VOLUME)", () => {
+  afterEach(() => {
+    delete process.env.OPTIO_AGENT_SINGLE_VOLUME;
+    delete process.env.OPTIO_ROOTLESS;
+  });
+
+  const notFound = () => Promise.reject(Object.assign(new Error("not found"), { code: 404 }));
+
+  function managerWith(read: () => Promise<unknown>) {
+    const manager = Object.create(K8sWorkloadManager.prototype) as K8sWorkloadManager;
+    const create = vi.fn(async ({ body }: { body: any }) => body);
+    const replace = vi.fn(async ({ body }: { body: any }) => body);
+    Object.assign(manager, {
+      namespace: "optio",
+      ensureHeadlessService: async () => {},
+      appsApi: {
+        readNamespacedStatefulSet: read,
+        createNamespacedStatefulSet: create,
+        replaceNamespacedStatefulSet: replace,
+      },
+    });
+    return { manager, create, replace };
+  }
+
+  async function createSts(opts: { deleteVolumesWithPods?: boolean } = {}) {
+    const { manager, create } = managerWith(notFound);
+    await manager.ensureStatefulSet({
+      name: "repo-abc",
+      spec: baseSpec(),
+      homePvcSize: "8Gi",
+      homePvcStorageClass: "managed-csi",
+      ...opts,
+    });
+    return create.mock.calls[0][0].body;
+  }
+
+  const claimNames = (sts: any) => sts.spec.volumeClaimTemplates.map((c: any) => c.metadata.name);
+  const agentMounts = (container: any) =>
+    container.volumeMounts.filter((m: any) => ["/home/agent", "/workspace"].includes(m.mountPath));
+  const ONE_VOLUME = [
+    { name: "agent-data", mountPath: "/home/agent", subPath: "home" },
+    { name: "agent-data", mountPath: "/workspace", subPath: "workspace" },
+  ];
+  const TWO_VOLUMES = [
+    { name: "home", mountPath: "/home/agent" },
+    { name: "workspace", mountPath: "/workspace" },
+  ];
+
+  it("keeps a claim each for home and workspace by default", async () => {
+    const sts = await createSts();
+
+    expect(claimNames(sts)).toEqual(["home", "workspace"]);
+    expect(agentMounts(sts.spec.template.spec.containers[0])).toEqual(TWO_VOLUMES);
+  });
+
+  it("puts home and workspace on one claim, for the agent and the chown initContainer", async () => {
+    process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
+    const sts = await createSts();
+
+    expect(claimNames(sts)).toEqual(["agent-data"]);
+    expect(sts.spec.volumeClaimTemplates[0].spec).toMatchObject({
+      accessModes: ["ReadWriteOnce"],
+      resources: { requests: { storage: "8Gi" } },
+      storageClassName: "managed-csi",
+    });
+    const pod = sts.spec.template.spec;
+    expect(agentMounts(pod.containers[0])).toEqual(ONE_VOLUME);
+    const permFix = pod.initContainers.find((c: any) => c.name === "home-perm-fix");
+    expect(permFix.volumeMounts).toEqual(ONE_VOLUME);
+  });
+
+  it("works in rootless mode", async () => {
+    process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
+    process.env.OPTIO_ROOTLESS = "true";
+    const sts = await createSts();
+
+    expect(claimNames(sts)).toEqual(["agent-data"]);
+    expect(agentMounts(sts.spec.template.spec.containers[0])).toEqual(ONE_VOLUME);
+  });
+
+  it("still deletes the claim with a pod that serves one run", async () => {
+    process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
+    const sts = await createSts({ deleteVolumesWithPods: true });
+
+    expect(claimNames(sts)).toEqual(["agent-data"]);
+    expect(sts.spec.persistentVolumeClaimRetentionPolicy).toEqual({
+      whenDeleted: "Delete",
+      whenScaled: "Delete",
+    });
+  });
+
+  it.each([
+    { created: "with two claims", before: "false", after: "true", mounts: TWO_VOLUMES },
+    { created: "with one claim", before: "true", after: "false", mounts: ONE_VOLUME },
+  ])(
+    "keeps the mounts of a StatefulSet created $created when the setting is switched",
+    async ({ before, after, mounts }) => {
+      process.env.OPTIO_AGENT_SINGLE_VOLUME = before;
+      const stored = await createSts();
+      const claims = claimNames(stored);
+      process.env.OPTIO_AGENT_SINGLE_VOLUME = after;
+
+      const { manager, replace } = managerWith(async () => stored);
+      await manager.ensureStatefulSet({ name: "repo-abc", spec: baseSpec({ env: { NEW: "1" } }) });
+
+      const updated = replace.mock.calls[0][0].body;
+      expect(claimNames(updated)).toEqual(claims);
+      expect(agentMounts(updated.spec.template.spec.containers[0])).toEqual(mounts);
+    },
+  );
+
+  it("leaves Job pods without agent volumes", () => {
+    process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
+    const template = buildTemplate(baseSpec(), "Never");
+
+    expect(template.spec.containers[0].volumeMounts).toBeUndefined();
   });
 });
 
