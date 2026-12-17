@@ -54,7 +54,8 @@ Bare pods use ephemeral storage. StatefulSets must support
 `persistentVolumeClaimRetentionPolicy`. Optio checks the stored policy
 before starting a dedicated pod and requests deletion of its home and
 workspace claims on scale-down or deletion. The storage class determines
-what happens to the underlying volumes.
+what happens to the underlying volumes. With `agent.pvc.singleVolume`, home
+and workspace are two directories on one claim.
 
 The task concurrency limit is the lower of `maxConcurrentTasks` and
 `maxPodInstances × maxAgentsPerPod`, subject to `OPTIO_MAX_CONCURRENT`.
