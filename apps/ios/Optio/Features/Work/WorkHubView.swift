@@ -134,20 +134,20 @@ struct WorkHubView: View {
                 seam
                 WorkspacePlaceholder()
             }
-            ForEach(layout.panes, id: \.self) { index in
-                if workspace.panes.indices.contains(index) {
-                    let pane = workspace.panes[index]
-                    if index != layout.panes.first || layout.list != nil { seam }
-                    WorkspacePaneView(
-                        pane: pane,
-                        workspace: workspace,
-                        paired: layout.panes.count > 1,
-                        narrow: layout.paneWidth < 440,
-                        showsListToggle: layout.list == nil && index == layout.panes.first
-                    )
-                    .frame(width: max(layout.paneWidth - (index != layout.panes.first || layout.list != nil ? 0.5 : 0), 0))
-                    .id(pane.id)
-                }
+            // A pane can move from right to left when its neighbour closes.
+            // Keep its NavigationStack and session connection alive across that move.
+            let visible = layout.panes.compactMap { workspace.panes.indices.contains($0) ? workspace.panes[$0] : nil }
+            ForEach(visible) { pane in
+                let hasSeam = pane.id != visible.first?.id || layout.list != nil
+                if hasSeam { seam }
+                WorkspacePaneView(
+                    pane: pane,
+                    workspace: workspace,
+                    paired: visible.count > 1,
+                    narrow: layout.paneWidth < 440,
+                    showsListToggle: !hasSeam
+                )
+                .frame(width: max(layout.paneWidth - (hasSeam ? 0.5 : 0), 0))
             }
         }
     }
