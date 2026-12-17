@@ -8,7 +8,7 @@ import { isPodNotFound } from "../utils/pod-status.js";
  * workflow-pool-service: Jobs; persistent-agent-pool-service: warm windows);
  * picking a pod, the row's lifecycle, slots, and count repair live here.
  */
-import { and, asc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { parseIntEnv, type ContainerHandle } from "@optio/shared";
 import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
@@ -313,15 +313,61 @@ export async function pickPod(
   return (await take(created)) ?? pickAgain();
 }
 
+/** A named StatefulSet repo pod is the only error row this pool may revive. */
+function namedStatefulSetRepoPod(
+  pod: AgentPod,
+): pod is AgentPod & { podName: string; statefulSetName: string } {
+  return (
+    pod.pool === "repo" &&
+    pod.managedBy === "statefulset" &&
+    typeof pod.podName === "string" &&
+    typeof pod.statefulSetName === "string"
+  );
+}
+
+/**
+ * Revive a stale error row only while the workload it observed is still the
+ * one named by the row. A status read can be slow: the health sweep may have
+ * moved the row to `provisioning` (404) or retirement/deletion may have
+ * claimed it meanwhile. The update is therefore conditional on the error
+ * state and the observed pod identity, and a lost race re-reads the row
+ * instead of overwriting the newer owner's state. Bare pods (whose creator or
+ * the cleanup worker commits to destroying them) and the other pools keep
+ * their own recovery lifecycle.
+ */
 async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
-  if (pod.state !== "error" || !pod.podName) return null;
+  if (pod.state !== "error" || !namedStatefulSetRepoPod(pod)) return null;
   if (!(await isRunning(pod))) return null;
   const [row] = await db
     .update(agentPods)
     .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
-    .where(eq(agentPods.id, pod.id))
+    .where(
+      and(
+        eq(agentPods.id, pod.id),
+        eq(agentPods.state, "error"),
+        eq(agentPods.pool, "repo"),
+        eq(agentPods.managedBy, "statefulset"),
+        eq(agentPods.podName, pod.podName),
+        eq(agentPods.statefulSetName, pod.statefulSetName),
+        pod.podId ? eq(agentPods.podId, pod.podId) : isNull(agentPods.podId),
+      ),
+    )
     .returning();
-  return row ?? null;
+  if (row) return row;
+
+  // Someone else moved the row while the status was in flight. Only hand out
+  // a row another healer made ready for this same pod; leave every other
+  // state (provisioning, terminating, replacement pod, gone) to its owner.
+  const latest = await getPod(pod.id);
+  if (
+    latest?.state === "ready" &&
+    namedStatefulSetRepoPod(latest) &&
+    latest.podName === pod.podName &&
+    latest.podId === pod.podId
+  ) {
+    return latest;
+  }
+  return null;
 }
 
 /** Block until a provisioning pod is ready (or failed, or gone). */

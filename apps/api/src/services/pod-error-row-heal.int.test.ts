@@ -1,29 +1,84 @@
 /**
  * An agent_pods row stuck in `error` while its real pod is back to running
- * (externally restored, restarted): picking must not throw fatally on the
- * stale row, it heals the row back to ready and uses the pod. A row whose
- * real pod is not running keeps today's behaviour (recover / delete path).
+ * (externally restored, restarted): only a named StatefulSet repo pod is
+ * healed back to ready and used. Bare pods and other pools keep their own
+ * recovery/teardown lifecycle — a status read must never revive a pod whose
+ * row has since moved on (sweep, retirement, deletion).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
 
+type Deferred = { promise: Promise<void>; resolve: () => void };
+type Gate = { entered: Deferred; release: Deferred };
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 const running = new Set<string>();
+const destroyed: string[] = [];
 let apiDown = false;
+let statusGate: (Gate & { name: string }) | null = null;
+let destroyGate: Gate | null = null;
+
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
     status: async (h: { name: string }) => {
       if (apiDown) throw Object.assign(new Error("Service Unavailable"), { code: 503 });
+      if (statusGate?.name === h.name) {
+        const gate = statusGate;
+        statusGate = null;
+        gate.entered.resolve();
+        await gate.release.promise;
+        return { state: "running" };
+      }
       if (!running.has(h.name)) throw Object.assign(new Error("pods not found"), { code: 404 });
       return { state: "running" };
+    },
+    destroy: async (h: { name: string }) => {
+      if (destroyGate) {
+        const gate = destroyGate;
+        destroyGate = null;
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
+      destroyed.push(h.name);
+      return true;
     },
   }),
 }));
 
+import { getRuntime } from "./container-service.js";
 import * as podPool from "./agent-pod-pool.js";
 
 let key = 0;
 const nextKey = () => `heal-key-${++key}-${Date.now()}`;
+
+function pauseStatus(name: string) {
+  const gate = { entered: deferred(), release: deferred() };
+  statusGate = { ...gate, name };
+  return gate;
+}
+
+function pauseDestroy() {
+  destroyGate = { entered: deferred(), release: deferred() };
+  return destroyGate;
+}
+
+async function waitFor(gate: Promise<void>, what: string) {
+  await Promise.race([
+    gate,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), 3_000),
+    ),
+  ]);
+}
 
 async function errorRow(
   poolKey: string,
@@ -49,7 +104,7 @@ async function errorRow(
   return row;
 }
 
-function creator(poolKey: string) {
+function creator(poolKey: string, pool: podPool.PodPool = "repo") {
   const created: number[] = [];
   return {
     created,
@@ -57,7 +112,7 @@ function creator(poolKey: string) {
       created.push(instanceIndex);
       const row = await podPool.insertPod({
         isolationKey: "test-boundary",
-        pool: "repo",
+        pool,
         poolKey,
         instanceIndex,
       });
@@ -95,7 +150,10 @@ function pick(
 
 beforeEach(() => {
   running.clear();
+  destroyed.length = 0;
   apiDown = false;
+  statusGate = null;
+  destroyGate = null;
 });
 
 describe("an error row whose real pod is running", () => {
@@ -127,28 +185,156 @@ describe("an error row whose real pod is running", () => {
   });
 });
 
-describe("non-repo pools", () => {
+describe("a status read that spans a change to the pod row", () => {
+  it("does not overwrite a provisioning state written by the health sweep while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    // Exactly the 404 branch of repo-cleanup-worker.ts: the sweep saw the pod
+    // gone and moved the same row to provisioning (to await auto-restart).
+    await db
+      .update(agentPods)
+      .set({
+        state: "provisioning",
+        activeCount: 0,
+        errorMessage: "Pod not found, may be restarting: 404",
+        updatedAt: new Date(),
+      })
+      .where(and(eq(agentPods.id, row.id), ne(agentPods.state, "terminating")));
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "provisioning",
+      podName: row.podName,
+      errorMessage: "Pod not found, may be restarting: 404",
+    });
+    expect(c.created).toEqual([]);
+  });
+
+  it("does not heal a pod whose identity was replaced while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    const gate = pauseStatus(row.podName!);
+    const replacement = `replacement-${row.podName}`;
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await db
+      .update(agentPods)
+      .set({ podName: replacement, podId: "replacement-uid", updatedAt: new Date() })
+      .where(eq(agentPods.id, row.id));
+    running.add(replacement);
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "error",
+      podName: replacement,
+      podId: "replacement-uid",
+    });
+    expect(c.created).toEqual([]);
+  });
+
+  it("takes the row another healer made ready while this status read was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await db
+      .update(agentPods)
+      .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
+      .where(eq(agentPods.id, row.id));
+    gate.release.resolve();
+
+    const picked = await picking;
+    expect(picked.id).toBe(row.id);
+    expect(picked.state).toBe("ready");
+    expect(await podPool.getPod(row.id)).toMatchObject({ state: "ready", errorMessage: null });
+    expect(c.created).toEqual([]);
+  });
+});
+
+describe("pods that are being torn down", () => {
+  it("dispatches a fresh pod while a bare repo pod is still being destroyed", async () => {
+    const k = nextKey();
+    // The state the cleanup worker commits before rt.destroy() (lines 168-182).
+    const row = await errorRow(k, { managedBy: "bare-pod", statefulSetName: null });
+    const c = creator(k);
+    const gate = pauseDestroy();
+    const destroying = (async () => {
+      const rt = getRuntime();
+      await rt.destroy({ id: row.podId ?? row.podName!, name: row.podName! });
+      await podPool.deletePod(row.id);
+    })();
+
+    try {
+      await waitFor(gate.entered.promise, "pod destruction to start");
+
+      const picked = await pick(k, {}, c);
+
+      expect(picked.id).not.toBe(row.id);
+      expect(picked.state).toBe("ready");
+      expect(await podPool.getPod(row.id)).toBeNull();
+      expect(c.created).toEqual([0]);
+    } finally {
+      gate.release.resolve();
+      await destroying;
+    }
+    expect(destroyed).toContain(row.podName);
+  });
+
+  it("does not heal a bare repo pod whose running pod is still listed", async () => {
+    const k = nextKey();
+    const row = await errorRow(k, { managedBy: "bare-pod", statefulSetName: null });
+    const c = creator(k);
+
+    const picked = await pick(k, {}, c);
+
+    expect(picked.id).not.toBe(row.id);
+    expect(await podPool.getPod(row.id)).toBeNull();
+  });
+});
+
+describe("non-repo pools keep their own lifecycle", () => {
   it.each(["standalone", "persistent-agent"] as const)(
-    "pickPod heals a running pod's error row in the %s pool too",
+    "does not heal a running error row in the %s pool",
     async (pool) => {
       const k = nextKey();
-      const row = await errorRow(k, { pool });
+      const row = await errorRow(k, {
+        pool,
+        managedBy: pool === "persistent-agent" ? "job" : "bare-pod",
+        statefulSetName: null,
+        jobName: pool === "persistent-agent" ? `job-${k}` : null,
+      });
+      const c = creator(k, pool);
 
       const picked = await podPool.pickPod(pool, k, {
         isolationKey: "test-boundary",
         maxAgentsPerPod: 2,
         maxPodInstances: 1,
-        create: async () => {
-          throw new Error("a running pod must be healed instead of creating one");
-        },
+        create: c.create,
       });
 
-      expect(picked.id).toBe(row.id);
+      expect(picked.id).not.toBe(row.id);
       expect(picked.state).toBe("ready");
-      expect(await podPool.getPod(row.id)).toMatchObject({
-        state: "ready",
-        errorMessage: null,
-      });
+      expect(await podPool.getPod(row.id)).toBeNull();
+      expect(c.created).toEqual([0]);
     },
   );
 });
