@@ -20,6 +20,9 @@ export interface PullRequest {
   draft: boolean;
   headSha: string;
   baseBranch: string;
+  /** The target repository, independent of the head fork. */
+  baseRepo?: string;
+  baseRepoId?: string;
   /** The PR's head / source branch, when the platform reports it. */
   headBranch?: string;
   /** `owner/repo` the head branch lives in (differs from the base repo for a fork), when known. */
@@ -35,11 +38,34 @@ export interface PullRequest {
 export interface CICheck {
   name: string;
   status: "queued" | "in_progress" | "completed";
-  conclusion: "success" | "failure" | "skipped" | "cancelled" | null;
+  /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
+  conclusion:
+    | "success"
+    | "neutral"
+    | "skipped"
+    | "failure"
+    | "cancelled"
+    | "timed_out"
+    | "action_required"
+    | "startup_failure"
+    | "stale"
+    | null;
+}
+
+/** Provider statuses for display, separate from the watcher's merge-policy inputs. */
+export interface PrCheckDetails {
+  checks: { name: string; status: string; url?: string; optional?: boolean }[];
+  /** One source was unavailable or the page limit may have hidden checks. */
+  partial: boolean;
+  /** GitHub only granted access to workflow summaries. */
+  workflowsOnly?: boolean;
 }
 
 export interface Review {
   author: string;
+  /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+  authorId?: string;
+  commitId?: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
   body: string;
 }
@@ -128,7 +154,14 @@ export interface GitPlatform {
    * newest pages first, bounded. Platforms that can't filter return [].
    */
   findPullRequestsByHeadPrefix(ri: RepoIdentifier, prefix: string): Promise<PullRequest[]>;
-  getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]>;
+  getCheckDetails?(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails>;
+  /** The final merge check must include all CI sources and refuse incomplete results. */
+  getCIChecks(
+    ri: RepoIdentifier,
+    commitSha: string,
+    options?: { forMerge: boolean },
+  ): Promise<CICheck[]>;
+  canApprove?(ri: RepoIdentifier, review: Review): Promise<boolean>;
   getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]>;
   getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]>;
   getIssueComments(ri: RepoIdentifier, issueOrPrNumber: number): Promise<IssueComment[]>;

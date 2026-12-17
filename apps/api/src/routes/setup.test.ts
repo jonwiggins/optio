@@ -173,7 +173,7 @@ describe("GET /api/setup/status", () => {
     expect(res.json().steps.anyAgentKey.done).toBe(true);
   });
 
-  it("detects Codex app-server mode by name when CODEX_AUTH_MODE cannot be decrypted", async () => {
+  it("keeps an old installation reachable without reporting app-server as a usable agent credential", async () => {
     mockListSecrets.mockResolvedValue([
       { name: "GITHUB_TOKEN" },
       { name: "CODEX_AUTH_MODE" },
@@ -185,8 +185,9 @@ describe("GET /api/setup/status", () => {
     const res = await app.inject({ method: "GET", url: "/api/setup/status" });
 
     expect(res.json().isSetUp).toBe(true);
-    expect(res.json().steps.codexAppServer.done).toBe(true);
-    expect(res.json().steps.anyAgentKey.done).toBe(true);
+    expect(res.json().steps.codexAppServer).toBeUndefined();
+    expect(res.json().steps.anyAgentKey.done).toBe(false);
+    expect(mockRetrieveSecret).not.toHaveBeenCalled();
   });
 
   it("detects Gemini Vertex AI mode by name when GEMINI_AUTH_MODE cannot be decrypted", async () => {

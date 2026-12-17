@@ -14,9 +14,9 @@ struct WorkDestinationView: View {
         case .blueprint(let id): ScheduledDetailView(configId: id)
         case .job(let id): JobDetailView(jobId: id)
         case .jobRun(let jobId, let runId): JobRunDetailView(jobId: jobId, runId: runId)
-        case .localTerminal(let id): LocalTerminalScreen(terminalId: id, focusComposer: compose)
+        case .localTerminal(let id): LocalTerminalScreen(terminalId: id, focusComposer: compose).id(id)
         case .localBlueprint(let id): LocalBlueprintDestination(blueprintId: id)
-        case .podSession(let id): SessionDetailView(sessionId: id)
+        case .podSession(let id): SessionDetailView(sessionId: id).id(id)
         case .agent(let id): AgentDetailView(agentId: id, focusComposer: compose)
         }
     }

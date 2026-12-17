@@ -1,4 +1,5 @@
-export type ClaudeAuthMode = "api-key" | "max-subscription" | "vertex-ai" | "bedrock";
+export type ClaudeAuthMode =
+  "api-key" | "oauth-token" | "max-subscription" | "vertex-ai" | "bedrock";
 export type CodexAuthMode = "api-key" | "app-server" | "bedrock";
 export type CopilotAuthMode = "github-token";
 export type GeminiAuthMode = "api-key" | "vertex-ai";

@@ -52,8 +52,8 @@ data:
 
 ---
 
-{{/* ── Redis auth password Secret ────────────────────────────────────── */}}
-{{- if .Values.redis.auth.enabled }}
+{{/* ── Redis auth password Secret (none with redis.auth.existingSecret) ── */}}
+{{- if and .Values.redis.auth.enabled (not .Values.redis.auth.existingSecret) }}
 {{- $existingAuth := lookup "v1" "Secret" .Values.namespace (printf "%s-redis-auth" .Release.Name) }}
 {{- if $existingAuth }}
 apiVersion: v1

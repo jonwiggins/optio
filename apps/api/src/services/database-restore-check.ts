@@ -322,7 +322,7 @@ export async function dropDrillDatabase(liveUrl: string, database: string): Prom
 
 /**
  * The restore in the action log (`optio_actions`): with no workspace and no
- * person (an operator's action, shown to admins only), naming the dump and
+ * person (an operator's action, shown to deployment admins only), naming the dump and
  * where the database as it was is kept. The names go in `result`: `params`
  * keeps only its allow-listed fields. Everything else the log held since the
  * dump went with the restore.

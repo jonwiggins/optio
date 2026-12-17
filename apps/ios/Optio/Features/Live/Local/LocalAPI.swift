@@ -189,6 +189,23 @@ extension APIClient {
         try await delete("/api/local/terminals/\(id)")
     }
 
+    private struct RenameLocalTerminalBody: Encodable { var title: String }
+
+    /// Rename a session (`PATCH /api/local/terminals/:id`, the web's title editor).
+    func renameLocalTerminal(_ id: String, title: String) async throws -> LocalTerminal {
+        try await patch("/api/local/terminals/\(id)", body: RenameLocalTerminalBody(title: title), as: TerminalEnvelope.self).terminal
+    }
+
+    private struct ResumeEnvelope: Decodable { let terminal: LocalTerminal; let reused: Bool? }
+
+    /// "Resume chat": a new interactive terminal that continues the agent's own
+    /// session (`claude --resume`). `reused` when a resume that hasn't ended
+    /// already exists — that one is returned instead of a second.
+    func resumeLocalTerminal(_ id: String) async throws -> (terminal: LocalTerminal, reused: Bool) {
+        let r = try await post("/api/local/terminals/\(id)/resume", body: Empty(), as: ResumeEnvelope.self)
+        return (r.terminal, r.reused ?? false)
+    }
+
     /// Pin a session to the top of every list until it is unpinned (`pinnedAt` set).
     func pinLocalTerminal(_ id: String) async throws -> LocalTerminal {
         try await post("/api/local/terminals/\(id)/pin", as: TerminalEnvelope.self).terminal
@@ -368,6 +385,12 @@ enum LocalPresentation {
     static func canKill(_ t: LocalTerminal) -> Bool { t.state == .running || t.state == .launching }
     static func canDelete(_ t: LocalTerminal) -> Bool { t.state == .exited || t.state == .error || t.state == .pending }
     static func isDead(_ t: LocalTerminal) -> Bool { t.state == .exited || t.state == .error }
+    /// A finished Claude Code / Codex run whose agent reported its own session
+    /// id can be picked up again as a chat (terminal-pane.tsx `canResume`).
+    static func canResume(_ t: LocalTerminal) -> Bool {
+        guard t.state == .exited, case .agent(let spec) = t.spec, t.agentSessionId?.isEmpty == false else { return false }
+        return spec.agent == .claudeCode || spec.agent == .codex
+    }
 
     static func spawnSourceIcon(_ s: LocalSpawnSource) -> String {
         switch s {

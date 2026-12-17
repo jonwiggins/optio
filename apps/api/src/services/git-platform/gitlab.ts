@@ -7,6 +7,7 @@ import type {
   RepoIdentifier,
   PullRequest,
   CICheck,
+  PrCheckDetails,
   Review,
   InlineComment,
   IssueComment,
@@ -289,6 +290,42 @@ export class GitLabPlatform implements GitPlatform {
       if (data.length < 100) break;
     }
     return out;
+  }
+
+  /** Keep manual, cancelled and allowed failures distinct from the pipeline verdict. */
+  async getCheckDetails(ri: RepoIdentifier, commitSha: string): Promise<PrCheckDetails> {
+    const pipeline = await this.pipelineFor(ri, commitSha);
+    if (!pipeline) return { checks: [], partial: false };
+    const base = `/pipelines/${pipeline.id}`;
+    const [jobs, triggers] = await Promise.allSettled([
+      this.fetchPages(ri, `${base}/jobs`),
+      this.fetchPages(ri, `${base}/bridges`).catch((err) => {
+        if (!(err instanceof GitLabApiError && err.status === 404)) throw err;
+        return this.fetchPages(ri, `${base}/trigger_jobs`);
+      }),
+    ]);
+    const checks: PrCheckDetails["checks"] = [];
+    let partial = false;
+    for (const result of [jobs, triggers]) {
+      if (result.status === "rejected") {
+        partial = true;
+        continue;
+      }
+      if (result.value.length >= 500) partial = true;
+      for (const job of result.value) {
+        checks.push({
+          name: job.name,
+          status: job.status,
+          url: job.web_url,
+          optional: job.allow_failure === true,
+        });
+      }
+    }
+    if (!checks.length && pipeline.status) {
+      checks.push({ name: `Pipeline #${pipeline.id}`, status: pipeline.status });
+    }
+    if (!checks.length && partial) throw new Error("Could not read CI jobs");
+    return { checks, partial };
   }
 
   async getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]> {

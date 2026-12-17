@@ -38,6 +38,15 @@ their secrets / providers / connections; `owner: "me"`; making work personal).
   events for other viewers) — and read-only to admins. Cancel / retry / run
   now / review are the owner's alone. Cost analytics count it in the
   workspace's totals.
+- **Private Job and connection activity** is visible only to its owner, even
+  when an admin performs the action. This includes actions on runs, triggers
+  and connection assignments. The action log, activity feed, counts and
+  live activity stream check both the owner recorded at the time and the
+  current owner. Sharing or deleting the resource keeps private entries
+  private. For older entries, Optio looks up the surviving resource at
+  upgrade time. Entries with no verifiable owner or workspace stay hidden
+  from signed-in users. Local development with authentication disabled
+  retains an unfiltered action log.
 - **A private persistent agent** accepts messages from its owner and from the
   owner's other private agents; the organization's agents reach only the
   organization's (`/api/internal/persistent-agents/send|broadcast`).
@@ -46,7 +55,10 @@ their secrets / providers / connections; `owner: "me"`; making work personal).
   returns the organization's (instance-wide `global` rows and this
   workspace's repo-scoped rows), the caller's own, and — for an admin —
   members' private secrets by name. An admin deletes someone's with
-  `DELETE /api/secrets/:name?scope=user&userId=<owner>`.
+  `DELETE /api/secrets/:name?scope=user&userId=<owner>` — only a member's
+  (`getMembershipRole`): a deployment admin who is admin of every workspace
+  (`OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES`, `docs/sign-in.md`) without
+  belonging to it keeps their own private secrets out of its admins' reach.
 - **The deployment's own** — global secrets (no workspace, written by a
   deployment admin) — belong to the founding workspace (the oldest;
   `foundingWorkspaceId`, the rule `requireDeploymentAdmin` uses). Work

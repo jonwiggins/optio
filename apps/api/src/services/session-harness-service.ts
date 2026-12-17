@@ -1,14 +1,20 @@
 /** Interactive work runs the same harnesses and MCP environment as other pod work. */
+import {
+  agentTerminalEnabled,
+  rememberTerminalState,
+  type TerminalState,
+} from "./agent-terminal.js";
+import { agentTerminalCommand, terminalReader } from "./agent-terminal-command.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { getAdapter } from "@optio/agent-adapters";
 import { DEFAULT_MAX_TURNS_CODING, getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { STDIN_EOF_SENTINEL } from "@optio/container-runtime";
 import { db } from "../db/client.js";
-import { interactiveSessions, repos } from "../db/schema.js";
+import { interactiveSessions } from "../db/schema.js";
 import { createSession, getSession, listSessionChatEvents } from "./interactive-session-service.js";
 import { getSettings } from "./optio-settings-service.js";
-import { getOrCreateWorkflowPod } from "./workflow-pool-service.js";
+import { sessionRepo, sessionPod, sessionGitEnv } from "./session-pod.js";
 import { acquireSlot, releaseSlot, podHandle } from "./agent-pod-pool.js";
 import { getRuntime } from "./container-service.js";
 import { pooledAgentEnv } from "./pooled-agent-env.js";
@@ -25,12 +31,14 @@ import {
   finishSessionTurn,
   broadcastSessionChat,
   watchTurnControl,
+  turnShouldStop,
 } from "./session-turn-service.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
 
 const OPTIO_SESSION_PROMPT = `You are Optio, the user's assistant for managing work in Optio.
 Use the optio-controller MCP tools to discover, create and manage work. Work has five independent attributes: Who (harness/model), What (prompt), When (manual now or a trigger), Where (pod or the user's machine, optionally a repo), and Then (how the work ends).
+When asked to update Optio itself or check its version, use optio_plan_instance_update or optio_get_instance_update if available. These are read-only previews. Never claim an update was started. If unavailable, explain that the deployment operator manages upgrades. Never use the shell, other agents, work creation or another API to change this installation.
 Choose Then from the user's intent:
 - waits-for-me: an interactive conversation/session the user can return to and send more messages. Use this when asked to open/start a session, chat with an agent, or work interactively. A session is saved; it does not need to be a persistent agent to keep its history.
 - exits: a finite assignment that finishes. Scheduling or repeating an assignment uses When, not a persistent agent.
@@ -120,6 +128,12 @@ export async function runHarnessSession(
   if (!claim.accepted) throw new Error(claim.reason);
   const turnId = claim.turn.id;
   let completed = false;
+  let native = false;
+  const publishTerminal = async (state: TerminalState) => {
+    await rememberTerminalState(turnId, state);
+    broadcastSessionChat(sessionId, { type: "agent_terminal", turnId, state });
+  };
+  let blocked: "error" | "credentials" | undefined;
   let podId: string | undefined;
   let stopWatch: (() => void) | undefined;
   let stopRun: (() => Promise<void>) | undefined;
@@ -177,29 +191,23 @@ export async function runHarnessSession(
         content: e.content,
       }));
     while (JSON.stringify(transcript).length > 100000) transcript.shift();
-    const fullPrompt = `${session.initialPrompt}\n\nPrevious conversation (JSON data):\n${JSON.stringify(transcript)}\n\nCurrent user request:\n${prompt}`;
+    // For a repository chat the saved prompt is the optional first
+    // message. It must not also run as hidden instructions on every turn.
+    const instructions = session.repoUrl && !session.assistant ? "" : session.initialPrompt;
+    const fullPrompt = `${instructions}\n\nPrevious conversation (JSON data):\n${JSON.stringify(transcript)}\n\nCurrent user request:\n${prompt}`;
     await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",
+      provisioning: !!session.repoUrl,
       runtime,
       model: String(
         session.agentOptions?.[getProviderCatalog(providerForAgentType(runtime))!.modelField] ?? "",
       ),
     });
-    const [repo] = session.repoUrl
-      ? await db
-          .select()
-          .from(repos)
-          .where(
-            and(
-              eq(repos.repoUrl, session.repoUrl),
-              session.workspaceId
-                ? eq(repos.workspaceId, session.workspaceId)
-                : isNull(repos.workspaceId),
-            ),
-          )
-      : [];
+    native = agentTerminalEnabled(session);
+    if (native) await publishTerminal("starting");
+    const repo = await sessionRepo(session);
     const env = await pooledAgentEnv(
       { agentRuntime: runtime, agentOptions: session.agentOptions },
       fullPrompt,
@@ -225,47 +233,25 @@ export async function runHarnessSession(
     );
     // The assistant's step limit (5–50) is meant for chat. A repo session does
     // coding work and gets the same limit as a coding task.
-    const command = buildPooledAgentCommand(runtime, env, {
-      maxTurns: session.assistant
-        ? settings.maxTurns
-        : (repo?.maxTurnsCoding ?? DEFAULT_MAX_TURNS_CODING),
-      label: "interactive session",
-    });
+    const maxTurns = session.assistant
+      ? settings.maxTurns
+      : (repo?.maxTurnsCoding ?? DEFAULT_MAX_TURNS_CODING);
+    const command = native
+      ? agentTerminalCommand(runtime, env, turnId, maxTurns)
+      : buildPooledAgentCommand(runtime, env, { maxTurns, label: "interactive session" });
     const runDir = runHome(turnId).podDir;
     const initialStdin =
-      (runtime === "claude-code" ? buildInitialClaudeStreamMessage(fullPrompt) : "") +
+      (!native && runtime === "claude-code" ? buildInitialClaudeStreamMessage(fullPrompt) : "") +
       STDIN_EOF_SENTINEL +
       "\n";
     // Every user-controlled harness runs outside the API process. Native shell
     // and filesystem tools can bypass a prompt/MCP allowlist and otherwise read
     // the API's service-account token, environment and other users' run files.
     // Legacy OPTIO_ASSISTANT_PLACEMENT=api-pod must not restore that boundary.
-    const pod = await getOrCreateWorkflowPod(sessionId, {
-      workspaceId: session.workspaceId,
-      ownerUserId: session.userId,
-      credentialProfile: { runtime, options: session.agentOptions },
-      maxAgentsPerPod: 1,
-      imageConfig: repo?.imagePreset
-        ? { preset: repo.imagePreset as import("@optio/shared").PresetImageId }
-        : undefined,
-    });
+    const pod = await sessionPod(session, repo, "turn");
     await acquireSlot(pod.id);
     podId = pod.id;
-    await db
-      .update(interactiveSessions)
-      .set({ podId: pod.id })
-      .where(eq(interactiveSessions.id, sessionId));
-    if (session.repoUrl) {
-      env.OPTIO_REPO_URL = session.repoUrl;
-      env.OPTIO_REPO_BRANCH = session.branch || repo?.defaultBranch || "main";
-      const { applyGitAccess } = await import("./git-access-env.js");
-      await applyGitAccess(env, {
-        workspaceId: session.workspaceId,
-        ownerUserId: session.userId,
-        repoUrl: session.repoUrl,
-        helper: false,
-      });
-    }
+    if (session.repoUrl) await sessionGitEnv(session, env);
     const rt = getRuntime();
     const handle = podHandle(pod);
     const script = buildPooledStartScript({
@@ -273,26 +259,52 @@ export async function runHarnessSession(
       runId: turnId,
       workDir: session.worktreePath!,
       agentCommand: command,
-      checkout: !!session.repoUrl,
+      checkout: session.repoUrl ? "session" : false,
     });
+    // Recheck after provisioning, including a policy change during setup.
+    if (session.repoUrl) await sessionRepo(session);
+    if (native && (await turnShouldStop(turnId)))
+      throw new Error("Session turn cancelled before startup.");
     const started = await rt.startRun(handle, { runId: turnId, runDir, script, initialStdin });
     stopRun = async () => {
       await rt.killRun(handle, { runId: turnId, runDir, pid: started.pid, signal: "TERM" });
     };
     stopWatch = watchTurnControl(sessionId, turnId, () => {
-      void stopRun?.();
+      void stopRun?.().catch(() => {});
     });
     timer = setTimeout(() => {
-      void stopRun?.();
+      void stopRun?.().catch(() => {});
     }, 20 * 60_000);
     timer.unref();
     const attached = await rt.attachRun(handle, { runId: turnId, runDir, fromByte: 0 });
+    if (session.repoUrl)
+      broadcastSessionChat(sessionId, { type: "status", status: "thinking", provisioning: false });
+    const terminal = native
+      ? terminalReader(publishTerminal, (event) => sessionFrame(sessionId, event))
+      : undefined;
     const parse = getEventParser(runtime);
     const usage = getAdapter(runtime).createResultParser();
     let buffer = "";
     const line = async (value: string) => {
-      usage.push(value);
+      if (terminal) return terminal.line(value);
+      if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
       for (const entry of parse(value, sessionId).entries) {
+        if (entry.metadata?.subagent) {
+          await sessionFrame(sessionId, {
+            type: "subagent",
+            content: entry.content,
+            batch: entry.metadata.subagent,
+          });
+          continue;
+        }
+        if (session.repoUrl && (entry.type === "tool_use" || entry.type === "tool_result")) {
+          // Commands and output can include arbitrary credentials. Emit only
+          // activity, before sessionFrame persists and broadcasts the frame.
+          await sessionFrame(sessionId, {
+            type: entry.type,
+            content: entry.type === "tool_use" ? "Running a tool" : "Tool returned a result",
+          });
+        }
         if (entry.type === "text" && entry.content && !entry.content.startsWith("[optio]"))
           await sessionFrame(sessionId, { type: "text", content: entry.content + "\n" });
         if (entry.type === "error")
@@ -300,18 +312,26 @@ export async function runHarnessSession(
       }
     };
     try {
+      const decoder = new TextDecoder();
       for await (const chunk of attached.output) {
-        buffer += chunk.toString();
+        buffer += decoder.decode(chunk, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
+        if (terminal && buffer.length > 1024 * 1024)
+          throw new Error("Agent terminal event too large.");
         for (const value of lines) await line(value);
       }
+      buffer += decoder.decode();
       if (buffer) await line(buffer);
       const exit = await attached.exit;
-      const result = usage.finish(exit.kind === "exited" ? exit.code : 1);
+      const result = (terminal ?? usage).finish(exit.kind === "exited" ? exit.code : 1);
       const { recordSessionUsage } = await import("../ws/session-chat.js");
       await recordSessionUsage(turnId, sessionId, result);
-      completed = exit.kind === "exited" && exit.code === 0 && result.success;
+      completed =
+        exit.kind === "exited" &&
+        exit.code === 0 &&
+        result.success &&
+        (!native || !(await turnShouldStop(turnId)));
       if (!completed)
         throw new Error(
           result.error ||
@@ -321,18 +341,33 @@ export async function runHarnessSession(
       attached.close();
     }
   } catch (err) {
+    await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
+    const message = err instanceof Error ? err.message : "Session failed";
+    blocked =
+      /Secret not found|no .* secret found|auth failed|credential .*removed|missing (?:api key|credential)/i.test(
+        message,
+      )
+        ? "credentials"
+        : "error";
     await sessionFrame(sessionId, {
       type: "error",
-      message: err instanceof Error ? err.message : "Session failed",
+      requestId,
+      blocked,
+      message,
     });
-    await stopRun?.().catch(() => {});
   } finally {
     clearTimeout(timer);
     stopWatch?.();
     await expireSessionApprovals(turnId);
     if (podId) await releaseSlot(podId).catch(() => {});
+    if (native) await publishTerminal("ended");
     await finishSessionTurn(turnId, completed);
-    broadcastSessionChat(sessionId, { type: "status", status: "ready" });
+    broadcastSessionChat(sessionId, {
+      type: "status",
+      status: "ready",
+      blocked,
+      recoverStart: !completed && sessionId === requestId,
+    });
   }
 }

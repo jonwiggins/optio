@@ -19,6 +19,7 @@ import {
   shellQuote,
   type PresetImageId,
   type WorkSettings,
+  type LocalTranscriptEntry,
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
@@ -241,21 +242,31 @@ export async function endSession(id: string) {
   const { interruptSessionChat } = await import("./session-turn-service.js");
   await closeSessionStreams("pod", id);
   await interruptSessionChat(id);
-  if (session.podId) {
+  if (updated.podId) {
     try {
       const { getRuntime } = await import("./container-service.js");
       const { podHandle } = await import("./agent-pod-pool.js");
-      const pod = await getPod(session.podId);
+      const pod = await getPod(updated.podId);
       if (pod?.podName) {
         const exec = await getRuntime().exec(podHandle(pod), [
           "bash",
           "-c",
-          ["", "-terminal-1", "-terminal-2"]
-            .map(
+          [
+            ...(session.agentRuntime &&
+            session.repoUrl &&
+            pod.pool === "standalone" &&
+            pod.poolKey === session.id
+              ? [
+                  "exec 9>/workspace/.session-shell.lock",
+                  "flock 9",
+                  "touch /workspace/.session-ended",
+                ]
+              : []),
+            ...["", "-terminal-1", "-terminal-2"].map(
               (suffix) =>
-                `tmux -L optio kill-session -t ${shellQuote(`session-${id}${suffix}`)} 2>/dev/null || true`,
-            )
-            .join("\n"),
+                `tmux -L optio kill-session -t ${shellQuote(`session-${session.id}${suffix}`)} 2>/dev/null || true`,
+            ),
+          ].join("\n"),
         ]);
         exec.stdout.resume();
         exec.stderr.resume();
@@ -467,6 +478,40 @@ export async function appendSessionChatEvent(input: AppendSessionChatEventInput)
   return event;
 }
 
+/** Latest recorded summary per native child, without fetching tool outputs to populate the rail. */
+export async function listSessionSubagents(sessionId: string) {
+  const summary = sql<
+    import("@optio/shared").SessionSubagent
+  >`${sessionChatEvents.metadata} #> '{frame,batch,agent}'`;
+  const id = sql`${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}'`;
+  const rows = await db
+    .selectDistinctOn([id], { summary })
+    .from(sessionChatEvents)
+    .where(and(eq(sessionChatEvents.sessionId, sessionId), sql`${id} is not null`))
+    .orderBy(id, desc(sessionChatEvents.seq));
+  return rows.map((row) => row.summary);
+}
+
+/** Read only this child's retained entries, even after the parent socket closes. */
+export async function sessionSubagentHistory(
+  sessionId: string,
+  agentId: string,
+  after: number,
+  limit: number,
+) {
+  const rows = await db.execute<{ entry: LocalTranscriptEntry }>(sql`
+    select distinct on ((entry->>'seq')::int) entry
+    from ${sessionChatEvents}
+    cross join lateral jsonb_array_elements(${sessionChatEvents.metadata} #> '{frame,batch,entries}') as entry
+    where ${sessionChatEvents.sessionId} = ${sessionId}
+      and ${sessionChatEvents.metadata} #>> '{frame,batch,agent,id}' = ${agentId}
+      and (entry->>'seq')::int > ${after}
+    order by (entry->>'seq')::int, ${sessionChatEvents.seq}
+    limit ${limit}
+  `);
+  return rows.map((row) => row.entry);
+}
+
 /**
  * A session's chat history: the newest `limit` events (default 1000, at most
  * the retention cap), oldest first. A long session keeps up to
@@ -475,7 +520,7 @@ export async function appendSessionChatEvent(input: AppendSessionChatEventInput)
  */
 export async function listSessionChatEvents(
   sessionId: string,
-  opts?: { limit?: number; beforeSeq?: number },
+  opts?: { limit?: number; beforeSeq?: number; includeInstanceUpdates?: boolean },
 ) {
   const limit = Math.min(opts?.limit ?? 1000, MAX_SESSION_CHAT_EVENTS);
   const newestFirst = await db
@@ -485,6 +530,11 @@ export async function listSessionChatEvents(
       and(
         eq(sessionChatEvents.sessionId, sessionId),
         opts?.beforeSeq !== undefined ? lt(sessionChatEvents.seq, opts.beforeSeq) : undefined,
+        // Keep both the structured card and its summary out of generic chat
+        // history, delegated reads and future harness prompts.
+        opts?.includeInstanceUpdates
+          ? undefined
+          : sql`${sessionChatEvents.metadata} #> '{frame,instanceUpdate}' IS NULL`,
       ),
     )
     // seq breaks ties: several events share one millisecond.

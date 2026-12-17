@@ -31,7 +31,10 @@ final class LocalTranscriptModel {
         LocalTranscriptLog.entries(entries, terminalId: terminalId) + outbox.logEntries(terminalId: terminalId)
     }
 
-    func send(_ text: String, transport: (String) async throws -> Void) async {
+    /// Whether the transport acknowledged the message; a failure leaves it in
+    /// the outbox as uncertain.
+    @discardableResult
+    func send(_ text: String, transport: (String) async throws -> Void) async -> Bool {
         let id = outbox.begin(text, afterSeq: entries.last?.seq ?? 0)
         sendRevision += 1
         do {
@@ -40,10 +43,12 @@ final class LocalTranscriptModel {
             // Fetch the echo promptly without keeping the composer busy for a
             // second network round trip. The regular poll also covers a race.
             Task { [weak self] in await self?.fetchMore() }
+            return true
         } catch {
             // A transport failure can happen after input reached the terminal.
             // Preserve the message, but never automatically submit it again.
             outbox.settle(id, delivery: .uncertain)
+            return false
         }
     }
 

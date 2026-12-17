@@ -2,7 +2,15 @@
 import { Combobox } from "@/components/ui/combobox";
 
 import { workHref } from "@/lib/work-href";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -11,12 +19,16 @@ import {
   GITHUB_REVIEW_STATES,
   getProviderCatalog,
   isSelfSecretTriggerType,
+  promptDeliveryFor,
+  promptSkills,
   providerForAgentType,
   type AgentCredential,
   type AgentCredentialMethodOption,
+  type KeywordContext,
   type ModelProvider,
   type PickableSecret,
   type SelfSecretTriggerType,
+  type WorkEnvironmentOptions,
   type WorkFormDefaults,
 } from "@optio/shared";
 import {
@@ -34,6 +46,8 @@ import {
   History,
   Link2,
   Loader2,
+  Columns2,
+  Rows3,
   LogOut,
   MessageSquare,
   Play,
@@ -47,6 +61,7 @@ import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { ModeCard } from "@/components/mode-card";
 import { NumberInput } from "@/components/number-input";
+import { useWorkLayout, type WorkLayout } from "./use-work-layout";
 import { WorkSection as Section } from "./work-section";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
@@ -76,6 +91,7 @@ import { useLocalHosts } from "@/hooks/use-local-hosts";
 import { useFeatures } from "@/hooks/use-features";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import {
+  DEFAULT_EVENT_CONFIG,
   EMPTY_DRAFT,
   IDENTITY_KEY,
   KIND_NOUN,
@@ -85,6 +101,8 @@ import {
   TERMINAL,
   TRIGGER_PARAMS,
   draftForFeatures,
+  draftAvailable,
+  presetsFor,
   whenTypesFor,
   describe,
   deriveKind,
@@ -138,6 +156,7 @@ import { detailHref, type EditTarget } from "./load";
 import { OwnerRow, SignInRow } from "./who-extras";
 import { AddCredentialDialog } from "./add-credential-dialog";
 import { EnvironmentPanel } from "./environment-panel";
+import { PromptEditor } from "@/components/prompt-editor/prompt-editor";
 
 /**
  * The one creation form. Configure When, Where, Who, What, Then, and Name
@@ -191,20 +210,6 @@ const WHEN_META: Record<WhenType, { label: string; icon: ReactNode }> = {
   alertmanager: { label: "Alertmanager", icon: <TriggerIcon type="alertmanager" /> },
   datadog: { label: "Datadog", icon: <TriggerIcon type="datadog" /> },
   jenkins: { label: "Jenkins", icon: <TriggerIcon type="jenkins" /> },
-};
-
-const DEFAULT_EVENT_CONFIG: Record<EventTriggerType, Record<string, unknown>> = {
-  github: { events: ["review_requested", "mentioned"], login: "" },
-  gitlab: { events: ["review_requested", "mentioned"], username: "" },
-  slack: { channelId: "", mentionOnly: false },
-  linear: { events: ["assigned", "mentioned"], user: "" },
-  jira: { events: ["assigned", "mentioned"], user: "" },
-  pylon: { events: [] },
-  pagerduty: { events: ["incident.triggered"] },
-  sentry: { events: ["issue_created"] },
-  alertmanager: { events: ["firing"] },
-  datadog: { events: ["triggered"] },
-  jenkins: { events: ["failed"] },
 };
 
 /** What the identity field asks for, per event type that has one. */
@@ -275,8 +280,17 @@ const THEN_CARDS: Record<
 export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const router = useRouter();
   const locked = edit?.kind ?? null;
-  const [draft, setDraftRaw] = useState<WorkDraft>(() =>
-    edit ? edit.draft : normalize(PRESETS[0].apply(EMPTY_DRAFT)),
+  const { features, loaded: featuresLoaded } = useFeatures();
+  const examples = useMemo(() => presetsFor(features), [features]);
+  // Apply the deployment's choices to all new drafts, including presets and
+  // asynchronously restored defaults. An edit keeps the saved definition.
+  const [draft, setDraftRaw] = useReducer(
+    (current: WorkDraft, change: (d: WorkDraft) => WorkDraft) => {
+      const next = change(current);
+      return edit ? next : draftForFeatures(next, features);
+    },
+    edit,
+    (initial) => (initial ? initial.draft : normalize(PRESETS[0].apply(EMPTY_DRAFT))),
   );
   const [preset, setPreset] = useState<string | null>(edit ? null : PRESETS[0].id);
   const [submitting, setSubmitting] = useState(false);
@@ -298,10 +312,12 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const [workCount, setWorkCount] = useState<number | null>(null);
   // The signed-in account: its provider handle (GitHub login) prefills "about
   // you" event triggers; an admin may make organization secrets.
-  const { user: me, userId, isAdmin } = useCurrentUser();
-  const { features } = useFeatures();
+  const { user: me, userId, authDisabled, loaded, canManageDeploymentSecrets } = useCurrentUser();
+  const { layout, setLayout } = useWorkLayout(userId, authDisabled);
+  const compact = !edit && layout === "compact";
   useEffect(() => {
-    if (!edit) setDraftRaw((draft) => draftForFeatures(draft, features));
+    // Reconcile the initial draft and a fresh response from /api/features.
+    if (!edit) setDraftRaw((current) => current);
   }, [features, edit]);
 
   // Model providers you can pick, and secret names a pod can get (never values).
@@ -322,9 +338,20 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const [ownerNote, setOwnerNote] = useState<string | null>(null);
   // What the runtime can sign in with — its keys and tokens, Bedrock providers —
   // for the work's owner (never values), and what `+` can add.
-  const [credentials, setCredentials] = useState<AgentCredential[]>([]);
-  const [addable, setAddable] = useState<AgentCredentialMethodOption[]>([]);
-  const [credentialsLoaded, setCredentialsLoaded] = useState(false);
+  const [credentialResult, setCredentialResult] = useState<{
+    runtime: string;
+    owner: WorkDraft["owner"];
+    credentials: AgentCredential[];
+    addable: AgentCredentialMethodOption[];
+    failed?: boolean;
+  } | null>(null);
+  const [credentialAttempt, setCredentialAttempt] = useState(0);
+  // A previous runtime or owner may still have a result until the effect runs.
+  const signIns =
+    credentialResult?.runtime === draft.runtime && credentialResult.owner === draft.owner
+      ? credentialResult
+      : null;
+  const credentials = signIns?.credentials ?? [];
   const [addCredential, setAddCredential] = useState(false);
   const { hosts, loading: hostsLoading } = useLocalHosts();
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -375,34 +402,30 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   }, []);
 
   // The sign-ins follow the runtime and the owner (yours are offered for your work).
+  const { runtime, owner } = draft;
   useEffect(() => {
-    if (draft.runtime === TERMINAL) {
-      setCredentials([]);
-      setAddable([]);
-      setCredentialsLoaded(true);
-      return;
-    }
+    setCredentialResult(null);
+    if (runtime === TERMINAL) return;
     let live = true;
-    setCredentialsLoaded(false);
     api
-      .listAgentCredentials(draft.runtime, draft.owner)
-      .then((res) => {
-        if (!live) return;
-        setCredentials(res.credentials ?? []);
-        setAddable(res.addable ?? []);
+      .listAgentCredentials(runtime, owner)
+      .then(({ credentials, addable }) => {
+        if (live)
+          setCredentialResult({
+            runtime,
+            owner,
+            credentials: credentials ?? [],
+            addable: addable ?? [],
+          });
       })
       .catch(() => {
-        if (!live) return;
-        setCredentials([]);
-        setAddable([]);
-      })
-      .finally(() => {
-        if (live) setCredentialsLoaded(true);
+        if (live)
+          setCredentialResult({ runtime, owner, credentials: [], addable: [], failed: true });
       });
     return () => {
       live = false;
     };
-  }, [draft.runtime, draft.owner]);
+  }, [runtime, owner, credentialAttempt]);
 
   // Someone else's private work (an admin's view): read-only, named in the banner.
   const foreignOwnerId = edit?.foreignOwnerId ?? null;
@@ -453,19 +476,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     defaultsApplied.current = true;
     const repoOf = (d: WorkDraft) => repos.find((r: any) => r.id === d.repoId);
     if (preset === PRESETS[0].id && !presetClicked.current) {
-      setDraftRaw((d) => {
-        const next = withRepoDefaults(
-          applyWorkDefaults(d, savedDefaults, providers, hosts),
-          repoOf(d),
-        );
-        // Landing on your machine is no longer the "Open a PR" example.
-        if (isLocal(next)) setPreset(null);
-        return next;
-      });
+      setDraftRaw((d) =>
+        withRepoDefaults(applyWorkDefaults(d, savedDefaults, providers, hosts), repoOf(d)),
+      );
     } else if (preset) {
       // A chip clicked before the settings loaded (the first one included):
       // fill its blank options, but keep the Where and Then it chose.
-      const p = PRESETS.find((x) => x.id === preset);
+      const p = examples.find((x) => x.id === preset);
       if (p) {
         setDraftRaw((d) => applyPresetTo(d, p, savedDefaults, providers, new Set(), repoOf(d)));
       }
@@ -477,6 +494,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     reposLoading,
     hostsLoading,
     preset,
+    examples,
     providers,
     repos,
     hosts,
@@ -519,23 +537,23 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   }, [seedFromRepo, seedRuntime, seedRepoId, repos]);
 
   const local = isLocal(draft);
+  // Landing on a saved machine no longer matches the "Open a PR" example.
+  const activePreset = local && preset === PRESETS[0].id ? null : preset;
   const kind = deriveKind(draft);
   const effectiveRepoUrl = local ? (localRepoUrl ?? "") : draft.repoUrl;
   const repoRow = repos.find((r: any) => r.id === draft.repoId);
   const machineRepo = localRepoUrl ? repos.find((r: any) => r.repoUrl === localRepoUrl) : undefined;
   const machine = hosts.find((h) => h.id === draft.location.localHostId);
-  const repoName = repoRow?.fullName ?? null;
+  // A Local branch uses its checkout's policy, even if the pod picker
+  // remembers a different repo. An unregistered checkout has no policy.
+  const policyRepo = local ? machineRepo : repoRow;
+  const repoName = policyRepo?.fullName ?? null;
   const machineName = machine?.name ?? null;
   const sentenceCtx = useMemo(() => ({ repoName, machineName }), [repoName, machineName]);
   const sentence = useMemo(() => describe(draft, sentenceCtx), [draft, sentenceCtx]);
   const gaps = missingFields(draft, sentenceCtx);
-  // The repo whose settings decide what happens to the PR (on a machine, the
-  // registered repo the checkout belongs to, if any).
-  const policyRepo =
-    repoRow ?? (effectiveRepoUrl ? repos.find((r: any) => r.repoUrl === effectiveRepoUrl) : null);
   const prPlan = followThrough(draft, policyRepo);
-  const canSubmit =
-    !readOnly && !submitting && gaps.length === 0 && (!draft.withRepo || !!effectiveRepoUrl);
+  const available = !!edit || draftAvailable(draft, features);
   // Named for what it is ("Job 12", "Terminal 12"), numbered after everything
   // the unified list counts; while the count is unknown (or the API predates
   // `total`) fall back to a timestamp so two unnamed rows never collide.
@@ -546,7 +564,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const isTerminal = draft.runtime === TERMINAL;
 
   const applyPreset = (id: string) => {
-    const p = PRESETS.find((x) => x.id === id);
+    const p = examples.find((x) => x.id === id);
     if (!p) return;
     presetClicked.current = true;
     // A chip that leaves the options blank starts from your saved settings.
@@ -755,6 +773,19 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   const provider = pickedProvider(draft, providers);
   const providerModels = providerModelsFor(draft, provider);
   const podWork = isPodWork(draft);
+  // What the What section checks the prompt's keywords against: the agent
+  // harness, how Optio hands it the prompt, and the skills its pod will have
+  // (from the Environment panel; unknown on a machine, which has its own).
+  const [envOptions, setEnvOptions] = useState<WorkEnvironmentOptions | null>(null);
+  const keywordContext = useMemo<KeywordContext>(
+    () => ({
+      harness: isCommand(draft) ? "" : draft.runtime,
+      delivery: promptDeliveryFor(kind, local),
+      skills:
+        podWork && envOptions ? promptSkills(envOptions, draft.runtime, draft.settings) : null,
+    }),
+    [draft, kind, local, podWork, envOptions],
+  );
   // Every piece of pod work has an Owner: the organization's or yours. A
   // private provider or secret picked below switches it to you (`withOwner`
   // and friends in the model), with `ownerNote` saying why. The Owner row
@@ -796,15 +827,41 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
     const p = c.kind === "provider" ? providers.find((x) => x.id === c.providerId) : undefined;
     return { credential: c, disabled: p ? providerDisabled(draft, p, machine) : undefined };
   });
+  // A selected sign-in must have a matching, usable option. Never run
+  // under a saved identity the picker can't show. Default stays selectable.
+  const signInId = isTerminal ? null : signInValue(draft);
+  const selected = signInOptions.find((o) => o.credential.id === signInId);
+  const loadingSignIn = !signIns || (signInId?.startsWith("provider:") && !providersLoaded);
+  const signInProblem = !signInId
+    ? null
+    : loadingSignIn
+      ? "Loading saved credential…"
+      : signIns.failed
+        ? "Could not load the saved credential."
+        : !selected
+          ? "The saved credential is unavailable."
+          : selected.disabled
+            ? `${selected.disabled}.`
+            : null;
+  const canSubmit =
+    !readOnly &&
+    !submitting &&
+    available &&
+    !signInProblem &&
+    (!!edit || featuresLoaded) &&
+    gaps.length === 0 &&
+    (!draft.withRepo || !!effectiveRepoUrl);
   const defaultCredential = credentials.find((c) => c.default);
-  const signInHint = credential
-    ? `Signs in with ${credential.label}.`
-    : provider
-      ? `Reaches its models through ${provider.name} (${provider.region}).`
-      : `Default uses the agent's usual sign-in${
-          defaultCredential ? ` (${defaultCredential.label})` : ""
-        }.`;
-  const showSignIn = !isTerminal && (local ? signInOptions.length > 0 : true);
+  const signInHint =
+    signInProblem ??
+    (credential
+      ? `Signs in with ${credential.label}.`
+      : provider
+        ? `Reaches its models through ${provider.name} (${provider.region}).`
+        : `Default uses the agent's usual sign-in${
+            defaultCredential ? ` (${defaultCredential.label})` : ""
+          }.`);
+  const showSignIn = !isTerminal && (!local || signInOptions.length > 0 || !!signInId);
   const summaries = {
     when: WHEN_META[draft.when].label,
     where: local
@@ -820,17 +877,30 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
   };
 
   return (
-    <div className="page-column py-6 sm:py-8">
+    <div
+      className={cn(
+        "page-column",
+        compact
+          ? "compact-work grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-(--work-panel-gap) py-(--work-panel-gap)"
+          : "py-6 sm:py-8",
+      )}
+    >
       {addCredential && !isTerminal && (
         <AddCredentialDialog
           agentType={draft.runtime}
           agentLabel={runtimeLabel(draft.runtime)}
-          addable={addable}
-          isAdmin={isAdmin}
+          addable={signIns?.addable ?? []}
+          isAdmin={canManageDeploymentSecrets}
           initialOwner={draft.owner}
           onClose={() => setAddCredential(false)}
           onAdded={(c) => {
-            setCredentials((list) => [c, ...list.filter((x) => x.id !== c.id)]);
+            setCredentialResult(
+              (current) =>
+                current && {
+                  ...current,
+                  credentials: [c, ...current.credentials.filter((x) => x.id !== c.id)],
+                },
+            );
             if (c.owner === "me" && draft.owner !== "me") {
               setOwnerNote(`${c.label} is yours, so this work now runs as you.`);
             }
@@ -850,9 +920,15 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
       )}
       <Link
         href="/work"
-        className="mb-5 inline-flex items-center gap-1.5 text-xs text-text-muted hover:text-text"
+        className={cn(
+          "inline-flex items-center gap-1.5 text-xs text-text-muted hover:text-text",
+          compact
+            ? "h-9 w-9 justify-center rounded-lg border border-border bg-bg-card hover:bg-bg-hover"
+            : "mb-5",
+        )}
       >
-        <ArrowLeft className="h-3.5 w-3.5" /> All work
+        <ArrowLeft className="h-3.5 w-3.5" />
+        <span className={compact ? "sr-only" : undefined}>All work</span>
       </Link>
       {edit ? (
         <PageHeader
@@ -879,13 +955,47 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
         />
       ) : (
         <PageHeader
-          icon={Terminal}
+          icon={compact ? undefined : Terminal}
           title="New work"
-          description="Choose when and where it runs, then describe the work."
+          compact={compact}
+          description={!compact && "Choose when and where it runs, then describe the work."}
+          actions={
+            loaded && (
+              <>
+                {compact && examples.length > 0 && (
+                  <select
+                    aria-label="Use an example"
+                    className={inputClass({ size: "sm", className: "w-40" })}
+                    value=""
+                    onChange={(event) => applyPreset(event.target.value)}
+                  >
+                    <option value="" disabled>
+                      Use an example…
+                    </option>
+                    {examples.map((p) => (
+                      <option key={p.id} value={p.id} title={p.hint}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <Segmented<WorkLayout>
+                  aria-label="New work layout"
+                  surface="card"
+                  value={layout}
+                  onChange={setLayout}
+                  options={[
+                    { value: "standard", label: "Standard", icon: <Rows3 className="size-3.5" /> },
+                    { value: "compact", label: "Compact", icon: <Columns2 className="size-3.5" /> },
+                  ]}
+                />
+              </>
+            )
+          }
         />
       )}
-      <div>
-        {!edit && (
+      <div className={compact ? "col-span-2 min-w-0" : undefined}>
+        {!edit && !compact && examples.length > 0 && (
           <section aria-label="Starting points" className="mb-4">
             <details className="group/examples">
               <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-xs text-text-muted hover:text-text [&::-webkit-details-marker]:hidden">
@@ -896,17 +1006,17 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 Use an example <span className="text-text-muted/70">(optional)</span>
               </summary>
               <div className="mt-2 flex flex-wrap gap-2 pb-1">
-                {PRESETS.map((p) => (
+                {examples.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     aria-label={p.label}
-                    aria-pressed={preset === p.id}
+                    aria-pressed={activePreset === p.id}
                     title={p.hint}
                     onClick={() => applyPreset(p.id)}
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs transition-colors",
-                      preset === p.id
+                      activePreset === p.id
                         ? "border-primary/40 bg-primary/5 text-text"
                         : "border-border/70 text-text-muted hover:bg-bg-card hover:text-text",
                     )}
@@ -938,15 +1048,54 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
         <form onSubmit={handleSubmit}>
           <fieldset
             disabled={readOnly}
-            className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_17rem]"
+            className={cn(
+              "grid min-w-0 items-start",
+              compact
+                ? "gap-x-3 gap-y-(--work-panel-gap) lg:grid-cols-2 lg:grid-rows-[auto_1fr]"
+                : "gap-y-5 gap-x-6 xl:grid-cols-[minmax(0,1fr)_17rem]",
+            )}
           >
-            <div className="min-w-0 space-y-5">
+            {/* Compact reads down each column. In Standard both groups stack beside the review panel. */}
+            <div
+              className={
+                compact ? "min-w-0 space-y-(--work-panel-gap) lg:row-span-2" : "min-w-0 space-y-5"
+              }
+            >
               {/* ── When ────────────────────────────────────────────────────── */}
-              <Section step={1} label="When" hint="What starts it?" id="session-when">
+              <Section
+                compact={compact && draft.when === "manual" ? "inline" : compact}
+                step={1}
+                label="When"
+                hint="What starts it?"
+                id="session-when"
+              >
                 <TriggerSelector
                   value={draft.trigger}
+                  savedWebhook={edit?.draft.trigger}
                   onChange={(trigger) => setDraft({ trigger, when: trigger.type })}
                   manualLabel="Now"
+                  typePicker={
+                    compact
+                      ? (pick) => (
+                          <select
+                            aria-label="Trigger"
+                            value={draft.when}
+                            className={inputClass({ size: "sm" })}
+                            onChange={(event) => {
+                              const when = event.target.value as WhenType;
+                              if (isEventWhen(when)) setWhen(when);
+                              else pick(when);
+                            }}
+                          >
+                            {whenTypesFor(features).map((w) => (
+                              <option key={w} value={w} disabled={!!whenDisabled[w]}>
+                                {WHEN_META[w].label}
+                              </option>
+                            ))}
+                          </select>
+                        )
+                      : undefined
+                  }
                   inset
                   disabledTypes={whenDisabled}
                   extraActive={isEventWhen(draft.when)}
@@ -978,9 +1127,16 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
               </Section>
 
               {/* ── Where ───────────────────────────────────────────────────── */}
-              <Section step={2} label="Where" hint="A pod, or your machine?" id="session-where">
-                <div className="space-y-3">
+              <Section
+                compact={compact}
+                step={2}
+                label="Where"
+                hint="A pod, or your machine?"
+                id="session-where"
+              >
+                <div className={compact ? "space-y-(--work-field-gap)" : "space-y-3"}>
                   <RunLocationPicker
+                    compact={compact}
                     value={draft.location}
                     onChange={(location) =>
                       location.runTarget !== draft.location.runTarget
@@ -997,7 +1153,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     remoteWorkspaceDisabled={remoteWhereDisabled}
                   />
 
-                  <div className="pt-3 border-t border-border space-y-3">
+                  <div
+                    className={
+                      compact
+                        ? "space-y-(--work-field-gap)"
+                        : "pt-3 border-t border-border space-y-3"
+                    }
+                  >
                     {local ? (
                       <>
                         <Segmented
@@ -1020,7 +1182,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                         />
                         {draft.withRepo ? (
                           <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] sm:items-end gap-3">
-                            <div className="sm:w-56">
+                            <div className={compact ? "sm:w-32" : "sm:w-56"}>
                               <label className="block text-sm text-text-muted mb-1.5">
                                 Base branch
                               </label>
@@ -1037,8 +1199,9 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                           </div>
                         ) : (
                           <p className="text-[11px] text-text-muted/80">
-                            Works in the directory as it is, on whatever branch is checked out.
-                            Nothing is pushed unless you or the agent do it.
+                            {compact
+                              ? "Works on the current branch. You or the agent can push."
+                              : "Works in the directory as it is, on whatever branch is checked out. Nothing is pushed unless you or the agent do it."}
                           </p>
                         )}
                       </>
@@ -1068,12 +1231,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                               <Loader2 className="w-4 h-4 animate-spin" /> Loading repos...
                             </div>
                           ) : repos.length > 0 ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-3">
                               <div>
                                 <label className="block text-sm text-text-muted mb-1.5">
                                   Repository
                                 </label>
                                 <select
+                                  aria-label="Repository"
                                   value={draft.repoId}
                                   onChange={(e) => handleRepoChange(e.target.value)}
                                   className={INPUT_INNER}
@@ -1085,7 +1249,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                                   ))}
                                 </select>
                               </div>
-                              <div className="sm:w-40">
+                              <div className={compact ? "sm:w-32" : "sm:w-40"}>
                                 <label className="block text-sm text-text-muted mb-1.5">
                                   Branch
                                 </label>
@@ -1115,10 +1279,17 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                   </div>
 
                   {podWork && (
-                    <div className="pt-3 border-t border-border space-y-3">
+                    <div
+                      className={
+                        compact
+                          ? "space-y-(--work-field-gap)"
+                          : "pt-3 border-t border-border space-y-3"
+                      }
+                    >
                       {/* Owner first: it decides which private secrets, connections,
                       MCP servers and skills the environment below can offer. */}
                       <OwnerRow
+                        compact={compact}
                         owner={draft.owner}
                         note={ownerNote}
                         onChange={(owner) => {
@@ -1141,6 +1312,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                           setDraft(next);
                         }}
                         onChange={(settings) => setDraft((d) => ({ ...d, settings }))}
+                        onOptions={setEnvOptions}
                       />
                     </div>
                   )}
@@ -1148,9 +1320,16 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
               </Section>
 
               {/* ── Who ─────────────────────────────────────────────────────── */}
-              <Section step={3} label="Who" hint="A terminal, or an agent?" id="session-who">
+              <Section
+                compact={compact}
+                step={3}
+                label="Who"
+                hint="A terminal, or an agent?"
+                id="session-who"
+              >
                 <div className="space-y-3">
                   <AgentChoice
+                    compact={compact}
                     runtime={draft.runtime}
                     agentOptions={draft.agentOptions}
                     runtimes={runtimes}
@@ -1178,9 +1357,10 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     signIn={
                       showSignIn ? (
                         <SignInRow
+                          compact={compact}
                           options={signInOptions}
-                          value={signInValue(draft)}
-                          loading={!credentialsLoaded}
+                          value={signInId}
+                          loading={!!loadingSignIn}
                           hint={signInHint}
                           onPick={(c) => {
                             if (c && c.owner === "me" && !local && draft.owner !== "me") {
@@ -1212,10 +1392,12 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                   />
                 </div>
               </Section>
-
+            </div>
+            <div className={compact ? "min-w-0 space-y-(--work-panel-gap)" : "min-w-0 space-y-5"}>
               {/* ── What ────────────────────────────────────────────────────── */}
               {asksForPrompt(draft) && (
                 <Section
+                  compact={compact}
                   step={4}
                   label="What"
                   hint={
@@ -1247,7 +1429,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                           }}
                           className={inputClass({
                             size: "sm",
-                            className: "w-auto text-text-muted",
+                            className: "w-auto max-w-full text-text-muted",
                           })}
                         >
                           <option value="">Use a saved prompt…</option>
@@ -1259,28 +1441,34 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                         </select>
                       )}
                     </div>
-                    <textarea
-                      ref={promptRef}
-                      id="work-prompt"
-                      rows={5}
-                      value={draft.prompt}
-                      onChange={(e) => setDraft({ prompt: e.target.value })}
-                      placeholder={
-                        isCommand(draft)
-                          ? "./scripts/nightly-report.sh --since yesterday"
-                          : (PROMPT_PLACEHOLDER[draft.when] ??
-                            (draft.then === "waits-for-messages"
-                              ? "Who this agent is and what it should do on its first turn."
-                              : draft.withRepo
-                                ? "Describe the change. Be specific about files to modify and expected behavior."
-                                : "Describe what the agent should do. Reference Connections for external systems."))
-                      }
-                      className={cn(
-                        INPUT,
-                        "resize-y min-h-36 leading-relaxed",
-                        isCommand(draft) && "font-mono",
-                      )}
-                    />
+                    {isCommand(draft) ? (
+                      <textarea
+                        ref={promptRef}
+                        id="work-prompt"
+                        rows={5}
+                        value={draft.prompt}
+                        onChange={(e) => setDraft({ prompt: e.target.value })}
+                        placeholder="./scripts/nightly-report.sh --since yesterday"
+                        className={cn(INPUT, "resize-y min-h-36 leading-relaxed font-mono")}
+                      />
+                    ) : (
+                      <PromptEditor
+                        textareaRef={promptRef}
+                        id="work-prompt"
+                        value={draft.prompt}
+                        onChange={(prompt) => setDraft({ prompt })}
+                        context={keywordContext}
+                        placeholder={
+                          PROMPT_PLACEHOLDER[draft.when] ??
+                          (draft.then === "waits-for-messages"
+                            ? "Who this agent is and what it should do on its first turn."
+                            : draft.withRepo
+                              ? "Describe the change. Be specific about files to modify and expected behavior."
+                              : "Describe what the agent should do. Reference Connections for external systems.")
+                        }
+                        className="min-h-36"
+                      />
+                    )}
                     {draft.when !== "manual" && (
                       <div className="mt-2">
                         <p className="text-xs text-text-muted/60 mb-1.5">
@@ -1321,29 +1509,51 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
 
               {/* ── Then ─────────────────────────────────────────── */}
               <Section
+                compact={compact}
                 step={asksForPrompt(draft) ? 5 : 4}
                 label="Then"
                 hint="What happens when a turn ends?"
                 id="session-then"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {thens.map((c) => (
-                    <ModeCard
-                      key={c.value}
-                      active={draft.then === c.value}
-                      onClick={() => setDraft({ then: c.value })}
-                      icon={THEN_CARDS[c.value].icon}
-                      title={THEN_CARDS[c.value].title}
-                      subtitle={THEN_CARDS[c.value].subtitle}
-                      description={THEN_CARDS[c.value].description}
-                      disabled={!!c.disabled}
-                      disabledHint={c.disabled}
-                    />
-                  ))}
-                </div>
+                {compact ? (
+                  <select
+                    aria-label="After a turn"
+                    value={draft.then}
+                    className={inputClass({ size: "sm" })}
+                    title={THEN_CARDS[draft.then].description}
+                    onChange={(event) => setDraft({ then: event.target.value as Then })}
+                  >
+                    {thens.map((c) => (
+                      <option key={c.value} value={c.value} disabled={!!c.disabled}>
+                        {THEN_CARDS[c.value].title}
+                        {c.disabled && ` — ${c.disabled}`}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {thens.map((c) => (
+                      <ModeCard
+                        key={c.value}
+                        active={draft.then === c.value}
+                        onClick={() => setDraft({ then: c.value })}
+                        icon={THEN_CARDS[c.value].icon}
+                        title={THEN_CARDS[c.value].title}
+                        subtitle={THEN_CARDS[c.value].subtitle}
+                        description={THEN_CARDS[c.value].description}
+                        disabled={!!c.disabled}
+                        disabledHint={c.disabled}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {prPlan && (
-                  <div className="mt-3 pt-3 border-t border-border space-y-3">
+                  <div
+                    className={
+                      compact ? "mt-2 space-y-2" : "mt-3 pt-3 border-t border-border space-y-3"
+                    }
+                  >
                     {draft.then === "until-merged" && (
                       <label className="flex items-start gap-2 text-sm cursor-pointer">
                         <input
@@ -1361,8 +1571,10 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                         </span>
                       </label>
                     )}
-                    <div>
-                      <div className="text-sm text-text-muted mb-1.5">What happens to the PR</div>
+                    <PrPlanDetails
+                      compact={compact}
+                      autoMerge={prPlan.steps.some((step) => step.key === "merge" && step.on)}
+                    >
                       <ol className="space-y-1.5">
                         {prPlan.steps.map((step) => (
                           <li key={step.key} className="flex items-start gap-2 text-sm">
@@ -1409,7 +1621,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                           </>
                         )}
                       </p>
-                    </div>
+                    </PrPlanDetails>
                   </div>
                 )}
 
@@ -1477,7 +1689,16 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
               </Section>
 
               {/* ── Name ────────────────────────────────────────────────────── */}
-              <Section step={asksForPrompt(draft) ? 6 : 5} label="Name" id="session-name">
+              <Section
+                compact={
+                  compact && !namesRuns && draft.then !== "waits-for-messages" && !more
+                    ? "inline"
+                    : compact
+                }
+                step={asksForPrompt(draft) ? 6 : 5}
+                label="Name"
+                id="session-name"
+              >
                 <div className="space-y-3">
                   <div
                     className={cn(
@@ -1678,9 +1899,13 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
             </div>
             <aside
               aria-label="Work summary"
-              className="min-w-0 rounded-xl border border-border bg-bg-card/60 p-4 xl:sticky xl:top-6 xl:max-h-[calc(100dvh-3rem)] xl:overflow-y-auto"
+              className={
+                compact
+                  ? "min-w-0 space-y-(--work-panel-gap)"
+                  : "min-w-0 rounded-xl border border-border bg-bg-card/60 p-4 xl:sticky xl:top-6 xl:col-start-2 xl:row-start-1 xl:row-span-2 xl:max-h-[calc(100dvh-3rem)] xl:overflow-y-auto"
+              }
             >
-              <div className="mb-4 flex items-center justify-between gap-2">
+              <div className={compact ? "hidden" : "mb-4 flex items-center justify-between gap-2"}>
                 <h2 className="text-sm font-semibold text-text-heading">Your work</h2>
                 <span className="rounded-md bg-bg-hover px-2 py-1 text-[10px] text-text-muted">
                   {edit ? "Editing" : "Draft"}
@@ -1720,7 +1945,7 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 </p>
               </div>
 
-              <dl className="my-4 divide-y divide-border/60">
+              <dl hidden={compact} className="my-4 divide-y divide-border/60">
                 {[
                   ["When", summaries.when, "session-when"],
                   ["Where", summaries.where, "session-where"],
@@ -1764,10 +1989,36 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                   </div>
                 ))}
               </dl>
-              <div className="border-t border-border pt-4">
-                {gaps.length > 0 ? (
-                  <div className="mb-3">
-                    <p className="mb-2 text-xs text-text-muted">
+              <div
+                className={
+                  compact
+                    ? "flex flex-wrap items-center justify-between gap-2"
+                    : "border-t border-border pt-4"
+                }
+              >
+                {signInProblem ? (
+                  <p role="status" className="text-xs text-warning">
+                    {signInProblem}{" "}
+                    {loadingSignIn
+                      ? "Wait or choose Default."
+                      : "Choose another sign-in or Default."}
+                    {signIns?.failed && (
+                      <button
+                        type="button"
+                        className="ml-1 underline"
+                        onClick={() => setCredentialAttempt((n) => n + 1)}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </p>
+                ) : !available ? (
+                  <p role="alert" className="text-xs text-warning">
+                    This combination is unavailable. Choose another runtime or run location.
+                  </p>
+                ) : gaps.length > 0 ? (
+                  <div className={compact ? "" : "mb-3"}>
+                    <p hidden={compact} className="mb-2 text-xs text-text-muted">
                       Before you {edit ? "save" : "start"}
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1790,13 +2041,20 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                 ) : (
                   <p
                     role="status"
-                    className="mb-3 flex items-center gap-1.5 text-xs text-text-muted"
+                    className={cn(
+                      "flex items-center gap-1.5 text-xs text-text-muted",
+                      !compact && "mb-3",
+                    )}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5 text-success" />{" "}
                     {readOnly ? "Read-only work" : "All required fields filled"}
                   </p>
                 )}
-                <Button type="submit" disabled={!canSubmit} className="w-full whitespace-normal">
+                <Button
+                  type="submit"
+                  disabled={!canSubmit}
+                  className={cn("whitespace-normal", !compact && "w-full")}
+                >
                   {submitting ? (
                     <Loader2 className="animate-spin" />
                   ) : edit ? (
@@ -1826,6 +2084,30 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
           </fieldset>
         </form>
       </div>
+    </div>
+  );
+}
+
+function PrPlanDetails({
+  compact,
+  autoMerge,
+  children,
+}: {
+  compact: boolean;
+  autoMerge: boolean;
+  children: ReactNode;
+}) {
+  return compact ? (
+    <details className="text-xs text-text-muted">
+      <summary className="cursor-pointer hover:text-text">
+        What happens to the PR <span className="ml-1">· Auto-merge {autoMerge ? "on" : "off"}</span>
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
+  ) : (
+    <div>
+      <div className="text-sm text-text-muted mb-1.5">What happens to the PR</div>
+      {children}
     </div>
   );
 }

@@ -52,6 +52,7 @@ beforeAll(async () => {
   server = await startApiServer({
     env: {
       OPTIO_AUTH_DISABLED: "false",
+      OPTIO_REQUIRE_SIGNED_WEBHOOKS: "true",
       GITHUB_WEBHOOK_SECRET,
       SLACK_SIGNING_SECRET,
       LINEAR_WEBHOOK_SECRET,
@@ -113,6 +114,49 @@ function slackHeaders(raw: string, contentType = "application/json") {
 }
 
 describe("inbound webhook receivers with auth enabled", () => {
+  it("blocks a keyless generic webhook when signatures are required", async () => {
+    const path = randomUUID();
+    const created = await adminApi<{ id: string }>("POST", "/api/work", {
+      name: `legacy hook ${path}`,
+      when: { type: "webhook", config: { path } },
+      where: { runTarget: "cluster" },
+      who: { runtime: "claude-code" },
+      what: { prompt: "Review {{ref}}" },
+      then: "exits",
+    });
+    expect(created.status).toBe(201);
+    const response = await deliver(`/api/hooks/${path}`, "{}", {
+      "content-type": "application/json",
+    });
+    expect(response.status).toBe(401);
+    const result = await adminApi("GET", `/api/jobs/${created.body.id}/runs`);
+    expect(result.body.runs).toHaveLength(0);
+  });
+
+  it("checks the original bytes with the stored generic webhook key and redacts it on reads", async () => {
+    const path = randomUUID();
+    const secret = randomBytes(32).toString("hex");
+    const created = await adminApi<{ id: string }>("POST", "/api/work", {
+      name: `generic hook ${path}`,
+      when: { type: "webhook", config: { path, secret } },
+      where: { runTarget: "cluster" },
+      who: { runtime: "claude-code" },
+      what: { prompt: "Review {{ref}}" },
+      then: "exits",
+    });
+    expect(created.status).toBe(201);
+    const listed = await adminApi("GET", `/api/work/${created.body.id}/triggers`);
+    expect(listed.body.triggers[0].config).toEqual({ path, hasSecret: true });
+    const raw = '{ "ref": "café" }\n';
+    const headers = {
+      "content-type": "application/json",
+      "x-optio-signature": createHmac("sha256", secret).update(raw).digest("hex"),
+    };
+    const url = `/api/hooks/${path}`;
+    expect((await deliver(url, raw.trim(), headers)).status).toBe(401);
+    expect((await deliver(url, raw, headers)).status).toBe(202);
+  });
+
   it("runs the Job a correctly signed GitHub event triggers, and rejects unsigned ones", async () => {
     const repo = `acme/webhook-e2e-${Date.now()}`;
     const created = await adminApi<{ workflow: { id: string } }>("POST", "/api/jobs", {

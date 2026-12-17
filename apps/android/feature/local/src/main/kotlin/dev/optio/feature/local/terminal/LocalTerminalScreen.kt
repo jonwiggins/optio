@@ -1,5 +1,6 @@
 package dev.optio.feature.local.terminal
 
+import dev.optio.core.ui.log.SessionSubagents
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -193,7 +194,7 @@ internal class TerminalActions(
     val onBack: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onChooseView: (LocalSessionView) -> Unit = {},
-    val onSend: suspend (String) -> Unit = {},
+    val onSend: suspend (String) -> Boolean = { true },
     val onComposerFocused: () -> Unit = {},
     val onClaim: () -> Unit = {},
     val onReconnect: () -> Unit = {},
@@ -296,6 +297,11 @@ private fun TerminalBody(
             onChooseView = actions.onChooseView,
             onOpenLink = actions.onOpenLink,
         )
+        if ((terminal.subagentCount ?: 0.0) > 0 || terminal.spec is dev.optio.core.model.LocalTerminalSpec.Agent) {
+            var showSubagents by rememberSaveable(terminal.id) { mutableStateOf(false) }
+            TextButton(onClick = { showSubagents = true }) { Text("Subagents") }
+            if (showSubagents) SessionSubagents("/api/local/terminals/${terminal.id}/subagents") { showSubagents = false }
+        }
         when (view) {
             null ->
                 Box(Modifier.fillMaxSize().testTag("face-loading"), contentAlignment = Alignment.Center) {

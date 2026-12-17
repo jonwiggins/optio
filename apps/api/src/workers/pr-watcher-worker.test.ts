@@ -33,6 +33,24 @@ describe("determineCheckStatus", () => {
     ).toBe("passing");
   });
 
+  it("treats neutral as passing (e.g. a scanner reporting non-blocking findings)", () => {
+    expect(
+      determineCheckStatus([
+        { status: "completed", conclusion: "success" },
+        { status: "completed", conclusion: "neutral" },
+      ]),
+    ).toBe("passing");
+  });
+
+  it("returns failing when a check is cancelled", () => {
+    expect(
+      determineCheckStatus([
+        { status: "completed", conclusion: "success" },
+        { status: "completed", conclusion: "cancelled" },
+      ]),
+    ).toBe("failing");
+  });
+
   it("returns failing when any check fails", () => {
     expect(
       determineCheckStatus([

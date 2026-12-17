@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { createProgram } from "../program.js";
 
@@ -85,6 +86,18 @@ describe("CLI command parsing", () => {
     expect(subNames).toContain("remove");
     expect(subNames).toContain("dirs");
     expect(subNames).toContain("status");
+  });
+
+  it("registers the optio local subcommands shown in the Local guide", () => {
+    const guide = readFileSync(new URL("../../../../docs/optio-local.md", import.meta.url), "utf8");
+    const local = createProgram().commands.find((cmd) => cmd.name() === "local");
+    const registered = local?.commands.map((cmd) => cmd.name()) ?? [];
+    const examples = Array.from(
+      guide.matchAll(/(?:^\s*|`)optio local ([a-z][\w-]*)/gm),
+      (m) => m[1],
+    );
+    expect(examples.length).toBeGreaterThan(0);
+    for (const name of new Set(examples)) expect(registered).toContain(name);
   });
 
   it("supports global options", () => {

@@ -33,6 +33,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { BudgetDialog } from "@/components/usage/budget-dialog";
+import { DeploymentUsageReportPanel } from "@/components/usage/deployment-report";
+import { useCurrentUser } from "@/hooks/use-current-user";
 
 import { AgentAvatar } from "@/components/agent-avatar";
 
@@ -70,6 +72,7 @@ function Sparkline({ values }: { values: number[] }) {
 }
 export default function UsagePage() {
   usePageTitle("Usage");
+  const { authDisabled, isDeploymentAdmin } = useCurrentUser();
   const [query, setQuery] = useState<UsageQuery>({
     days: 30,
     kind: "all",
@@ -615,8 +618,9 @@ export default function UsagePage() {
             >
               {!data.budgets.length ? (
                 <PanelEmpty className="py-8 leading-relaxed">
-                  No budgets set. Administrators can set a monthly organization limit or select a
-                  person or work from the leaderboard.
+                  {authDisabled && !data.canManageBudgets
+                    ? "Monthly budgets require sign-in. Enable sign-in, then open Usage as a workspace admin to set limits."
+                    : "No budgets set. Administrators can set a monthly organization limit or select a person or work from the leaderboard."}
                 </PanelEmpty>
               ) : (
                 <div className="p-4 space-y-5">
@@ -665,6 +669,7 @@ export default function UsagePage() {
           </p>
         </>
       )}
+      {isDeploymentAdmin && <DeploymentUsageReportPanel />}
       {budget && (
         <BudgetDialog
           budget={budget === true ? undefined : budget}

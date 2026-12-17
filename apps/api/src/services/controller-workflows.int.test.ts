@@ -12,6 +12,7 @@ import {
   localHosts,
   mcpServers,
   sessionToolApprovals,
+  optioActions,
 } from "../db/schema.js";
 import {
   insertWorkspace,
@@ -27,7 +28,7 @@ import * as controls from "./controller-controls.js";
 import * as reviews from "./controller-reviews.js";
 import * as work from "./controller-service.js";
 import { createControllerMcp } from "./controller-mcp.js";
-import { createTrigger, getTrigger } from "./trigger-service.js";
+import { createTrigger, getTrigger, getWebhookTriggerByPath } from "./trigger-service.js";
 import { createSession } from "./interactive-session-service.js";
 import { claimSessionTurn, finishSessionTurn } from "./session-turn-service.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
@@ -73,6 +74,30 @@ async function clientFor(p: ControllerPrincipal, authorize?: () => Promise<boole
 const page = { limit: 10, offset: 0 };
 
 describe("Controller workflow and library parity", () => {
+  it("preserves the owner of a deleted Job in the audit log without changing the tool response", async () => {
+    const { p } = await setup();
+    const job = await insertWorkflow({
+      workspaceId: p.actor.workspaceId,
+      ownerUserId: p.actor.userId,
+    });
+    const { client, close } = await clientFor(p);
+    try {
+      const res = await client.callTool({ name: "optio_delete_work", arguments: { id: job.id } });
+      expect(res.isError).not.toBe(true);
+      expect(JSON.parse((res.content as { text: string }[])[0].text)).toEqual({
+        id: job.id,
+        deleted: true,
+      });
+      const [entry] = await db
+        .select()
+        .from(optioActions)
+        .where(eq(optioActions.workspaceId, job.workspaceId!));
+      expect(entry).toMatchObject({ action: "mcp.delete_work", audience: p.actor.userId });
+    } finally {
+      await close();
+    }
+  });
+
   it("creates, renders and edits prompts with exact tenant and private-owner boundaries", async () => {
     const { p, other } = await setup();
     const { template } = await library.createControllerPrompt(p, {
@@ -185,12 +210,14 @@ describe("Controller workflow and library parity", () => {
       type: "webhook",
       config: { path: randomUUID(), secret: "must-not-leak" },
     });
+    const path = randomUUID();
     const updated = await triggers.updateControllerTrigger(p, job.id, webhook.id, {
-      config: { path: randomUUID() },
+      config: { path },
     });
     expect(JSON.stringify(updated)).not.toContain("must-not-leak");
     expect(updated.trigger?.config).toMatchObject({ hasSecret: true });
-    expect((await getTrigger(webhook.id))?.config).toMatchObject({ secret: "must-not-leak" });
+    expect((await getTrigger(webhook.id))?.config).toEqual({ path, secret: { sealed: true } });
+    expect((await getWebhookTriggerByPath(path))?.signingKey).toBe("must-not-leak");
     await expect(
       triggers.updateControllerTrigger(p, job.id, webhook.id, {
         config: { path: "x", secret: "new" },
@@ -469,6 +496,79 @@ describe("Controller collaboration and review boundaries", () => {
     await writeControllerComment(p, task.id, "delete", undefined, commentId);
     expect((await controllerActivity(p, task.id, "comments", 10, 0)).entries).toHaveLength(0);
   });
+  it("requires a workspace for review writes, including schedules and event triggers", async () => {
+    const p: ControllerPrincipal = {
+      actor: { workspaceId: null, userId: null, isAdmin: true },
+      access: "manage",
+      name: "Local operator",
+    };
+    const [review] = await db
+      .insert(prReviews)
+      .values({
+        workspaceId: null,
+        repoUrl: "https://github.com/acme/repo",
+        prUrl: "https://github.com/acme/repo/pull/1",
+        prNumber: 1,
+        repoOwner: "acme",
+        repoName: "repo",
+        headSha: "abc",
+        state: "ready",
+      })
+      .returning();
+    const id = review.id;
+    const denied = { status: 403, message: expect.stringMatching(/sign.in/i) };
+    await expect(reviews.createControllerReview(p, review.prUrl)).rejects.toMatchObject(denied);
+    await expect(
+      reviews.updateControllerReview(p, id, { summary: "changed" }),
+    ).rejects.toMatchObject(denied);
+    await expect(reviews.controlControllerReview(p, id, "cancel")).rejects.toMatchObject(denied);
+    await expect(reviews.sendControllerReviewMessage(p, id, "continue")).rejects.toMatchObject(
+      denied,
+    );
+    await expect(reviews.mergeControllerPr(p, id, "merge")).rejects.toMatchObject(denied);
+    const subtask = await insertTask({ workspaceId: null, taskType: "review" });
+    await expect(controls.controlControllerRun(p, subtask.id, "retry")).rejects.toMatchObject(
+      denied,
+    );
+    await expect(
+      work.setControllerSchedule(p, { id, cron: "0 12 * * *", timezone: "UTC", enabled: true }),
+    ).rejects.toMatchObject(denied);
+    await expect(
+      triggers.createControllerTrigger(p, id, { type: "manual", config: {} }),
+    ).rejects.toMatchObject(denied);
+    expect((await work.listControllerTriggers(p, id)).triggers).toHaveLength(0);
+    expect((await reviews.controllerReviewChat(p, id, 5, 0)).messages).toHaveLength(0);
+  });
+
+  it("preserves scoped organization-run reviews when signed in and rejects them when sign-in is disabled", async () => {
+    const { p } = await setup();
+    const principal: ControllerPrincipal = {
+      ...p,
+      actor: { ...p.actor, userId: null },
+      run: { kind: "work-run", id: randomUUID() },
+    };
+    const url = "https://github.com/acme/not-registered/pull/42";
+    await expect(reviews.createControllerReview(principal, url)).rejects.toMatchObject({
+      status: 404,
+    });
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
+    try {
+      await expect(reviews.createControllerReview(principal, url)).rejects.toMatchObject({
+        status: 403,
+      });
+      const { client, close } = await clientFor(principal);
+      try {
+        expect((await client.listTools()).tools.map((t) => t.name)).not.toContain(
+          "optio_create_review",
+        );
+      } finally {
+        await close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("pins review launches to the expected tenant before calling the git provider", async () => {
     const { p } = await setup();
     const repo = await insertRepo({

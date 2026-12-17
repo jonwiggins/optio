@@ -2,28 +2,40 @@ import SwiftUI
 
 /// Session detail: the conversation (or the terminal) under a one-line bar.
 /// Identity, cost and PRs live behind the title; Chat ⇄ Terminal is one bar
-/// button. Both the chat and terminal sockets stay open while the screen is
+/// button. Chat and any opened terminal stay connected while the screen is
 /// visible so switching doesn't reset either. Mirrors
 /// `apps/web/src/app/sessions/[id]/page.tsx`.
 struct SessionDetailView: View {
     let sessionId: String
     @Environment(APIClient.self) private var api
     @Environment(\.workspacePane) private var pane
+    @Environment(SessionStore.self) private var store
     @State private var session: InteractiveSession?
     @State private var modelConfig: SessionModelConfig?
     @State private var prs: [SessionPr] = []
+    @State private var loadAttempt = 0
     @State private var error: Error?
     @State private var actionError: Error?
     @State private var chat: SessionChatModel?
     @State private var terminal: SessionTerminalController?
     @State private var section: Section = .chat
     @State private var showPRs = false
+    @State private var showSubagents = false
     @State private var confirmEnd = false
     @State private var ending = false
+    @State private var showRename = false
+    @State private var renameText = ""
 
     enum Section: Hashable { case chat, terminal }
 
     private var isActive: Bool { session?.state == .active }
+    /// The web's title editor: members rename their own sessions (an unowned
+    /// one, or any when the server runs without sign-in).
+    private var canRename: Bool {
+        guard let s = session, store.canCreateWork else { return false }
+        guard let owner = s.userId, let me = store.user?.id else { return true }
+        return owner == me
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,7 +52,7 @@ struct SessionDetailView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let error {
-                ErrorPage(error: error, what: "session") { Task { await load() } }
+                ErrorPage(error: error, what: "session") { loadAttempt += 1 }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -70,17 +82,34 @@ struct SessionDetailView: View {
                             SessionViewToggle(view: section == .chat ? .transcript : .screen) { section = $0 == .transcript ? .chat : .terminal }
                             Divider()
                         }
+                        subagentsButton
                         Button { showPRs = true } label: {
                             Label(prs.isEmpty ? "Pull requests" : "Pull requests (\(prs.count))", systemImage: "arrow.triangle.pull")
                         }
                         if let s = session, let url = URL(string: s.repoUrl) { Link(destination: url) { Label("Open repo", systemImage: "safari") } }
+                        if canRename { renameButton }
                         Divider()
                         Button(role: .destructive) { confirmEnd = true } label: { Label("End session", systemImage: "stop.circle") }
                     } label: { Label("More", systemImage: "ellipsis") }
                     .accessibilityIdentifier("session-menu")
                 }
+            } else if session != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        subagentsButton
+                        if canRename { renameButton }
+                    } label: { Label("More", systemImage: "ellipsis") }
+                        .accessibilityIdentifier("session-menu")
+                }
             }
         }
+        .alert("Rename session", isPresented: $showRename) {
+            TextField("Session name", text: $renameText)
+                .accessibilityIdentifier("rename-session-field")
+            Button("Save") { Task { await rename(renameText) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .subagentInspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/sessions/\(sessionId)/subagents") }
         .sheet(isPresented: $showPRs) {
             NavigationStack {
                 prList
@@ -95,16 +124,29 @@ struct SessionDetailView: View {
         } message: {
             Text("The worktree will be cleaned up. Any un-pushed commits or changes will be lost.")
         }
-        .task(id: sessionId) {
+        .task(id: loadAttempt) {
+            // Retry the entire connection, including chat and PR polling.
+            error = nil
             if chat == nil { chat = SessionChatModel(sessionId: sessionId, api: api) }
             if terminal == nil { terminal = SessionTerminalController(sessionId: sessionId, api: api) }
-            await load()
-            if isActive { await chat?.start() }
-            // PRs poll (web: 30s) while active.
-            while !Task.isCancelled, isActive {
-                try? await Task.sleep(for: .seconds(30))
-                prs = (try? await api.listSessionPrs(sessionId)) ?? prs
+            do {
+                let result = try await api.getSession(sessionId)
+                guard !Task.isCancelled else { return }
+                session = result.session
+                modelConfig = result.modelConfig
+            } catch {
+                if !Task.isCancelled { self.error = error }
+                return
             }
+            // A slow PR lookup must never hold up conversation replay.
+            if isActive { await chat?.start() }
+            repeat {
+                let result = try? await api.listSessionPrs(sessionId)
+                guard !Task.isCancelled else { return }
+                if let result { prs = result }
+                guard isActive else { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            } while isActive && !Task.isCancelled
         }
         .onDisappear {
             chat?.stop()
@@ -114,7 +156,36 @@ struct SessionDetailView: View {
 
     private var title: String {
         guard let s = session else { return "Session" }
+        if let name = s.title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         return s.branch.isEmpty ? "Session \(s.id.prefix(8))" : s.branch
+    }
+
+    private var subagentsButton: some View {
+        Button { showSubagents = true } label: { Label("Subagents", systemImage: "point.3.connected.trianglepath.dotted") }
+            .accessibilityIdentifier("session-subagents")
+    }
+
+    private var renameButton: some View {
+        Button {
+            renameText = title
+            showRename = true
+        } label: { Label("Rename", systemImage: "pencil") }
+            .accessibilityIdentifier("session-rename")
+    }
+
+    private func rename(_ text: String) async {
+        let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !next.isEmpty, next != title else { return }
+        guard next.count <= 200 else { actionError = RenameError.tooLong; return }
+        do {
+            session = try await api.renameSession(sessionId, title: next)
+            actionError = nil
+        } catch { actionError = error }
+    }
+
+    private enum RenameError: LocalizedError {
+        case tooLong
+        var errorDescription: String? { "A session name can be at most 200 characters." }
     }
 
     private var displayCost: Double {
@@ -178,18 +249,6 @@ struct SessionDetailView: View {
         }
     }
 
-    private func load() async {
-        do {
-            let r = try await api.getSession(sessionId)
-            session = r.session
-            modelConfig = r.modelConfig
-            prs = (try? await api.listSessionPrs(sessionId)) ?? []
-            error = nil
-        } catch {
-            if !ErrorText.isCancellation(error) { self.error = error }
-        }
-    }
-
     private func end() async {
         ending = true
         defer { ending = false }
@@ -214,7 +273,7 @@ struct SessionChatView: View {
         AgentLogView(entries: chat.logEntries, foldSteps: true,
                      working: chat.isThinking, sendRevision: chat.sendRevision)
             .overlay {
-                if chat.rows.isEmpty {
+                if chat.rows.isEmpty, chat.historyLoaded {
                     ContentUnavailableView("Start a conversation", systemImage: "text.bubble",
                                            description: Text("Send a message to work with the agent in this session."))
                 }

@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { featureAllows, featureFilter, type DeploymentFeatures } from "@optio/shared";
 import { useFeatures } from "@/hooks/use-features";
+import { newTriggerSecret } from "@/components/triggers/pylon-secret-dialog";
+import { WebhookSigning } from "@/components/triggers/webhook-signing";
 import { randomSlug } from "@/lib/random-slug";
 
 export type TriggerType = "manual" | "schedule" | "webhook" | "ticket";
@@ -44,8 +46,35 @@ export interface TriggerConfig {
   cronExpression?: string;
   timezone?: string;
   webhookPath?: string;
+  webhookKey?: string;
+  hasWebhookKey?: boolean;
   ticketSource?: TicketSource;
   ticketLabels?: string[];
+}
+
+/** Picking a trigger by hand and starting on the deployment's only trigger use the same defaults. */
+export function triggerConfigFor(
+  type: TriggerType,
+  current: TriggerConfig,
+  features: DeploymentFeatures,
+  savedWebhook?: TriggerConfig,
+): TriggerConfig {
+  switch (type) {
+    case "manual":
+      return { type };
+    case "schedule":
+      return { type, cronExpression: current.cronExpression ?? "0 9 * * *" };
+    case "webhook":
+      if (current.type === type) return current;
+      if (savedWebhook?.type === type) return savedWebhook;
+      return { type, webhookPath: `hook-${randomSlug()}`, webhookKey: newTriggerSecret() };
+    case "ticket":
+      return {
+        type,
+        ticketSource: current.ticketSource ?? defaultTicketSource(features),
+        ticketLabels: current.ticketLabels ?? [],
+      };
+  }
 }
 
 const CRON_PRESETS: Array<{ label: string; expr: string }> = [
@@ -71,11 +100,15 @@ const PILLS_PER_ROW = 6;
 
 interface Props {
   value: TriggerConfig;
+  /** Restore the saved hook if an edit switches away from Webhook and back. */
+  savedWebhook?: TriggerConfig;
   onChange: (next: TriggerConfig) => void;
   /** When true, hide the "manual" option (e.g. on pages where manual is implicit). */
   hideManual?: boolean;
   /** Optional label shown above the type pills. */
   label?: string;
+  /** A compact control that still uses this picker's initialization for built-in triggers. */
+  typePicker?: (pick: (type: TriggerType) => void) => React.ReactNode;
   /** Extra pills rendered after the built-in ones (e.g. event triggers the caller owns). */
   extra?: React.ReactNode;
   /** True when one of the caller's extra pills is the active one. */
@@ -93,9 +126,11 @@ interface Props {
 export function TriggerSelector({
   value,
   onChange,
+  savedWebhook,
   hideManual = false,
   label,
   extra,
+  typePicker,
   extraActive = false,
   hideConfig = false,
   manualLabel = "Manual",
@@ -114,66 +149,62 @@ export function TriggerSelector({
     return preset ? `Runs: ${preset} (UTC)` : "Five-field cron expression (UTC).";
   }, [value.type, value.cronExpression]);
 
-  const setType = (t: TriggerType) => {
-    const next: TriggerConfig = { type: t };
-    if (t === "schedule") next.cronExpression = value.cronExpression ?? "0 9 * * *";
-    if (t === "webhook") next.webhookPath = value.webhookPath ?? `hook-${randomSlug()}`;
-    if (t === "ticket") {
-      next.ticketSource = value.ticketSource ?? defaultTicketSource(features);
-      next.ticketLabels = value.ticketLabels ?? [];
-    }
-    onChange(next);
-  };
+  const setType = (type: TriggerType) =>
+    onChange(triggerConfigFor(type, value, features, savedWebhook));
 
   return (
     <div className="space-y-3">
       {label && <label className="block text-sm text-text-muted">{label}</label>}
-      <SegmentedGroup
-        size="md"
-        surface={inset ? "bg" : "card"}
-        columns={evenColumns(
-          (hideManual || !offers("manual") ? 0 : 1) + builtIn + Children.count(extra),
-          PILLS_PER_ROW,
-        )}
-      >
-        {!hideManual && offers("manual") && (
-          <TriggerTypeButton
-            icon={<Play className="w-3.5 h-3.5" />}
-            label={manualLabel}
-            active={!extraActive && value.type === "manual"}
-            onClick={() => setType("manual")}
-            disabled={disabledTypes.manual}
-          />
-        )}
-        {offers("schedule") && (
-          <TriggerTypeButton
-            icon={<Clock className="w-3.5 h-3.5" />}
-            label="Schedule"
-            active={!extraActive && value.type === "schedule"}
-            onClick={() => setType("schedule")}
-            disabled={disabledTypes.schedule}
-          />
-        )}
-        {offers("webhook") && (
-          <TriggerTypeButton
-            icon={<Webhook className="w-3.5 h-3.5" />}
-            label="Webhook"
-            active={!extraActive && value.type === "webhook"}
-            onClick={() => setType("webhook")}
-            disabled={disabledTypes.webhook}
-          />
-        )}
-        {offers("ticket") && (
-          <TriggerTypeButton
-            icon={<Ticket className="w-3.5 h-3.5" />}
-            label="Ticket"
-            active={!extraActive && value.type === "ticket"}
-            onClick={() => setType("ticket")}
-            disabled={disabledTypes.ticket}
-          />
-        )}
-        {extra}
-      </SegmentedGroup>
+      {typePicker ? (
+        typePicker(setType)
+      ) : (
+        <SegmentedGroup
+          size="md"
+          surface={inset ? "bg" : "card"}
+          columns={evenColumns(
+            (hideManual || !offers("manual") ? 0 : 1) + builtIn + Children.count(extra),
+            PILLS_PER_ROW,
+          )}
+        >
+          {!hideManual && offers("manual") && (
+            <TriggerTypeButton
+              icon={<Play className="w-3.5 h-3.5" />}
+              label={manualLabel}
+              active={!extraActive && value.type === "manual"}
+              onClick={() => setType("manual")}
+              disabled={disabledTypes.manual}
+            />
+          )}
+          {offers("schedule") && (
+            <TriggerTypeButton
+              icon={<Clock className="w-3.5 h-3.5" />}
+              label="Schedule"
+              active={!extraActive && value.type === "schedule"}
+              onClick={() => setType("schedule")}
+              disabled={disabledTypes.schedule}
+            />
+          )}
+          {offers("webhook") && (
+            <TriggerTypeButton
+              icon={<Webhook className="w-3.5 h-3.5" />}
+              label="Webhook"
+              active={!extraActive && value.type === "webhook"}
+              onClick={() => setType("webhook")}
+              disabled={disabledTypes.webhook}
+            />
+          )}
+          {offers("ticket") && (
+            <TriggerTypeButton
+              icon={<Ticket className="w-3.5 h-3.5" />}
+              label="Ticket"
+              active={!extraActive && value.type === "ticket"}
+              onClick={() => setType("ticket")}
+              disabled={disabledTypes.ticket}
+            />
+          )}
+          {extra}
+        </SegmentedGroup>
+      )}
 
       {!hideConfig && !extraActive && value.type === "schedule" && (
         <div className={`p-3 rounded-lg ${panelBg} border border-border space-y-2`}>
@@ -223,8 +254,13 @@ export function TriggerSelector({
             />
           </div>
           <p className="text-xs text-text-muted/60">
-            POST to this path to trigger a run. Path must be unique across the workspace.
+            POST to this path to trigger a run. The path must be unique across the deployment.
           </p>
+          <WebhookSigning
+            pending={value.webhookKey}
+            hasKey={value.hasWebhookKey}
+            onChange={(webhookKey) => onChange({ ...value, webhookKey })}
+          />
         </div>
       )}
 

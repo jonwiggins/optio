@@ -68,6 +68,17 @@ describe("GET /api/github-token/status", () => {
     expect(body.source).toBe("pat");
   });
 
+  it("uses the login when the token owner has no display name", async () => {
+    mockRetrieveSecret.mockResolvedValue("ghp_validtoken123");
+    mockFetch.mockResolvedValue(Response.json({ login: "testuser", name: null }));
+
+    const res = await app.inject({ method: "GET", url: "/api/github-token/status" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: "valid", source: "pat" });
+    expect(res.json().user).toEqual({ login: "testuser", name: "testuser" });
+  });
+
   it("returns expired status when stored token fails GitHub validation", async () => {
     mockRetrieveSecret.mockResolvedValue("ghp_expiredtoken");
     mockFetch.mockResolvedValue({
@@ -144,6 +155,26 @@ describe("POST /api/github-token/rotate", () => {
     expect(body.success).toBe(true);
     expect(body.user).toEqual({ login: "newuser", name: "New User" });
     expect(mockStoreSecret).toHaveBeenCalledWith("GITHUB_TOKEN", "ghp_newvalidtoken", "global");
+  });
+
+  it("confirms the saved token when its owner has no display name", async () => {
+    mockFetch.mockResolvedValue(Response.json({ login: "newuser", name: null }));
+    mockStoreSecret.mockResolvedValue(undefined);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/github-token/rotate",
+      payload: { token: "ghp_newvalidtoken" },
+    });
+
+    expect(mockStoreSecret).toHaveBeenCalledExactlyOnceWith(
+      "GITHUB_TOKEN",
+      "ghp_newvalidtoken",
+      "global",
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.json().success).toBe(true);
+    expect(res.json().user).toEqual({ login: "newuser", name: "newuser" });
   });
 
   it("rejects an invalid token without storing it", async () => {

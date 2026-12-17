@@ -27,6 +27,7 @@ export interface CurrentUser {
   workspaceId: string | null;
   workspaceRole: string | null;
   deploymentAdmin?: boolean;
+  canManageDeploymentSecrets?: boolean;
 }
 
 interface CurrentUserState {
@@ -74,6 +75,8 @@ export interface CurrentUserView {
   isAdmin: boolean;
   /** May change how everyone signs in (Settings → Sign-in). */
   isDeploymentAdmin: boolean;
+  /** May store a global secret, including the server's founding admin fallback. */
+  canManageDeploymentSecrets: boolean;
   /** A workspace viewer: read-only on every mutating route. */
   isViewer: boolean;
   /**
@@ -108,6 +111,11 @@ export function viewOf(state: {
     userId: authDisabled ? null : (user?.id ?? null),
     isAdmin: authDisabled || user?.workspaceRole === "admin",
     isDeploymentAdmin: authDisabled || !!user?.deploymentAdmin,
+    canManageDeploymentSecrets:
+      authDisabled ||
+      (user?.canManageDeploymentSecrets ??
+        (!!user?.deploymentAdmin &&
+          (user.workspaceRole === "member" || user.workspaceRole === "admin"))),
     isViewer,
     canMutate: !isViewer,
   };

@@ -21,6 +21,7 @@ import {
   repos,
   secrets,
   webhooks,
+  triggerSigningKeys,
 } from "../db/schema.js";
 import { ALG_AES_256_GCM_V1, buildSecretAAD } from "./secret-service.js";
 
@@ -164,6 +165,20 @@ export const ENCRYPTED_COLUMNS: readonly EncryptedColumn[] = [
     }),
     what: (r) => `webhook ${r.id}`,
     aads: (r) => [Buffer.from(`webhook:${r.url}:secret`)],
+  }),
+  encryptedColumn({
+    label: "trigger signing keys",
+    columns: () => ({
+      table: triggerSigningKeys,
+      id: triggerSigningKeys.triggerId,
+      ciphertext: triggerSigningKeys.ciphertext,
+      iv: triggerSigningKeys.iv,
+      authTag: triggerSigningKeys.authTag,
+      alg: triggerSigningKeys.alg,
+      fields: {},
+    }),
+    what: (r) => `trigger ${r.id}`,
+    aads: (r) => [Buffer.from(`trigger-signing-key|${r.id}`)],
   }),
   // repo-service.ts updateRepo / decryptRepoRow
   encryptedColumn({

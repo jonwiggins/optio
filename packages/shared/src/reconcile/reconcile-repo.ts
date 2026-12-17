@@ -38,6 +38,7 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
 
   // If any upstream world read failed, defer rather than act on stale data.
   // Exception: capacity reads are only needed in QUEUED.
+  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   const hasBlockingReadError = snapshot.readErrors.some((e) =>
     e.source === "capacity" ? status.state === TaskState.QUEUED : true,
   );
@@ -464,6 +465,22 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   const settled = decideSettledPr(pr, status, allowFailComplete);
   if (settled) return settled;
 
+  // The agent still streaming is the one on the PR (a conflicts or CI
+  // resume starts on a PR that is already open): what is wrong with the PR
+  // is its job, and the next pass judges the result. The lease renews on a
+  // timer, not on output, so only recent activity keeps a hung agent from
+  // holding the PR forever.
+  const lease = snapshot.execution?.attachLeaseUntil;
+  const lastActivity = snapshot.heartbeat.lastActivityAt;
+  if (
+    lease &&
+    lease.getTime() > snapshot.now.getTime() &&
+    lastActivity &&
+    snapshot.now.getTime() - lastActivity.getTime() < snapshot.settings.stallThresholdMs
+  ) {
+    return { kind: "noop", reason: "agent_still_running" };
+  }
+
   const canResume = status.state !== TaskState.FAILED;
   const prev = {
     checks: status.prChecksStatus,
@@ -543,6 +560,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     !pr.draft &&
     pr.mergeable !== false &&
     pr.reviewStatus !== "changes_requested" &&
+    (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
+      (!!pr.headSha && pr.headApproved === true)) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {

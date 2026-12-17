@@ -1,3 +1,4 @@
+import { subagentLog } from "./subagent-log.js";
 import type { AgentLogEntry } from "@optio/shared";
 
 /**
@@ -35,6 +36,7 @@ export function parseCodexEvent(
     };
   }
 
+  if (event?.type === "optio.subagent") return { entries: subagentLog(event.batch, taskId) };
   const timestamp = new Date().toISOString();
   const entries: AgentLogEntry[] = [];
 

@@ -129,4 +129,4 @@ spec:
   then: until-merged
 ```
 
-The secret lives only on the trigger row: after the first apply, copy it from the work's page.
+After the first apply, use **Regenerate** on the work’s page and copy the new secret into Jenkins. Optio only stores its digest.

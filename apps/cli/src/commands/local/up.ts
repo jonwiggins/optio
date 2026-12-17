@@ -1,6 +1,5 @@
 import { Command } from "commander";
-import { buildClient } from "../../api/client.js";
-import { runDaemon } from "../../local/daemon.js";
+import { runDaemon } from "../../local/supervisor.js";
 import { collectDir } from "../../local/flag-dirs.js";
 import { friendlyError } from "../../utils/errors.js";
 
@@ -12,17 +11,23 @@ export const localUpCommand = new Command("up")
   )
   .option(
     "--dir <path>",
-    "Also offer this directory, for this run only (not written to local.json; repeatable)",
+    "Also offer this directory, for this run only (repeatable)",
     collectDir,
     [],
   )
-  .option("--name <name>", "This machine's name in Optio (default: OPTIO_LOCAL_HOSTNAME)")
+  .option(
+    "--approve",
+    "Approve first launch with execution and remote directory management (unless disabled)",
+  )
+  .option("--pairing <name>", "Deployment to receive temporary directories and machine name")
+  .option("--name <name>", "This machine's name in Optio")
   .action(async (opts, cmd) => {
     try {
       const globals = cmd.optsWithGlobals();
-      const client = buildClient(globals);
+
       await runDaemon({
-        client,
+        connection: globals,
+        pairing: opts.pairing,
         remoteDirs: opts.remoteDirs !== false,
         dirs: opts.dir,
         name: opts.name,

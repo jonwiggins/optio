@@ -19,6 +19,12 @@ const mockGetUserRole = vi.fn<() => Promise<string | null>>(async () => "member"
 vi.mock("../services/workspace-service.js", () => ({
   getUserRole: (...args: unknown[]) => mockGetUserRole(...(args as [])),
 }));
+vi.mock("../services/deployment-admin-audit.js", () => ({
+  accessNotingDeploymentAdmin: async (...args: unknown[]) => {
+    const role = await mockGetUserRole(...(args as []));
+    return role ? { role, viaDeploymentAdmin: false } : null;
+  },
+}));
 vi.mock("../services/api-key-service.js", () => ({
   validateApiKey: (...args: unknown[]) => mockValidateApiKey(...args),
 }));

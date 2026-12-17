@@ -10,6 +10,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as repoService from "../services/repo-service.js";
+import { defaultPodScope } from "../services/pod-isolation.js";
 import {
   validateCpuQuantity,
   validateMemoryQuantity,
@@ -53,6 +54,21 @@ const updateRepoSchema = z
     imagePreset: z.string().optional(),
     extraPackages: z.string().optional(),
     setupCommands: z.string().optional(),
+    worktreeSetup: z
+      .object({
+        commands: z
+          .string()
+          .max(20_000)
+          .regex(/\S/)
+          .refine((value) => !value.includes("\0")),
+        reviews: z.boolean().optional(),
+      })
+      .strict()
+      .nullable()
+      .optional()
+      .describe(
+        "Admin commands for fresh default-branch worktrees. Reviews require explicit opt-in. Null clears setup.",
+      ),
     customDockerfile: z.string().nullable().optional(),
     autoMerge: z.boolean().optional(),
     cautiousMode: z.boolean().optional(),
@@ -88,6 +104,15 @@ const updateRepoSchema = z
     maxConcurrentTasks: z.number().int().min(1).max(50).optional(),
     maxPodInstances: z.number().int().min(1).max(20).optional(),
     maxAgentsPerPod: z.number().int().min(1).max(50).optional(),
+    podScope: z
+      .enum(["repo", "run"])
+      .nullable()
+      .optional()
+      .describe(
+        "What the repo's pods are shared across: `repo` (one long-lived pod, a worktree " +
+          "per run) or `run` (every task and PR review gets a pod of its own, removed " +
+          "when idle with its volumes). Null = the deployment's default (OPTIO_POD_SCOPE).",
+      ),
     reviewEnabled: z.boolean().optional(),
     reviewTrigger: z.string().optional(),
     reviewPromptTemplate: z.string().nullable().optional(),
@@ -470,6 +495,7 @@ export async function repoRoutes(rawApp: FastifyInstance) {
       reply.send({
         repo: {
           ...repo,
+          defaultPodScope: defaultPodScope(),
           effectiveReviewAgentType: resolved.agentType,
           effectiveReviewModel: resolved.model,
         },
@@ -684,7 +710,13 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "repo.update",
-        params: { repoId: id, ...body },
+        params: {
+          repoId: id,
+          ...body,
+          worktreeSetup: body.worktreeSetup
+            ? { enabled: true, reviews: !!body.worktreeSetup.reviews }
+            : body.worktreeSetup,
+        },
         result: { id },
         success: true,
       }).catch(() => {});

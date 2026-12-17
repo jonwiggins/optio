@@ -13,7 +13,10 @@ Database URL
 */}}
 {{- define "optio.databaseUrl" -}}
 {{- if .Values.postgresql.enabled -}}
-{{- $base := printf "postgres://%s:%s@%s-postgres:5432/%s" .Values.postgresql.auth.username .Values.postgresql.auth.password .Release.Name .Values.postgresql.auth.database -}}
+{{- $auth := .Values.postgresql.auth -}}
+{{- /* With auth.existingSecret the password comes from PGPASSWORD (optio.pgPasswordEnv). */ -}}
+{{- $userinfo := ternary $auth.username (printf "%s:%s" $auth.username $auth.password) (not (empty $auth.existingSecret)) -}}
+{{- $base := printf "postgres://%s@%s-postgres:5432/%s" $userinfo .Release.Name $auth.database -}}
 {{- if .Values.postgresql.tls.enabled -}}
 {{- printf "%s?sslmode=verify-full&sslrootcert=/etc/optio/pg-ca.crt" $base -}}
 {{- else -}}
@@ -47,8 +50,7 @@ server's env, and the upgrade init containers' (the same role and password).
 - name: POSTGRES_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ .Release.Name }}-postgres-credentials
-      key: POSTGRES_PASSWORD
+      {{- include "optio.postgresPasswordSecret" . | nindent 6 }}
 {{- end }}
 
 {{/*
@@ -66,6 +68,45 @@ rendering an image named "postgres:<nil>". Call with (list <image> "<key>").
 {{- end -}}
 {{- end -}}
 {{- printf "%s:%s" (toString $img.repository) (toString $img.tag) -}}
+{{- end }}
+
+{{/*
+The Secret (name and key, for a secretKeyRef) holding the built-in
+PostgreSQL / Redis password: auth.existingSecret when set, else the one the
+chart renders.
+*/}}
+{{- define "optio.postgresPasswordSecret" -}}
+{{- with .Values.postgresql.auth.existingSecret -}}
+name: {{ . | quote }}
+key: {{ $.Values.postgresql.auth.existingSecretKey | default "POSTGRES_PASSWORD" | quote }}
+{{- else -}}
+name: {{ .Release.Name }}-postgres-credentials
+key: POSTGRES_PASSWORD
+{{- end -}}
+{{- end }}
+
+{{- define "optio.redisPasswordSecret" -}}
+{{- with .Values.redis.auth.existingSecret -}}
+name: {{ . | quote }}
+key: {{ $.Values.redis.auth.existingSecretKey | default "REDIS_PASSWORD" | quote }}
+{{- else -}}
+name: {{ .Release.Name }}-redis-auth
+key: REDIS_PASSWORD
+{{- end -}}
+{{- end }}
+
+{{/*
+PGPASSWORD for a container that reads the chart's DATABASE_URL, which carries
+no password when postgresql.auth.existingSecret is set (postgres.js and
+pg_dump read PGPASSWORD then). Empty otherwise.
+*/}}
+{{- define "optio.pgPasswordEnv" -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret (not (hasKey (.Values.existingSecrets | default dict) "DATABASE_URL")) -}}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      {{- include "optio.postgresPasswordSecret" . | nindent 6 }}
+{{- end -}}
 {{- end }}
 
 {{/*

@@ -237,7 +237,7 @@ class ReviewDetailViewModelTest {
         val vm = model()
         vm.userMessages.first { it.size == 1 }
 
-        vm.sendChat("And the offset?")
+        assertTrue(vm.sendChat("And the offset?"), "the composer clears a delivered message")
         val body = server.lastRequest("POST", "/api/pr-reviews/$id/chat")!!.json.jsonObject
         assertEquals("And the offset?", body["message"]?.stringValue)
         val sent = vm.userMessages.value.last()
@@ -258,7 +258,7 @@ class ReviewDetailViewModelTest {
         server.error("POST", "/api/pr-reviews/$id/chat", 400, "Cannot chat while a review is still being generated")
         val vm = model()
         vm.review.first { it is LoadState.Loaded }
-        vm.sendChat("hello?")
+        assertFalse(vm.sendChat("hello?"), "the composer keeps a message that wasn't delivered")
         assertEquals(ReviewDetailViewModel.UserMessage.Status.FAILED, vm.userMessages.value.last().status)
         assertFalse(vm.busy.value.chatSending)
         val failure = assertIs<ScreenEvent.Failure>(vm.events.first())

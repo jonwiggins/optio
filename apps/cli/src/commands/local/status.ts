@@ -1,6 +1,6 @@
+import { commandPairing } from "../../local/pairing.js";
 import { Command } from "commander";
 import type { LocalHost, LocalTerminal } from "@optio/shared";
-import { buildClient } from "../../api/client.js";
 import { bold, dim } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
 import { printTable } from "../../output/table.js";
@@ -8,17 +8,21 @@ import { friendlyError } from "../../utils/errors.js";
 
 export const localStatusCommand = new Command("status")
   .description("Show local hosts and terminals")
+  .option("--pairing <name>", "Use this Local deployment")
   .action(async (_opts, cmd) => {
     try {
-      const globals = cmd.optsWithGlobals();
-      const client = buildClient(globals);
-      const [{ hosts }, { terminals }] = await Promise.all([
+      const { pair, client } = await commandPairing(cmd.optsWithGlobals());
+      if (pair && !isJsonMode())
+        process.stdout.write("Deployment " + pair.name + " (" + pair.server + ")\n");
+      const [machineList, sessionList] = await Promise.all([
         client.get<{ hosts: LocalHost[] }>("/api/local/hosts"),
         client.get<{ terminals: LocalTerminal[] }>("/api/local/terminals"),
       ]);
 
+      const hosts = machineList.hosts.filter((h) => !pair || h.id === pair.hostId);
+      const terminals = sessionList.terminals.filter((t) => !pair || t.hostId === pair.hostId);
       if (isJsonMode()) {
-        outputJson({ hosts, terminals });
+        outputJson({ pairing: pair?.name, hosts, terminals });
         return;
       }
 

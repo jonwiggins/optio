@@ -51,6 +51,7 @@ import type {
   ContainerRuntime,
   RunAttachment,
   RunExit,
+  RunKillInput,
   RunSignal,
   RunStartResult,
 } from "./types.js";
@@ -357,18 +358,60 @@ export function deliverStdinScript(runDir: string, byteLength: number): string {
  * attempt the caller means: a newer attempt in the same directory is never
  * hit).
  */
-export function killRunScript(runDir: string, signal: RunSignal, pid?: number): string {
+export function killRunScript(
+  runDir: string,
+  signal: RunSignal,
+  pid?: number,
+  guard?: Pick<NonNullable<RunKillInput["afterResult"]>, "outputBytes" | "quietMs">,
+): string {
   const d = shellQuote(assertRunDir(runDir));
   if (!RUN_SIGNALS.includes(signal)) throw new Error(`Unsupported signal: ${signal}`);
   if (pid !== undefined && (!Number.isInteger(pid) || pid < 2)) {
     throw new Error(`Invalid pid: ${pid}`);
   }
+  // Wait for a fresh holder check from the API. A delayed exec, failed
+  // query or dropped connection must leave the process alone.
+  const check: string[] = [];
+  if (guard) {
+    const { outputBytes, quietMs } = guard;
+    if (
+      pid === undefined ||
+      signal !== "TERM" ||
+      !Number.isSafeInteger(outputBytes) ||
+      outputBytes < 1 ||
+      !Number.isSafeInteger(quietMs) ||
+      quietMs < 1
+    ) {
+      throw new Error("Invalid result stop guard");
+    }
+    check.push(
+      `echo ready`,
+      `read -r -t 3 answer && [ "$answer" = confirm ] || exit 0`,
+      // Only the initial prompt followed by EOF. Mid-turn messages may
+      // still be waiting for Claude without producing output of their own.
+      `[ -f "$d/${RUN_FILES.stdin}" ] && [ ! -L "$d/${RUN_FILES.stdin}" ] || exit 0`,
+      `awk 'END { exit !(NR == 2 && $0 == "${STDIN_EOF_SENTINEL}") }' "$d/${RUN_FILES.stdin}" || exit 0`,
+      `now=$(date +%s) || exit 0`,
+      `for f in "$d/${RUN_FILES.stderr}" "$d/${RUN_FILES.output}"; do`,
+      `  [ -f "$f" ] && [ ! -L "$f" ] && modified=$(stat -c %Y "$f") || exit 0`,
+      `  [ "$modified" -lt "$((now - ${Math.ceil(quietMs / 1000)}))" ] || exit 0`,
+      `done`,
+    );
+  }
   return [
     `d=${d}`,
     ...RUN_ALIVE_HELPER,
+    ...check,
     pid === undefined
       ? `if pid=$(optio_run_pid "$d"); then`
       : `if pid=$(optio_run_pid "$d") && [ "$pid" = "${pid}" ]; then`,
+    ...(guard
+      ? [
+          // Catch any bytes in transit, even a partial line, and an exit that
+          // raced the timeout while the supervisor was still alive.
+          `  [ "$(stat -c %s "$d/${RUN_FILES.output}")" = "${guard.outputBytes}" ] && [ ! -e "$d/${RUN_FILES.exit}" ] || exit 0`,
+        ]
+      : []),
     `  kill -${signal} -- -"$pid" 2>/dev/null || kill -${signal} "$pid" 2>/dev/null || true`,
     `  echo killed`,
     `else`,
@@ -576,13 +619,33 @@ export const execRunProtocol = {
   async killRun(
     rt: Pick<ContainerRuntime, "exec">,
     handle: ContainerHandle,
-    input: { runDir: string; signal: RunSignal; pid?: number },
+    input: Omit<RunKillInput, "runId">,
   ): Promise<boolean> {
     const session = await rt.exec(
       handle,
-      ["bash", "-c", killRunScript(input.runDir, input.signal, input.pid)],
+      ["bash", "-c", killRunScript(input.runDir, input.signal, input.pid, input.afterResult)],
       { tty: false },
     );
+    if (input.afterResult) {
+      try {
+        // Opening the transport can precede execution by an arbitrary amount.
+        // Confirm only after the script itself is waiting.
+        let out = "";
+        let sent = false;
+        for await (const chunk of session.stdout) {
+          out += chunk.toString();
+          if (!sent && out === "ready\n") {
+            const deadline = performance.now() + 3_000;
+            if (!(await input.afterResult.confirm()) || performance.now() >= deadline) return false;
+            sent = true;
+            feedStdin(session, Buffer.from("confirm\n"));
+          }
+        }
+        return sent && out === "ready\nkilled\n";
+      } finally {
+        session.close();
+      }
+    }
     const stdout = await collect(session.stdout);
     return stdout.includes("killed");
   },

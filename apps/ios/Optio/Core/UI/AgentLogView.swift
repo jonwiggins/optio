@@ -26,6 +26,7 @@ struct AgentLogView: View {
 
     /// The reader is at the end: new entries scroll into view. Once they scroll
     /// up to read back, a live log stops pulling them down.
+    @State private var showSubagents = false
     @State private var pinned = true
     @State private var jumpRequest = 0
     @State private var identity = TranscriptIdentity()
@@ -45,6 +46,8 @@ struct AgentLogView: View {
     var body: some View {
         // Derive from this render's entries: reconnects and optimistic echo
         // replacement can shrink the array, invalidating cached block indices.
+        let batches = self.entries.compactMap(SubagentInspector.batch)
+        let entries = batches.isEmpty ? self.entries : self.entries.filter { $0.metadata?["subagent"] == nil && $0.metadata?["frame"]?["batch"] == nil }
         let origin = identity.origin(for: entries)
         let blocks = foldSteps ? AgentLogFold.blocks(entries) : entries.indices.map(AgentLogBlock.entry)
         let tailStart = blocks.count > Self.window ? blocks[blocks.count - Self.window].id + origin : Int.min
@@ -111,6 +114,12 @@ struct AgentLogView: View {
             }
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: pinned)
         }
+        .safeAreaInset(edge: .top, alignment: .leading) {
+            if !batches.isEmpty {
+                Button { showSubagents = true } label: { Label("Subagents (\(Set(batches.map { $0.agent.id }).count))", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .subagentInspector(isPresented: $showSubagents) { SubagentInspector(batches: batches) }
+            }
+        }
         .onChange(of: pinned) { _, atEnd in
             // Away from the end the window stops sliding, so rows don't leave
             // from under the reader; back at the end it follows the log again.
@@ -158,6 +167,14 @@ enum TranscriptMetrics {
 
         /// At the end, or with nothing to scroll.
         var atEnd: Bool { distanceFromEnd <= 12 }
+
+        /// A drag can coincide with a resize (keyboard dismissal or streamed
+        /// content). Let the gesture own the offset through deceleration.
+        func pinDuringGesture(from old: Scroll, pinned: Bool) -> Bool {
+            if offset < old.offset { return atEnd && pinned }
+            if offset > old.offset { return atEnd }
+            return pinned
+        }
 
         /// The offset in this geometry that shows what `old` showed at its top,
         /// when the content has been laid out again at another width: the same
@@ -404,8 +421,9 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
             content
         }
         .scrollPosition($position)
-        .defaultScrollAnchor(follows ? .bottom : .top)
-        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(follows ? .bottom : .top, for: .initialOffset)
+        .defaultScrollAnchor(follows ? .bottom : .top, for: .alignment)
+        .scrollDismissesKeyboard(.immediately)
         .onScrollPhaseChange { _, phase in tracker.phase = phase }
         .onScrollGeometryChange(for: TranscriptMetrics.Scroll.self) { geometry in
             TranscriptMetrics.Scroll(
@@ -414,6 +432,13 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
                 visibleMaxY: geometry.visibleRect.maxY
             )
         } action: { old, new in
+            switch tracker.phase {
+            case .tracking, .interacting, .decelerating:
+                let next = new.pinDuringGesture(from: old, pinned: pinned)
+                if next != pinned { pinned = next }
+                return
+            default: break
+            }
             guard old.content != new.content || old.container != new.container || old.bottom != new.bottom else {
                 // Only the offset moved. The reader's own scrolling (or a tap on
                 // the status bar) takes them off the end; arriving there pins.
@@ -431,7 +456,7 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
             // A rotation or a fold animates the scroll view itself: that isn't the reader moving.
             if old.container != new.container { tracker.ownScrollUntil = Date().addingTimeInterval(0.8) }
             if pinned {
-                if old.content.height == 0 || reflowed || reduceMotion {
+                if old.content.height == 0 || old.container != new.container || old.bottom != new.bottom || reduceMotion {
                     position.scrollTo(edge: .bottom)
                 } else {
                     tracker.ownScrollUntil = Date().addingTimeInterval(0.6)
@@ -464,7 +489,6 @@ private struct MeasuredTranscriptScroll<Content: View>: View {
     /// A scroll that isn't this view's own glide to the end.
     private var moving: Bool {
         switch tracker.phase {
-        case .tracking, .interacting, .decelerating: return true
         case .animating: return Date() > tracker.ownScrollUntil
         default: return false
         }
@@ -503,7 +527,7 @@ private struct LegacyTranscriptScroll<Content: View>: View {
                 }
                 .coordinateSpace(name: Self.space)
                 .defaultScrollAnchor(follows ? .bottom : .top)
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
                 .onPreferenceChange(TranscriptEndKey.self) { endY in
                     pinned = endY <= container.size.height + 12
                 }
@@ -757,17 +781,62 @@ struct AgentLogRow: View, Equatable {
 /// Unsent text per conversation. A draft outlives the view that was showing
 /// it: opening an iPhone Duo swaps the phone layout for the two-pane one, and
 /// what was being typed has to be there on the other side (and when the
-/// session is opened again later).
+/// session is opened again later). A send in flight lives on the draft too, so
+/// a composer rebuilt mid-send (the first message replaces an empty
+/// conversation's placeholder) shows the same text and spinner, and sees the
+/// text cleared when the send succeeds.
 @MainActor
 final class ChatDrafts {
     static let shared = ChatDrafts()
-    private var texts: [String: String] = [:]
+    private var drafts: [String: ComposerDraft] = [:]
 
-    func text(for key: String?) -> String { key.flatMap { texts[$0] } ?? "" }
+    func draft(for key: String) -> ComposerDraft {
+        if let draft = drafts[key] { return draft }
+        let draft = ComposerDraft()
+        drafts[key] = draft
+        return draft
+    }
+}
 
-    func set(_ text: String, for key: String?) {
-        guard let key else { return }
-        if text.isEmpty { texts[key] = nil } else { texts[key] = text }
+/// The composer's text and its send. The text is cleared only once the send
+/// succeeded, so a failed one (network error, 4xx/5xx, closed socket) never
+/// loses the message; the screen shows the error the way it already does.
+///
+/// The field stays editable while a send is in flight. What it holds then:
+/// - success: the sent text is removed. If the field still starts with it
+///   (the person kept typing after it), only the rest stays; if they changed
+///   the sent words themselves, nothing is removed, since those edits are theirs.
+/// - failure: the field is left exactly as it is, the message plus anything
+///   typed since, ready to send again.
+@MainActor
+@Observable
+final class ComposerDraft {
+    var text = ""
+    /// A send is in flight: a second tap (or ⌘↩) does nothing until it settles.
+    private(set) var sending = false
+
+    func canSend(disabled: Bool = false) -> Bool {
+        !disabled && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Hands the trimmed text to `deliver`, which reports whether it was sent.
+    @discardableResult
+    func send(disabled: Bool = false, _ deliver: (String) async -> Bool) async -> Bool {
+        guard canSend(disabled: disabled) else { return false }
+        let typed = text
+        let message = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending = true
+        defer { sending = false }
+        guard await deliver(message) else { return false }
+        text = Self.remaining(after: typed, in: text)
+        return true
+    }
+
+    /// What stays in the field once `sent` was delivered and it now holds `now`.
+    static func remaining(after sent: String, in now: String) -> String {
+        guard now.hasPrefix(sent) else { return now }
+        let rest = now.dropFirst(sent.count)
+        return String(rest.drop { $0.isWhitespace || $0.isNewline })
     }
 }
 
@@ -798,7 +867,8 @@ struct ChatDock<Content: View>: View {
 /// The message field with its send button inside it. Return adds a line; the
 /// button (or ⌘↩ on a keyboard) sends. While the keyboard is up a button beside
 /// the field puts it away, and so does dragging the field or the conversation
-/// down. `onSend` receives trimmed text.
+/// down. `onSend` receives trimmed text and returns whether it was sent: the
+/// text stays in the field until it was (`ComposerDraft`).
 struct ChatComposer: View {
     var placeholder = "Message"
     var disabled = false
@@ -806,14 +876,17 @@ struct ChatComposer: View {
     var autofocus = false
     /// Remembers the unsent text under this key (`ChatDrafts`).
     var draftKey: String? = nil
-    var onSend: (String) async -> Void
-    @State private var text = ""
-    @State private var sending = false
-    @State private var restored = false
+    var onSend: (String) async -> Bool
+    /// The draft of a composer without a `draftKey`.
+    @State private var ownDraft = ComposerDraft()
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var draft: ComposerDraft { draftKey.map { ChatDrafts.shared.draft(for: $0) } ?? ownDraft }
+    private var sending: Bool { draft.sending }
+
     var body: some View {
+        @Bindable var bound = draft
         HStack(alignment: .bottom, spacing: Spacing.s) {
             if focused {
                 Button {
@@ -831,7 +904,7 @@ struct ChatComposer: View {
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
             HStack(alignment: .bottom, spacing: 2) {
-                TextField(placeholder, text: $text, axis: .vertical)
+                TextField(placeholder, text: $bound.text, axis: .vertical)
                     .lineLimit(1...8)
                     .textFieldStyle(.plain)
                     .padding(.leading, 16)
@@ -840,7 +913,7 @@ struct ChatComposer: View {
                     .submitLabel(.return)
                     .accessibilityIdentifier("composer-field")
                 Button {
-                    Task { await send() }
+                    Task { await draft.send(disabled: disabled, onSend) }
                 } label: {
                     Group {
                         if sending { ProgressView().tint(.white) } else { Image(systemName: "arrow.up").font(.subheadline.weight(.bold)) }
@@ -869,25 +942,10 @@ struct ChatComposer: View {
             if focused, drag.translation.height > 24, abs(drag.translation.width) < 60 { focused = false }
         })
         .onAppear {
-            if !restored {
-                restored = true
-                text = ChatDrafts.shared.text(for: draftKey)
-            }
             if autofocus { focused = true }
         }
-        .onChange(of: text) { _, now in ChatDrafts.shared.set(now, for: draftKey) }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: sending) { _, new in new }
     }
 
-    private var canSend: Bool { !disabled && !sending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    private func send() async {
-        guard canSend else { return }
-        let msg = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty else { return }
-        sending = true
-        text = ""
-        await onSend(msg)
-        sending = false
-    }
+    private var canSend: Bool { draft.canSend(disabled: disabled) }
 }

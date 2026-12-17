@@ -1,6 +1,16 @@
 /** Names exposed by the Optio controller MCP, without its optio_ prefix. */
 export const CONTROLLER_TOOL_CATEGORIES = [
   {
+    name: "Instance (Optio Agent only)",
+    tools: [
+      {
+        name: "plan_instance_update",
+        description: "Preview the latest Optio release and upgrade blockers",
+      },
+      { name: "get_instance_update", description: "Read this installation’s update status" },
+    ],
+  },
+  {
     name: "Discovery",
     tools: [
       { name: "context", description: "Workspace identity and access" },
@@ -36,7 +46,7 @@ export const CONTROLLER_TOOL_CATEGORIES = [
     name: "Agents",
     tools: [
       { name: "control_agent", description: "Pause, resume and archive agents" },
-      { name: "control_session", description: "Interrupt and end sessions" },
+      { name: "control_session", description: "Resume, interrupt and end sessions" },
       { name: "list_agents", description: "Find agents" },
       { name: "read_inbox", description: "Read agent messages" },
       { name: "send_message", description: "Message an agent" },

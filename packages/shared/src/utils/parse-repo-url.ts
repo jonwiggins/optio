@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "./strip-trailing-slashes.js";
 import type { GitPlatformType, RepoIdentifier } from "../types/git-platform.js";
 
 const GITHUB_HOSTS = new Set(["github.com"]);
@@ -128,7 +129,7 @@ function cleanOwnerRepo(
   platform: GitPlatformType = "github",
   host = "",
 ): { owner: string; repo: string } | null {
-  let p = rawPath.replace(/\.git\/?$/, "").replace(/\/+$/, "");
+  let p = stripTrailingSlashes(rawPath.replace(/\.git\/?$/, ""));
 
   // Strip GitLab path suffixes like /-/... or /merge_requests/...
   if (platform === "gitlab") {
@@ -211,7 +212,7 @@ export function parsePrUrl(url: string): (RepoIdentifier & { prNumber: number })
   const host = extracted.host.toLowerCase();
   const platform = detectPlatform(host);
 
-  const p = extracted.path.replace(/\.git\/?$/, "").replace(/\/+$/, "");
+  const p = stripTrailingSlashes(extracted.path.replace(/\.git\/?$/, ""));
 
   // CodeCommit console: codesuite/codecommit/repositories/<repo>/pull-requests/<id>
   if (platform === "codecommit") {
@@ -260,4 +261,25 @@ export function parsePrUrl(url: string): (RepoIdentifier & { prNumber: number })
   }
 
   return null;
+}
+
+/** External CI targets are user-controlled. Link only to a job in this repo
+ * on the same HTTPS forge. Discard query strings, fragments and credentials. */
+export function prCheckLink(repo: RepoIdentifier, target: unknown): string | undefined {
+  if (typeof target !== "string") return;
+  try {
+    const url = new URL(target);
+    if (url.origin !== `https://${repo.host}` || url.username || url.password) return;
+    const prefix = `/${repo.owner}/${repo.repo}/`;
+    if (!url.pathname.toLowerCase().startsWith(prefix.toLowerCase())) return;
+    const job = url.pathname.slice(prefix.length);
+    const pattern =
+      repo.platform === "gitlab"
+        ? /^-\/(?:jobs|pipelines)\/\d+\/?$/
+        : /^(?:actions\/runs\/\d+(?:\/job\/\d+)?|runs\/\d+(?:\/jobs\/\d+)?)\/?$/;
+    if (pattern.test(job)) return url.origin + url.pathname;
+  } catch {
+    // No link for a non-URL target.
+  }
+  return undefined;
 }

@@ -5,6 +5,12 @@ const nextConfig: NextConfig = {
   // Browser tests can run alongside a developer server without sharing chunks.
   distDir: process.env.OPTIO_NEXT_DIST_DIR || ".next",
   transpilePackages: ["@optio/shared"],
+  // CI's browser suite builds the app once per shard; the first shard runs these checks and the
+  // others skip them (.github/workflows/ci.yml). Never set it anywhere else.
+  ...(process.env.OPTIO_NEXT_SKIP_BUILD_CHECKS === "1" && {
+    eslint: { ignoreDuringBuilds: true },
+    typescript: { ignoreBuildErrors: true },
+  }),
   webpack: (config, { webpack }) => {
     if (process.env.OPTIO_OFFLINE_FONTS === "1") {
       // Next's tsconfig paths plugin resolves @/app/fonts before aliases.
@@ -30,12 +36,23 @@ const nextConfig: NextConfig = {
     // xterm.js decides it runs under Node when a `process` object with a
     // `title` exists, and webpack injects Next's browser `process` polyfill
     // ({ title: "browser" }) into every module that mentions `process`. That
-    // turns off every Mac rule in the terminal: ⌥↑/⌥↓ go out as Ctrl+↑/↓ (so
-    // Codex's "answer the question" key never arrives), ⌥←/→ lose their word
-    // jumps, and Option-typed characters arrive as Esc+letter. The prebuilt
-    // bundle imports nothing, so include it unparsed: no polyfill, and xterm
-    // sees the real browser. (Fixed upstream after @xterm/xterm 6.0.) The WebGL
-    // renderer addon carries its own copy of the same platform check.
+    // turns off every Mac rule in the terminal: Option-typed characters
+    // arrive as Esc+letter and ⌥-drag stops selecting over a program that
+    // tracks the mouse. The prebuilt UMD bundle imports nothing, so include it
+    // unparsed: no polyfill, and xterm sees the real browser. (Still so in
+    // @xterm/xterm 6.0; fixed upstream after it.) The WebGL renderer addon
+    // carries its own copy of the same platform check.
+    //
+    // xterm 6 also ships an ES module build and names it in `module`, which
+    // webpack prefers. An ES module can't go in unparsed (its exports would be
+    // lost), so both packages are pinned to their UMD bundle, the file the
+    // `noParse` rules name. The other addons have no platform check and
+    // resolve as usual.
+    config.resolve.alias = {
+      ...config.resolve.alias,
+      "@xterm/xterm$": "@xterm/xterm/lib/xterm.js",
+      "@xterm/addon-webgl$": "@xterm/addon-webgl/lib/addon-webgl.js",
+    };
     const noParse = config.module.noParse;
     config.module.noParse = [
       ...(noParse ? (Array.isArray(noParse) ? noParse : [noParse]) : []),

@@ -81,6 +81,7 @@ export interface HostCapabilities {
   claudeCredentials: boolean;
   /** It answers `transcript-request`. */
   transcriptBackfill: boolean;
+  subagentBackfill: boolean;
   /** It adds / removes allowlisted dirs on request (`dirs`). */
   manageDirs: boolean;
   /** It runs agents through a model provider (`spec.provider`). */
@@ -89,15 +90,19 @@ export interface HostCapabilities {
   refreshLimits: boolean;
   /** It answers its terminals' queries itself (`answersQueries`). */
   answersQueries: boolean;
+  /** It looks up sessions started outside Optio to claim (`session-lookup`). */
+  claimSessions: boolean;
 }
 
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "claudeCredentials",
   "transcriptBackfill",
+  "subagentBackfill",
   "manageDirs",
   "modelProviders",
   "refreshLimits",
   "answersQueries",
+  "claimSessions",
 ];
 
 function toCapabilities(
@@ -498,6 +503,7 @@ const can = (cap: keyof HostCapabilities) => async (hostId: string) =>
   (await hostCapabilities(hostId))?.[cap] === true;
 
 /** Whether the host's connected daemon can read a finished session's transcript off disk (false when offline). */
+export const hostCanBackfillSubagents = can("subagentBackfill");
 export const hostCanBackfillTranscripts = can("transcriptBackfill");
 /** Whether the host's connected daemon runs agents through a model provider (false when offline). */
 export const hostCanUseModelProviders = can("modelProviders");
@@ -625,7 +631,12 @@ export async function runOnOwner(
 export type DaemonReply = Extract<
   LocalDaemonMessage,
   {
-    type: "credentials-result" | "dirs-result" | "limits-refresh-result" | "transcript-backfill";
+    type:
+      | "credentials-result"
+      | "dirs-result"
+      | "limits-refresh-result"
+      | "transcript-backfill"
+      | "session-lookup-result";
   }
 >;
 
@@ -634,7 +645,12 @@ export type DaemonReply = Extract<
  * `credentials`: its answer carries a Claude token, which never crosses
  * Redis (the owner runs the whole refresh: `runOnOwner`).
  */
-const RELAYED_REQUEST_TYPES = new Set(["dirs", "limits-refresh", "transcript-request"]);
+const RELAYED_REQUEST_TYPES = new Set([
+  "dirs",
+  "limits-refresh",
+  "transcript-request",
+  "session-lookup",
+]);
 
 let forwardedReplyHandler: ((hostId: string, msg: DaemonReply) => Promise<void> | void) | null =
   null;

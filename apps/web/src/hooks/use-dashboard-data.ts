@@ -117,29 +117,15 @@ export function useDashboardData() {
    * hard failure when `fresh` so the caller can show it.
    */
   const refreshUsage = useCallback(async (opts?: { fresh?: boolean }) => {
-    try {
-      const res = await api.getUsage(opts?.fresh ? { fresh: true } : undefined);
-      if (!res.usage.available && !res.usage.error) {
-        // Usage unavailable without error — check if token is expired
-        const authRes = await api.getAuthStatus().catch(() => null);
-        if (authRes?.subscription.expired) {
-          setUsage({ available: false, error: "OAuth token has expired" });
-          return;
-        }
-      }
-      setUsage(res.usage);
-      if (opts?.fresh && !res.usage.available) {
-        throw new Error(res.usage.error ?? "Usage unavailable");
-      }
-    } catch (err) {
-      // If usage endpoint itself fails, check auth status
-      try {
-        const authRes = await api.getAuthStatus();
-        if (authRes.subscription.expired) {
-          setUsage({ available: false, error: "OAuth token has expired" });
-        }
-      } catch {}
+    // The layout already polls token validation independently of usage.
+    const res = await api.getUsage(opts?.fresh ? { fresh: true } : undefined).catch((err) => {
       if (opts?.fresh) throw err;
+      return null;
+    });
+    if (!res) return;
+    setUsage(res.usage);
+    if (opts?.fresh && !res.usage.available) {
+      throw new Error(res.usage.error ?? "Usage unavailable");
     }
   }, []);
 
@@ -152,7 +138,10 @@ export function useDashboardData() {
     // Listen for auth:failed WebSocket events (dispatched via DOM event from use-websocket)
     // to immediately show the token renewal widget instead of waiting for the polling interval
     const onAuthFailed = () => {
-      setUsage({ available: false, error: "OAuth token has expired" });
+      setUsage((previous) => ({
+        ...(previous ?? { available: false }),
+        authFailures: { claude: true, github: previous?.authFailures?.github ?? false },
+      }));
     };
     window.addEventListener("optio:auth-failed", onAuthFailed);
 

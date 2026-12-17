@@ -80,18 +80,24 @@ export function PairMachineGuide({
     : undefined;
 
   const cmds = pairingCommands(server || "<server>", authDisabled === true);
+  const needsTunnel =
+    server && !isLoopbackUrl(server) && (authDisabled === true || !server.startsWith("https://"));
   let step = 0;
 
   return (
     <div className={cn("space-y-3 text-sm", className)}>
       {!compact && (
         <p className="text-xs text-text-muted leading-relaxed">
-          The Optio CLI runs a small daemon on the computer. It connects out to Optio — nothing on
-          the computer listens for connections — and runs work only in the directories you add.
+          One Optio Local daemon can connect this computer to several deployments. Save work before
+          restarting an older daemon. Restarting stops its terminals.
         </p>
       )}
 
-      <Step n={++step} title="Build the CLI" note="It isn't on npm yet. Needs Node 20+ and pnpm.">
+      <Step
+        n={++step}
+        title="Build the CLI"
+        note="It isn't on npm yet. Needs Node 22.12+ and pnpm."
+      >
         <CommandBlock lines={cmds.build} />
         {!compact && (
           <p className="text-[11px] text-text-muted/80 mt-1.5">
@@ -101,37 +107,58 @@ export function PairMachineGuide({
         )}
       </Step>
 
-      {cmds.login && (
-        <Step n={++step} title="Sign in to this server" note="Opens a browser to finish.">
-          <CommandBlock lines={cmds.login} />
-        </Step>
+      {needsTunnel ? (
+        <p className="text-xs text-warning">
+          Remote pairing requires HTTPS and sign-in. For a development server, use a trusted SSH
+          tunnel to a loopback address and open Optio there.
+        </p>
+      ) : (
+        <>
+          {cmds.login && (
+            <Step n={++step} title="Sign in to this server" note="Opens a browser to finish.">
+              <CommandBlock lines={cmds.login} />
+            </Step>
+          )}
+
+          <Step
+            n={++step}
+            title="Start the daemon and approve this machine"
+            note="Check the fingerprint, account and workspace. Leave the daemon running."
+          >
+            <CommandBlock lines={cmds.up} />
+            <p className="text-xs text-text-muted mt-1.5">
+              First launch keeps your original machine and folders. It asks for execution and remote
+              folder management. A shell can access files and credentials beyond its starting
+              folder. Claude token refresh needs a separate grant.
+            </p>
+            <p className="text-xs text-text-muted mt-1.5">
+              Adding another deployment? Keep the daemon running and choose a unique name in{" "}
+              <code className="font-mono">
+                optio local pair work --server {server} --execute --remote-dirs
+              </code>
+              . Use only <code className="font-mono">--refresh-claude</code> for token refresh
+              alone.
+            </p>
+            {cmds.login && (
+              <p className="text-[11px] text-text-muted/80 mt-1.5">
+                No browser there? Create a key under{" "}
+                <Link href="/settings" className="text-primary hover:underline">
+                  Settings → API Keys
+                </Link>{" "}
+                and run{" "}
+                <code className="font-mono">
+                  OPTIO_SERVER={server || "<server>"} OPTIO_TOKEN=&lt;key&gt; optio local up
+                </code>{" "}
+                instead of signing in.
+              </p>
+            )}
+          </Step>
+        </>
       )}
-
-      <Step
-        n={++step}
-        title="Start the daemon"
-        note="Leave it running; it reconnects on its own after sleep or a network change."
-      >
-        <CommandBlock lines={cmds.up} />
-        {cmds.login && (
-          <p className="text-[11px] text-text-muted/80 mt-1.5">
-            No browser there? Create a key under{" "}
-            <Link href="/settings" className="text-primary hover:underline">
-              Settings → API Keys
-            </Link>{" "}
-            and run{" "}
-            <code className="font-mono">
-              OPTIO_TOKEN=&lt;key&gt; optio --server {server || "<server>"} local up
-            </code>{" "}
-            instead of signing in.
-          </p>
-        )}
-      </Step>
-
       {server && isLoopbackUrl(server) && (
         <p className="text-[11px] text-warning">
           <code className="font-mono">{new URL(server).host}</code> only reaches Optio from the
-          computer it runs on. From another one, use an address that computer can reach.
+          computer it runs on. For remote access, use HTTPS with sign-in or a trusted tunnel.
         </p>
       )}
 

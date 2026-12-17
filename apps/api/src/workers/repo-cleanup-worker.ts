@@ -43,14 +43,15 @@ const bullmqOpts = getBullMQOptions();
 
 export const repoCleanupQueue = new Queue("repo-cleanup", { ...bullmqOpts });
 
+/** Record a pod health event in the pod's workspace (null: deployment admins only). */
 async function recordHealthEvent(
-  repoPodId: string,
-  repoUrl: string,
+  pod: { id: string; repoUrl: string; podName: string | null; workspaceId: string | null },
   eventType: string,
-  podName: string | null,
   message: string,
 ) {
+  const { id: repoPodId, repoUrl, podName, workspaceId } = pod;
   await db.insert(podHealthEvents).values({
+    workspaceId,
     repoPodId,
     repoUrl,
     eventType,
@@ -110,7 +111,7 @@ export async function sweepPods(): Promise<void> {
     // Skip pods without a K8s name. For bare pods, also skip "provisioning"
     // (still being created). For StatefulSet pods, "provisioning" means
     // recovering from a crash — we need to check if they've come back.
-    if (!pod.podName) continue;
+    if (!pod.podName || pod.state === "terminating") continue;
     if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
 
     try {
@@ -126,7 +127,7 @@ export async function sweepPods(): Promise<void> {
           ? `Pod OOM killed: ${status.reason}`
           : `Pod ${status.state}: ${status.reason ?? "unknown reason"}`;
 
-        await recordHealthEvent(pod.id, pod.repoUrl, eventType, pod.podName, message);
+        await recordHealthEvent(pod, eventType, message);
 
         // Mark worktrees dirty for tasks on this pod and wake the
         // reconciler — it observes pod.phase=error from the snapshot and
@@ -157,7 +158,7 @@ export async function sweepPods(): Promise<void> {
               errorMessage: message,
               updatedAt: new Date(),
             })
-            .where(eq(agentPods.id, pod.id));
+            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
 
           logger.warn(
             { repoUrl: pod.repoUrl, podName: pod.podName, eventType },
@@ -172,20 +173,14 @@ export async function sweepPods(): Promise<void> {
               errorMessage: message,
               updatedAt: new Date(),
             })
-            .where(eq(agentPods.id, pod.id));
+            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
 
           try {
             await deleteNetworkPolicy(pod.podName).catch(() => {});
             await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
           } catch {}
           await deletePod(pod.id);
-          await recordHealthEvent(
-            pod.id,
-            pod.repoUrl,
-            "restarted",
-            pod.podName,
-            "Pod record cleared for auto-recreation",
-          );
+          await recordHealthEvent(pod, "restarted", "Pod record cleared for auto-recreation");
 
           logger.warn(
             { repoUrl: pod.repoUrl, podName: pod.podName, eventType },
@@ -200,8 +195,8 @@ export async function sweepPods(): Promise<void> {
         await db
           .update(agentPods)
           .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
-          .where(eq(agentPods.id, pod.id));
-        await recordHealthEvent(pod.id, pod.repoUrl, "healthy", pod.podName, "Pod recovered");
+          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
+        await recordHealthEvent(pod, "healthy", "Pod recovered");
       }
     } catch (err) {
       if (!isPodNotFound(err)) {
@@ -218,20 +213,14 @@ export async function sweepPods(): Promise<void> {
             errorMessage: `Pod not found, may be restarting: ${describeError(err)}`,
             updatedAt: new Date(),
           })
-          .where(eq(agentPods.id, pod.id));
+          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
       } else {
         // Bare pod not found — clean up the record
         if (pod.podName) {
           await deleteNetworkPolicy(pod.podName).catch(() => {});
         }
         await deletePod(pod.id);
-        await recordHealthEvent(
-          pod.id,
-          pod.repoUrl,
-          "crashed",
-          pod.podName,
-          `Pod not found in cluster: ${describeError(err)}`,
-        );
+        await recordHealthEvent(pod, "crashed", `Pod not found in cluster: ${describeError(err)}`);
       }
     }
   }
@@ -314,10 +303,8 @@ export async function sweepPods(): Promise<void> {
             }
             cleanSession.close();
             await recordHealthEvent(
-              pod.id,
-              pod.repoUrl,
+              pod,
               "orphan_cleaned",
-              pod.podName,
               `Cleaned orphan worktree for task ${taskId}`,
             );
           } catch {}
@@ -374,10 +361,8 @@ export async function sweepPods(): Promise<void> {
             cleanSession.close();
 
             await recordHealthEvent(
-              pod.id,
-              pod.repoUrl,
+              pod,
               "orphan_cleaned",
-              pod.podName,
               `Cleaned worktree for task ${taskId} (state: ${task.state})`,
             );
           } catch {}

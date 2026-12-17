@@ -386,6 +386,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
           createdBy: req.user?.id,
         });
         logAction({
+          workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
           action: "workflow.create",
           params: { name: input.name },
@@ -507,7 +508,9 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         });
         if (!workflow) return reply.status(404).send({ error: "Workflow not found" });
         logAction({
+          workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
+          priorOwnerId: existing.ownerUserId ?? undefined,
           action:
             input.enabled !== undefined
               ? input.enabled
@@ -554,8 +557,10 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       });
       if (!cloned) return reply.status(404).send({ error: "Workflow not found" });
       logAction({
+        workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "workflow.clone",
+        priorOwnerId: source.ownerUserId ?? undefined,
         params: { sourceWorkflowId: id },
         result: { id: cloned.id },
         success: true,
@@ -592,8 +597,10 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const deleted = await workflowService.deleteWorkflow(id);
       if (!deleted) return reply.status(404).send({ error: "Workflow not found" });
       logAction({
+        workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "workflow.delete",
+        priorOwnerId: existing.ownerUserId,
         params: { workflowId: id },
         result: { id },
         success: true,
@@ -638,6 +645,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         const run = await workflowService.createWorkflowRun(id, req.body);
 
         logAction({
+          workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
           action: "workflow_run.create",
           params: { workflowId: id },
@@ -730,6 +738,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       try {
         const run = await workflowService.retryWorkflowRun(id);
         logAction({
+          workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
           action: "workflow_run.retry",
           params: { workflowRunId: id },
@@ -773,6 +782,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       try {
         const run = await workflowService.cancelWorkflowRun(id);
         logAction({
+          workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
           action: "workflow_run.cancel",
           params: { workflowRunId: id },

@@ -85,6 +85,8 @@ test("legacy Costs link opens Usage against the real API", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Usage leaderboard" })).toBeVisible();
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+  await expect(page.getByText(/Monthly budgets require sign-in/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Organization budget" })).toHaveCount(0);
   await page.getByRole("link", { name: "Trigger history" }).click();
   await expect(page.getByRole("heading", { name: "Trigger history", exact: true })).toBeVisible();
   await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);

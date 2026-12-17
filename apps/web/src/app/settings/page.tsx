@@ -52,6 +52,8 @@ import {
 } from "@/components/settings/jira-provider-form";
 import { WorkspaceCreationSettings } from "@/components/settings/workspace-creation-settings";
 import { OnboardingSettings } from "@/components/settings/onboarding-settings";
+import { RunRetentionSettings } from "@/components/settings/run-retention-settings";
+import { DeploymentAdminsAllWorkspaces } from "@/components/settings/deployment-admins-all-workspaces";
 import { SignInSettings } from "@/components/settings/sign-in-settings";
 import { ReviewAgentPicker } from "@/components/review-agent-picker";
 import { AgentIcon, BrandIcon, brandFor } from "@/components/brand-icon";
@@ -1327,11 +1329,14 @@ function AuthenticationSettings() {
       <SignInSettings />
       <WorkspaceCreationSettings />
       <OnboardingSettings />
+      <DeploymentAdminsAllWorkspaces />
+      <RunRetentionSettings />
     </>
   );
 }
 
 function OptioAgentSettings() {
+  const { authDisabled } = useCurrentUser();
   const [runtime, setRuntime] = useState("claude-code");
   const [agentOptions, setAgentOptions] = useState<Record<string, string | boolean>>({});
   const [model, setModel] = useState(DEFAULT_OPTIO_AGENT_MODEL);
@@ -1496,6 +1501,12 @@ function OptioAgentSettings() {
             {CONTROLLER_TOOL_CATEGORIES.map((category) => (
               <div key={category.name} className="p-3 rounded-lg bg-bg border border-border">
                 <h4 className="text-xs font-medium mb-2">{category.name}</h4>
+                {authDisabled && category.name === "Reviews" && (
+                  <p className="mb-2 text-xs text-text-muted">
+                    Review changes and PR merges require sign-in. Your choices for those tools take
+                    effect when sign-in is enabled. Read-only tools are still available.
+                  </p>
+                )}
                 <div className="space-y-1.5">
                   {category.tools.map((tool) => (
                     <label
@@ -2215,7 +2226,7 @@ function TicketIntegration() {
  * (service credentials, bare secrets, MCP servers) is under Library → Connections.
  */
 function DeploymentSecrets() {
-  const { isAdmin, loaded } = useCurrentUser();
+  const { isAdmin, canManageDeploymentSecrets, loaded } = useCurrentUser();
   const [secrets, setSecrets] = useState<VisibleSecret[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -2284,7 +2295,7 @@ function DeploymentSecrets() {
       hint={hint}
       summary={secrets.length ? plural(secrets.length, "secret") : undefined}
       actions={
-        isAdmin &&
+        canManageDeploymentSecrets &&
         !showAdd && (
           <button onClick={() => setShowAdd(true)} className={BTN_HEADER}>
             <Plus className="w-3.5 h-3.5" />
@@ -2299,6 +2310,17 @@ function DeploymentSecrets() {
         connects to lives under Library → Connections.
       </p>
 
+      {secrets.some(
+        (secret) => secret.name === "CODEX_APP_SERVER_URL" && secret.scope === "global",
+      ) && (
+        <p className="text-xs text-warning">
+          Codex pods no longer use the saved app-server URL. For the default sign-in, save
+          <code> OPENAI_API_KEY</code> and set <code>CODEX_AUTH_MODE</code> to <code>api-key</code>.
+          In saved work that used the URL, choose a new sign-in under Who. To use your ChatGPT
+          login, run on My machine instead.
+        </p>
+      )}
+
       {secrets.length > 0 ? (
         <ul className={LIST}>
           {secrets.map((secret) => (
@@ -2312,7 +2334,7 @@ function DeploymentSecrets() {
               }
               tags={<Tag>{scopeTag(secret.scope)}</Tag>}
               actions={
-                isAdmin && (
+                (secret.scope === "global" ? canManageDeploymentSecrets : isAdmin) && (
                   <button
                     onClick={() => remove(secret)}
                     className={BTN_ROW_DANGER}
@@ -2328,12 +2350,15 @@ function DeploymentSecrets() {
       ) : (
         !showAdd && (
           <p className="text-xs text-text-muted">
-            No deployment secrets yet — add the agent's API key or an OAuth token here.
+            No deployment secrets yet.{" "}
+            {canManageDeploymentSecrets
+              ? "Add the agent's API key or an OAuth token here."
+              : "Ask a deployment admin to add shared credentials."}
           </p>
         )
       )}
 
-      {showAdd && (
+      {showAdd && canManageDeploymentSecrets && (
         <InsetForm>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Name">

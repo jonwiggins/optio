@@ -12,6 +12,13 @@ vi.mock("../db/client.js", () => ({
   },
 }));
 
+const mockIsDeploymentAdmin = vi.fn().mockResolvedValue(false);
+vi.mock("../services/sign-in-config-service.js", () => ({
+  isDeploymentAdmin: (...args: unknown[]) => mockIsDeploymentAdmin(...args),
+  hasDeploymentAdmin: vi.fn().mockResolvedValue(true),
+  isFoundingWorkspaceAdmin: vi.fn().mockResolvedValue(false),
+}));
+
 import { activityRoutes } from "./activity.js";
 
 async function buildTestApp(): Promise<FastifyInstance> {
@@ -191,7 +198,7 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
     expect(text.toLowerCase()).not.toContain("is null");
   });
 
-  it("lets an admin additionally see legacy null-workspace rows", async () => {
+  it("keeps the deployment's own (null-workspace) actions from a workspace admin", async () => {
     mockDbExecute
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ total: 0 }])
@@ -205,7 +212,25 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
 
     const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
     expect(params).toContain("ws-A");
-    // Admins see own-workspace + operator/legacy (null) rows.
+    // Anyone can create a workspace and be its admin: that is not enough.
+    expect(text.toLowerCase()).not.toContain("workspace_id is null");
+  });
+
+  it("lets a deployment admin additionally see the deployment's own actions", async () => {
+    mockDbExecute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }])
+      .mockResolvedValueOnce([]);
+    mockIsDeploymentAdmin.mockResolvedValueOnce(true);
+
+    const app = await buildRouteTestApp((await import("./activity.js")).activityRoutes, {
+      user: { id: "u-A", workspaceId: "ws-A", workspaceRole: "member" },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/activity?type=action" });
+    expect(res.statusCode).toBe(200);
+
+    const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
+    expect(params).toContain("ws-A");
     expect(text.toLowerCase()).toContain("workspace_id is null");
   });
 

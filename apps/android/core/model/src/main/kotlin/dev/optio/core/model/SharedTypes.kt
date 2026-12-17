@@ -211,6 +211,7 @@ data class AgentLogEntry(
 @Serializable(with = ClaudeAuthMode.Companion::class)
 enum class ClaudeAuthMode(override val raw: String) : RawEnum {
     API_KEY("api-key"),
+    OAUTH_TOKEN("oauth-token"),
     MAX_SUBSCRIPTION("max-subscription"),
     VERTEX_AI("vertex-ai"),
     BEDROCK("bedrock"),
@@ -808,6 +809,12 @@ data class ContainerSpec(
     val preStop: List<String>? = null,
     /** Kubernetes service account name for the pod (for workload identity). */
     val serviceAccountName: String? = null,
+    /** UID the main container runs as. */
+    val runAsUser: Double? = null,
+    /** Seccomp profile for the main container. */
+    val seccompProfile: String? = null,
+    /** AppArmor profile for the main container. */
+    val appArmorProfile: String? = null,
 ) {
     @Serializable(with = ImagePullPolicy.Companion::class)
     enum class ImagePullPolicy(override val raw: String) : RawEnum {
@@ -1422,6 +1429,9 @@ data class PullRequest(
     val draft: Boolean,
     val headSha: String,
     val baseBranch: String,
+    /** The target repository, independent of the head fork. */
+    val baseRepo: String? = null,
+    val baseRepoId: String? = null,
     /** The PR's head / source branch, when the platform reports it. */
     val headBranch: String? = null,
     /** `owner/repo` the head branch lives in (differs from the base repo for a fork), when known. */
@@ -1448,6 +1458,7 @@ data class PullRequest(
 data class CICheck(
     val name: String,
     val status: Status,
+    /** GitHub's conclusion as reported (GitLab's job status mapped onto it); read it with `classifyCheckConclusion`. */
     val conclusion: Conclusion? = null,
 ) {
     @Serializable(with = Status.Companion::class)
@@ -1464,9 +1475,14 @@ data class CICheck(
     @Serializable(with = Conclusion.Companion::class)
     enum class Conclusion(override val raw: String) : RawEnum {
         SUCCESS("success"),
-        FAILURE("failure"),
+        NEUTRAL("neutral"),
         SKIPPED("skipped"),
+        FAILURE("failure"),
         CANCELLED("cancelled"),
+        TIMED_OUT("timed_out"),
+        ACTION_REQUIRED("action_required"),
+        STARTUP_FAILURE("startup_failure"),
+        STALE("stale"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");
 
@@ -1474,9 +1490,30 @@ data class CICheck(
     }
 }
 
+/** Provider statuses for display, separate from the watcher's merge-policy inputs. */
+@Serializable
+data class PrCheckDetails(
+    val checks: List<Check>,
+    /** One source was unavailable or the page limit may have hidden checks. */
+    val partial: Boolean,
+    /** GitHub only granted access to workflow summaries. */
+    val workflowsOnly: Boolean? = null,
+) {
+    @Serializable
+    data class Check(
+        val name: String,
+        val status: String,
+        val url: String? = null,
+        val optional: Boolean? = null,
+    )
+}
+
 @Serializable
 data class Review(
     val author: String,
+    /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+    val authorId: String? = null,
+    val commitId: String? = null,
     val state: State,
     val body: String,
 ) {
@@ -1930,6 +1967,13 @@ data class LocalHost(
      */
     val refreshLimits: Boolean? = null,
     /**
+     * Whether the connected daemon can look up a Claude Code or Codex session
+     * started outside Optio on the machine, so it can be claimed into Optio
+     * (`POST /api/local/hosts/:id/claim`). Live, so false whenever the host is
+     * offline.
+     */
+    val claimSessions: Boolean? = null,
+    /**
      * A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
      * when the machine is a workspace Optio started for a piece of work
      * (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -2063,6 +2107,8 @@ sealed interface LocalTerminalSpec {
          * supports a headless resume (Claude Code: `claude -p --resume`).
          */
         val resumeSessionId: String? = null,
+        /** Server-issued claim. The daemon validates the transcript and liveness again at spawn. */
+        val claimSession: Boolean? = null,
         /** Model override passed to the agent CLI (`--model` / `-m`), when set. */
         val model: String? = null,
         /**
@@ -2241,8 +2287,55 @@ data class LocalTranscriptEntry(
     val at: String? = null,
 )
 
+/** A native Claude or Codex child, scoped to one Optio session. */
+@Serializable
+data class SessionSubagent(
+    val id: String,
+    val parentId: String? = null,
+    val runtime: Runtime,
+    val name: String,
+    val status: Status,
+    val startedAt: String? = null,
+    val lastActivityAt: String? = null,
+    val entryCount: Double,
+    val toolCalls: Double,
+    val usage: JsonElement? = null,
+) {
+    @Serializable(with = Runtime.Companion::class)
+    enum class Runtime(override val raw: String) : RawEnum {
+        CLAUDE("claude"),
+        CODEX("codex"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Runtime>("dev.optio.core.model.SessionSubagent.Runtime", entries, UNKNOWN)
+    }
+
+    @Serializable(with = Status.Companion::class)
+    enum class Status(override val raw: String) : RawEnum {
+        RUNNING("running"),
+        COMPLETED("completed"),
+        INTERRUPTED("interrupted"),
+        FAILED("failed"),
+        UNKNOWN_VALUE("unknown"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<Status>("dev.optio.core.model.SessionSubagent.Status", entries, UNKNOWN)
+    }
+}
+
+/** Summary snapshot plus newly appended history, numbered independently per child. */
+@Serializable
+data class SubagentBatch(
+    val agent: SessionSubagent,
+    val entries: List<LocalTranscriptEntry>,
+)
+
 @Serializable
 data class LocalTerminal(
+    /** In session lists, the number of recorded native child agents. */
+    val subagentCount: Double? = null,
     val id: String,
     val hostId: String,
     /** Null only in auth-disabled dev installs. */
@@ -2386,6 +2479,7 @@ sealed interface LocalDaemonMessage {
         val claudeCredentials: Boolean? = null,
         /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
         val transcriptBackfill: Boolean? = null,
+        val subagentBackfill: Boolean? = null,
         /** The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio). */
         val manageDirs: Boolean? = null,
         /** The daemon runs agents through a model provider (`spec.provider`). */
@@ -2394,6 +2488,8 @@ sealed interface LocalDaemonMessage {
         val awsProfiles: List<String>? = null,
         /** The daemon answers `limits-refresh` (reads Codex's limits on request). */
         val refreshLimits: Boolean? = null,
+        /** The daemon answers `session-lookup` (finds a session to claim on the machine). */
+        val claimSessions: Boolean? = null,
         /**
          * The daemon answers its terminals' queries (cursor position, device
          * attributes, colors) itself and drops the viewers' answers: a program
@@ -2415,6 +2511,14 @@ sealed interface LocalDaemonMessage {
         val dirs: List<LocalHostDir>? = null,
         val path: String? = null,
         val error: String? = null,
+    ) : LocalDaemonMessage
+
+    @Serializable
+    data class SessionLookupResult(
+        val requestId: String,
+        val session: LocalClaimableSession? = null,
+        val error: String? = null,
+        val code: LocalSessionLookupError? = null,
     ) : LocalDaemonMessage
 
     @Serializable
@@ -2485,6 +2589,12 @@ sealed interface LocalDaemonMessage {
     ) : LocalDaemonMessage
 
     @Serializable
+    data class Subagent(
+        val terminalId: String,
+        val batch: SubagentBatch,
+    ) : LocalDaemonMessage
+
+    @Serializable
     data class Transcript(
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2492,6 +2602,7 @@ sealed interface LocalDaemonMessage {
 
     @Serializable
     data class TranscriptBackfill(
+        val subagent: SubagentBatch? = null,
         val requestId: String,
         val terminalId: String,
         val entries: List<LocalTranscriptEntry>,
@@ -2546,6 +2657,7 @@ sealed interface LocalDaemonMessage {
             "hello" -> json.decodeFromJsonElement(Hello.serializer(), element.withoutDiscriminator())
             "limits-refresh-result" -> json.decodeFromJsonElement(LimitsRefreshResult.serializer(), element.withoutDiscriminator())
             "dirs-result" -> json.decodeFromJsonElement(DirsResult.serializer(), element.withoutDiscriminator())
+            "session-lookup-result" -> json.decodeFromJsonElement(SessionLookupResult.serializer(), element.withoutDiscriminator())
             "credentials-result" -> json.decodeFromJsonElement(CredentialsResult.serializer(), element.withoutDiscriminator())
             "started" -> json.decodeFromJsonElement(Started.serializer(), element.withoutDiscriminator())
             "spawn-error" -> json.decodeFromJsonElement(SpawnError.serializer(), element.withoutDiscriminator())
@@ -2556,6 +2668,7 @@ sealed interface LocalDaemonMessage {
             "preview" -> json.decodeFromJsonElement(Preview.serializer(), element.withoutDiscriminator())
             "links" -> json.decodeFromJsonElement(Links.serializer(), element.withoutDiscriminator())
             "usage" -> json.decodeFromJsonElement(Usage.serializer(), element.withoutDiscriminator())
+            "subagent" -> json.decodeFromJsonElement(Subagent.serializer(), element.withoutDiscriminator())
             "transcript" -> json.decodeFromJsonElement(Transcript.serializer(), element.withoutDiscriminator())
             "transcript-backfill" -> json.decodeFromJsonElement(TranscriptBackfill.serializer(), element.withoutDiscriminator())
             "session" -> json.decodeFromJsonElement(Session.serializer(), element.withoutDiscriminator())
@@ -2572,6 +2685,7 @@ sealed interface LocalDaemonMessage {
             is Hello -> tagged("hello", json.encodeToJsonElement(Hello.serializer(), value))
             is LimitsRefreshResult -> tagged("limits-refresh-result", json.encodeToJsonElement(LimitsRefreshResult.serializer(), value))
             is DirsResult -> tagged("dirs-result", json.encodeToJsonElement(DirsResult.serializer(), value))
+            is SessionLookupResult -> tagged("session-lookup-result", json.encodeToJsonElement(SessionLookupResult.serializer(), value))
             is CredentialsResult -> tagged("credentials-result", json.encodeToJsonElement(CredentialsResult.serializer(), value))
             is Started -> tagged("started", json.encodeToJsonElement(Started.serializer(), value))
             is SpawnError -> tagged("spawn-error", json.encodeToJsonElement(SpawnError.serializer(), value))
@@ -2582,6 +2696,7 @@ sealed interface LocalDaemonMessage {
             is Preview -> tagged("preview", json.encodeToJsonElement(Preview.serializer(), value))
             is Links -> tagged("links", json.encodeToJsonElement(Links.serializer(), value))
             is Usage -> tagged("usage", json.encodeToJsonElement(Usage.serializer(), value))
+            is Subagent -> tagged("subagent", json.encodeToJsonElement(Subagent.serializer(), value))
             is Transcript -> tagged("transcript", json.encodeToJsonElement(Transcript.serializer(), value))
             is TranscriptBackfill -> tagged("transcript-backfill", json.encodeToJsonElement(TranscriptBackfill.serializer(), value))
             is Session -> tagged("session", json.encodeToJsonElement(Session.serializer(), value))
@@ -2651,6 +2766,9 @@ sealed interface LocalServerMessage {
 
     @Serializable
     data class TranscriptRequest(
+        /** Recheck a claimed history before any later backfill. */
+        val claimSession: Boolean? = null,
+        val subagentsOnly: Boolean? = null,
         val requestId: String,
         val terminalId: String,
         val agent: LocalAgentKind,
@@ -2664,6 +2782,13 @@ sealed interface LocalServerMessage {
         val requestId: String,
         val op: LocalDirOp,
         val path: String,
+    ) : LocalServerMessage
+
+    @Serializable
+    data class SessionLookup(
+        val requestId: String,
+        val sessionId: String,
+        val agent: LocalClaimAgent? = null,
     ) : LocalServerMessage
 
     data object Pong : LocalServerMessage
@@ -2683,6 +2808,7 @@ sealed interface LocalServerMessage {
             "limits-refresh" -> json.decodeFromJsonElement(LimitsRefresh.serializer(), element.withoutDiscriminator())
             "transcript-request" -> json.decodeFromJsonElement(TranscriptRequest.serializer(), element.withoutDiscriminator())
             "dirs" -> json.decodeFromJsonElement(Dirs.serializer(), element.withoutDiscriminator())
+            "session-lookup" -> json.decodeFromJsonElement(SessionLookup.serializer(), element.withoutDiscriminator())
             "pong" -> Pong
             else -> null
         }
@@ -2698,12 +2824,64 @@ sealed interface LocalServerMessage {
             is LimitsRefresh -> tagged("limits-refresh", json.encodeToJsonElement(LimitsRefresh.serializer(), value))
             is TranscriptRequest -> tagged("transcript-request", json.encodeToJsonElement(TranscriptRequest.serializer(), value))
             is Dirs -> tagged("dirs", json.encodeToJsonElement(Dirs.serializer(), value))
+            is SessionLookup -> tagged("session-lookup", json.encodeToJsonElement(SessionLookup.serializer(), value))
             is Pong -> tagged("pong")
             is Unknown -> value.raw
         }
 
         override fun unknown(raw: JsonElement): LocalServerMessage = Unknown(raw)
     }
+}
+
+/** The agents whose sessions can be claimed: the two that resume by id. */
+@Serializable(with = LocalClaimAgent.Companion::class)
+enum class LocalClaimAgent(override val raw: String) : RawEnum {
+    CLAUDE_CODE("claude-code"),
+    CODEX("codex"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<LocalClaimAgent>("dev.optio.core.model.LocalClaimAgent", entries, UNKNOWN)
+}
+
+/** A session the machine found for `session-lookup`. */
+@Serializable
+data class LocalClaimableSession(
+    val agent: LocalClaimAgent,
+    val sessionId: String,
+    /**
+     * The directory the session ran in, spelled as the allowlist spells it
+     * (the transcript's `cwd`, under one of the machine's allowlisted dirs).
+     * Absent with `code: "outside_allowlist"`, where `cwd` says where it ran.
+     */
+    val dir: String? = null,
+    /** The working directory the transcript recorded. */
+    val cwd: String,
+    /** When the transcript was last written (ISO). */
+    val lastActivityAt: String? = null,
+    /**
+     * Why the session looks open in another terminal (a live `claude` process
+     * registered for it, a Codex holding its rollout open, a write in the last
+     * minute), or absent. Claiming it then would put two agents on one
+     * transcript.
+     */
+    val live: String? = null,
+)
+
+/**
+ * Why a session can't be claimed: no transcript for that id on the machine,
+ * it ran in a directory the machine doesn't share with Optio, or that
+ * directory is gone.
+ */
+@Serializable(with = LocalSessionLookupError.Companion::class)
+enum class LocalSessionLookupError(override val raw: String) : RawEnum {
+    NOT_FOUND("not_found"),
+    OUTSIDE_ALLOWLIST("outside_allowlist"),
+    DIR_MISSING("dir_missing"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<LocalSessionLookupError>("dev.optio.core.model.LocalSessionLookupError", entries, UNKNOWN)
 }
 
 @Serializable(with = LocalDirOp.Companion::class)
@@ -5844,12 +6022,33 @@ data class CreateWorkspaceInput(
     val description: String? = null,
 )
 
+/**
+ * A deployment admin who is an admin of a workspace through the grant (while
+ * deployment admins are admins of every workspace): listed with the
+ * workspace's members so its people see everyone who can act in it.
+ */
+@Serializable
+data class WorkspaceDeploymentAdmin(
+    val userId: String,
+    val email: String,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    /** Their own membership role in the workspace; null when they aren't a member. */
+    val membershipRole: WorkspaceRole? = null,
+)
+
 @Serializable
 data class WorkspaceSummary(
     val id: String,
     val name: String,
     val slug: String,
     val role: WorkspaceRole,
+    /**
+     * The role comes from being a deployment admin (while deployment admins are
+     * admins of every workspace, `deployment-admins.all-workspaces`), not from a
+     * membership: they aren't a member, or only with a lower role.
+     */
+    val viaDeploymentAdmin: Boolean? = null,
 )
 
 /** Where a person's work ran last: a pod, or a machine and a directory on it. */

@@ -1,6 +1,6 @@
 import headless from "@xterm/headless";
-import serialize from "@xterm/addon-serialize";
-import unicode11 from "@xterm/addon-unicode11";
+import { SerializeAddon } from "@xterm/addon-serialize";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import {
   TERMINAL_THEME,
   hexToRgb,
@@ -41,12 +41,14 @@ import {
  * two cells, as in the program's own layout and in every modern terminal.
  */
 
-// `@xterm/headless` and the serialize addon ship as CommonJS; under NodeNext
-// the classes hang off the default export at runtime.
+// `@xterm/headless` 6 ships only a webpack CommonJS bundle (its `module`
+// field names a file the package doesn't carry), whose exports Node can't
+// detect: the class hangs off the default export. The addons ship ESM (.mjs,
+// named exports only, which a bundler picks) next to CommonJS whose named
+// exports Node does detect, so they are imported by name — a default import
+// of an addon breaks the bundled CLI (scripts/build-cli-tarball.sh).
 const { Terminal } = headless;
 type Terminal = InstanceType<typeof Terminal>;
-const { SerializeAddon } = serialize;
-const { Unicode11Addon } = unicode11;
 
 /** The OSC color slots a program can query: 10 foreground, 11 background, 12 cursor. */
 const DYNAMIC_COLORS: Record<number, string> = {

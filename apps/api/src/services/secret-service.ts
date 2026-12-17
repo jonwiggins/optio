@@ -42,6 +42,8 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
+  // Old app-server endpoints may include credentials. Never pass one to shared setup.
+  "CODEX_APP_SERVER_URL",
   "GEMINI_API_KEY",
   "CURSOR_API_KEY",
   // OpenCode's own sign-in (Zen / Go): given to OpenCode runs by name, per
@@ -1050,7 +1052,11 @@ export async function retrieveSecretById(
 ): Promise<{ row: typeof secrets.$inferSelect; value: string } | null> {
   const [row] = await db.select().from(secrets).where(eq(secrets.id, id));
   if (!row) return null;
-  const value = decrypt(
+  return { row, value: decryptStoredRow(row) };
+}
+
+function decryptStoredRow(row: typeof secrets.$inferSelect): string {
+  return decrypt(
     {
       alg: row.alg ?? ALG_AES_256_GCM_V1,
       iv: row.iv,
@@ -1060,5 +1066,44 @@ export async function retrieveSecretById(
     buildSecretAAD(row.name, row.scope, row.workspaceId ?? undefined),
     row.name,
   );
-  return { row, value };
+}
+
+/**
+ * A sign-in default may change the account being billed. Only absence permits
+ * fallback. Choose the nearest row before decrypting, in a single snapshot,
+ * and propagate any read error instead of trying a less specific account.
+ */
+export async function readSignInDefault(
+  name: string,
+  workspaceId?: string | null,
+  userId?: string | null,
+): Promise<string | null> {
+  const rows = await db
+    .select()
+    .from(secrets)
+    .where(
+      and(
+        eq(secrets.name, name),
+        or(
+          userId ? and(eq(secrets.scope, "user"), eq(secrets.userId, userId)) : undefined,
+          and(
+            eq(secrets.scope, "global"),
+            isNull(secrets.userId),
+            or(
+              workspaceId ? eq(secrets.workspaceId, workspaceId) : undefined,
+              isNull(secrets.workspaceId),
+            ),
+          ),
+        ),
+      ),
+    );
+  for (const matches of [
+    rows.filter((row) => row.scope === "user"),
+    rows.filter((row) => row.scope === "global" && row.workspaceId !== null),
+    rows.filter((row) => row.scope === "global" && row.workspaceId === null),
+  ]) {
+    if (matches.length > 1) throw new Error("Ambiguous sign-in default");
+    if (matches.length) return decryptStoredRow(matches[0]);
+  }
+  return null;
 }

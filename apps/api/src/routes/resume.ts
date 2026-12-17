@@ -51,7 +51,8 @@ export async function resumeRoutes(rawApp: FastifyInstance) {
           "Transition a task back to `queued` and enqueue it with `--resume` " +
           "metadata so the agent picks up where it left off (reuses the " +
           "stored session ID). Fails with 409 if the task isn't in one of " +
-          "the resumable states. For stale-session recovery prefer " +
+          "the resumable states, or when the run retention removed its " +
+          "prompt (even with a new prompt). For stale-session recovery prefer " +
           "`/force-restart`.",
         tags: ["Tasks"],
         params: IdParamsSchema,
@@ -103,7 +104,8 @@ export async function resumeRoutes(rawApp: FastifyInstance) {
           "ID and is fragile if the pod was recycled), this checks out the " +
           "existing PR branch and launches a brand-new session with a " +
           "context-aware prompt about what needs fixing. Accepts " +
-          "`needs_attention`, `failed`, or `pr_opened`.",
+          "`needs_attention`, `failed`, or `pr_opened`; 409 when the run " +
+          "retention removed the task's prompt.",
         tags: ["Tasks"],
         params: IdParamsSchema,
         body: forceRestartSchema,

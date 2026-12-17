@@ -8,6 +8,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -44,8 +47,10 @@ import dev.optio.core.ui.usage.ObservesUsage
 import dev.optio.core.ui.usage.UsageStore
 import dev.optio.core.ui.usage.rememberUsageStore
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,7 +110,14 @@ class ComponentBehaviourTest {
     @Test
     fun composerSendsTrimmedTextAndClears() {
         val sent = mutableListOf<String>()
-        compose.setContent { OptioTheme { ChatComposer(onSend = { sent += it }) } }
+        compose.setContent {
+            OptioTheme {
+                ChatComposer(onSend = {
+                    sent += it
+                    true
+                })
+            }
+        }
         compose.onNodeWithTag("composer-send").assertIsNotEnabled()
         compose.onNodeWithTag("composer-field").performTextInput("  ship it  ")
         compose.onNodeWithTag("composer-send").performClick()
@@ -113,6 +125,84 @@ class ComponentBehaviourTest {
         assertEquals(listOf("ship it"), sent)
         compose.onNodeWithTag("composer-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         compose.onNodeWithTag("composer-send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun composerKeepsTheTextWhenTheSendFails() {
+        val sent = mutableListOf<String>()
+        compose.setContent {
+            OptioTheme {
+                ChatComposer(onSend = {
+                    sent += it
+                    false
+                })
+            }
+        }
+        compose.onNodeWithTag("composer-field").performTextInput("ship it")
+        compose.onNodeWithTag("composer-send").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("ship it"), sent)
+        compose.onNodeWithTag("composer-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("ship it")))
+        compose.onNodeWithTag("composer-send").assertIsEnabled()
+    }
+
+    @Test
+    fun composerSendsOnceWhileASendIsInFlight() {
+        val sent = mutableListOf<String>()
+        val release = CompletableDeferred<Boolean>()
+        compose.setContent {
+            OptioTheme {
+                ChatComposer(onSend = {
+                    sent += it
+                    release.await()
+                })
+            }
+        }
+        compose.onNodeWithTag("composer-field").performTextInput("once")
+        compose.onNodeWithTag("composer-send").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("composer-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("once")))
+        compose.onNodeWithTag("composer-send").assertIsNotEnabled()
+        compose.onNodeWithTag("composer-send").performClick()
+        release.complete(true)
+        compose.waitForIdle()
+        assertEquals(listOf("once"), sent)
+        compose.onNodeWithTag("composer-field").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+
+    /**
+     * Rotation / recreation mid-send: the composer leaves the composition, but a draft its owner
+     * (a ViewModel) holds still clears once the send is delivered, instead of coming back.
+     */
+    @Test
+    fun aHoistedDraftClearsAfterTheComposerLeavesMidSend() {
+        val release = CompletableDeferred<Boolean>()
+        var shown by mutableStateOf(true)
+        lateinit var draft: ComposerDraft
+        compose.setContent {
+            val owner = rememberCoroutineScope()
+            draft = remember { ComposerDraft(owner) }
+            OptioTheme { if (shown) ChatComposer(onSend = { release.await() }, draft = draft) }
+        }
+        compose.onNodeWithTag("composer-field").performTextInput("delivered")
+        compose.onNodeWithTag("composer-send").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(draft.sending) }
+        shown = false
+        compose.waitForIdle()
+        release.complete(true)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals("", draft.text)
+            assertFalse(draft.sending)
+        }
+    }
+
+    @Test
+    fun aDeliveredSendLeavesOnlyWhatWasTypedAfterIt() {
+        assertEquals("", remainingAfterSend("ship it", "ship it"))
+        assertEquals("and the docs", remainingAfterSend("ship it", "ship it\nand the docs"))
+        assertEquals("ship the docs", remainingAfterSend("ship it", "ship the docs"), "edits to the sent words are kept")
     }
 
     @Test

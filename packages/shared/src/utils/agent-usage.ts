@@ -58,11 +58,14 @@ const PRICES: Array<[prefix: string, price: ModelPrice]> = [
  * GPT-5.6-Sol is at its regular price ($5 / $0.50 / $30, cache write 1.25x
  * input), not the promotional $4 / $0.40 / $20 that page lists "until
  * November 30, 2026": the table has no effective dates.
+ * GPT-6.3-Astra (Dec 11 2026, https://openai.com/index/introducing-gpt-6-3-astra/):
+ * $8 / $0.40 / $40, as GPT-6.2-Astra; cache write taken at its 1.25x input.
  * Older models: https://developers.openai.com/api/docs/models/<model>
  * Exact ids (plus dated snapshots) keep an unknown variant from inheriting
  * another model's price. Subscription usage is not a separate dollar bill.
  */
 const OPENAI_PRICES: Record<string, ModelPrice> = {
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
   "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
   "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },

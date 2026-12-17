@@ -16,6 +16,8 @@ import { deploymentSettings } from "../db/schema.js";
  * | --------------------- | ------------------------ | --------------------------------------------------------------------- |
  * | `workspaces.creation` | `"admins"`, `"everyone"` | `OPTIO_WORKSPACE_CREATION` (chart `workspaces.creation`), `everyone`  |
  * | `onboarding.enabled`  | `true`, `false`          | `OPTIO_ONBOARDING` (chart `onboarding.enabled`), `false`              |
+ * | `deployment-admins.all-workspaces` | `true`, `false` | `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES` (chart `auth.deploymentAdminsAllWorkspaces`) pins it when set (config wins); else `false` |
+ * | `retention.runLogDays` | 1 to 36500 days | `OPTIO_RUN_LOG_RETENTION_DAYS` (chart `retention.runLogsDays`) pins it when set; otherwise keep forever by default |
  *
  * Sign-in session and CLI key lifetimes are limits (services/credential-lifetimes.ts).
  *
@@ -66,8 +68,57 @@ export async function setDeploymentSetting(
   switchCache.delete(key);
 }
 
-/** Where a setting's value comes from: saved in the app, or the deployment's environment. */
-type SettingSource = "app" | "environment";
+/**
+ * Where a setting's value comes from: saved in the app, the deployment's
+ * environment default (nothing saved), or the deployment's config pinning it
+ * (`config`: see "Pinned by the deployment's config" below).
+ */
+type SettingSource = "app" | "environment" | "config";
+
+// ── Pinned by the deployment's config ───────────────────────────────────────
+//
+// Most settings here treat their env var as a default the app may override.
+// A setting can instead let the deployment's config win: declare it with
+// `configWins: true`. Then, whenever its env var is set (non-empty), that
+// value applies and the app's saved value doesn't; the API reports
+// `source: "config"` and `configEnv` (the variable's name), the settings
+// route refuses a change to it with a 409 (`configPinnedRefusal`), and the
+// web shows the value greyed out. With the variable unset or empty, the app's
+// value applies over the default as usual. A chart value for such a setting
+// must render the variable only when it is explicitly set (default null), or
+// config would always win. Switches and limits both honour it; another kind
+// of setting reads `pinnedBy` the same way.
+
+/** A setting the deployment's config may pin: the env var, and whether config wins. */
+export interface ConfigPinnable {
+  readonly env: string;
+  /** When the env var is set, it wins over the app (and the app can't change it). */
+  readonly configWins?: boolean;
+}
+
+/** The env var pinning this setting now, or null: the app's value applies. */
+export function pinnedBy(
+  setting: ConfigPinnable,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  return setting.configWins && (env[setting.env] ?? "").trim() !== "" ? setting.env : null;
+}
+
+/**
+ * The message refusing a change to settings the deployment's config pins
+ * (the route answers 409 `{ error }`), or null when none of `changes` is pinned.
+ * `changes` pairs each field in the request body with its setting.
+ */
+export function configPinnedRefusal(
+  changes: ReadonlyArray<readonly [field: string, setting: ConfigPinnable]>,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  for (const [, setting] of changes) {
+    const by = pinnedBy(setting, env);
+    if (by) return `Set by ${by} in the deployment config; change it there`;
+  }
+  return null;
+}
 
 // ── workspaces.creation ─────────────────────────────────────────────────────
 
@@ -109,10 +160,12 @@ export async function workspaceCreationPolicy(): Promise<WorkspaceCreationPolicy
 //   export const MY_SWITCH: DeploymentSwitch = { key: "my.feature", env: "OPTIO_MY_FEATURE" };
 //   export const myFeatureOn = async () => (await switchPolicy(MY_SWITCH)).value;
 
-/** An on / off deployment setting: its key in the table and the env var that gives its default. */
-export interface DeploymentSwitch {
+/**
+ * An on / off deployment setting: its key in the table and the env var that
+ * gives its default (or, with `configWins`, pins it when set).
+ */
+export interface DeploymentSwitch extends ConfigPinnable {
   readonly key: string;
-  readonly env: string;
 }
 
 export interface SwitchPolicy {
@@ -121,6 +174,8 @@ export interface SwitchPolicy {
   source: SettingSource;
   /** The environment's default (what "follow the deployment" means). */
   environment: boolean;
+  /** The env var pinning it; present only with `source: "config"`. */
+  configEnv?: string;
 }
 
 /** The environment's answer for a switch: on only when it says true. */
@@ -132,6 +187,8 @@ export function envSwitch(sw: DeploymentSwitch, env: NodeJS.ProcessEnv = process
 /** The switch's value, where it comes from and the environment's default (the settings page). */
 export async function switchPolicy(sw: DeploymentSwitch): Promise<SwitchPolicy> {
   const environment = envSwitch(sw);
+  const configEnv = pinnedBy(sw);
+  if (configEnv) return { value: environment, source: "config", environment, configEnv };
   const stored = await storedOrUndefined(sw.key);
   return typeof stored === "boolean"
     ? { value: stored, source: "app", environment }
@@ -153,6 +210,13 @@ async function storedRemembered(key: string): Promise<unknown> {
   return hit.stored;
 }
 
+/** Whether the switch is on now, remembered for `SWITCH_CACHE_MS` (the hot path). */
+export async function switchEnabled(sw: DeploymentSwitch): Promise<boolean> {
+  if (pinnedBy(sw)) return envSwitch(sw);
+  const stored = await storedRemembered(sw.key);
+  return typeof stored === "boolean" ? stored : envSwitch(sw);
+}
+
 // ── Limits ──────────────────────────────────────────────────────────────────
 //
 // A whole number a deployment admin may set (Settings → Access), over the
@@ -160,12 +224,16 @@ async function storedRemembered(key: string): Promise<unknown> {
 // limit": saved in the app it overrides a limit from the environment. A value
 // outside `min`..`max` (or not a whole number) counts as unset.
 
-/** A numeric deployment setting: its key, the env var giving its default, and its bounds. */
-export interface DeploymentLimit {
+/**
+ * A numeric deployment setting: its key, the env var giving its default (or,
+ * with `configWins`, pinning it when set; "0" pins "no limit"), and its bounds.
+ */
+export interface DeploymentLimit extends ConfigPinnable {
   readonly key: string;
-  readonly env: string;
   readonly min: number;
   readonly max: number;
+  /** Optional diagnostic when an invalid config value disables the limit. */
+  readonly onInvalidEnv?: () => void;
 }
 
 export interface LimitPolicy {
@@ -174,6 +242,8 @@ export interface LimitPolicy {
   source: SettingSource;
   /** The environment's default (what "follow the deployment" means); null: none. */
   environment: number | null;
+  /** The env var pinning it; present only with `source: "config"`. */
+  configEnv?: string;
 }
 
 /** A limit's value as stored or set: a whole number in bounds, or 0 for none. */
@@ -186,13 +256,17 @@ export function isLimitValue(limit: DeploymentLimit, v: unknown): v is number {
 /** The environment's answer for a limit; null when unset, 0 or invalid. */
 function envLimit(limit: DeploymentLimit, env: NodeJS.ProcessEnv = process.env): number | null {
   const raw = (env[limit.env] ?? "").trim();
-  if (!/^\d+$/.test(raw)) return null;
-  const n = Number(raw);
-  return isLimitValue(limit, n) && n > 0 ? n : null;
+  if (!raw) return null;
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (isLimitValue(limit, n)) return n === 0 ? null : n;
+  limit.onInvalidEnv?.();
+  return null;
 }
 
 function limitFrom(limit: DeploymentLimit, stored: unknown): LimitPolicy {
   const environment = envLimit(limit);
+  const configEnv = pinnedBy(limit);
+  if (configEnv) return { value: environment, source: "config", environment, configEnv };
   return isLimitValue(limit, stored)
     ? { value: stored === 0 ? null : stored, source: "app", environment }
     : { value: environment, source: "environment", environment };
@@ -223,4 +297,22 @@ export function forgetSwitches(): void {
 export const ONBOARDING: DeploymentSwitch = {
   key: "onboarding.enabled",
   env: "OPTIO_ONBOARDING",
+};
+
+// ── deployment-admins.all-workspaces ────────────────────────────────────────
+
+/**
+ * Deployment admins are admins of every workspace, member or not
+ * (`getWorkspaceAccess` in workspace-service.ts; docs/sign-in.md). The
+ * deployment's config pins it when it sets
+ * `OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES` (Helm
+ * `auth.deploymentAdminsAllWorkspaces`, unset by default): Settings → Access
+ * then shows it and can't change it. Otherwise a deployment admin turns it on
+ * or off there; each change is logged. Off by default: a deployment admin
+ * then acts only in the workspaces they belong to.
+ */
+export const DEPLOYMENT_ADMINS_ALL_WORKSPACES: DeploymentSwitch = {
+  key: "deployment-admins.all-workspaces",
+  env: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES",
+  configWins: true,
 };

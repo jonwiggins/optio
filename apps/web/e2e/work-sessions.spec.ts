@@ -286,7 +286,11 @@ test("terminal history scrolls inside the session without an extra page scrollba
     const viewport = page.locator(".local-xterm .xterm-viewport");
     await expect(viewport).toBeVisible();
     await expect.poll(() => terminal.resizes.length).toBeGreaterThan(0);
+    // No native scrollbar takes room beside the terminal, and xterm.js's own
+    // (drawn over the terminal's right edge) shows only with history to scroll.
     const gutter = () => viewport.evaluate((el: HTMLElement) => el.offsetWidth - el.clientWidth);
+    const scrollbar = page.locator(".local-xterm .xterm-scrollable-element > .scrollbar.vertical");
+    const lastLine = page.locator(".local-xterm .xterm-rows").getByText("Output line 119");
     const pageOverflow = () =>
       page.evaluate(() => {
         const main = document.querySelector("main")!;
@@ -299,13 +303,18 @@ test("terminal history scrolls inside the session without an extra page scrollba
       });
     // No scrollbar for a fresh terminal with no history to scroll through.
     await expect.poll(gutter).toBe(0);
+    await page.locator(".local-xterm").hover();
+    await expect(scrollbar).not.toHaveClass(/(^| )visible( |$)/);
     const headerY = (await page.getByRole("textbox", { name: "Session title" }).boundingBox())!.y;
     terminal.output(Array.from({ length: 120 }, (_, i) => `Output line ${i}\r\n`).join(""));
-    await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    const bottom = await viewport.evaluate((el) => el.scrollTop);
+    // The terminal follows its output to the last line; the wheel scrolls
+    // back through the history, inside the terminal.
+    await expect(lastLine).toBeVisible();
     await page.locator(".local-xterm").hover();
     await page.mouse.wheel(0, -300);
-    await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeLessThan(bottom);
+    await expect(lastLine).toHaveCount(0);
+    await expect(scrollbar).toHaveClass(/(^| )visible( |$)/);
+    await expect.poll(gutter).toBe(0);
     await expect.poll(pageOverflow).toEqual({ document: 0, page: 0, horizontal: 0, offset: 0 });
     expect((await page.getByRole("textbox", { name: "Session title" }).boundingBox())!.y).toBe(
       headerY,
@@ -319,6 +328,7 @@ test("terminal history scrolls inside the session without an extra page scrollba
     ]) {
       await page.setViewportSize(size);
       await expect.poll(gutter).toBe(0);
+      await expect(scrollbar).not.toHaveClass(/(^| )visible( |$)/);
       await expect.poll(pageOverflow).toEqual({ document: 0, page: 0, horizontal: 0, offset: 0 });
     }
   } finally {
@@ -390,5 +400,92 @@ test("switching sessions preserves the rail while work resolves and restores nor
   } finally {
     release();
     for (const id of ids) await request.delete(`${API}/api/local/terminals/${id}`);
+  }
+});
+
+test("Local CI details follow the terminal through refresh and navigation for a resolved GitHub ref", async ({
+  page,
+  request,
+}) => {
+  const { hosts } = await (await request.get(`${API}/api/local/hosts`)).json();
+  const host = hosts.find((h: { name: string }) => h.name === "E2E laptop");
+  const response = await request.post(`${API}/api/local/terminals`, {
+    data: {
+      hostId: host.id,
+      dir: "/Users/e2e/notes",
+      title: "Session checks",
+      spec: { kind: "shell" },
+    },
+  });
+  expect(response.ok()).toBe(true);
+  const { terminal } = await response.json();
+  const ref = "https://github.com/acme/private/issues/4";
+  const pr = "https://github.com/acme/private/pull/4";
+  const reads: URLSearchParams[] = [];
+  try {
+    await page.route(`**/api/local/terminals/${terminal.id}`, (route) =>
+      route.fulfill({
+        json: {
+          terminal: {
+            ...terminal,
+            links: [{ url: ref, label: "#4", provider: "github", kind: "ref" }],
+          },
+        },
+      }),
+    );
+    await page.route("**/api/work-links/status?*", (route) =>
+      route.fulfill({
+        json: { statuses: [{ url: ref, state: "open", checks: "pending" }] },
+      }),
+    );
+    await page.route("**/api/pull-requests/checks?*", (route) => {
+      reads.push(new URL(route.request().url()).searchParams);
+      return route.fulfill({
+        json: {
+          headSha: reads.length === 1 ? "abc1234" : "def1234",
+          partial: reads.length === 1,
+          sessionSnapshot: reads.length === 1,
+          checks:
+            reads.length === 1
+              ? [{ name: "CI", status: "in_progress" }]
+              : [
+                  {
+                    name: "CI / Compile",
+                    status: "success",
+                    url: "https://github.com/acme/private/actions/runs/9/job/10",
+                  },
+                ],
+        },
+      });
+    });
+    await page.goto(`/work/${terminal.id}`);
+    const button = page.getByRole("button", { name: "CI checks for #4, pending" }).first();
+    await button.click();
+    const panel = page.getByRole("dialog", { name: "CI checks" });
+    await expect(panel.getByRole("listitem")).toContainText("Running");
+    await expect(panel.getByRole("link", { name: "View checks on GitHub" })).toHaveAttribute(
+      "href",
+      pr + "/checks",
+    );
+    await panel.getByRole("button", { name: "Refresh checks" }).click();
+    await expect(panel.getByRole("listitem")).toContainText("Passed");
+    await expect(panel).toContainText("def1234");
+    await expect(panel.getByRole("link", { name: "CI / Compile" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/private/actions/runs/9/job/10",
+    );
+    await expect(panel.getByText("Showing the session badge", { exact: false })).toHaveCount(0);
+    await page.goto("/work");
+    await expect(panel).toBeHidden();
+    await page.goBack();
+    await button.click();
+    await expect(panel.getByRole("listitem")).toContainText("Passed");
+    expect(reads).toHaveLength(3);
+    for (const query of reads) {
+      expect(query.get("sessionId")).toBe(terminal.id);
+      expect(query.get("prUrl")).toBe(pr);
+    }
+  } finally {
+    await request.delete(`${API}/api/local/terminals/${terminal.id}`);
   }
 });

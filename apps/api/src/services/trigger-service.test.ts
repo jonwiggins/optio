@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("../db/client.js", () => ({
   db: {
     select: vi.fn(),
+    transaction: (run: (tx: unknown) => unknown) => run({ ...db }),
     insert: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("../db/schema.js", () => ({
   },
 }));
 
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { db } from "../db/client.js";
 import {
   advanceSchedule,
@@ -41,7 +43,11 @@ import {
 function selectResolving(rows: unknown[]) {
   (db.select as any) = vi.fn().mockReturnValue({
     from: vi.fn().mockReturnValue({
-      where: vi.fn().mockResolvedValue(rows),
+      where: vi
+        .fn()
+        .mockReturnValue(
+          Object.assign(Promise.resolve(rows), { for: () => Promise.resolve(rows) }),
+        ),
     }),
   });
 }
@@ -241,6 +247,7 @@ describe("validateTriggerConfig — the same rules for every target", () => {
 
   it("names what's missing", () => {
     expect(validateTriggerConfig("schedule", {})).toMatch(/cronExpression/);
+    expect(validateTriggerConfig("webhook", { path: "p", secret: 42 })).toMatch(/secret/);
     expect(validateTriggerConfig("webhook", { path: "" })).toMatch(/path/);
     expect(validateTriggerConfig("ticket", {})).toMatch(/source/);
     expect(validateTriggerConfig("github", { events: ["mentioned"] })).toMatch(/login/);
@@ -311,13 +318,19 @@ describe("createTrigger", () => {
 
   it("mints a Pylon trigger's secret when none is given, and keeps a given one", async () => {
     const minted = captureInsert();
-    await createTrigger({
+    const created = await createTrigger({
       targetType: "job",
       targetId: "w-1",
       type: "pylon",
       config: { events: ["issue.created"], hasSecret: true },
     });
-    expect(minted.values.config.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    const token = created.config!.secret as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(minted.values.config.secret).toEqual(triggerSecretDigest(token));
+    expect(publicTrigger(minted.values).config).toEqual({
+      events: ["issue.created"],
+      hasSecret: true,
+    });
     expect(minted.values.config.events).toEqual(["issue.created"]);
     expect(minted.values.config).not.toHaveProperty("hasSecret");
 
@@ -328,7 +341,7 @@ describe("createTrigger", () => {
       type: "pylon",
       config: { secret: "my-own" },
     });
-    expect(given.values.config.secret).toBe("my-own");
+    expect(given.values.config.secret).toEqual(triggerSecretDigest("my-own"));
 
     // Other types are stored as given — no secret appears from nowhere.
     const github = captureInsert();
@@ -388,26 +401,32 @@ describe("updateTrigger", () => {
   });
 
   it("keeps a Pylon / webhook secret the new config omits or blanks, replaces one it carries", async () => {
-    const stored = { id: "t-1", type: "pylon", config: { secret: "keep-me", events: ["a"] } };
+    const stored = {
+      id: "t-1",
+      type: "pylon",
+      config: { secret: triggerSecretDigest("keep-me"), events: ["a"] },
+    };
     selectResolving([stored]);
     let captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["b"], hasSecret: true } });
-    expect(captured.set.config).toEqual({ events: ["b"], secret: "keep-me" });
+    expect(captured.set.config).toEqual({ events: ["b"], secret: triggerSecretDigest("keep-me") });
 
     selectResolving([stored]);
     captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["c"], secret: "" } });
-    expect(captured.set.config).toEqual({ events: ["c"], secret: "keep-me" });
+    expect(captured.set.config).toEqual({ events: ["c"], secret: triggerSecretDigest("keep-me") });
 
     selectResolving([stored]);
     captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["d"], secret: "new-one" } });
-    expect(captured.set.config).toEqual({ events: ["d"], secret: "new-one" });
+    expect(captured.set.config).toEqual({ events: ["d"], secret: triggerSecretDigest("new-one") });
 
-    selectResolving([{ id: "t-2", type: "webhook", config: { path: "p", secret: "hook" } }]);
+    selectResolving([
+      { id: "t-2", type: "webhook", config: { path: "p", secret: { sealed: true } } },
+    ]);
     captured = captureUpdate();
     await updateTrigger("t-2", { config: { path: "p" } });
-    expect(captured.set.config).toEqual({ path: "p", secret: "hook" });
+    expect(captured.set.config).toEqual({ path: "p", secret: { sealed: true } });
 
     // Other types don't carry one; the config is stored as given.
     selectResolving([{ id: "t-3", type: "github", config: { login: "x", secret: "stray" } }]);

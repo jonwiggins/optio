@@ -138,7 +138,7 @@ final class OptioAssistantModel {
                     return QueuedMessage(requestId: id, content: content)
                 }
                 cancellingRequests = cancellingRequests.intersection(Set(queue.map(\.requestId)))
-                if let pendingSend, queue.contains(where: { $0.requestId == pendingSend.requestId }) { acknowledge(pendingSend.requestId) }
+                if let pendingSend, queue.contains(where: { Self.sameRequest($0.requestId, pendingSend.requestId) }) { acknowledge(pendingSend.requestId) }
             case "history":
                 guard let frames = obj["frames"] as? [[String: Any]] else { return }
                 hasLoadedHistory = true
@@ -173,7 +173,7 @@ final class OptioAssistantModel {
                 guard let content = obj["content"] as? String else { return }
                 streamId = nil
                 if let id = obj["requestId"] as? String {
-                    queue.removeAll { $0.requestId == id }
+                    queue.removeAll { Self.sameRequest($0.requestId, id) }
                     acknowledge(id)
                 }
                 appendUserMessage(content, requestId: obj["requestId"] as? String)
@@ -207,7 +207,7 @@ final class OptioAssistantModel {
                     isClearing = false
                     if let id = obj["requestId"] as? String {
                         cancellingRequests.remove(id)
-                        if pendingSend?.requestId == id { pendingSend = nil; isSending = false }
+                        if let pendingSend, Self.sameRequest(pendingSend.requestId, id) { self.pendingSend = nil; isSending = false }
                     }
                 }
                 streamId = nil
@@ -230,7 +230,7 @@ final class OptioAssistantModel {
 
     /// Saved history and live messages use the same request identity.
     func appendUserMessage(_ content: String, requestId: String?) {
-        if let requestId, rows.contains(where: { $0.requestId == requestId }) { return }
+        if let requestId, rows.contains(where: { $0.requestId.map { Self.sameRequest($0, requestId) } ?? false }) { return }
         rows.append(Row(role: "user", text: content, requestId: requestId))
     }
 
@@ -247,8 +247,14 @@ final class OptioAssistantModel {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Request ids are UUIDs, and the server keeps them in a `uuid` column: it
+    /// echoes them lowercase whatever case they were sent in. Compare them as UUIDs.
+    static func sameRequest(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
     private func acknowledge(_ id: String) {
-        guard let pendingSend, pendingSend.requestId == id else { return }
+        guard let pendingSend, Self.sameRequest(pendingSend.requestId, id) else { return }
         if draft.trimmingCharacters(in: .whitespacesAndNewlines) == pendingSend.content { draft = "" }
         self.pendingSend = nil
         isSending = false
@@ -258,7 +264,9 @@ final class OptioAssistantModel {
     func prepareSend() -> [String: Any]? {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return nil }
-        let requestId = UUID().uuidString
+        // Lowercase, the way the server echoes it back in queue and user_message
+        // frames (`UUID().uuidString` is uppercase).
+        let requestId = UUID().uuidString.lowercased()
         pendingSend = QueuedMessage(requestId: requestId, content: text)
         isSending = true
         return ["type": "message", "content": text, "requestId": requestId]

@@ -1,7 +1,7 @@
 # @optio/cli
 
 Terminal-first client for the Optio API. Ships as a standalone `optio` command
-(Node >= 20).
+(Node >= 22.12).
 
 ## Install
 
@@ -34,6 +34,56 @@ optio session new https://github.com/acme/repo
 optio session attach <id>
 ```
 
+## Pair a machine
+
+Use the matching server and CLI. **Upgrading an existing machine?** Save running
+work before restarting the old daemon. After rebuilding, run `optio local up` for
+the original server and approve migration to the `default` pairing before you
+add another deployment. Its host ID and folders are retained. First launch asks
+for execution and remote directory management. Pass `--no-remote-dirs` to manage
+folders locally. Grant Claude refresh separately if desired.
+
+For a new installation, choose permissions explicitly.
+
+```bash
+optio login --server https://work.example.org
+optio local pair work --server https://work.example.org --execute
+optio local add ~/src/project --pairing work
+optio login --server https://home.example.org
+optio local pair home --server https://home.example.org --refresh-claude
+optio local up
+```
+
+**Shells can access everything your OS account can, including credentials outside
+the starting folder.** Use a separate OS account for different trust levels.
+Approve each server, account, workspace, fingerprint and set of grants on this
+machine. Named pairings have no implicit grants. `--remote-dirs` allows remote
+folder edits. `--refresh-claude` allows Claude access-token refresh. Refresh tokens
+and ChatGPT login data stay local. Pod runs need separate provider credentials.
+
+Use HTTPS and sign-in remotely. Set `NODE_EXTRA_CA_CERTS` to your private CA
+file before login, pairing and startup. Only loopback allows HTTP or disabled
+sign-in. For a noninteractive pairing use a dedicated PAT with matching
+`OPTIO_SERVER` and `OPTIO_TOKEN` and explicitly approve the grants with
+`--approve`.
+
+Keep the daemon running while managing deployments in another terminal.
+
+```bash
+optio local list
+optio local status --pairing work
+optio local pause home
+optio local reconnect home
+optio local grants work --execute --remote-dirs   # replaces all grants
+optio local unpair home
+```
+
+With multiple pairings, select one with `--pairing <name>` for directory
+commands, `status`, `claim` and temporary launch options. Pausing keeps PTYs
+running. Unpairing or removing execution stops the affected terminals. Review
+the [Local guide](../../docs/optio-local.md#pair-one-computer-with-multiple-deployments)
+for token revocation, identity changes and local audit records.
+
 ## Local session usage
 
 `optio local up` reads Claude Code transcripts and Codex rollouts to report each
@@ -46,15 +96,15 @@ Unknown model prices are left unavailable. OpenAI rates are recorded in
 ### Directories and the machine's identity
 
 `optio local up` offers the directories in its allowlist
-(`~/.config/optio/local.json`, edited by `optio local add|remove`).
+(`~/.config/optio/pairings.json`, edited by `optio local add|remove`).
 
-| Flag / variable        | What it does                                                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `--dir <path>`         | Also offer this directory, for this run only — never written to `local.json`. Repeatable.                               |
-| `--name <name>`        | The machine's name in Optio (default `OPTIO_LOCAL_HOSTNAME`; with neither, a name set in Optio stays)                   |
-| `--no-remote-dirs`     | Optio can't add or remove directories here                                                                              |
-| `OPTIO_LOCAL_HOST_ID`  | Register as this machine (its id in Optio) instead of the one `local.json` remembers; the id is remembered from then on |
-| `OPTIO_LOCAL_HOSTNAME` | The hostname to register (instead of the OS's), and the name when `--name` isn't given                                  |
+| Flag / variable        | What it does                                                             |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `--dir <path>`         | Offer this directory temporarily. Repeatable.                            |
+| `--name <name>`        | Set the machine’s display name in Optio.                                 |
+| `--no-remote-dirs`     | Disable remote directory edits for this daemon.                          |
+| `OPTIO_LOCAL_HOST_ID`  | Select the pre-registered host in an Optio-provisioned remote workspace. |
+| `OPTIO_LOCAL_HOSTNAME` | The name passed to a remote workspace at launch.                         |
 
 A `--dir` that doesn't exist yet is left out with a warning and tried again
 on the next reconnect.

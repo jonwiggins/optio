@@ -1,14 +1,17 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { KubeConfig, CoreV1Api, AppsV1Api, CustomObjectsApi } from "@kubernetes/client-node";
+import { KubeConfig, CoreV1Api, CustomObjectsApi } from "@kubernetes/client-node";
 import { db } from "../db/client.js";
 import { tasks, podHealthEvents, repos } from "../db/schema.js";
 import { getRepoPodView, listRepoPodViews } from "../services/repo-pool-service.js";
 import { deletePod } from "../services/agent-pod-pool.js";
 import { eq, desc, and, inArray, isNull, sql } from "drizzle-orm";
 import { requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
-import { getVersionInfo, isLocalDev, isUpdateCheckEnabled } from "../services/version-service.js";
+import { getVersionInfo, isUpdateCheckEnabled } from "../services/version-service.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
+import { isDeploymentAdmin } from "../services/sign-in-config-service.js";
+import { getInstanceUpdatePlan } from "../services/instance-update-service.js";
 import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
 
 const healthEventsQuerySchema = z
@@ -30,7 +33,7 @@ const updateBodySchema = z
       .regex(/^\d+\.\d+\.\d+$/, "Must be a valid semver version")
       .describe("Target version in semver format (e.g. `1.2.3`)"),
   })
-  .describe("Body for triggering a self-update");
+  .describe("Legacy self-update request (no longer supported)");
 
 const ClusterOverviewResponseSchema = z.unknown();
 const ClusterPodsResponseSchema = z.object({ pods: z.array(z.unknown()) });
@@ -38,12 +41,6 @@ const ClusterPodResponseSchema = z.object({ pod: z.unknown() });
 const HealthEventsResponseSchema = z.object({ events: z.array(z.unknown()) });
 const OkResponseSchema = z.object({ ok: z.boolean() });
 const VersionInfoResponseSchema = z.unknown();
-const UpdateResponseSchema = z.object({
-  ok: z.boolean(),
-  targetVersion: z.string(),
-  message: z.string(),
-});
-
 function getK8sConfig() {
   const kc = new KubeConfig();
   kc.loadFromDefault();
@@ -55,10 +52,6 @@ function getK8sApi() {
 }
 
 const NAMESPACE = process.env.OPTIO_NAMESPACE ?? "optio";
-
-function getAppsApi() {
-  return getK8sConfig().makeApiClient(AppsV1Api);
-}
 
 function getMetricsApi() {
   return getK8sConfig().makeApiClient(CustomObjectsApi);
@@ -562,6 +555,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
       await deletePod(id);
 
       await db.insert(podHealthEvents).values({
+        workspaceId: pod.workspaceId ?? null,
         repoPodId: id,
         repoUrl: pod.repoUrl,
         eventType: "restarted",
@@ -581,8 +575,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
         operationId: "getClusterVersion",
         summary: "Get the running Optio version",
         description:
-          "Return the current version info (git SHA, image tag, build date, " +
-          "latest release available). Any authenticated user can call this.",
+          "Return the running version and the latest published release. Any authenticated user can call this.",
         tags: ["Cluster"],
         response: { 200: VersionInfoResponseSchema, 500: ErrorResponseSchema },
       },
@@ -597,83 +590,54 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
     },
   );
 
-  // Trigger update — admin only
-  app.post(
-    "/api/cluster/update",
+  app.get(
+    "/api/cluster/update-plan",
     {
-      // Rolls the deployment everyone shares: a workspace admin isn't enough.
-      preHandler: [requireRole("admin"), requireDeploymentAdmin],
+      preHandler: [requireRole("admin")],
       schema: {
-        operationId: "triggerClusterUpdate",
-        summary: "Trigger a self-update",
+        operationId: "getInstanceUpdatePlan",
+        summary: "Preview this installation’s release status",
         description:
-          "Roll the optio-api deployment (its api and web containers) to a new image tag. " +
-          "Only available in production deployments (fails in local dev) that " +
-          "haven't turned updates off (`OPTIO_UPDATE_CHECK=false`, 409). " +
-          "Requires a deployment admin.",
+          "Read-only check for signed-in deployment admins with workspace admin access. Local deployments with authentication disabled receive the same redacted preview.",
         tags: ["Cluster"],
-        body: updateBodySchema,
-        response: {
-          200: UpdateResponseSchema,
-          400: ErrorResponseSchema,
-          403: ErrorResponseSchema,
-          409: ErrorResponseSchema,
-          500: ErrorResponseSchema,
-        },
+        response: { 200: z.unknown(), 403: ErrorResponseSchema },
       },
     },
     async (req, reply) => {
-      // Upgrades go through the deployment's own pipeline (Helm, Zarf):
-      // patching the Deployment here would pull an image it may not reach
-      // and drift from what the next upgrade applies.
-      if (!isUpdateCheckEnabled()) {
-        return reply.status(409).send({
-          error: "Updates are managed by the deployment (OPTIO_UPDATE_CHECK=false)",
-        });
-      }
-      if (isLocalDev()) {
+      if (
+        !isAuthDisabled() &&
+        (!req.user || req.authenticatedByApiKey || !(await isDeploymentAdmin(req.user)))
+      ) {
         return reply
-          .status(400)
-          .send({ error: "Self-update is not available in local development mode" });
+          .status(403)
+          .send({ error: "Sign in as a deployment admin to preview updates." });
       }
-
-      const { targetVersion } = req.body;
-
-      const imageOwner = process.env.OPTIO_IMAGE_OWNER ?? "jonwiggins";
-      const registry = "ghcr.io";
-
-      // The API and the web UI are two containers in one Deployment
-      // (helm/optio/templates/api-deployment.yaml).
-      const apiImage = `${registry}/${imageOwner}/optio-api:${targetVersion}`;
-      const webImage = `${registry}/${imageOwner}/optio-web:${targetVersion}`;
-
-      try {
-        const appsApi = getAppsApi();
-        await appsApi.patchNamespacedDeployment({
-          name: process.env.OPTIO_API_DEPLOYMENT ?? "optio-api",
-          namespace: NAMESPACE,
-          body: {
-            spec: {
-              template: {
-                spec: {
-                  containers: [
-                    { name: "api", image: apiImage },
-                    { name: "web", image: webImage },
-                  ],
-                },
-              },
-            },
-          },
-        });
-
-        reply.send({
-          ok: true,
-          targetVersion,
-          message: `Rolling update to v${targetVersion} initiated. The API will restart shortly.`,
-        });
-      } catch (err) {
-        reply.status(500).send({ error: `Failed to trigger update: ${String(err)}` });
-      }
+      return reply.header("Cache-Control", "private, no-store").send(await getInstanceUpdatePlan());
     },
+  );
+
+  // An image patch bypasses Helm, backups and migration checks. Old clients
+  // must never interpret a successful preview as an accepted rollout.
+  app.post(
+    "/api/cluster/update",
+    {
+      preHandler: [requireRole("admin"), requireDeploymentAdmin],
+      schema: {
+        operationId: "triggerClusterUpdate",
+        deprecated: true,
+        summary: "Legacy self-update endpoint (disabled)",
+        description:
+          "Direct image updates have been retired. Use GET /api/cluster/update-plan for a read-only preview.",
+        tags: ["Cluster"],
+        body: updateBodySchema,
+        response: { 400: ErrorResponseSchema, 403: ErrorResponseSchema, 409: ErrorResponseSchema },
+      },
+    },
+    async (_req, reply) =>
+      reply.status(409).send({
+        error: isUpdateCheckEnabled()
+          ? "Direct image updates are disabled. See GET /api/cluster/update-plan for a read-only preview."
+          : "Updates are managed by the deployment (OPTIO_UPDATE_CHECK=false)",
+      }),
   );
 }

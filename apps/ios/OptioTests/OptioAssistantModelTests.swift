@@ -189,6 +189,30 @@ final class OptioAssistantModelTests: XCTestCase {
         XCTAssertEqual(model.rows.map(\.text), ["Next request"])
     }
 
+    /// The server keeps request ids in a Postgres `uuid` column and echoes them
+    /// lowercase. An uppercase id never met its echo: the sent text stayed in the
+    /// message box and Send stayed disabled until a reconnect.
+    func testSentDraftClearsOnTheServersLowercaseEcho() throws {
+        for frameType in ["queue", "user_message"] {
+            let model = loadedModel()
+            model.handle(.json(["type": "status", "status": "ready"]))
+            model.draft = "Start work on my machine"
+            let id = try XCTUnwrap(model.prepareSend()?["requestId"] as? String)
+            XCTAssertEqual(id, id.lowercased(), "Send ids the way the server echoes them")
+            let echoed = id.lowercased()
+            if frameType == "queue" {
+                model.handle(.json(["type": "queue", "messages": [["requestId": echoed, "content": "Start work on my machine"]]]))
+            } else {
+                model.handle(.json(["type": "user_message", "requestId": echoed, "content": "Start work on my machine"]))
+            }
+            XCTAssertEqual(model.draft, "", frameType)
+            XCTAssertFalse(model.isSending, frameType)
+            XCTAssertTrue(model.canSend, frameType)
+        }
+        // An id from an older build (uppercase) still meets its lowercase echo.
+        XCTAssertTrue(OptioAssistantModel.sameRequest("E621E1F8-C36C-495A-93FC-0C247A3E6E5F", "e621e1f8-c36c-495a-93fc-0c247a3e6e5f"))
+    }
+
     func testFastStartAcknowledgesMessageAndPreservesEditsMadeWhileSending() throws {
         let model = loadedModel()
         model.handle(.json(["type": "status", "status": "ready"]))

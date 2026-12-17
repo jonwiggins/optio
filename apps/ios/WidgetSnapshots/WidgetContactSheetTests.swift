@@ -21,22 +21,39 @@ final class WidgetContactSheetTests: XCTestCase {
 
     // MARK: - Sheets
 
-    /// Compact native capture for the README and product site, using the same
-    /// production views and fixtures as the exhaustive contact sheets below.
+    /// The storefront release in the README, rendered with the production views.
     func testProductGalleryGlances() throws {
+        let medium = CGSize(width: 364, height: 170)
+        let small = CGSize(width: 170, height: 170)
+        let work = cell("Work", size: small) { SessionsSmall(entry: Storefront.release) }
+        let start = cell("Start", size: small) { RunView(entry: Storefront.brief) }
+        let lock = cell("Lock Screen", size: CGSize(width: 172, height: 76), accessory: true) {
+            SessionsRectangular(entry: Storefront.release).padding(6)
+        }
+        let watch = cell("Apple Watch Smart Stack", size: CGSize(width: 184, height: 122), inset: 0) {
+            WatchSmartStackView(state: Storefront.pair)
+        }
         try sheet("product-glances", columns: 2, dark: true) {
-            cell("Home Screen widget", size: CGSize(width: 364, height: 170)) {
-                WorkBoard(entry: GlanceFixtures.single, budget: 2, expandedRows: false)
+            cell("Work", size: medium) {
+                WorkBoard(entry: Storefront.release, budget: 2, expandedRows: false)
             }
-            cell("Live Activity", size: CGSize(width: 364, height: 170), fit: true, inset: 0) {
-                WatchLockScreenView(state: WatchState.Samples.waitingOne)
+            cell("Plan usage", size: medium) {
+                UsageMedium(entry: UsageFixtures.live)
             }
-            cell("Dynamic Island", size: CGSize(width: 364, height: 170), fit: true) {
-                IslandMock(state: WatchState.Samples.waitingTwo)
+            cell("Live Activity", size: medium, fit: true, inset: 0) {
+                WatchLockScreenView(state: Storefront.reply)
             }
-            cell("Apple Watch Smart Stack", size: CGSize(width: 184, height: 122), inset: 0) {
-                WatchSmartStackView(state: WatchState.Samples.waitingOne)
+            cell("Dynamic Island", size: medium, fit: true) {
+                IslandMock(state: Storefront.pair)
             }
+            Cell(label: "Work and Start", view: AnyView(HStack(spacing: 24) {
+                work.view
+                start.view
+            }), size: medium)
+            Cell(label: "Lock Screen and Apple Watch Smart Stack", view: AnyView(HStack(spacing: 8) {
+                lock.view
+                watch.view
+            }.frame(height: small.height)), size: medium)
         }
     }
 
@@ -63,6 +80,7 @@ final class WidgetContactSheetTests: XCTestCase {
 
     func testSessionsHomeScreenFamilies() throws {
         let entries: [(String, GlanceEntry)] = [
+            ("storefront · release", Storefront.release), ("storefront · search", Storefront.searching),
             ("waiting · 2 servers", GlanceFixtures.waiting), ("single", GlanceFixtures.single), ("one of two", GlanceFixtures.one),
             ("legacy server (no tiles)", GlanceFixtures.legacy), ("quiet", GlanceFixtures.quiet), ("idle", GlanceFixtures.idle),
             ("offline", GlanceFixtures.offline), ("partial", GlanceFixtures.partial), ("stale", GlanceFixtures.stale), ("signed out", GlanceFixtures.signedOut),
@@ -74,20 +92,25 @@ final class WidgetContactSheetTests: XCTestCase {
             for (label, e) in entries { cell(label, size: CGSize(width: 364, height: 170)) { WorkBoard(entry: e, budget: 2, expandedRows: false) } }
         }
         try sheet("sessions-large", columns: 3) {
-            for (label, e) in entries.prefix(6) { cell(label, size: CGSize(width: 364, height: 382)) { WorkBoard(entry: e, budget: 6, expandedRows: true) } }
+            for (label, e) in entries.prefix(9) { cell(label, size: CGSize(width: 364, height: 382)) { WorkBoard(entry: e, budget: 6, expandedRows: true) } }
         }
     }
 
     func testSessionsAccessoryFamilies() throws {
         let entries: [(String, GlanceEntry)] = [
+            ("storefront · release", Storefront.release), ("storefront · search", Storefront.searching),
             ("waiting", GlanceFixtures.waiting), ("one of two", GlanceFixtures.one), ("quiet", GlanceFixtures.quiet),
             ("idle", GlanceFixtures.idle), ("offline", GlanceFixtures.offline), ("signed out", GlanceFixtures.signedOut),
         ]
         try sheet("sessions-accessories", columns: 3, accessory: true) {
             for (label, e) in entries {
-                cell(label, size: CGSize(width: 76, height: 76), accessory: true) { SessionsCircular(entry: e) }
+                cell(label, size: CGSize(width: 76, height: 76), accessory: true) {
+                    SessionsCircular(entry: e).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 cell(label, size: CGSize(width: 172, height: 76), accessory: true) { SessionsRectangular(entry: e).padding(6) }
-                cell(label, size: CGSize(width: 234, height: 26), accessory: true) { SessionsInline(entry: e).font(.caption) }
+                cell(label, size: CGSize(width: 234, height: 26), accessory: true) {
+                    SessionsInline(entry: e).font(.caption).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }
@@ -425,6 +448,40 @@ final class WidgetContactSheetTests: XCTestCase {
             try XCTUnwrap(image.pngData()).write(to: url)
         }
     }
+}
+
+/// Fictional examples shared by the product gallery and widget family sheets.
+private enum Storefront {
+    static let now = Date.now
+    static let checkout = WatchItem(
+        kind: .local, id: "checkout", title: "Checkout", mono: "storefront", reason: "Waiting for your reply",
+        preview: "Open a draft PR for checkout?", since: now.addingTimeInterval(-4 * 60),
+        state: "needs_you", link: "optio://local/checkout?compose=1",
+        source: .localTerminal, when: "now", where: WatchWhere(target: .machine, detail: "Studio · ~/src/storefront"),
+        who: "claude-code", then: .waitsForMe, statusLabel: "needs you")
+    static let payment = WatchItem(
+        kind: .task, id: "payment", title: "Payment retries", mono: "fix/payment-retries",
+        reason: "Retry test failed", since: now.addingTimeInterval(-12 * 60), state: "failed",
+        link: "optio://tasks/payment", prUrl: "https://github.com/example/storefront/pull/218",
+        source: .repoTask, when: "github", where: WatchWhere(target: .pod, detail: "example/storefront"),
+        who: "codex", then: .exits, statusLabel: "failed")
+    static let search = WatchItem(
+        kind: .local, id: "search", title: "Search", mono: "storefront",
+        since: now.addingTimeInterval(-7 * 60), state: "working", link: "optio://local/search",
+        source: .localTerminal, when: "now", where: WatchWhere(target: .machine, detail: "Studio · ~/src/storefront"),
+        who: "codex", then: .waitsForMe, statusLabel: "working")
+    static let release = entry(needs: [checkout, payment])
+    static let searching = entry(needs: [])
+    private static func entry(needs: [WatchItem]) -> GlanceEntry {
+        let counts = SessionTileCounts(waiting: 2, recurring: 12, agents: 3)
+        return GlanceEntry(date: now, slices: [
+            GlanceFixtures.slice(GlanceFixtures.studio, needs: needs, running: [search], asOf: now, counts: counts)
+        ])
+    }
+    static let reply = WatchState(phase: .waiting, head: checkout, needsYouCount: 1, runningCount: 1, asOf: now)
+    static let pair = WatchState(phase: .waiting, head: checkout, others: [payment], needsYouCount: 2, runningCount: 1, asOf: now)
+    static let brief = RunEntry(date: now, target: RunTargetEntity(id: "job:brief", name: "Morning release brief", kind: .job),
+                                confirm: true, signedIn: true, startedAt: nil, armedAt: nil)
 }
 
 /// The island's regions laid out the way iOS does (approximately): expanded on top,

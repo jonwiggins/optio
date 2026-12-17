@@ -5,7 +5,7 @@ A template for the sandbox Optio starts work in on E2B
 
 ```
 e2b/
-  template.ts   # Node.js 20, git, curl and the agent CLIs, built with E2B's SDK
+  template.ts   # Node.js 24, git, curl and the agent CLIs, built with E2B's SDK
   README.md
 ```
 

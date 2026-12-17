@@ -1,5 +1,5 @@
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { ControllerError, requireChange } from "./controller-access.js";
+import { ControllerError, requireChange, requireReviewWorkspace } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { controlTask, TaskControlError, type TaskControl } from "./task-control-service.js";
 import { deleteWork } from "./work-write-service.js";
@@ -16,6 +16,7 @@ export async function controlControllerRun(
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   if (work.kind !== "run") throw new ControllerError(400, "Use a run id from list_runs");
+  if (work.data.taskType === "review") requireReviewWorkspace(p);
   if (p.run?.id === id) throw new ControllerError(409, "Cannot control your own run");
   if (work.data.kind === "standalone") {
     if (action !== "cancel" && action !== "retry")
@@ -41,7 +42,11 @@ export async function controlControllerRun(
     throw err;
   }
 }
-export async function deleteControllerWork(p: ControllerPrincipal, id: string) {
+export async function deleteControllerWork(
+  p: ControllerPrincipal,
+  id: string,
+  recordOwner?: (ownerId: string | null) => void,
+) {
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   if (work.kind !== "definition")
@@ -49,6 +54,7 @@ export async function deleteControllerWork(p: ControllerPrincipal, id: string) {
       400,
       "Delete a recurring definition; cancel runs or archive agents instead",
     );
+  recordOwner?.(work.data.ownerUserId);
   return { id, deleted: await deleteWork(id, p.actor) };
 }
 export async function controlControllerAgent(

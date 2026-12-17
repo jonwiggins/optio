@@ -1,3 +1,5 @@
+import { writeTerminalContent } from "./local-terminal-content.js";
+import { storeSubagent } from "./local-subagent-service.js";
 import { runBudgetHold, usageBudgetHold } from "./usage-budget-service.js";
 /**
  * Optio Local terminals: DB state machine + spawn orchestration over the
@@ -12,6 +14,7 @@ import { MODEL_PROVIDER_OPTION_KEY } from "@optio/shared";
 import { providerLaunch, resolveProviderForWork } from "./model-provider-service.js";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  CLAIM_SESSION_ID_RE,
   LOCAL_DEFAULT_COLS,
   LOCAL_DEFAULT_ROWS,
   LOCAL_LAUNCH_TIMEOUT_MS,
@@ -33,6 +36,7 @@ import {
   type LocalAttentionState,
   type LocalDaemonTerminalSync,
   type LocalSpawnSource,
+  type LocalAgentPermissionMode,
   type LocalTerminalSpec,
   type LocalTerminalUsage,
 } from "@optio/shared";
@@ -42,6 +46,7 @@ import { db } from "../db/client.js";
 import {
   localHosts,
   localTerminalSnapshots,
+  localSubagents,
   localTerminalTranscripts,
   localTerminals,
   workflowTriggers,
@@ -340,31 +345,84 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
         ? `${spec.command.slice(0, 40)} · ${lastPathSegment(input.dir)}`
         : `shell · ${lastPathSegment(input.dir)}`);
 
-  const [row] = await db
-    .insert(localTerminals)
-    .values({
-      id,
-      hostId: input.host.id,
-      userId: input.userId,
-      workspaceId: input.workspaceId,
-      title,
-      dir: input.dir,
-      command: describeSpec(spec),
-      spec: spec,
-      state: "pending",
-      pendingReason: input.hold ? "hold" : "host_offline",
-      attentionState: "idle",
-      spawnedBy: input.spawnedBy ?? "manual",
-      blueprintId: input.blueprintId,
-      triggerId: input.triggerId,
-      workflowRunId: input.workflowRunId,
-      taskId: input.taskId,
-      resumedFromTerminalId: input.resumedFromTerminalId,
-      ticketSource: input.ticket?.source,
-      ticketExternalId: input.ticket?.externalId,
-      ticketUrl: input.ticket?.url,
-    })
-    .returning();
+  const values: typeof localTerminals.$inferInsert = {
+    id,
+    hostId: input.host.id,
+    userId: input.userId,
+    workspaceId: input.workspaceId,
+    title,
+    dir: input.dir,
+    command: describeSpec(spec),
+    spec: spec,
+    state: "pending",
+    pendingReason: input.hold ? "hold" : "host_offline",
+    attentionState: "idle",
+    spawnedBy: input.spawnedBy ?? "manual",
+    blueprintId: input.blueprintId,
+    triggerId: input.triggerId,
+    workflowRunId: input.workflowRunId,
+    taskId: input.taskId,
+    resumedFromTerminalId: input.resumedFromTerminalId,
+    ticketSource: input.ticket?.source,
+    ticketExternalId: input.ticket?.externalId,
+    ticketUrl: input.ticket?.url,
+  };
+
+  // Only the short read + insert share the lock, never a daemon request.
+  // All API instances and both Claim and Resume take it before reserving
+  // this conversation. The pending row is visible before we send a spawn.
+  const sessionId =
+    spec.kind === "agent" && (spec.claimSession || input.resumedFromTerminalId)
+      ? spec.resumeSessionId?.toLowerCase()
+      : undefined;
+  const row = sessionId
+    ? await db.transaction(async (tx) => {
+        const key = `local-resume:${input.host.id}:${sessionId}`;
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+        const sameSession = and(
+          eq(localTerminals.hostId, input.host.id),
+          or(
+            sql`lower(${localTerminals.spec}->>'resumeSessionId') = ${sessionId}`,
+            sql`lower(${localTerminals.agentSessionId}) = ${sessionId}`,
+          ),
+        );
+        const [open] = await tx
+          .select()
+          .from(localTerminals)
+          .where(
+            and(sameSession, inArray(localTerminals.state, ["pending", "launching", "running"])),
+          )
+          .limit(1);
+        if (open) {
+          if (open.userId !== input.userId) throw new Error("Session already open");
+          return open;
+        }
+        // The latest choice belongs to the conversation, even if its directory
+        // changed or the last spawn failed before reporting an agent session ID.
+        // Read it under the reservation lock: another claim can finish while
+        // the caller is waiting for the daemon's lookup.
+        if (spec.kind === "agent" && spec.claimSession && !spec.permissionMode) {
+          const [previous] = await tx
+            .select({
+              mode: sql<LocalAgentPermissionMode | null>`${localTerminals.spec}->>'permissionMode'`,
+            })
+            .from(localTerminals)
+            .where(
+              and(
+                sameSession,
+                ownedBy(input.userId),
+                sql`${localTerminals.spec}->>'agent' = ${spec.agent}`,
+              ),
+            )
+            .orderBy(desc(localTerminals.createdAt))
+            .limit(1);
+          if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
+        }
+        const [inserted] = await tx.insert(localTerminals).values(values).returning();
+        return inserted;
+      })
+    : (await db.insert(localTerminals).values(values).returning())[0];
+  if (row.id !== id) return row;
 
   if (input.hold) {
     await notifyChanged(row);
@@ -418,6 +476,18 @@ async function trySpawn(
     return transitionTerminal(row.id, ["pending"], {
       state: "error",
       errorMessage: `Optio Local on this machine can't use model providers yet — update it and restart \`optio local up\` to run through ${spawnSpec.provider.name}`,
+      endedAt: new Date(),
+    });
+  }
+  if (
+    spawnSpec.kind === "agent" &&
+    spawnSpec.claimSession &&
+    !(await relay.hostCapabilities(row.hostId))?.claimSessions
+  ) {
+    return transitionTerminal(row.id, ["pending"], {
+      state: "error",
+      errorMessage:
+        "The machine can no longer verify this claim. Update Optio Local and try again.",
       endedAt: new Date(),
     });
   }
@@ -652,7 +722,11 @@ export async function presentTerminals<
     ticketSource: string | null;
     ticketExternalId: string | null;
   },
->(rows: T[]): Promise<Array<T & { triggerType: string | null; queuePosition: number | null }>> {
+>(
+  rows: T[],
+): Promise<
+  Array<T & { triggerType: string | null; queuePosition: number | null; subagentCount: number }>
+> {
   const ids = [...new Set(rows.map((r) => r.triggerId).filter((id): id is string => !!id))];
   const types = new Map<string, string>();
   if (ids.length > 0) {
@@ -662,6 +736,19 @@ export async function presentTerminals<
       .where(inArray(workflowTriggers.id, ids));
     for (const t of found) types.set(t.id, t.type);
   }
+  const childRows = rows.length
+    ? await db
+        .select({ id: localSubagents.terminalId, count: sql<number>`count(*)::int` })
+        .from(localSubagents)
+        .where(
+          inArray(
+            localSubagents.terminalId,
+            rows.map((r) => r.id),
+          ),
+        )
+        .groupBy(localSubagents.terminalId)
+    : [];
+  const childCounts = new Map(childRows.map((row) => [row.id, row.count]));
   const positions = await queuePositions(
     rows.filter((r) => r.state === "pending" && r.pendingReason === "capacity"),
   );
@@ -672,6 +759,7 @@ export async function presentTerminals<
     links: r.links || r.ticketUrl ? collectWorkLinks(r) : r.links,
     triggerType: r.triggerId ? (types.get(r.triggerId) ?? null) : null,
     queuePosition: positions.get(r.id) ?? null,
+    subagentCount: childCounts.get(r.id) ?? 0,
   }));
 }
 
@@ -710,6 +798,41 @@ async function getTerminalRecord(id: string): Promise<LocalTerminalRow | null> {
 export async function getTerminal(id: string): Promise<LocalTerminalRow | null> {
   const row = await getTerminalRecord(id);
   return row ? (await withQuestionAttention([row]))[0] : null;
+}
+
+/**
+ * The first multi-deployment CLI imports an approved legacy host's
+ * terminal/session associations. Unlike the work list, this includes old
+ * finished runs. Return only identifiers, with a bounded keyset page.
+ */
+export async function sessionOwners(host: LocalHostRow, after?: string) {
+  const size = 500;
+  const rows = await db
+    .select({
+      terminalId: localTerminals.id,
+      agentSessionId: sql<string>`${localTerminals.agentSessionId}`,
+    })
+    .from(localTerminals)
+    .where(
+      and(
+        eq(localTerminals.hostId, host.id),
+        ownedBy(host.userId),
+        host.workspaceId
+          ? eq(localTerminals.workspaceId, host.workspaceId)
+          : isNull(localTerminals.workspaceId),
+        sql`${localTerminals.agentSessionId} ~ ${CLAIM_SESSION_ID_RE.source}`,
+        after ? gt(localTerminals.id, after) : undefined,
+      ),
+    )
+    .orderBy(asc(localTerminals.id))
+    .limit(size + 1);
+  return {
+    hostId: host.id,
+    userId: host.userId,
+    workspaceId: host.workspaceId,
+    sessions: rows.slice(0, size),
+    nextCursor: rows.length > size ? rows[size - 1].terminalId : null,
+  };
 }
 
 export async function listTerminals(
@@ -754,25 +877,27 @@ export async function deleteTerminal(row: LocalTerminalRow): Promise<void> {
 // channel). All transitions are CAS-guarded so concurrent daemon frames, the
 // sweeper, and REST control can't clobber each other.
 
+/** A started frame and a reconnect reporting a live terminal both confirm a spawn. */
+function startedFields(row: LocalTerminalRow): Partial<LocalTerminalRow> {
+  const spec = row.spec as unknown as LocalTerminalSpec;
+  return {
+    state: "running",
+    pendingReason: null,
+    startedAt: row.startedAt ?? new Date(),
+    // Never enable backfill of a claim that failed its spawn-time checks.
+    ...(spec.kind === "agent" && spec.claimSession ? { agentSessionId: spec.resumeSessionId } : {}),
+    attentionState: spec.kind === "shell" ? "idle" : "working",
+    attentionReason: null,
+    errorMessage: null,
+  };
+}
+
 export async function handleStarted(hostId: string, terminalId: string): Promise<void> {
   const row = await getTerminal(terminalId);
   if (!row || row.hostId !== hostId) return;
-  const spec = row.spec as unknown as LocalTerminalSpec;
   // `pending` too: the daemon's word that it runs settles a row whose spawn
   // was judged undelivered (it got there after all).
-  await transitionTerminal(
-    terminalId,
-    ["launching", "pending"],
-    {
-      state: "running",
-      pendingReason: null,
-      startedAt: new Date(),
-      attentionState: spec.kind === "shell" ? "idle" : "working",
-      attentionReason: null,
-      errorMessage: null,
-    },
-    { hostId },
-  );
+  await transitionTerminal(terminalId, ["launching", "pending"], startedFields(row), { hostId });
 }
 
 export async function handleSpawnError(
@@ -937,6 +1062,7 @@ export async function handleSession(
  */
 export async function resumeTerminal(
   row: LocalTerminalRow,
+  claim?: { permissionMode?: LocalAgentPermissionMode; title?: string },
 ): Promise<{ terminal: LocalTerminalRow; reused: boolean }> {
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (spec.kind !== "agent") throw new Error("Only agent sessions can be resumed");
@@ -946,20 +1072,11 @@ export async function resumeTerminal(
   }
   const host = await getHost(row.hostId);
   if (!host) throw new Error("Host not found");
-  const [open] = await db
-    .select()
-    .from(localTerminals)
-    .where(
-      and(
-        eq(localTerminals.hostId, row.hostId),
-        inArray(localTerminals.state, ["pending", "launching", "running"]),
-        sql`${localTerminals.spec}->>'resumeSessionId' = ${row.agentSessionId}`,
-      ),
-    )
-    .orderBy(desc(localTerminals.createdAt))
-    .limit(1);
-  if (open) return { terminal: open, reused: true };
+  const id = randomUUID();
+  // A claim without an explicit choice inherits the latest mode at reservation.
+  const permissionMode = claim || spec.claimSession ? claim?.permissionMode : spec.permissionMode;
   const terminal = await createTerminal({
+    id,
     host,
     userId: row.userId,
     workspaceId: row.workspaceId,
@@ -972,11 +1089,12 @@ export async function resumeTerminal(
       resumeSessionId: row.agentSessionId,
       ...(spec.model ? { model: spec.model } : {}),
       ...(spec.effort ? { effort: spec.effort } : {}),
-      ...(spec.permissionMode ? { permissionMode: spec.permissionMode } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(claim || spec.claimSession ? { claimSession: true } : {}),
     },
     // ...and through the same model provider, checked again.
     ...(spec.provider ? { modelProviderId: spec.provider.providerId } : {}),
-    title: row.title.startsWith("↺ ") ? row.title.slice(2) : row.title,
+    title: claim?.title?.trim() || (row.title.startsWith("↺ ") ? row.title.slice(2) : row.title),
     // The same session, continued: its source is the original's (rows from
     // before lineage was recorded carry "resume" and keep it).
     spawnedBy: row.spawnedBy,
@@ -992,6 +1110,7 @@ export async function resumeTerminal(
           }
         : undefined,
   });
+  if (terminal.id !== id) return { terminal, reused: true };
   // The original hands its place in the lists to the resume.
   await updateTerminal(row.id, { resumedByTerminalId: terminal.id });
   return { terminal, reused: false };
@@ -1035,7 +1154,13 @@ export async function handlePreview(
       lastActivityAt: isNaN(at.getTime()) ? new Date() : at,
       updatedAt: new Date(),
     })
-    .where(and(eq(localTerminals.id, terminalId), eq(localTerminals.hostId, hostId)));
+    .where(
+      and(
+        eq(localTerminals.id, terminalId),
+        eq(localTerminals.hostId, hostId),
+        isNull(localTerminals.contentPrunedAt),
+      ),
+    );
   // Previews are wall-view sugar — no nudge per preview (they're throttled
   // daemon-side but would still swamp the events channel across terminals).
 }
@@ -1071,21 +1196,21 @@ export async function handleSnapshot(
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return false;
   const data = Buffer.from(dataB64, "base64");
   if (data.length === 0 || data.length > MAX_SNAPSHOT_BYTES) return false;
-  const row = await getTerminal(terminalId);
-  if (!row || row.hostId !== hostId) return false;
-  if (row.state !== "running" && row.state !== "launching") return false;
-  const grid = {
-    cols: Math.min(cols, MAX_SNAPSHOT_DIMENSION),
-    rows: Math.min(rows, MAX_SNAPSHOT_DIMENSION),
-  };
-  await db
-    .insert(localTerminalSnapshots)
-    .values({ terminalId, data, ...grid })
-    .onConflictDoUpdate({
-      target: localTerminalSnapshots.terminalId,
-      set: { data, ...grid, createdAt: new Date() },
-    });
-  return true;
+  const saved = await writeTerminalContent(hostId, terminalId, false, async (tx) => {
+    const grid = {
+      cols: Math.min(cols, MAX_SNAPSHOT_DIMENSION),
+      rows: Math.min(rows, MAX_SNAPSHOT_DIMENSION),
+    };
+    await tx
+      .insert(localTerminalSnapshots)
+      .values({ terminalId, data, ...grid })
+      .onConflictDoUpdate({
+        target: localTerminalSnapshots.terminalId,
+        set: { data, ...grid, createdAt: new Date() },
+      });
+    return true;
+  });
+  return saved ?? false;
 }
 
 /** The recorded final screen of an exited terminal, if the daemon sent one. */
@@ -1180,10 +1305,9 @@ export async function handleTranscript(
 ): Promise<number> {
   const clean = sanitizeTranscriptEntries(entries);
   if (clean.length === 0) return 0;
-  const row = await getTerminalRecord(terminalId);
-  if (!row || row.hostId !== hostId) return 0;
-  if (row.state !== "running" && row.state !== "launching") return 0;
-  const inserted = await insertTranscriptEntries(terminalId, clean);
+  const result = await insertTranscriptEntries(hostId, terminalId, clean, false);
+  if (!result) return 0;
+  const { row, inserted } = result;
   if (
     inserted > 0 &&
     clean.some(
@@ -1207,29 +1331,33 @@ export async function handleTranscript(
 }
 
 async function insertTranscriptEntries(
+  hostId: string,
   terminalId: string,
   entries: LocalTranscriptEntry[],
-): Promise<number> {
-  const inserted = await db
-    .insert(localTerminalTranscripts)
-    .values(
-      entries.map((e) => ({
-        terminalId,
-        seq: e.seq,
-        role: e.role,
-        kind: e.kind,
-        source: e.source ?? null,
-        text: e.text,
-        detail: e.detail,
-        toolName: e.toolName,
-        toolUseId: e.toolUseId,
-        isError: e.isError,
-        at: e.at ? new Date(e.at) : null,
-      })),
-    )
-    .onConflictDoNothing()
-    .returning({ seq: localTerminalTranscripts.seq });
-  return inserted.length;
+  backfill: boolean,
+) {
+  return writeTerminalContent(hostId, terminalId, backfill, async (tx, row) => {
+    const inserted = await tx
+      .insert(localTerminalTranscripts)
+      .values(
+        entries.map((e) => ({
+          terminalId,
+          seq: e.seq,
+          role: e.role,
+          kind: e.kind,
+          source: e.source ?? null,
+          text: e.text,
+          detail: e.detail,
+          toolName: e.toolName,
+          toolUseId: e.toolUseId,
+          isError: e.isError,
+          at: e.at ? new Date(e.at) : null,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ seq: localTerminalTranscripts.seq });
+    return { row, inserted: inserted.length };
+  });
 }
 
 // ── Transcript backfill ─────────────────────────────────────────────────────
@@ -1268,33 +1396,57 @@ const backfills = new Map<string, Backfill>();
 export async function requestTranscriptBackfill(
   row: LocalTerminalRow,
   now = Date.now(),
+  subagentsOnly = false,
 ): Promise<boolean> {
   const spec = row.spec as unknown as LocalTerminalSpec;
   if (row.state !== "exited" && row.state !== "error") return false;
-  if (spec.kind !== "agent" || !row.agentSessionId) return false;
+  if (row.contentPrunedAt || spec.kind !== "agent" || !row.agentSessionId) return false;
+  if (spec.claimSession && subagentsOnly) return false;
   // The CLIs whose transcripts the daemon can read off disk.
   if (spec.agent !== "claude-code" && spec.agent !== "codex") return false;
   for (const [id, b] of backfills) {
     if (now - (b.finishedAt ?? b.requestedAt) > BACKFILL_RETRY_MS) backfills.delete(id);
   }
-  const prev = backfills.get(row.id);
+  // An inspector may be opened before the session transcript itself. A
+  // child-only read must never suppress that independent parent backfill.
+  const key = subagentsOnly ? `children:${row.id}` : row.id;
+  // The caller may have read the terminal before another replica pruned
+  // it. Recheck before considering even an outstanding request. A sweep
+  // after this point cannot re-import data: each reply locks and rechecks.
+  if (spec.claimSession && !(await relay.hostCapabilities(row.hostId))?.claimSessions) return false;
+  const capable = subagentsOnly ? relay.hostCanBackfillSubagents : relay.hostCanBackfillTranscripts;
+  if (!(await capable(row.hostId))) return false;
+  const [eligible] = await db
+    .select({ id: localTerminals.id })
+    .from(localTerminals)
+    .where(
+      and(
+        eq(localTerminals.id, row.id),
+        eq(localTerminals.hostId, row.hostId),
+        isNull(localTerminals.contentPrunedAt),
+      ),
+    )
+    .for("share");
+  if (!eligible) return false;
+  const prev = backfills.get(key);
   if (prev?.finishedAt === null && now - prev.requestedAt < BACKFILL_TIMEOUT_MS) return true;
   if (prev?.finishedAt != null && now - prev.finishedAt < BACKFILL_RETRY_MS) return false;
-  if (!(await relay.hostCanBackfillTranscripts(row.hostId))) return false;
   const requestId = randomUUID();
   // In flight before the frame goes out: the daemon may answer before the
   // owner's acknowledgement does, and a concurrent read must not ask again.
   const entry: Backfill = { requestId, hostId: row.hostId, requestedAt: now, finishedAt: null };
-  backfills.set(row.id, entry);
+  backfills.set(key, entry);
   const sent = await relay.sendToHost(row.hostId, {
     type: "transcript-request",
+    ...(spec.claimSession && { claimSession: true }),
+    ...(subagentsOnly && { subagentsOnly }),
     requestId,
     terminalId: row.id,
     agent: spec.agent,
     agentSessionId: row.agentSessionId,
     ...(spec.prompt ? { prompt: spec.prompt } : {}),
   });
-  if (!sent && backfills.get(row.id) === entry) backfills.delete(row.id);
+  if (!sent && backfills.get(key) === entry) backfills.delete(key);
   return sent;
 }
 
@@ -1306,6 +1458,7 @@ export async function requestTranscriptBackfill(
 export async function handleTranscriptBackfill(
   hostId: string,
   msg: {
+    subagent?: unknown;
     requestId?: unknown;
     terminalId?: unknown;
     entries?: unknown;
@@ -1314,7 +1467,11 @@ export async function handleTranscriptBackfill(
   },
 ): Promise<number> {
   if (typeof msg.terminalId !== "string" || typeof msg.requestId !== "string") return 0;
-  const pending = backfills.get(msg.terminalId);
+  const parentRequest = backfills.get(msg.terminalId);
+  const pending =
+    parentRequest?.requestId === msg.requestId
+      ? parentRequest
+      : backfills.get(`children:${msg.terminalId}`);
   if (
     !pending ||
     pending.requestId !== msg.requestId ||
@@ -1323,8 +1480,12 @@ export async function handleTranscriptBackfill(
   ) {
     return 0;
   }
+  if (msg.subagent) await storeSubagent(hostId, msg.terminalId, msg.subagent, true);
   const clean = sanitizeTranscriptEntries(msg.entries);
-  const inserted = clean.length > 0 ? await insertTranscriptEntries(msg.terminalId, clean) : 0;
+  const inserted =
+    clean.length > 0
+      ? ((await insertTranscriptEntries(hostId, msg.terminalId, clean, true))?.inserted ?? 0)
+      : 0;
   if (msg.done === true) {
     pending.finishedAt = Date.now();
     if (typeof msg.error === "string") {
@@ -1585,19 +1746,7 @@ export async function reconcileHello(
       // daemon reports running must be promoted — otherwise the sweeper
       // would later error a genuinely live PTY.
       if (row.state === "launching") {
-        const spec = row.spec as unknown as LocalTerminalSpec;
-        await transitionTerminal(
-          row.id,
-          ["launching"],
-          {
-            state: "running",
-            startedAt: row.startedAt ?? new Date(),
-            attentionState: spec.kind === "shell" ? "idle" : "working",
-            attentionReason: null,
-            errorMessage: null,
-          },
-          { hostId },
-        );
+        await transitionTerminal(row.id, ["launching"], startedFields(row), { hostId });
       }
     } else {
       await transitionTerminal(

@@ -1,4 +1,4 @@
-package dev.optio.feature.local.transcript
+package dev.optio.core.ui.log
 
 import dev.optio.core.model.AgentLogEntry
 import dev.optio.core.model.LocalTranscriptEntry

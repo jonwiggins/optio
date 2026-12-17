@@ -1,4 +1,5 @@
 import {
+  classifyCheckConclusion,
   extractMentions,
   type PrChecks,
   type PrFacts,
@@ -137,14 +138,6 @@ export async function fetchGitHubPrFacts(
 
 const login = (a: any): string => (typeof a?.login === "string" ? a.login : "ghost");
 
-const FAILED_CONCLUSIONS = new Set([
-  "FAILURE",
-  "TIMED_OUT",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "CANCELLED",
-]);
-
 export function mapGitHubPrNode(node: any, ri: RepoIdentifier): PrFacts {
   const commit = node.commits?.nodes?.[0]?.commit;
   const rollup = commit?.statusCheckRollup;
@@ -152,7 +145,7 @@ export function mapGitHubPrNode(node: any, ri: RepoIdentifier): PrFacts {
   const failingChecks = contexts
     .filter((c) =>
       c?.__typename === "CheckRun"
-        ? FAILED_CONCLUSIONS.has(c.conclusion)
+        ? classifyCheckConclusion(c.conclusion, c.status) === "failing"
         : c?.state === "FAILURE" || c?.state === "ERROR",
     )
     .map((c) => (c.__typename === "CheckRun" ? c.name : c.context))

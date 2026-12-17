@@ -104,7 +104,11 @@ export function whenFromTrigger(
       return {
         ...base,
         when: "webhook",
-        trigger: { type: "webhook", webhookPath: String(c.path ?? "") },
+        trigger: {
+          type: "webhook",
+          webhookPath: String(c.path ?? ""),
+          ...(c.hasSecret === true ? { hasWebhookKey: true } : {}),
+        },
         event: EMPTY_DRAFT.event,
       };
     case "ticket":

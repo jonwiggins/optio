@@ -2,7 +2,7 @@
   <img src="apps/site/public/optio-mark.svg" width="64" height="64" alt="Optio" />
   <h1>Optio</h1>
   <p><strong>All your agent work. One place to run it.</strong></p>
-  <p>Self-hosted orchestration for coding agents, automated workflows, and interactive sessions.<br />On your Kubernetes cluster. On your own machines. In your pocket.</p>
+  <p>Build a self-hosted AI software factory with Optio. Turn issues into pull requests, track CI checks and review changes.<br />Run coding agents, automations and interactive sessions on Kubernetes or your own machines.</p>
   <p><a href="https://optio.host">Product tour</a> · <a href="https://optio.host/docs/getting-started/">Get started</a> · <a href="https://optio.host/docs/">Documentation</a> · <a href="https://github.com/jonwiggins/optio/releases">Releases</a></p>
 
 [![CI](https://github.com/jonwiggins/optio/actions/workflows/ci.yml/badge.svg)](https://github.com/jonwiggins/optio/actions/workflows/ci.yml)
@@ -10,9 +10,9 @@
 
 </div>
 
-![Optio Overview: needs-you queue, provider usage limits, local sessions, and persistent agents](apps/site/public/screenshots/showcase/web-overview.webp)
+![Active work board with a checkout question, a failed payment test, a Local search session and queued repository work](apps/site/public/screenshots/showcase/web-board.webp)
 
-_Know what is running, what is ready, and what needs you. All screenshots use fictional demonstration data; activity and usage are simulated._
+_A storefront team is preparing a release. Claude Code is waiting for a decision on checkout while Codex works on search. The screenshots use fictional sessions, checks and usage data._
 
 Optio gives your agents a shared workspace. Hand off a code change, schedule a report, respond to an event, or keep a terminal open while you move between your desk and your phone. Start and follow all of it from one **Work** feed.
 
@@ -33,9 +33,24 @@ Choose **Claude Code, OpenAI Codex, GitHub Copilot, Google Gemini, Cursor, OpenC
 
 The fifteen trigger types are **manual, schedule, webhook, ticket, GitHub, GitLab, Slack, Linear, Jira, Pylon, PagerDuty, Sentry, Alertmanager (Prometheus / Grafana), Datadog, and Jenkins**. Persistent agents can also wake on messages. GitHub, GitLab, and AWS CodeCommit are supported repository platforms; available CI and issue features depend on the platform.
 
-![Recurring work with several agent runtimes and schedule, ticket, and event triggers](apps/site/public/screenshots/showcase/web-work.webp)
+## From a failing check to a fix
 
-_Repo work, jobs, local automations, and persistent agents share the same feed._
+On the board, **Prevent duplicate orders** needs attention. Open **Pull requests** and expand CI on pull request 218. The payment retry test failed, Safari is still running and the preview is queued. Open the failing job, rerun it or ask an agent to fix it.
+
+![Pull requests with the six individual CI checks for Prevent duplicate orders, including a failed payment retry test](apps/site/public/screenshots/showcase/web-checks.webp)
+
+<details>
+<summary>See provider usage and recurring work</summary>
+
+**Overview** puts the two decisions waiting on you above Claude and Codex usage limits.
+
+![Overview showing the checkout and payment decisions, two provider usage windows and active sessions](apps/site/public/screenshots/showcase/web-overview.webp)
+
+**Recurring** shows what runs on a schedule and what starts when a ticket, pull request or incident arrives.
+
+![Recurring work triggered by a schedule, GitHub pull requests, Linear issues and PagerDuty](apps/site/public/screenshots/showcase/web-work.webp)
+
+</details>
 
 ## Five answers describe the work
 
@@ -49,15 +64,20 @@ _Repo work, jobs, local automations, and persistent agents share the same feed._
 
 The form derives the right kind of work from these choices and reads it back as a sentence. Edit recurring work in the same form.
 
-![Create work: the trigger choices, pod or machine execution, repository and ownership, connections, skills, setup commands, and PR review settings](apps/site/public/screenshots/showcase/web-create-work.webp)
+<details>
+<summary>See the setup for a checkout accessibility change</summary>
 
-_Choose a trigger, then shape the environment: pod or machine, repository and branch, ownership, connections and MCP tools, skills, setup commands, and PR review settings. Follow the repo's defaults or customize this piece of work._
+Give the agent browser tools and the team's accessibility skill. Ask for a review after CI passes and keep the PR in draft for a person to merge.
+
+![New work with a repository, three connections, two skills, a setup command and draft PR review settings](apps/site/public/screenshots/showcase/web-create-work.webp)
+
+</details>
 
 ## Stay close to your sessions
 
 Read the agent’s conversation or use its terminal. Open a shell in the same directory with **Terminal here**, split sessions side by side, and drag the session sidebar to the width you want. Pane arrangements stay on the current device.
 
-![An agent conversation and terminal side by side, with grouped sessions in the sidebar](apps/site/public/screenshots/showcase/web-sessions.webp)
+![Claude Code reporting a keyboard navigation fix beside the WebKit smoke checks and changed files in a Local terminal](apps/site/public/screenshots/showcase/web-sessions.webp)
 
 Session sharing requires organization sign-in and grants **view and control**. Links expire and can be revoked. Collaborators gain access to the session’s environment and capabilities, including credentials available there. [Sharing and recovery details →](docs/production-eks.md)
 
@@ -66,18 +86,23 @@ Session sharing requires organization sign-in and grants **view and control**. L
 Optio has a **SwiftUI iOS app** and a **Jetpack Compose Android app**. Check the queue, create work, read conversations, control terminals, and manage your workspace from your phone.
 
 <p align="center">
-  <img src="apps/site/public/screenshots/showcase/ios-work.webp" alt="iOS Work feed" width="30%" />
+  <img src="apps/site/public/screenshots/showcase/ios-work.webp" alt="iPhone Work feed with two decisions, Local sessions and three agent specialists" width="30%" />
   &nbsp;
-  <img src="apps/site/public/screenshots/showcase/ios-session.webp" alt="iOS agent session with a reply composer" width="30%" />
+  <img src="apps/site/public/screenshots/showcase/ios-session.webp" alt="Continue the checkout conversation with Claude Code on iPhone" width="30%" />
   &nbsp;
-  <img src="apps/site/public/screenshots/showcase/android-work.webp" alt="Android Work feed" width="30%" />
+  <img src="apps/site/public/screenshots/showcase/ios-new-work.webp" alt="Schedule a morning release brief in the Compact layout of New work on iPhone" width="30%" />
 </p>
 
-**iOS:** home-screen and Lock Screen widgets, Live Activities, Dynamic Island, and a mirrored Live Activity in the **Apple Watch Smart Stack**. **Android:** home-screen widgets, notifications, and an ongoing watch notification. Contextual actions take you back to the work that needs you.
+On **iOS**, find a session that needs you, reply to the checkout agent or schedule a morning release brief in the Compact layout. Home Screen and Lock Screen widgets, Live Activities, Dynamic Island and the Apple Watch Smart Stack keep decisions in reach. On **Android**, follow the [Work feed](apps/site/public/screenshots/showcase/android-work.webp) through home-screen widgets, notifications and an ongoing watch notification.
 
-![Native Apple widget, Live Activity, and Watch Smart Stack component captures with example states](apps/site/public/screenshots/showcase/ios-glances.webp)
+<details>
+<summary>See the iOS widgets and Live Activity</summary>
 
-_Native Apple component captures with sample states. Watch support is provided by the iPhone Live Activity; there is no separate Watch app._
+![Work and plan usage widgets, a checkout question in the Live Activity and Dynamic Island, a release brief shortcut, and Lock Screen and Apple Watch cards](apps/site/public/screenshots/showcase/ios-glances.webp)
+
+_Native SwiftUI previews with sample data. The iPhone Live Activity mirrors to the Apple Watch Smart Stack._
+
+</details>
 
 [Build iOS](apps/ios/README.md) · [Build Android](apps/android/README.md) · [More screenshots](https://optio.host/#gallery)
 
@@ -113,6 +138,7 @@ Want a workspace to explore? [Seed the example catalog](scripts/showcase/README.
 | Guide                                                 | What it covers                                          |
 | ----------------------------------------------------- | ------------------------------------------------------- |
 | [Work and tasks](docs/tasks.md)                       | Repo tasks, jobs, recurring definitions, and lifecycle  |
+| [Software factory roadmap](docs/software-factory.md)  | Current workflows and proposed acceptance checks        |
 | [Optio Local](docs/optio-local.md)                    | Pair machines, terminals, automations, and transcripts  |
 | [Persistent agents](docs/persistent-agents.md)        | Inboxes, turn loops, agent messaging, and pod lifecycle |
 | [Example agent teams](examples/persistent-agents/)    | Forge and Mars Mission Control                          |

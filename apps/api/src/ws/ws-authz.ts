@@ -7,7 +7,7 @@
  * output — otherwise a client could tail another tenant's agent logs live.
  */
 
-import { getUserRole } from "../services/workspace-service.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import { canSee, type Actor } from "../services/ownership.js";
 
@@ -94,7 +94,9 @@ export async function requireWsRole(
 ): Promise<boolean> {
   if (isAuthDisabled()) return true;
   const ws = workspaceId ?? user.workspaceId;
-  const role = ws ? await getUserRole(ws, user.id) : null;
+  // A deployment admin acting through the grant is noted in the workspace's
+  // activity log (the socket sits outside the auth plugin).
+  const role = ws ? (await accessNotingDeploymentAdmin(ws, user.id))?.role : null;
   if (!role || (ROLE_LEVEL[role] ?? 0) < ROLE_LEVEL[minimumRole]) {
     socket.close(WS_CLOSE_FORBIDDEN, `Requires ${minimumRole} role`);
     return false;

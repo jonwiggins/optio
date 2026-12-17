@@ -182,6 +182,9 @@ async function main() {
   logger.info({ applied }, "Database migrations applied");
   logger.info({ instanceId: INSTANCE_ID }, "API instance");
 
+  const { sealPlaintextTriggerKeys } = await import("./services/trigger-signing-keys.js");
+  await sealPlaintextTriggerKeys();
+
   // Heal contradictory (scope='global', workspace_id IS NOT NULL) secret rows
   // left over from issue #509. Idempotent — a no-op once the data is clean.
   const { healContradictoryGlobalSecrets, healWorkspaceBoundUserSecrets } =
@@ -201,6 +204,20 @@ async function main() {
   await dropStoredEnvironmentGrants()
     .then((n) => n > 0 && logger.info({ accounts: n }, "Dropped stored environment admin grants"))
     .catch((err) => logger.error({ err }, "dropStoredEnvironmentGrants failed at boot"));
+  // Say so when deployment admins are admins of every workspace: an operator
+  // reading the log should see who can act anywhere.
+  const { DEPLOYMENT_ADMINS_ALL_WORKSPACES, switchPolicy } =
+    await import("./services/deployment-settings.js");
+  await switchPolicy(DEPLOYMENT_ADMINS_ALL_WORKSPACES)
+    .then(
+      (p) =>
+        p.value &&
+        logger.info(
+          { source: p.source },
+          "Deployment admins are admins of every workspace (deployment-admins.all-workspaces)",
+        ),
+    )
+    .catch(() => {});
 
   // Seed built-in connection providers (idempotent upsert)
   const { seedBuiltInProviders, sealPlaintextConnectionSecrets } =

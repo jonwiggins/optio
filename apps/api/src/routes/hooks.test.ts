@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createHmac } from "node:crypto";
 import type { FastifyInstance } from "fastify";
+import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 // ─── Mocks ───
@@ -17,7 +18,12 @@ const { mockFireTrigger } = vi.hoisted(() => ({ mockFireTrigger: vi.fn() }));
 // through the dispatcher, which looks the target up as a work definition and
 // starts it through the per-kind services mocked here.
 vi.mock("../services/trigger-service.js", () => ({
-  getWebhookTriggerByPath: (...args: unknown[]) => mockGetWebhookTriggerByPath(...args),
+  getWebhookTriggerByPath: async (...args: unknown[]) => {
+    const trigger = await mockGetWebhookTriggerByPath(...args);
+    if (!trigger) return null;
+    const { secret, ...config } = trigger.config;
+    return { trigger: { ...trigger, config }, signingKey: secret ?? null };
+  },
   getTrigger: (...args: unknown[]) => mockGetTrigger(...args),
   markTriggerFired: vi.fn().mockResolvedValue(undefined),
 }));
@@ -123,7 +129,8 @@ describe("POST /api/hooks/:webhookPath", () => {
     mockGetDefinition.mockResolvedValue(WORKFLOW);
     mockCreateWorkflowRun.mockResolvedValue({ id: "run-1", state: "queued" });
 
-    const body = JSON.stringify({ ref: "main" });
+    // The signature covers whitespace, UTF-8 and the final newline too.
+    const body = '{ "ref" : "café" }\n';
     const sig = hmacSign(body, "test-secret");
 
     const res = await app.inject({
@@ -208,6 +215,21 @@ describe("POST /api/hooks/:webhookPath", () => {
     expect(res.json().error).toContain("disabled");
   });
 
+  it("rejects a signature for a different serialization of the same JSON", async () => {
+    mockGetWebhookTriggerByPath.mockResolvedValue(TRIGGER);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/hooks/my-hook",
+      headers: {
+        "content-type": "application/json",
+        "x-optio-signature": hmacSign('{"ref":"main"}', "test-secret"),
+      },
+      payload: '{ "ref": "main" }',
+    });
+    expect(res.statusCode).toBe(401);
+    expect(mockFireTrigger).not.toHaveBeenCalled();
+  });
+
   it("returns 401 when HMAC signature is missing and secret is configured", async () => {
     mockGetWebhookTriggerByPath.mockResolvedValue(TRIGGER);
 
@@ -238,6 +260,25 @@ describe("POST /api/hooks/:webhookPath", () => {
 
     expect(res.statusCode).toBe(401);
     expect(res.json().error).toContain("Invalid signature");
+  });
+
+  it("refuses a keyless trigger under the deployment policy, even with a signature header", async () => {
+    vi.stubEnv("OPTIO_REQUIRE_SIGNED_WEBHOOKS", "true");
+    try {
+      mockGetWebhookTriggerByPath.mockResolvedValue({ ...TRIGGER, config: { path: "open-hook" } });
+      for (const signature of [undefined, hmacSign("{}", "arbitrary")]) {
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/hooks/open-hook",
+          headers: signature ? { "x-optio-signature": signature } : {},
+          payload: {},
+        });
+        expect(res.statusCode).toBe(401);
+      }
+      expect(mockFireTrigger).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("skips HMAC verification when no secret is configured", async () => {
@@ -433,7 +474,7 @@ describe("POST /api/hooks/pylon/:triggerId", () => {
     targetType: "job",
     targetId: "wf-1",
     type: "pylon",
-    config: { secret: "pylon-shared", events: ["issue.created"] },
+    config: { secret: triggerSecretDigest("pylon-shared"), events: ["issue.created"] },
     paramMapping: null,
     enabled: true,
     createdAt: new Date(),
@@ -540,7 +581,10 @@ describe("POST /api/hooks/pylon/:triggerId", () => {
   });
 
   it("fires any kind for a trigger with no events filter, with the whole payload", async () => {
-    mockGetTrigger.mockResolvedValue({ ...PYLON_TRIGGER, config: { secret: "pylon-shared" } });
+    mockGetTrigger.mockResolvedValue({
+      ...PYLON_TRIGGER,
+      config: { secret: triggerSecretDigest("pylon-shared") },
+    });
     const res = await post({ "x-optio-secret": "pylon-shared" }, { hello: "world" });
     expect(res.statusCode).toBe(202);
     expect(mockCreateWorkflowRun).toHaveBeenCalledWith("wf-1", {

@@ -51,6 +51,8 @@ vi.mock("../db/schema.js", () => ({
     state: "state",
     worktreeState: "worktreeState",
     lastPodId: "lastPodId",
+    attachLeaseUntil: "attachLeaseUntil",
+    lastActivityAt: "lastActivityAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -90,6 +92,7 @@ const podPool = vi.hoisted(() => ({
   acquireSlot: vi.fn(),
   releaseSlot: vi.fn(),
   idlePods: vi.fn(),
+  retireIdleRepoPods: vi.fn(),
   reconcileActiveCounts: vi.fn(),
 }));
 vi.mock("./agent-pod-pool.js", () => podPool);
@@ -220,6 +223,14 @@ function provisionNewPod(opts: { instanceIndex?: number; workspaceLookup?: unkno
 
 beforeEach(() => {
   for (const fn of Object.values(podPool)) fn.mockReset();
+  podPool.acquireSlot.mockResolvedValue(repoPod());
+  podPool.retireIdleRepoPods.mockImplementation(
+    async (pods: RepoPod[], _cutoff: Date, destroy: () => Promise<boolean>) => {
+      if (!(await destroy())) return false;
+      for (const pod of pods) await podPool.deletePod(pod.id);
+      return true;
+    },
+  );
 });
 
 // ── resolveImage ────────────────────────────────────────────────────
@@ -568,22 +579,30 @@ describe("reconcileActiveTaskCounts", () => {
     );
   });
 
-  it("counts only running/provisioning tasks that record a pod, grouped by pod", async () => {
+  it("counts running/provisioning or attached and active tasks that record a pod, grouped by pod", async () => {
     (db as any).groupBy.mockResolvedValueOnce([
       { podId: "pod-1", n: 2 },
       { podId: "pod-2", n: 1 },
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    const result = await reconcileActiveTaskCounts();
+    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
+    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
     expect(result).toBe(0);
 
     const filter = vi
       .mocked(sql)
       .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
     expect(filter).toBeDefined();
-    expect(filter!.slice(1)).toEqual(["state", "lastPodId"]); // tasks.state, tasks.lastPodId
+    expect(filter!.slice(1)).toEqual([
+      "lastPodId",
+      "state",
+      "attachLeaseUntil",
+      "lastActivityAt",
+      120_000,
+    ]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
+    expect(filter![0].join("?")).toContain("> now()");
     expect((db as any).groupBy).toHaveBeenCalledWith("lastPodId");
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
       "repo",
@@ -718,13 +737,64 @@ describe("getOrCreateRepoPod — DinD admission check", () => {
     expect(pod.state).toBe("ready");
     expect(mockRuntimeCreate).toHaveBeenCalled();
 
-    // Verify the ContainerSpec passed to create uses SYS_CHROOT, not SYS_ADMIN
+    // A workspace admin's opt-in alone gives the base DinD pod: SYS_CHROOT
+    // in a user namespace, never the privileged spec (OPTIO_DIND_PRIVILEGED).
     const spec = mockRuntimeCreate.mock.calls[0][0];
     expect(spec.capabilities).toEqual(["SYS_CHROOT"]);
     expect(spec.capabilities).not.toContain("SYS_ADMIN");
     expect(spec.capabilities).not.toContain("NET_ADMIN");
     expect(spec.hostUsers).toBe(false);
+    expect(spec.runAsUser).toBeUndefined();
+    expect(spec.seccompProfile).toBeUndefined();
+    expect(spec.appArmorProfile).toBeUndefined();
     expect(spec.tmpfsMounts).toEqual([{ mountPath: "/var/lib/docker", sizeLimit: "10Gi" }]);
+  });
+
+  it("gives the privileged DinD spec only when the deployment allows it", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: true }] });
+      mockRuntimeCreate.mockResolvedValueOnce({ id: "k8s-id", name: "optio-repo-abc" });
+
+      await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+        dockerInDocker: true,
+        workspaceId: "ws-1",
+      });
+
+      const spec = mockRuntimeCreate.mock.calls[0][0];
+      expect(spec.capabilities).toEqual(
+        expect.arrayContaining(["SYS_CHROOT", "SYS_ADMIN", "SYS_PTRACE", "NET_ADMIN"]),
+      );
+      expect(spec.hostUsers).toBe(false);
+      expect(spec.runAsUser).toBe(0);
+      expect(spec.seccompProfile).toBe("Unconfined");
+      expect(spec.appArmorProfile).toBe("Unconfined");
+      expect(spec.tmpfsMounts).toEqual(
+        expect.arrayContaining([
+          { mountPath: "/var/lib/docker", sizeLimit: "10Gi" },
+          { mountPath: "/var/run" },
+        ]),
+      );
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
+  });
+
+  it("still refuses DinD with the deployment gate on but the workspace opt-in off", async () => {
+    process.env.OPTIO_DIND_PRIVILEGED = "true";
+    try {
+      provisionNewPod({ workspaceLookup: [{ allowDockerInDocker: false }] });
+
+      await expect(
+        getOrCreateRepoPod(REPO_URL, "main", {}, undefined, {
+          dockerInDocker: true,
+          workspaceId: "ws-1",
+        }),
+      ).rejects.toThrow("workspace admin opt-in");
+      expect(mockRuntimeCreate).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.OPTIO_DIND_PRIVILEGED;
+    }
   });
 
   it("does not add DinD capabilities when dockerInDocker is false", async () => {
@@ -1031,6 +1101,27 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(mockRuntimeCreate).not.toHaveBeenCalled();
   });
 
+  it("isolates a bare run without creating a home PVC or requesting shared caches", async () => {
+    const { getSharedDirectoriesForRepo } = await import("./shared-directory-service.js");
+    vi.stubEnv("OPTIO_RUNTIME", "kubernetes");
+    try {
+      provisionNewPod();
+      mockRuntimeCreate.mockResolvedValue({ id: "k8s-id", name: "run-pod" });
+      for (const id of ["one", "two"]) {
+        await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, { run: { id, podScope: "run" } });
+      }
+      const [a, b] = mockRuntimeCreate.mock.calls.map(([spec]) => spec);
+      expect(a.name).not.toBe(b.name);
+      expect(a.labels["optio.isolation"]).not.toBe(b.labels["optio.isolation"]);
+      expect(a.volumes).toBeUndefined();
+      expect(a.extraVolumes).toBeUndefined();
+      expect(getSharedDirectoriesForRepo).not.toHaveBeenCalled();
+      expect(b.volumes).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("defaults to 2 agents per pod and a single pod instance", async () => {
     podPool.pickPod.mockResolvedValueOnce(repoPod());
 
@@ -1267,6 +1358,36 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("configures the credential helper before the run's first git network operation", () => {
+    // On a freshly cloned pod the checkout carries no [credential] section
+    // and root's global config has no helper (repo init registers it for
+    // the agent user only), so a fetch before the helper is configured has
+    // no credentials at all — and the run dies before the agent starts.
+    const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });
+    const helperAt = script.indexOf(
+      "git config --local credential.helper '/usr/local/bin/optio-git-credential'",
+    );
+    expect(helperAt).toBeGreaterThan(-1);
+    expect(helperAt).toBeLessThan(script.indexOf("git fetch origin"));
+  });
+
+  it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {
+    const script = buildTaskStartScript(
+      taskId,
+      { ...env, OPTIO_WORK_SETUP_COMMANDS: "./extra" },
+      agent,
+      {
+        worktreeSetup: { defaultBranch: "main", commands: "npm ci --ignore-scripts" },
+        runToken: "tok",
+      },
+    );
+    const at = script.indexOf("npm ci --ignore-scripts");
+    expect(at).toBeGreaterThan(script.indexOf(`cd /workspace/tasks/${taskId}`));
+    expect(at).toBeLessThan(script.indexOf('echo "tok" >'));
+    expect(at).toBeLessThan(script.indexOf("Running setup commands"));
+    expect(at).toBeLessThan(script.indexOf(agent[1]));
+  });
+
   it("hands the agent to the supervisor in the task's run home and marks the env warm on success", () => {
     const script = buildTaskStartScript(taskId, env, agent);
     expect(script).toContain(
@@ -1319,6 +1440,25 @@ describe("the task start script (the run protocol)", () => {
       expect(script.indexOf(removal)).toBeLessThan(script.indexOf(agent[1]));
     }
     expect(buildTaskStartScript(taskId, env, agent)).not.toContain("review-draft.json");
+  });
+
+  it("clears pod-level GITHUB_TOKEN and GITLAB_TOKEN unless supplied by the run", () => {
+    const withoutTokens = buildTaskStartScript(taskId, env, agent);
+    expect(withoutTokens).toContain("unset GITHUB_TOKEN GITLAB_TOKEN");
+    expect(withoutTokens).not.toContain("export GITHUB_TOKEN=");
+    expect(withoutTokens).not.toContain("export GITLAB_TOKEN=");
+
+    const withTokens = buildTaskStartScript(
+      taskId,
+      { ...env, GITHUB_TOKEN: "run-gh-tok", GITLAB_TOKEN: "run-gl-tok" },
+      agent,
+    );
+    const unsetIdx = withTokens.indexOf("unset GITHUB_TOKEN GITLAB_TOKEN");
+    const ghExportIdx = withTokens.indexOf("export GITHUB_TOKEN='run-gh-tok'");
+    const glExportIdx = withTokens.indexOf("export GITLAB_TOKEN='run-gl-tok'");
+    expect(unsetIdx).toBeGreaterThan(-1);
+    expect(ghExportIdx).toBeGreaterThan(unsetIdx);
+    expect(glExportIdx).toBeGreaterThan(unsetIdx);
   });
 });
 

@@ -18,6 +18,7 @@ import dev.optio.core.model.stringValue
 import dev.optio.core.network.ApiClient
 import dev.optio.core.network.WebSocketClient
 import dev.optio.core.network.WsFrame
+import dev.optio.core.ui.components.ComposerDraft
 import dev.optio.core.ui.state.LoadState
 import dev.optio.core.ui.state.load
 import java.time.Clock
@@ -165,6 +166,12 @@ class AgentDetailViewModel(
 
     private val _events = Channel<Event>(Channel.BUFFERED)
     val events: Flow<Event> = _events.receiveAsFlow()
+
+    /**
+     * The chat composer's draft. Its send runs in this ViewModel's scope, so rotating mid-send
+     * neither cancels the clear nor restores a message the POST delivered.
+     */
+    val composerDraft = ComposerDraft(viewModelScope)
 
     private val refreshers: Map<Part, Coalesced> =
         Part.entries.associateWith { part -> Coalesced(viewModelScope) { refreshPart(part) } }

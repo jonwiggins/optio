@@ -189,7 +189,7 @@ struct AgentChatSection: View {
             ) { text in
                 // Turns triggered from this phone join the Watch for an hour (brief §2c).
                 RecentAgentSends.record(model.agentId)
-                await model.send(text)
+                return await model.send(text)
             }
         }
     }

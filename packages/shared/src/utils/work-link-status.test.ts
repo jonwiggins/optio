@@ -29,6 +29,20 @@ describe("summarizeChecks", () => {
       ]),
     ).toBe("passing");
   });
+
+  it("fails on every failing conclusion and passes neutral, as the PR watcher does", () => {
+    for (const conclusion of [
+      "timed_out",
+      "action_required",
+      "startup_failure",
+      "stale",
+    ] as const) {
+      expect(summarizeChecks([{ name: "a", status: "completed", conclusion }])).toBe("failing");
+    }
+    expect(summarizeChecks([{ name: "a", status: "completed", conclusion: "neutral" }])).toBe(
+      "passing",
+    );
+  });
 });
 
 describe("summarizeReviews", () => {

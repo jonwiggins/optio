@@ -24,12 +24,15 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY patches/ patches/
 COPY packages/mcp-bridge/ packages/mcp-bridge/
+COPY packages/shared/ packages/shared/
+COPY apps/cli/ apps/cli/
 RUN --mount=type=bind,from=pnpm-offline,target=/pnpm-offline,rw \
     if [ "$PNPM_OFFLINE" = "1" ]; then \
-      pnpm install --frozen-lockfile --ignore-scripts --filter @optio/mcp-bridge \
+      pnpm install --frozen-lockfile --ignore-scripts --filter @optio/mcp-bridge --filter @optio/cli... \
         --offline --store-dir /pnpm-offline/store; \
-    else pnpm install --frozen-lockfile --ignore-scripts --filter @optio/mcp-bridge; fi \
-    && pnpm --filter @optio/mcp-bridge build
+    else pnpm install --frozen-lockfile --ignore-scripts --filter @optio/mcp-bridge --filter @optio/cli...; fi \
+    && pnpm --filter @optio/mcp-bridge build \
+    && pnpm --filter @optio/cli build
 
 FROM ${UBUNTU_IMAGE}
 
@@ -94,6 +97,7 @@ RUN apt-get update && apt-get install -y sudo \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /workspace /opt/optio
+COPY --from=bridge /app/apps/cli/dist/subagent-observer.js /opt/optio/subagent-observer.mjs
 COPY scripts/repo-init.sh /opt/optio/repo-init.sh
 RUN chmod +x /opt/optio/repo-init.sh
 

@@ -17,7 +17,7 @@ import { desc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../db/client.js";
 import { optioActions, secrets, users } from "../db/schema.js";
-import { insertWorkspace } from "../test-utils/integration/fixtures.js";
+import { insertWorkflow, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { createConnection, seedBuiltInProviders } from "./connection-service.js";
 import {
   checkEncryptionKeyAt,
@@ -34,6 +34,7 @@ import { createConnection as createRemoteWorkspaceConnection } from "./remote-wo
 import { createRepo, updateRepo } from "./repo-service.js";
 import { storeSecret } from "./secret-service.js";
 import { saveSignInConfig } from "./sign-in-config-service.js";
+import { createTrigger } from "./trigger-service.js";
 import { createWebhook } from "./webhook-service.js";
 
 const uniq = () => randomBytes(4).toString("hex");
@@ -164,6 +165,12 @@ beforeAll(async () => {
     },
     ws.id,
   );
+  await createTrigger({
+    targetType: "job",
+    targetId: (await insertWorkflow({ workspaceId: ws.id })).id,
+    type: "webhook",
+    config: { path: uniq(), secret: "trigger-key" },
+  });
   await createWebhook(
     { url: `https://hooks.example.test/${uniq()}`, events: ["task.completed"], secret: "whsec-1" },
     undefined,

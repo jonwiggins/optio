@@ -9,11 +9,20 @@ scheduled blueprints, Local automations and terminals, pod sessions, persistent
 agents — into one list (`Features/Work/Feed/WorkFeed.swift`, a port of the
 web's `lib/work-feed.ts`) with Active / Recurring / Agents / History / All
 views; rows open the per-kind detail screens (there are no per-kind lists, on
-web or here). Local Automations are edited under Library › Machines. "New work" opens
-the native five-attribute form (`Features/Work/Feed/New/`, a port of the web's
-`components/work-form/`): a grouped Form — When · Where · Who · What · Then ·
-Name — with example presets up top and a pinned bar that describes what the answers
-make and holds the one button that makes it.
+web or here). Local Automations are edited under Library › Machines.
+
+**New work** opens the native creation form. Switch between **Standard** (the
+default) and **Compact** at the top, even midway through a draft. The app
+remembers your choice on this device for each account and server.
+
+- In Standard, scroll through When, Where, Who, Access, What, Then and Name.
+- In Compact, edit the prompt directly and tap a row to change its settings.
+  Tap the stack icon at the top for examples. **Name & more** includes the run
+  name, dependencies and other advanced options when they apply.
+
+Both layouts use the same form and submission flow under `Features/Work/Feed/New/`.
+Tap a missing item in the summary to go directly to it.
+
 Connect to your own Optio API over HTTPS, your local network, or Tailscale. With
 Tailscale, the phone and server join the same tailnet and the app uses the
 server's MagicDNS address.
@@ -137,7 +146,8 @@ block Markdown: headings, lists, quotes, tables, and code blocks that scroll
 sideways with a copy button (`Core/UI/ChatMarkdown.swift`). The composer is a
 dock at the bottom safe-area edge; while it has focus a **Hide keyboard** button
 sits beside it, and dragging the conversation down puts the keyboard away too.
-Drafts are kept per conversation (`ChatDrafts`).
+Drafts are kept per conversation (`ChatDrafts`). A message stays in the field
+until its send succeeded (`ComposerDraft`), so a failed send never loses it.
 
 Work-session chat shows an outgoing message immediately, with Sending, Sent,
 or an unconfirmed-delivery label. Local sends use the acknowledged input route;
@@ -173,11 +183,11 @@ the widget extension sees the same list.
   `SessionStore.generation`, which the tab shell is keyed on, so every screen
   restarts with fresh state for the new instance. `More › Servers` renames,
   recolours, forgets and adds servers; "Sign out" forgets the active one.
-- **Widgets.** The Agents widget takes a _Server_ option: one server, or (the
-  default) all paired servers, with a coloured server dot on each row. Snapshots are
-  cached per server, so one laptop being offline only flags its rows. The Run widget's
-  targets are namespaced `<serverId>|local:<uuid>` / `<serverId>|job:<uuid>`; legacy
-  ids without a prefix fire on the active server.
+- **Widgets.** The Work widget shows all paired servers by default, with a coloured
+  server dot on each row. Pick one in _Server_ to filter the list. Snapshots are
+  cached per server, so one laptop going offline only flags its rows. The Start widget's
+  targets use `<serverId>|local:<uuid>` or `<serverId>|job:<uuid>`. Legacy targets
+  without a prefix run on the active server.
 - **Deep links.** Any `optio://` link may carry `?server=<id>`; `MainTabView`
   switches first, stashes the link in `NotificationHandler`, and the rebuilt shell
   routes it. Widgets and Live Activity buttons always set it. APNs payloads carry no
@@ -238,7 +248,11 @@ bash scripts/test-glance-policy.sh
 ```
 
 The test log prints the `optio-widget-shots` directory containing PNG contact
-sheets. The full `OptioTests` suite covers deep links, snoozing, activity state
+sheets. Preview the Work widget on the Home Screen in [small](Design/widgets/small-dark.png),
+[medium](Design/widgets/medium-dark.png) and [large](Design/widgets/large-dark.png)
+sizes, or see the [Lock Screen layouts](Design/widgets/rectangular.png).
+
+The full `OptioTests` suite covers deep links, snoozing, activity state
 and actions. A paired-device check is still needed for physical Watch delivery
 and system rendering of tinted widgets.
 
@@ -463,3 +477,9 @@ environment of `xcodebuild test`. The suite checks switching, per-session drafts
 messages, approvals, rename, guarded ending, and keyboard layout. It also saves
 screenshots in the result bundle. Restart the fixture between runs to restore
 its sample conversations. It never runs an agent or touches a real workspace.
+
+The same fixture supports
+`MobileDesignUITests/testRepoLoadSurvivesLayoutSwitchAndCompactNavigation`.
+It holds the repository list while the test switches to Compact and edits
+the branch in Where. Releasing the response should populate the picker and
+preserve that edit.

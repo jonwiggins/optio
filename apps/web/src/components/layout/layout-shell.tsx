@@ -3,10 +3,9 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { useLocalFeedStore } from "@/components/local/local-feed";
+import { railSessionId } from "@/components/local/session-rail-model";
 import { useWorkSession } from "@/components/work-detail/session-context";
 import { Sidebar } from "./sidebar";
-import { PodSessionRail } from "@/components/pod-session-rail";
 import { TerminalRail } from "@/components/local/terminal-rail";
 import { ResizableSessionRail } from "@/components/local/resizable-session-rail";
 import { useRailStore } from "@/components/local/rail-store";
@@ -17,7 +16,7 @@ import { ThemeProvider } from "./theme-provider";
 import { ThemedToaster } from "./themed-toaster";
 import { OptioChatPanel } from "@/components/optio-chat";
 import { PushSwRegistrar } from "@/components/notifications/push-sw-registrar";
-import { GlobalAuthBanner } from "./global-auth-banner";
+import { GlobalAuthProvider } from "./global-auth-banner";
 import { NoWorkspace } from "./no-workspace";
 import { useCurrentUserStore } from "@/hooks/use-current-user";
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
@@ -44,27 +43,16 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   // object without the field (an older API, the auth-disabled identity) is
   // not that state.
   const noWorkspace = loaded && !authDisabled && !!user && user.workspaceId === null;
-  // Inside a local terminal the sidebar becomes the session rail, so jumping
-  // between many terminals never leaves the terminal view.
+  // Keep the same rail (and search, order and scroll position) when
+  // navigating between any two work sessions.
   const session = useWorkSession();
-  const terminals = useLocalFeedStore((s) => s.terminals);
-  const workId = /^\/work\/([0-9a-f-]{36})$/i.exec(pathname)?.[1];
-  const knownLocal = terminals.some((t) => t.id === workId || t.taskId === workId);
-  const inLocalTerminal =
-    /^\/local\/[^/]+$/.test(pathname) ||
-    !!(workId && (session.pathname === pathname ? session.local : knownLocal || session.local));
-  // Keep the rail mounted while another work id resolves, but forget the
-  // pending-session fallback when navigating out to the rest of the app.
+  const inSession = !!railSessionId(pathname);
+  const inLocalTerminal = session.pathname === pathname && session.local;
   useEffect(() => {
-    if (!workId)
+    if (!inSession)
       useWorkSession.setState({ pathname: null, terminalId: null, local: false, pod: false });
-  }, [workId]);
-  const inPodSession = !!(workId && !inLocalTerminal && session.pod);
-  const inSession = inLocalTerminal || inPodSession;
-  // The attention watcher (favicon dot, tab badge, notifications for local
-  // terminals) runs wherever those terminals are listed or open: the
-  // work list and the terminal view itself.
-  const inLocal = inLocalTerminal || pathname === "/work";
+  }, [inSession]);
+  const inLocal = inSession || pathname === "/work";
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   // Wide screens only — collapsing hands the rail's width to the terminal.
@@ -123,61 +111,66 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
         <main className="min-h-screen">{children}</main>
       ) : (
         <div className="flex flex-col h-dvh" style={{ height: "var(--app-height, 100dvh)" }}>
-          <GlobalAuthBanner />
-          <div className="flex flex-1 min-h-0">
-            {/* Mobile overlay */}
-            {sidebarOpen && (
-              <div className="fixed inset-0 z-20 bg-black/50 md:hidden" onClick={closeSidebar} />
-            )}
-            {inSession ? (
-              <ResizableSessionRail
-                open={sidebarOpen}
-                onClose={closeSidebar}
-                sessionKind={inPodSession ? "pod" : "local"}
-              >
-                <Suspense fallback={null}>
-                  {inPodSession ? (
-                    <PodSessionRail onNavigate={closeSidebar} />
-                  ) : (
-                    <TerminalRail onNavigate={closeSidebar} />
-                  )}
-                </Suspense>
-              </ResizableSessionRail>
-            ) : (
-              <Sidebar open={sidebarOpen} onClose={closeSidebar} />
-            )}
-            <OptioChatPanel />
-            <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
-              {/* Mobile header */}
-              <div className="md:hidden shrink-0 flex items-center gap-3 px-4 py-3 border-b border-border bg-bg-card pt-[max(0.75rem,env(safe-area-inset-top))]">
-                <button
-                  onClick={() => setSidebarOpen(true)}
-                  className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted transition-colors"
-                  aria-label="Open menu"
+          <GlobalAuthProvider>
+            <div className="flex flex-1 min-h-0">
+              {/* Mobile overlay */}
+              {sidebarOpen && (
+                <div className="fixed inset-0 z-20 bg-black/50 md:hidden" onClick={closeSidebar} />
+              )}
+              {inSession ? (
+                <ResizableSessionRail
+                  open={sidebarOpen}
+                  onClose={closeSidebar}
+                  sessionKind={inLocalTerminal ? "local" : "pod"}
                 >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={2}
-                      d="M4 6h16M4 12h16M4 18h16"
-                    />
-                  </svg>
-                </button>
-                <span className="font-semibold text-sm">Optio</span>
-              </div>
-              {/* Session panes own their scrolling. The page must stay fixed
+                  <Suspense fallback={null}>
+                    {/* Mount once the workspace key is known. A provisional rail would
+                        lose typed filters as soon as the identity request resolves. */}
+                    {loaded && (
+                      <TerminalRail
+                        key={JSON.stringify([user?.id, user?.workspaceId])}
+                        onNavigate={closeSidebar}
+                      />
+                    )}
+                  </Suspense>
+                </ResizableSessionRail>
+              ) : (
+                <Sidebar open={sidebarOpen} onClose={closeSidebar} />
+              )}
+              <OptioChatPanel />
+              <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+                {/* Mobile header */}
+                <div className="md:hidden shrink-0 flex items-center gap-3 px-4 py-3 border-b border-border bg-bg-card pt-[max(0.75rem,env(safe-area-inset-top))]">
+                  <button
+                    onClick={() => setSidebarOpen(true)}
+                    className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted transition-colors"
+                    aria-label="Open menu"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M4 6h16M4 12h16M4 18h16"
+                      />
+                    </svg>
+                  </button>
+                  <span className="font-semibold text-sm">Optio</span>
+                </div>
+                {/* Session panes own their scrolling. The page must stay fixed
                   while xterm fits its grid or a chat's content grows. */}
-              <main
-                className={cn(
-                  "flex-1 min-w-0 min-h-0",
-                  inSession ? "overflow-clip" : "overflow-auto",
-                )}
-              >
-                {children}
-              </main>
+                <main
+                  className={cn(
+                    "flex-1 min-w-0 min-h-0",
+                    inSession ? "overflow-clip" : "overflow-auto",
+                  )}
+                >
+                  {children}
+                </main>
+              </div>
+              <div id="subagent-pane-slot" className="min-w-0 shrink-0 empty:hidden" />
             </div>
-          </div>
+          </GlobalAuthProvider>
         </div>
       )}
       <ThemedToaster />

@@ -3,6 +3,7 @@ import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { parseIntEnv } from "@optio/shared";
 import { db } from "../db/client.js";
 import { interactiveSessions, sessionChatTurns } from "../db/schema.js";
+import type { PreviewOrigin } from "./instance-preview-access.js";
 import { INSTANCE_ID } from "./instance.js";
 import { acquireLease, releaseLease, renewLease } from "./lease-service.js";
 import { logger } from "../logger.js";
@@ -87,7 +88,13 @@ export async function finishSessionTurn(id: string, completed: boolean) {
   try {
     await db
       .update(sessionChatTurns)
-      .set({ state: completed ? "completed" : "interrupted", finishedAt: new Date(), prompt: null })
+      .set({
+        state: completed
+          ? sql`case when ${sessionChatTurns.finishedAt} is null then 'completed' else 'interrupted' end`
+          : "interrupted",
+        finishedAt: new Date(),
+        prompt: null,
+      })
       .where(and(eq(sessionChatTurns.id, id), eq(sessionChatTurns.state, "running")));
   } finally {
     await dropTurnLease(id);
@@ -114,6 +121,17 @@ export async function recoverSessionTurns(): Promise<number> {
   for (const row of rows) {
     const { expireSessionApprovals } = await import("./session-tool-approval.js");
     await expireSessionApprovals(row.id);
+    // Detach viewers on surviving replicas and stop the orphan by its
+    // unique run directory. Never start a pod or replay an interrupted prompt.
+    const { stopOrphanTerminal } = await import("./agent-terminal.js");
+    await stopOrphanTerminal(row.session_id, row.id).catch(() =>
+      logger.warn({ turnId: row.id }, "Unable to stop orphaned terminal"),
+    );
+    broadcastSessionChat(row.session_id, {
+      type: "agent_terminal",
+      turnId: row.id,
+      state: "ended",
+    });
     broadcastSessionChat(row.session_id, { type: "status", status: "idle", recovery: "resumable" });
   }
   if (rows.length > 0) logger.info({ settled: rows.length }, "Settled orphaned chat turns");
@@ -304,14 +322,20 @@ export async function queuedSessionMessages(sessionId: string) {
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
 }
 
-export async function publishSessionQueue(sessionId: string) {
+export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
   broadcastSessionChat(sessionId, {
     type: "queue",
+    ...(cancelledStart ? { cancelledStart: true } : {}),
     messages: await queuedSessionMessages(sessionId),
   });
 }
 
-export async function enqueueSessionMessage(sessionId: string, requestId: string, prompt: string) {
+export async function enqueueSessionMessage(
+  sessionId: string,
+  requestId: string,
+  prompt: string,
+  previewOrigin?: PreviewOrigin,
+) {
   const promptHash = createHash("sha256").update(prompt).digest("hex");
   await db.transaction(async (tx) => {
     // Serialize enqueue, dequeue and cancellation across API replicas.
@@ -334,15 +358,38 @@ export async function enqueueSessionMessage(sessionId: string, requestId: string
       // Repeated frames are acknowledgements, never another execution.
       return;
     }
+    // A saved Start uses the session UUID as its stable receipt in every
+    // tab. Under the same row lock, reject a stale Start after any other turn.
+    if (requestId === sessionId) {
+      const [prior] = await tx
+        .select({ id: sessionChatTurns.id })
+        .from(sessionChatTurns)
+        .where(eq(sessionChatTurns.sessionId, sessionId))
+        .limit(1);
+      if (
+        prior ||
+        session.assistant ||
+        !session.repoUrl ||
+        !prompt ||
+        prompt !== session.initialPrompt.trim()
+      )
+        throw new Error("The saved prompt is no longer available. Check the conversation.");
+    }
     const waiting = await tx
       .select({ id: sessionChatTurns.id })
       .from(sessionChatTurns)
       .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "queued")));
     if (waiting.length >= 20)
       throw new Error("The message queue is full (20 messages). Wait or remove a queued message.");
-    await tx
-      .insert(sessionChatTurns)
-      .values({ sessionId, requestId, prompt, promptHash, state: "queued" });
+    await tx.insert(sessionChatTurns).values({
+      sessionId,
+      requestId,
+      prompt,
+      promptHash,
+      state: "queued",
+      loginSessionId: previewOrigin?.loginSessionId,
+      localPreview: previewOrigin?.localPreview,
+    });
   });
   await publishSessionQueue(sessionId);
 }
@@ -366,7 +413,7 @@ export async function cancelQueuedSessionMessage(sessionId: string, requestId: s
       )
       .returning({ id: sessionChatTurns.id });
   });
-  await publishSessionQueue(sessionId);
+  await publishSessionQueue(sessionId, cancelled.length > 0 && sessionId === requestId);
   return cancelled.length > 0;
 }
 

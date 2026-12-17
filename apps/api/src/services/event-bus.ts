@@ -13,6 +13,7 @@ function getPublisher(): RedisClient {
 
 /** Explicit audience for events without a resource id (currently audit activity). */
 export interface EventAudience {
+  actionId: string;
   workspaceId: string | null;
   ownerUserId: string | null;
 }

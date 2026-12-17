@@ -55,6 +55,13 @@ extension APIClient {
         return try await post("/api/sessions", body: B(repoUrl: repoUrl), as: R.self).session
     }
 
+    /// `PATCH /api/sessions/:id` — the web's title editor.
+    func renameSession(_ id: String, title: String) async throws -> InteractiveSession {
+        struct B: Encodable { var title: String }
+        struct R: Decodable { var session: InteractiveSession }
+        return try await patch("/api/sessions/\(id)", body: B(title: title), as: R.self).session
+    }
+
     func endSession(_ id: String) async throws -> InteractiveSession {
         struct R: Decodable { var session: InteractiveSession }
         return try await post("/api/sessions/\(id)/end", as: R.self).session

@@ -6,6 +6,7 @@ import type {
   RepoIdentifier,
   PullRequest,
   CICheck,
+  PrCheckDetails,
   Review,
   InlineComment,
   IssueComment,
@@ -14,6 +15,19 @@ import type {
   RepoContent,
 } from "@optio/shared";
 
+interface ActionRun {
+  id: number;
+  name?: string;
+  status: string;
+  conclusion?: string | null;
+  html_url?: string;
+}
+
+function runStatus(run: ActionRun): string {
+  return run.status === "completed" ? (run.conclusion ?? "unknown") : run.status;
+}
+
+const pendingStatuses = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
 const PAT_FORBIDDEN = /resource not accessible by personal access token/i;
 
 /**
@@ -204,6 +218,8 @@ export class GitHubPlatform implements GitPlatform {
       reqInit = { ...init, headers };
     }
     const res = await fetch(url, reqInit);
+    if (reqInit?.redirect === "error" && res.redirected)
+      throw new Error("Unexpected GitHub redirect");
     if (cached && res.status === 304) {
       etagCache.delete(cacheKey!);
       etagCache.set(cacheKey!, cached); // refresh LRU position
@@ -229,6 +245,7 @@ export class GitHubPlatform implements GitPlatform {
 
   async getPullRequest(ri: RepoIdentifier, number: number): Promise<PullRequest> {
     const data = await this.fetchJson<any>(this.url(ri, `/pulls/${number}`), {
+      redirect: "error",
       headers: this.headers(),
     });
     return mapPr(data);
@@ -269,36 +286,263 @@ export class GitHubPlatform implements GitPlatform {
     return out;
   }
 
-  async getCIChecks(ri: RepoIdentifier, commitSha: string): Promise<CICheck[]> {
-    const runs = await this.fetchJson<any>(this.url(ri, `/commits/${commitSha}/check-runs`), {
+  /**
+   * GitHub can grant Actions read access without Checks. Bound the fan-out
+   * to one page of workflows and one job page for each of the first five.
+   * Keep a labelled summary for any run whose jobs we cannot fully expand.
+   */
+  private async actionCheckDetails(ri: RepoIdentifier, sha: string): Promise<PrCheckDetails> {
+    const init = {
       headers: this.headers(),
-    })
-      .then((data) => data.check_runs)
-      .catch(async (err) => {
-        // Fine-grained tokens have no Checks permission; workflow runs only need Actions: read.
-        if (!(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body))) throw err;
-        const data = await this.fetchJson<any>(
-          this.url(ri, `/actions/runs?head_sha=${commitSha}&per_page=100`),
-          { headers: this.headers() },
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    } as const;
+    const { workflow_runs: runs } = await this.fetchJson<{ workflow_runs: ActionRun[] }>(
+      this.url(ri, `/actions/runs?head_sha=${sha}&per_page=100`),
+      init,
+    );
+    const pages = await Promise.all(
+      runs.slice(0, 5).map(async (run) => {
+        // Always build a URL on the registered repo rather than following jobs_url.
+        if (!Number.isSafeInteger(run.id) || run.id <= 0) return null;
+        return this.fetchJson<{ jobs: ActionRun[]; total_count: number }>(
+          this.url(ri, `/actions/runs/${run.id}/jobs?filter=latest&per_page=100`),
+          init,
+        ).catch(() => null);
+      }),
+    );
+
+    const checks: PrCheckDetails["checks"] = [];
+    let jobsShown = 0;
+    for (const [i, run] of runs.entries()) {
+      const page = pages[i];
+      const name = run.name || `Run #${run.id}`;
+      const jobs = page?.jobs ?? [];
+      for (const job of jobs) {
+        checks.push({
+          name: `${name} / ${job.name || "Job"}`,
+          status: runStatus(job),
+          url: job.html_url,
+        });
+        jobsShown++;
+      }
+      if (!jobs.length || !page || jobs.length < page.total_count) {
+        checks.push({ name: `Workflow · ${name}`, status: runStatus(run), url: run.html_url });
+      }
+    }
+    // Even a complete Actions response can omit third-party check runs.
+    return { checks, partial: true, workflowsOnly: runs.length > 0 && jobsShown === 0 };
+  }
+
+  /** Include commit status contexts (external CI) alongside native check runs. */
+  async getCheckDetails(
+    ri: RepoIdentifier,
+    commitSha: string,
+    forMerge = false,
+  ): Promise<PrCheckDetails> {
+    const sha = encodeURIComponent(commitSha);
+    const read = async (path: string, key: "check_runs" | "statuses"): Promise<PrCheckDetails> => {
+      const checks: PrCheckDetails["checks"] = [];
+      let expectedCount: number | undefined;
+      let aggregateState: string | undefined;
+      const seen = new Set<string | number>();
+      for (let page = 1; page <= 5; page++) {
+        const url = this.url(
+          ri,
+          `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`,
         );
-        return data.workflow_runs;
+        const data = await this.fetchJson<any>(url, {
+          headers: this.headers(),
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+        });
+        const rows = data[key];
+        if (forMerge) {
+          expectedCount ??= data.total_count;
+          if (key === "statuses") aggregateState ??= data.state;
+          if (
+            !Number.isSafeInteger(expectedCount) ||
+            expectedCount !== data.total_count ||
+            !Array.isArray(rows) ||
+            checks.length + rows.length > data.total_count ||
+            (data.sha !== undefined && data.sha !== commitSha) ||
+            (data.repository?.full_name !== undefined &&
+              data.repository.full_name.toLowerCase() !== `${ri.owner}/${ri.repo}`.toLowerCase()) ||
+            (key === "statuses" && aggregateState !== data.state)
+          ) {
+            throw new Error("Incomplete or unsuccessful GitHub check data");
+          }
+        }
+        for (const r of rows) {
+          if (forMerge) {
+            // A page can move while we are reading it. A repeated context or
+            // check ID is evidence that another check may have been missed.
+            const id = key === "statuses" ? r.context?.toLowerCase() : r.id;
+            if (
+              (id !== undefined && seen.has(id)) ||
+              (key === "statuses" &&
+                (!id || !["success", "pending", "failure", "error"].includes(r.state))) ||
+              (key === "check_runs" &&
+                ((r.status !== "completed" && !pendingStatuses.has(r.status)) ||
+                  (r.head_sha !== undefined && r.head_sha !== commitSha)))
+            ) {
+              throw new Error("Inconsistent GitHub CI results");
+            }
+            if (id !== undefined) seen.add(id);
+          }
+          checks.push(
+            key === "statuses"
+              ? {
+                  name: r.context,
+                  status: r.state,
+                  url: r.target_url,
+                }
+              : {
+                  name: r.name ?? "Check",
+                  status: runStatus(r),
+                  url: r.html_url,
+                },
+          );
+        }
+        if (checks.length >= data.total_count || rows.length < 100) {
+          if (aggregateState !== undefined) {
+            const observed = checks.some((c) => c.status === "failure" || c.status === "error")
+              ? "failure"
+              : !checks.length || checks.some((c) => c.status === "pending")
+                ? "pending"
+                : "success";
+            if (aggregateState !== observed)
+              throw new Error("GitHub status contexts changed during pagination");
+          }
+          return { checks, partial: checks.length < data.total_count };
+        }
+      }
+      return { checks, partial: true };
+    };
+
+    const [runs, statuses] = await Promise.allSettled([
+      read(`/commits/${sha}/check-runs?filter=latest`, "check_runs").catch(async (err) => {
+        if (
+          forMerge ||
+          !(err instanceof GitHubApiError) ||
+          err.status !== 403 ||
+          err.isPrimaryRateLimit ||
+          err.isSecondaryRateLimit ||
+          err.retryAfterMs !== null
+        )
+          throw err;
+        return this.actionCheckDetails(ri, sha);
+      }),
+      read(`/commits/${sha}/status`, "statuses"),
+    ]);
+    const native = runs.status === "fulfilled" ? runs.value : null;
+    const external = statuses.status === "fulfilled" ? statuses.value : null;
+    const checks = [...(native?.checks ?? []), ...(external?.checks ?? [])];
+    if ((!native || !external) && !checks.length) throw new Error("Could not read CI checks");
+    return {
+      checks,
+      partial: !native || !external || native.partial || external.partial,
+      workflowsOnly: native?.workflowsOnly,
+    };
+  }
+
+  async getCIChecks(
+    ri: RepoIdentifier,
+    commitSha: string,
+    options?: { forMerge: boolean },
+  ): Promise<CICheck[]> {
+    if (options?.forMerge) {
+      const details = await this.getCheckDetails(ri, commitSha, true);
+      if (details.partial || details.workflowsOnly)
+        throw new Error("Cannot confirm all GitHub checks");
+      return details.checks.map(({ name, status }): CICheck => {
+        if (pendingStatuses.has(status)) return { name, status: "in_progress", conclusion: null };
+        const conclusion =
+          status === "success" || status === "neutral" || status === "skipped" ? status : "failure";
+        return { name, status: "completed", conclusion };
       });
-    return (runs ?? []).map((r: any) => ({
-      name: r.name ?? "",
-      status: r.status ?? "queued",
-      conclusion: r.conclusion ?? null,
-    }));
+    }
+    // The default first page only contains 30 checks. A later failure
+    // matters as much as the first one, and a partial read cannot pass.
+    const checks: CICheck[] = [];
+    let path = `/commits/${commitSha}/check-runs`;
+    type RunsKey = "check_runs" | "workflow_runs";
+    let key: RunsKey = "check_runs";
+    for (let page = 1; page <= 20; page++) {
+      const suffix = page === 1 ? "" : `${path.includes("?") ? "&" : "?"}page=${page}`;
+      const read = () =>
+        this.fetchJson<{ total_count?: number } & Partial<Record<RunsKey, CICheck[]>>>(
+          this.url(ri, path + suffix),
+          { headers: this.headers(), redirect: "error" },
+        );
+      const data = await read().catch((err) => {
+        // Fine-grained tokens can require the Actions read fallback.
+        if (page !== 1 || !(err instanceof GitHubApiError && PAT_FORBIDDEN.test(err.body)))
+          throw err;
+        path = `/actions/runs?head_sha=${commitSha}&per_page=100`;
+        key = "workflow_runs";
+        return read();
+      });
+      const runs = data[key];
+      if (!Array.isArray(runs)) throw new Error("GitHub CI checks missing");
+      for (const r of runs)
+        checks.push({
+          name: r.name ?? "",
+          status: r.status ?? "queued",
+          conclusion: r.conclusion ?? null,
+        });
+      if (data.total_count === undefined || checks.length >= data.total_count) return checks;
+      if (!runs.length) break;
+    }
+    throw new Error("GitHub CI pagination incomplete");
+  }
+
+  async canApprove(ri: RepoIdentifier, review: Review): Promise<boolean> {
+    if (!review.authorId || !review.author || review.author === "unknown") return false;
+    const { permission, user } = await this.fetchJson<{
+      permission: string;
+      user?: { id: number; login: string };
+    }>(this.url(ri, `/collaborators/${encodeURIComponent(review.author)}/permission`), {
+      headers: this.headers(),
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    // GitHub maps maintain to write and triage to read. A recycled login
+    // must not lend its current permissions to someone else's old review.
+    return (
+      (permission === "write" || permission === "admin") &&
+      !!user &&
+      Number.isSafeInteger(user.id) &&
+      user.id > 0 &&
+      String(user.id) === review.authorId &&
+      user.login.toLowerCase() === review.author.toLowerCase()
+    );
   }
 
   async getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]> {
-    const data = await this.fetchJson<any[]>(this.url(ri, `/pulls/${prNumber}/reviews`), {
-      headers: this.headers(),
-    });
-    return data.map((r: any) => ({
-      author: r.user?.login ?? "unknown",
-      state: r.state,
-      body: r.body ?? "",
-    }));
+    // A later page can revoke an earlier approval. Never return a partial list.
+    const reviews: Review[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const data = await this.fetchJson<any[]>(
+        this.url(ri, `/pulls/${prNumber}/reviews?per_page=100&page=${page}`),
+        {
+          redirect: "error",
+          headers: this.headers(),
+        },
+      );
+      for (const r of data) {
+        if (r.state === "PENDING") continue;
+        reviews.push({
+          author: r.user?.login ?? "unknown",
+          authorId: Number.isSafeInteger(r.user?.id) ? String(r.user.id) : undefined,
+          commitId: typeof r.commit_id === "string" ? r.commit_id : undefined,
+          state: r.state,
+          body: r.body ?? "",
+        });
+      }
+      if (data.length < 100) return reviews;
+    }
+    throw new Error("GitHub review pagination incomplete");
   }
 
   async getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]> {
@@ -337,6 +581,7 @@ export class GitHubPlatform implements GitPlatform {
   ): Promise<void> {
     await this.fetchJson(this.url(ri, `/pulls/${prNumber}/merge`), {
       method: "PUT",
+      redirect: "error",
       headers: this.headers(true),
       body: JSON.stringify({ merge_method: method, sha: expectedHeadSha }),
     });
@@ -546,6 +791,8 @@ function mapPr(data: any): PullRequest {
     draft: data.draft ?? false,
     headSha: data.head?.sha ?? "",
     baseBranch: data.base?.ref ?? "",
+    baseRepo: data.base?.repo?.full_name,
+    baseRepoId: data.base?.repo?.id === undefined ? undefined : String(data.base.repo.id),
     headBranch: data.head?.ref ?? undefined,
     headRepo: data.head?.repo?.full_name ?? undefined,
     url: data.html_url ?? "",

@@ -7,8 +7,18 @@
  * its own answer into the program. An older daemon doesn't answer, and the
  * viewer answers live queries as before (terminal-sizing.spec.ts).
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 import { liveTerminal } from "./fake-daemon";
+
+/**
+ * Click in the terminal where a row is. xterm.js 6 takes pointer events on
+ * its screen and turns them off on the rows the DOM renderer draws, so a
+ * locator click on a row would wait for a target that never receives one.
+ */
+async function clickRow(page: Page, row: Locator) {
+  const box = (await row.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
 
 // What a TUI asks as it starts: the cursor position, the foreground and
 // background colors, the device attributes.
@@ -52,7 +62,7 @@ test("a viewer leaves the answers to a daemon that gives them", async ({ page, r
     await page.goto(`/local/${terminal.id}`);
     const rows = page.locator(".xterm-rows > div");
     await expect(rows.first()).toContainText("ready", { timeout: 30_000 });
-    await rows.first().click();
+    await clickRow(page, rows.first());
     // Live queries too: the daemon answered them already.
     terminal.output(`live\r\n${QUERIES}`);
     await expect(rows.nth(1)).toContainText("live");

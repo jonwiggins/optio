@@ -29,7 +29,7 @@ const STATE_STYLES: Record<string, { label: string; className: string; pulse?: b
   error: { label: "Error", className: "text-text-muted bg-bg" },
 };
 
-export function localStateLabel(terminal: any): string {
+function localStateLabel(terminal: any): string {
   const style = STATE_STYLES[terminal.state] ?? STATE_STYLES.pending;
   return terminal.state === "pending" && terminal.pendingReason === "host_offline"
     ? "Host offline"
@@ -326,7 +326,12 @@ export function TerminalCard({
         )}
       </div>
 
-      <WorkLinkBadges links={collectWorkLinks(terminal)} size="xs" max={4} />
+      <WorkLinkBadges
+        sessionId={terminal.id}
+        links={collectWorkLinks(terminal)}
+        size="xs"
+        max={4}
+      />
 
       {terminal.preview && (
         <pre className="font-mono text-[10px] leading-4 max-h-24 overflow-hidden whitespace-pre-wrap break-all text-text-muted/70 bg-bg/60 rounded p-2 border border-border/50">

@@ -44,7 +44,7 @@ export const START_SCRIPT = `#!/bin/sh
 # Pairs this workspace with Optio as a machine (docs/remote-workspaces.md).
 # Reads OPTIO_SERVER, OPTIO_TOKEN, OPTIO_LOCAL_HOST_ID, OPTIO_LOCAL_HOSTNAME,
 # OPTIO_CHECKOUT_DIR and OPTIO_REPO_URL from the
-# environment; needs Node.js 20+, git, curl (or wget) and tar.
+# environment; needs Node.js 22.12+, git, curl (or wget) and tar.
 set -u
 if [ -z "\${OPTIO_SERVER:-}" ] || [ -z "\${OPTIO_TOKEN:-}" ] || [ -z "\${OPTIO_LOCAL_HOST_ID:-}" ]; then
   echo "optio: no pairing bundle here; nothing to start"

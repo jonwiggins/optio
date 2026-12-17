@@ -1,7 +1,8 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
+  optioActions,
   localHosts,
   persistentAgents,
   prReviews,
@@ -9,6 +10,8 @@ import {
   workDefinitions,
   workflowRuns,
 } from "../db/schema.js";
+import { isAuthDisabled } from "./oauth/index.js";
+import { visibleAction } from "./optio-action-service.js";
 import { canSee, type Actor } from "./ownership.js";
 
 const TASK_EVENTS = new Set([
@@ -111,6 +114,33 @@ export async function globalEventFor(
       (ownerUserId !== null && typeof ownerUserId !== "string")
     )
       return null;
+    if (
+      !actor.userId ||
+      (!actor.workspaceId && !isAuthDisabled()) ||
+      workspaceId !== actor.workspaceId ||
+      !("actionId" in audience) ||
+      typeof audience.actionId !== "string"
+    )
+      return null;
+    // The owner at publication may differ from the owner at delivery.
+    // Apply the same check as both HTTP lists, including for admins.
+    const [action] = await db
+      .select({ id: optioActions.id })
+      .from(optioActions)
+      .where(
+        and(
+          eq(optioActions.id, audience.actionId),
+          actor.workspaceId
+            ? and(eq(optioActions.workspaceId, actor.workspaceId), visibleAction(actor.userId))
+            : // The local operator has no workspace and a synthetic, non-UUID
+              // user id. Only forward its own unscoped, resolved actions.
+              and(
+                isNull(optioActions.workspaceId),
+                inArray(optioActions.audience, ["shared", "local-only"]),
+              ),
+        ),
+      );
+    if (!action) return null;
     resource = { workspaceId, ownerUserId };
   } else if (["auth:failed", "auth:status_changed"].includes(event.type)) {
     // These are deployment-wide status nudges about the global agent credential.

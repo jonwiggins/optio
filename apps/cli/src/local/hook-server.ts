@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { mapHookEvent } from "./attention.js";
 
 /**
  * Localhost hook receiver for Claude Code hooks. Agent spawns run with
- * OPTIO_LOCAL_DAEMON_PORT / OPTIO_LOCAL_TERMINAL_ID in their environment; the
+ * a fresh OPTIO_LOCAL_HOOK_TOKEN, terminal id and port in their environment. The
  * injected settings file makes Claude Code POST hook events back here.
  * Binds 127.0.0.1 only — the daemon never accepts non-local connections.
  */
@@ -28,6 +29,7 @@ export interface HookPayload {
 }
 
 export function startHookServer(
+  tokenFor: (terminalId: string) => string | undefined,
   onHook: (terminalId: string, hookEventName: string, payload: HookPayload) => void,
 ): Promise<HookServer> {
   const server: Server = createServer((req, res) => {
@@ -37,6 +39,12 @@ export function startHookServer(
       return;
     }
     const terminalId = match[1];
+    const token = tokenFor(terminalId);
+    const auth = req.headers.authorization;
+    if (!token || !auth || !validAuthorization(auth, token)) {
+      res.writeHead(401).end();
+      return;
+    }
 
     let done = false;
     const finish = (status: number) => {
@@ -65,6 +73,8 @@ export function startHookServer(
     req.on("error", () => finish(400));
     req.on("end", () => {
       if (done) return;
+      // The terminal may have been replaced while the body was in flight.
+      if (tokenFor(terminalId) !== token) return finish(401);
       let eventName: string | undefined;
       const payload: HookPayload = {};
       try {
@@ -109,9 +119,19 @@ export function startHookServer(
   });
 }
 
-// The ${...} placeholders are expanded by the shell running the hook, from
-// the terminal process's environment — not by the daemon.
-const HOOK_COMMAND = `curl -sf -m 3 -X POST "http://127.0.0.1:\${OPTIO_LOCAL_DAEMON_PORT}/hook/\${OPTIO_LOCAL_TERMINAL_ID}" --data-binary @- -H 'Content-Type: application/json'`;
+function validAuthorization(auth: string, token: string): boolean {
+  const presented = Buffer.from(auth);
+  const expected = Buffer.from(`Bearer ${token}`);
+  return presented.length === expected.length && timingSafeEqual(presented, expected);
+}
+
+// Give curl the header via a separate descriptor so the token stays out of
+// argv and the shared settings file. stdin is the hook payload. Ignore proxy
+// settings and .curlrc for this loopback-only request.
+const HOOK_COMMAND = `curl -q --noproxy '*' -sf -m 3 -X POST "http://127.0.0.1:\${OPTIO_LOCAL_DAEMON_PORT}/hook/\${OPTIO_LOCAL_TERMINAL_ID}" --data-binary @- -H 'Content-Type: application/json' -H @/dev/fd/3 3<<OPTIO_HEADERS
+Authorization: Bearer \${OPTIO_LOCAL_HOOK_TOKEN}
+OPTIO_HEADERS
+`;
 
 /**
  * A `claude` shim, prepended to PATH for every spawn, so a Claude Code you

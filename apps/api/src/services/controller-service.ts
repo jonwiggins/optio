@@ -34,6 +34,7 @@ import {
   tenant,
   requireManage,
   requireVisible,
+  requireReviewWorkspace,
   requireChange,
 } from "./controller-access.js";
 export { ControllerError, requireManage } from "./controller-access.js";
@@ -345,7 +346,12 @@ function checkSpec(p: ControllerPrincipal, spec: WorkSpec) {
 export async function createControllerWork(p: ControllerPrincipal, spec: WorkSpec) {
   return workWrite.createWork(checkSpec(p, spec), p.actor);
 }
-export async function updateControllerWork(p: ControllerPrincipal, id: string, spec: WorkSpec) {
+export async function updateControllerWork(
+  p: ControllerPrincipal,
+  id: string,
+  spec: WorkSpec,
+  recordOwner?: (ownerId: string | null) => void,
+) {
   const work = await getControllerWork(p, id);
   requireChange(p, work.data);
   if (work.kind !== "definition")
@@ -360,6 +366,7 @@ export async function updateControllerWork(p: ControllerPrincipal, id: string, s
       ...checked.settings,
       controllerAccess: work.data.settings?.controllerAccess ?? "off",
     };
+  if (work.data.ownerUserId) recordOwner?.(work.data.ownerUserId);
   return workWrite.updateWork(id, checked, p.actor);
 }
 
@@ -413,8 +420,10 @@ export async function triggerTarget(p: ControllerPrincipal, id: string, write: b
   let targetType: TriggerTargetType;
   if (work.kind === "definition") targetType = definitions.TRIGGER_TARGET[work.data.kind];
   else if (work.kind === "agent") targetType = "persistent_agent";
-  else if (work.kind === "review") targetType = "pr_review";
-  else
+  else if (work.kind === "review") {
+    if (write) requireReviewWorkspace(p);
+    targetType = "pr_review";
+  } else
     throw new ControllerError(
       400,
       "Schedules attach to recurring definitions or persistent agents",
@@ -718,6 +727,13 @@ export async function listControllerSessions(
       runtime: (s.spec as { agent?: string }).agent,
       runTarget: "local",
       canMessage: p.access === "manage" && s.state === "running" && s.spec.kind === "agent",
+      // The UI's "Resume chat" (control_session action=resume).
+      canResume:
+        p.access === "manage" &&
+        s.state === "exited" &&
+        s.spec.kind === "agent" &&
+        ["claude-code", "codex"].includes(String((s.spec as { agent?: string }).agent)) &&
+        !!s.agentSessionId,
       messageTool: "optio_send_session_message",
       href: `/work/${s.id}`,
       createdAt: s.createdAt,

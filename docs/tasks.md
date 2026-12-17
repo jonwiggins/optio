@@ -22,7 +22,37 @@ The New work form (`/work/new`, `apps/web/src/components/work-form/`) asks these
 
 > Started by GitHub events, a Claude Code run in an Optio pod with acme/app that opens a PR and exits when done.
 
+On **New work**, choose **Standard** (the default) or **Compact** at the top. Compact puts setup on the left and the prompt, completion settings, name and Start button on the right. On narrow screens these stack in the same order. Expand **Environment**, **What happens to the PR** or **More** for the details. Switching layouts keeps the current draft. Optio remembers the layout for your account in this browser. When sign-in is off, the browser has one local preference.
+
 Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled run**, **Persistent agent** — but any point in the space is reachable.
+
+## Working in a session on the web
+
+Local and pod agent chats share the same conversation view. Expand steps to see intermediate messages and tool calls, or search the conversation to find text inside collapsed steps. Repository pods record generic tool notices to keep commands and their output private.
+
+**Live pod terminals (opt-in).** Set `OPTIO_AGENT_TERMINAL=true` on every API replica and use an agent image with Node, tmux and the selected CLI. Open repository work with **Codex** or **Claude Code** and **Waits for me**. Choose **Start** or send a message, then use the **Chat / Terminal** switch. Terminal connects to the running CLI. **Open terminal here** still opens a separate shell in the same checkout. Ask Optio, scheduled jobs, automated tasks and other runtimes keep their existing runners.
+
+Only a session owner with write access can control the agent terminal. Its screen can contain sensitive output. Optio keeps it out of the chat log and link scanner. Return to Chat for queued messages and controller approvals. Open Terminal for native questions, setup, sign-in and folder trust. Each turn gets a fresh CLI home, so the CLI can ask again. Switching views or reconnecting during a turn preserves the process. Closing the tab does not stop it.
+
+Each message starts a supervised turn in the session checkout with a fresh permission and budget check. The session keeps chat history between turns. The CLI process ends with its turn. Codex reports a turn completion in its transcript. Claude Code supplies a Stop hook matched to the root transcript. Optio requires that signal and a successful supervisor exit, and estimates cost when the model has known token rates. Silence can trigger a warning after 90 seconds. It cannot complete a turn. After 20 minutes the supervisor stops the process. A lost pod or expired API lease interrupts the turn without automatically repeating the prompt. Review the checkout before retrying. A finished turn says nothing about whether a PR has passed CI or merged.
+
+**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The Sessions sidebar gathers Local terminals, pod sessions, Tasks, Job runs and persistent agents. An open PR review appears alongside them. Find other reviews under Pull requests and recurring definitions under Work. Search and keyboard navigation stay available as you move between session types.
+
+| Work                                    | Where to look                              | What stays specific to this work                                                  |
+| --------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------- |
+| Repo Task on a machine or pod           | Session and Details                        | Plan approval, PRs, subtasks, pipeline, activity, retry and resume                |
+| Job run on a machine or pod             | Session and Details                        | Parameters, output, cost, tokens, pipeline and a link to its definition           |
+| PR review                               | Session and Details                        | Draft, verdict, follow-up messages and review pipeline                            |
+| Interactive pod                         | Chat and available shells                  | Approvals, message queue, checkout terminals and PR creation when available       |
+| Local terminal or automation run        | Terminal and Chat when a transcript exists | Machine queue, pinning, notifications, recorded output and supported chat resumes |
+| Persistent agent                        | Inbox and Live activity under Chat         | Messages wake the agent. Turns and Config retain history and settings             |
+| Recurring Task, Job or Local automation | Open a prior run from its definition       | Triggers, scheduling and edits belong to the definition                           |
+
+Use the buttons beside the session title to switch views. A run opens with the session at full width. On wider screens, choose **Split** to see both views together and drag the divider or use its arrow keys to adjust their widths. Switching views keeps the session mounted, including its draft and any open terminal. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
+
+Task and Job links follow the latest Local attempt by default. Use the session picker to inspect an earlier attempt. Its URL includes `?session=<terminal-id>`. The terminal controls act on that attempt, while the run header still refers to the run. **Open current session** returns to following retries.
+
+Local conversations and log views share text size and reading width. Search includes folded Local tool steps. **Export loaded entries** saves the entries available in this browser, including tool output, as JSON, text or Markdown. Older or truncated output may be missing. **Export logs** on a pod Task uses its server log history.
 
 ## From attributes to a storage kind
 
@@ -73,7 +103,9 @@ Pod work's **Where** also says what its pod has besides the code. The repo's and
 | `done`      | Completed, merged, or exited cleanly                                |
 | `failed`    | Failed, cancelled, closed without merge, or the pod / terminal died |
 
-Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). Rows sort needs-you first, then live, then by recency. The Overview's board and the iOS app's Work tab consume the same projection.
+Views: **Active** (`needs_you` / `running` / `queued` / `waiting`), **Recurring** (definitions that spawn runs), **Agents** (persistent agents), **History** (`done` / `failed`). The Overview and the iOS app’s Work tab use the same projection.
+
+On **Work → Active**, switch from **List** to **Board** to see ongoing sessions and runs grouped by **Needs you**, **Running**, **Queued**, and **Waiting**. Each column keeps the list’s order and shows its filtered count. Cards move automatically as statuses change. Open a card to respond or control the session. Search, owner filters, and summary filters apply to either layout. Bookmark `/work?layout=board` to open the board directly. Other tabs keep their list layout.
 
 The server scopes each kind the way its own endpoint does — workspace rows by workspace, a person's machines and pod sessions by person — and `GET /api/work/:id` resolves an id of any kind. The iOS and Android apps still merge the per-kind endpoints client-side: they also talk to self-hosted servers older than `/api/work`, and every endpoint they read keeps its shape.
 
@@ -103,6 +135,18 @@ Sidebar (v0.6): **Overview** · **Work** · **Pull requests** · **Inbox** · **
 
 State machine (`packages/shared/src/utils/state-machine.ts`): `pending → queued → provisioning → running → pr_opened → completed`, with `needs_attention`, `failed`, `cancelled`, and retry edges. Always transition via `taskService.transitionTask()`.
 
+### Installing dependencies in a pod
+
+| Setting                                             | Working directory       | When it runs                                                                                                                                                                        |
+| --------------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.optio/setup.sh`, then **Pod setup commands**      | `/workspace/repo`       | Once when Optio initializes the shared clone. Use this for tools and shared caches.                                                                                                 |
+| **Worktree setup commands**                         | `/workspace/tasks/<id>` | Before the agent starts in each newly created default-branch checkout, including a replacement worktree on retry. Reused worktrees, restored PRs and other branches skip this step. |
+| **New work → Where → Environment → Setup commands** | The work's directory    | On each attempt, after the repository setup. Use this for work-specific commands on trusted code.                                                                                   |
+
+Git leaves ignored files such as `.venv` and `node_modules` in the shared clone. To install in each eligible checkout, open **Repos → Container image → Setup commands and custom Dockerfile** as a workspace admin. Enter a trusted command such as `npm ci --ignore-scripts` in **Worktree setup commands**. Clear the field to disable it. The equivalent admin API is `PATCH /api/repos/:id` with `{"worktreeSetup":{"commands":"npm ci --ignore-scripts","reviews":false}}` or `{"worktreeSetup":null}`.
+
+**Also prepare new review worktrees** is a separate opt-in. This includes external reviews. Installation uses the configured default branch before the agent inspects PR code. Worktree setup runs in Bash with a temporary home, a system path and no inherited pod credentials in the environment. It has access to the pod filesystem. Only enable it for a trusted default branch and trusted package hooks. Keep secrets out of commands and avoid fetching PR code. An installation error stops the attempt. A retry replaces a clean, incomplete checkout and runs setup again. If the checkout contains a run token, new commits or local changes, including ignored files, Optio stops for inspection. In the reported directory, run `git status --ignored`. Save your work outside the checkout and move any partial installation there too. Retry once the checkout is clean. If the branch changed or a run token exists, keep the checkout for recovery and start a new task.
+
 ### How Optio finds a task's PRs
 
 A PR URL in an agent's output is not evidence: agents print PRs they looked at (`gh pr view 812`), PRs they were told about, and example URLs. A task adopts only:
@@ -116,7 +160,11 @@ Every PR is a `task_prs` row (`source`: `tool_call`, `branch` or `attached`). `t
 
 ### Auto-merge and CI
 
-Auto-merge keeps the existing repo/task settings and accepts passing checks or no CI. Before merging, Optio re-reads the PR and its checks, defers on API errors or pending/failing checks, and supplies the checked head SHA to the platform so a concurrent push cannot merge unchecked commits.
+When a blocking subtask finishes, Optio checks the parent PR again. Auto-merge requires passing checks or no CI. Optio re-reads the PR, reviews, checks and repo settings before merging. Pending or failing checks, requested changes, draft PRs and cautious mode block auto-merge. Optio sends the checked head SHA with the merge request so a concurrent push cannot merge unchecked commits.
+
+If the repo or work requires a review, or a blocking review subtask exists, the git provider must also report an explicit approval on the current head. For GitHub, Optio checks that the same account ID still holds [write or admin permission](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) on the target repository. Auto-merge also requires complete reads of native checks and [external commit statuses](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference). If the token only grants access to Actions summaries or the repository has moved, verify the PR manually. CodeCommit supplies approval states for a specific revision. [GitLab's approval state](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-state-for-a-merge-request) lacks a commit SHA for each approval. Merge review-required GitLab MRs manually. Repos without a review requirement can still auto-merge.
+
+**Completed** means the review process finished successfully. For generated GitHub.com reviews, look in **Result** for delivery confirmation. Optio checks the submitted review against the posting account, a hidden marker unique to this attempt and the current commit. A comment can confirm delivery. Only an explicit approval permits a required review to pass. If a token cannot identify a user, the provider is unsupported, or evidence is missing, Optio reports that it could not confirm delivery. Check the PR before retrying. Custom **Add subtask → Code review** instructions can ask for private feedback and carry no expectation of posting.
 
 On GitHub and GitLab, an empty check list starts a 60-second grace period for that task, PR and head SHA. A later empty read after the grace period allows the merge; checks that appear in the meantime must pass. The observation is shared in Redis across API replicas and restarts, and expires after an hour. CodeCommit has no native CI and keeps its immediate no-checks behavior. This is a registration buffer, not a requirement to configure CI: checks registered after the buffer can still arrive too late on a repo without required-check protection.
 

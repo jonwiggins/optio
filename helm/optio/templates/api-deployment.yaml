@@ -1,3 +1,6 @@
+{{- if and (hasKey .Values.webhook "requireSigned") (not (kindIs "bool" .Values.webhook.requireSigned)) }}
+{{- fail "webhook.requireSigned must be true or false" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -120,6 +123,10 @@ spec:
                   name: {{ required (printf "existingSecrets.%s.name is required" $env) $ref.name | quote }}
                   key: {{ required (printf "existingSecrets.%s.key is required" $env) $ref.key | quote }}
             {{- end }}
+            {{- if .Values.webhook.requireSigned }}
+            - name: OPTIO_REQUIRE_SIGNED_WEBHOOKS
+              value: "true"
+            {{- end }}
             - name: OPTIO_AGENT_SERVICE_ACCOUNT_NAME
               value: {{ dig "serviceAccount" "name" "" .Values.agent | default (printf "%s-agent" .Release.Name) | quote }}
             - name: OPTIO_HOME_PVC_STORAGE_CLASS
@@ -146,8 +153,10 @@ spec:
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-redis-auth
-                  key: REDIS_PASSWORD
+                  {{- include "optio.redisPasswordSecret" . | nindent 18 }}
+            {{- end }}
+            {{- with include "optio.pgPasswordEnv" . }}
+            {{- . | nindent 12 }}
             {{- end }}
             - name: OPTIO_STATEFULSET_ENABLED
               value: {{ .Values.agent.statefulSet.enabled | quote }}
@@ -155,6 +164,12 @@ spec:
               value: {{ .Values.agent.rootless | default false | quote }}
             - name: OPTIO_TERMINATION_GRACE_PERIOD_SECONDS
               value: {{ .Values.agent.statefulSet.terminationGracePeriodSeconds | quote }}
+            - name: OPTIO_DIND_PRIVILEGED
+              value: {{ .Values.dockerInDocker.privileged | default false | quote }}
+            {{- if .Values.dockerInDocker.caCert }}
+            - name: OPTIO_DIND_CA_CONFIGMAP
+              value: {{ printf "%s-dind-ca" .Release.Name | quote }}
+            {{- end }}
             - name: OPTIO_SERVICE_ACCOUNT_NAME
               valueFrom:
                 fieldRef:
@@ -216,6 +231,10 @@ spec:
             - name: next-cache
               mountPath: /app/.next/cache
           env:
+            {{- if .Values.webhook.requireSigned }}
+            - name: OPTIO_REQUIRE_SIGNED_WEBHOOKS
+              value: "true"
+            {{- end }}
             - name: INTERNAL_API_URL
               value: "http://127.0.0.1:{{ .Values.api.port }}"
             - name: OPTIO_AUTH_DISABLED

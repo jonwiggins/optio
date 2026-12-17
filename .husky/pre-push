@@ -1,1 +1,1 @@
-node scripts/check-push.mjs --verify
+node scripts/check-push.mjs --verify "$1"

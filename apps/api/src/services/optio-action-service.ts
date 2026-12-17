@@ -1,4 +1,4 @@
-import { eq, desc, and, gte, lte, sql, type SQL } from "drizzle-orm";
+import { eq, desc, and, gte, lte, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { optioActions, users } from "../db/schema.js";
 import type { OptioAction } from "@optio/shared";
@@ -81,9 +81,11 @@ function filterParams(
 
 export interface LogActionInput {
   userId?: string;
-  /** Tenant the action belongs to. Null = operator/legacy (admin-only visibility). */
+  /** Tenant the action belongs to. Null = the deployment's own (deployment admins only). */
   workspaceId?: string | null;
   action: string;
+  /** Capture before deletion or a move from private to organization. */
+  priorOwnerId?: string | null;
   params?: Record<string, unknown> | null;
   result?: Record<string, unknown> | null;
   success: boolean;
@@ -101,6 +103,7 @@ export async function logAction(input: LogActionInput): Promise<OptioAction> {
       workspaceId: input.workspaceId ?? null,
       userId: input.userId,
       action: input.action,
+      audience: input.priorOwnerId === undefined ? undefined : (input.priorOwnerId ?? "shared"),
       params: filterParams(input.params),
       result: input.result ?? null,
       success: input.success,
@@ -109,6 +112,9 @@ export async function logAction(input: LogActionInput): Promise<OptioAction> {
     .returning();
 
   // Publish real-time activity event (non-blocking)
+  // Unresolved history is never broadcast. An admin acting on someone
+  // else's private resource is the actor, not the audience.
+  if (!row.audience) return row;
   const [resourceType] = input.action.split(".");
   publishEvent(
     {
@@ -120,7 +126,14 @@ export async function logAction(input: LogActionInput): Promise<OptioAction> {
       summary: `${input.action} ${input.success ? "succeeded" : "failed"}`,
       timestamp: new Date().toISOString(),
     },
-    { workspaceId: input.workspaceId ?? null, ownerUserId: input.userId ?? null },
+    {
+      workspaceId: row.workspaceId,
+      ownerUserId:
+        row.audience === "shared" || row.audience === "local-only"
+          ? (input.userId ?? null)
+          : row.audience,
+      actionId: row.id,
+    },
   ).catch(() => {});
 
   return row;
@@ -139,16 +152,57 @@ export interface ListActionsInput {
 }
 
 /**
- * List Optio actions with optional filters, ordered newest-first.
- * Joins user info for display.
+ * Which rows of the action log a caller may read. The log is deployment-wide:
+ * one workspace's rows (`workspaceId`), plus, for a deployment admin, the
+ * deployment's own rows (`workspace_id` null: usage exports, restores, key
+ * rotations, sign-in changes). `"unscoped"` reads everything and is only for
+ * auth-disabled local development, where there is no person to scope to.
+ */
+export type ActionScope =
+  { workspaceId: string | null; viewerId: string; includeDeployment: boolean } | "unscoped";
+
+/** Intersect the original audience with the current owner. A Job can
+ * become private or change hands. Its old private records stay private
+ * even if shared again, and deleting it leaves the snapshot intact. */
+export function visibleAction(
+  viewerId: string,
+  table: "optio_actions" | "oa" = "optio_actions",
+): SQL {
+  const a = sql.identifier(table);
+  return sql`(${a}.audience IN ('shared', ${viewerId})
+    AND NOT EXISTS (
+      SELECT 1 FROM work_definitions d
+       WHERE d.id = ${a}.subject_id AND d.owner_user_id <> ${viewerId}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM connections c
+       WHERE c.id = ${a}.subject_id AND c.owner_user_id <> ${viewerId}
+    ))`;
+}
+
+function scopeCondition(scope: ActionScope): SQL | undefined {
+  if (scope === "unscoped") return undefined;
+  const allowed: SQL[] = [];
+  if (scope.workspaceId) allowed.push(eq(optioActions.workspaceId, scope.workspaceId));
+  if (scope.includeDeployment) allowed.push(isNull(optioActions.workspaceId));
+  // Nothing to show (no current workspace, not a deployment admin): match no row.
+  return allowed.length > 0 ? and(or(...allowed), visibleAction(scope.viewerId)) : sql`false`;
+}
+
+/**
+ * List Optio actions the caller may read (`scope`), with optional filters,
+ * ordered newest-first. Joins user info for display.
  */
 export async function listActions(
+  scope: ActionScope,
   filters: ListActionsInput = {},
 ): Promise<{ actions: OptioAction[]; total: number }> {
   const limit = Math.min(filters.limit ?? 50, 500);
   const offset = filters.offset ?? 0;
 
   const conditions: SQL[] = [];
+  const scoped = scopeCondition(scope);
+  if (scoped) conditions.push(scoped);
   if (filters.userId) {
     conditions.push(eq(optioActions.userId, filters.userId));
   }
@@ -199,7 +253,7 @@ export async function listActions(
     id: row.id,
     userId: row.userId,
     action: row.action,
-    params: row.params,
+    params: filterParams(row.params),
     result: row.result,
     success: row.success,
     conversationSnippet: row.conversationSnippet,

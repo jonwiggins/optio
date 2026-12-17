@@ -1,3 +1,4 @@
+import { specFor } from "./submit";
 import { describe as suite, it, expect } from "vitest";
 import {
   EMPTY_DRAFT,
@@ -537,6 +538,29 @@ suite("model providers in the draft", () => {
     ).toEqual({
       claudeModel: "opus",
     });
+  });
+
+  it("drops Astra Persistent when a provider replaces the model, including the submitted spec", () => {
+    const codex = normalize({
+      ...job,
+      runtime: "codex",
+      agentOptions: { copilotModel: "gpt-6.3-astra", copilotEffort: "persistent" },
+    });
+    const selected = withProvider(codex, orgP);
+    expect(specFor(selected, { repoUrl: "", name: "job" }).who.agentOptions).toEqual({
+      modelProvider: orgP.id,
+      copilotModel: "openai.gpt-5.5",
+    });
+    expect(withProvider(codex, provider({ models: {} })).agentOptions).toEqual({
+      modelProvider: orgP.id,
+    });
+    expect(
+      withProvider(
+        { ...selected, agentOptions: { ...selected.agentOptions, copilotEffort: "persistent" } },
+        null,
+      ).agentOptions,
+    ).toEqual({});
+    expect(withProvider(codex, null).agentOptions.copilotEffort).toBe("persistent");
   });
 
   it("Codex's model goes in copilotModel", () => {

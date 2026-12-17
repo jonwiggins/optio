@@ -7,8 +7,9 @@ independently, so clients work across API replicas without sticky sessions.
 
 ## Connect an external agent
 
-Settings → Access → API keys shows the endpoint and creates a personal
-access token. Add a remote MCP server to your client with:
+With authentication enabled, sign in and open **Settings → Access → API keys**
+to find the endpoint and create a personal access token. Add the server to
+your MCP client using this configuration.
 
 ```json
 {
@@ -31,9 +32,50 @@ or the stdio adapter below.
 
 For this repository's local deployment, the endpoint is
 `http://localhost:30310/api/mcp` through the web proxy, or
-`http://localhost:30400/api/mcp` directly. When authentication is disabled,
-omit Authorization. An invalid supplied credential is still rejected.
-Cookies do not authenticate MCP requests. Browser origins are checked.
+`http://localhost:30400/api/mcp` directly. Cookies do not authenticate MCP
+requests. Browser origins are checked.
+
+### Local development with authentication disabled
+
+Omit both `Authorization` and `X-Workspace-Id`. An invalid credential still
+returns HTTP 401. Listing or creating API keys requires a signed-in user, so
+`GET` and `POST /api/auth/api-keys` also return HTTP 401 in this mode.
+
+With sign-in disabled, you can still list repositories and inspect accessible
+review history and PR status. Listing a repository does not select its
+workspace. MCP tools to create, edit, submit, cancel or repeat reviews, message
+a review agent or merge a PR are unavailable. Review schedules and triggers
+also require sign-in. Other work and scheduling tools keep their usual access.
+
+To manage reviews, [enable sign-in](sign-in.md), sign in as a workspace member
+or admin and connect with a personal API key for that workspace. Run credentials
+with manage access can act within their assigned workspace when sign-in is
+enabled. `optio_context` reports the current workspace and access.
+
+Without credentials, the hostname in the HTTP `Host` header must be
+`localhost`, a literal IPv4 address or IPv6 loopback (`[::1]`). Other IPv6
+addresses and DNS names, including private names, return HTTP 403
+`Host not allowed`. This check guards against DNS rebinding. Restrict access
+to trusted computers because the controller can manage work without sign-in.
+
+To connect from a trusted computer, forward a loopback port over SSH.
+Run this on the client, replacing `user@optio-host` with the SSH destination
+where the API is available on port 30400.
+
+```sh
+ssh -N -L 127.0.0.1:40400:127.0.0.1:30400 user@optio-host
+```
+
+Keep the tunnel open and point the client at the forwarded port.
+
+```json
+{ "url": "http://127.0.0.1:40400/api/mcp" }
+```
+
+For the stdio adapter, set `OPTIO_MCP_URL` to that same URL and leave
+`OPTIO_MCP_TOKEN` and `OPTIO_WORKSPACE_ID` unset.
+
+### Stdio adapter
 
 For clients that support only stdio, build the bundled adapter:
 
@@ -229,7 +271,13 @@ receipt means input was sent, not that an agent has replied; check history later
 Pod messages accept a stable `requestId` UUID to prevent duplicate delivery.
 Never resend an uncertain Local delivery automatically. These tools preserve exact
 workspace and owner boundaries, including for admins, and reject self-input,
-finished sessions and shell-only Local terminals. Headless run credentials cannot
+finished sessions and shell-only Local terminals. A finished Local Claude Code /
+Codex session that reported its agent's session id (`canResume` in its listing)
+is continued the way the UI's **Resume chat** does it: `optio_control_session`
+with `action: "resume"` opens a new interactive terminal that resumes the agent's
+own conversation and returns its id (`resumedId`), which history and input use
+from then on; a resume that hasn't ended is returned (`reused: true`) rather than
+a second one. Ended pod sessions have no resume. Headless run credentials cannot
 use interactive session tools.
 
 Arbitrary machine control, broadcasts, PR submission/merge actions and credential
@@ -305,7 +353,7 @@ historical; it is not a claim that newly implemented operations are still missin
 | `control_run`                                                                                     | Cancel/retry task and Job runs; resume or restart tasks, force redo and override the off-peak hold. Task HTTP routes and MCP share `task-control-service.ts`. |
 | `delete_work`, `control_agent`                                                                    | Delete recurring definitions; pause/resume/archive/restart persistent agents.                                                                                 |
 | `create_trigger`, `update_trigger`, `delete_trigger`                                              | Event triggers, parameter mappings, enabled state, cron and webhook configuration using the common trigger service. Review schedules are supported too.       |
-| `get_session_history`, `control_session`                                                          | Follow `nextBeforeSeq` to read older messages; interrupt/end owned sessions or cancel queued pod messages.                                                    |
+| `get_session_history`, `control_session`                                                          | Follow `nextBeforeSeq` to read older messages; interrupt/end/resume owned sessions or cancel queued pod messages.                                             |
 | `list_prompts`, `get_prompt`, `preview_prompt`, `create_prompt`, `update_prompt`, `delete_prompt` | Browse, render and manage reusable prompt templates. New prompts inherit the caller's owner.                                                                  |
 | `get_environment`, `get_models`                                                                   | Discover usable connection/MCP/skill references and runtime model/options. Raw commands, credentials and setup scripts are omitted.                           |
 | `create_review`, `update_review`, `control_review`                                                | Launch reviews, edit ready/stale drafts, cancel/re-review and submit the draft to the git provider.                                                           |

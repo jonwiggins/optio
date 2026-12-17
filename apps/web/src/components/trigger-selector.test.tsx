@@ -186,7 +186,57 @@ describe("TriggerSelector", () => {
     });
   });
 
-  describe("webhook trigger (existing behavior)", () => {
+  describe("webhook trigger", () => {
+    it("generates a fresh signing key and makes unsigned delivery an explicit choice", () => {
+      const onChange = vi.fn();
+      const view = render(<TriggerSelector value={{ type: "manual" }} onChange={onChange} />);
+      fireEvent.click(screen.getByText("Webhook"));
+      const draft = onChange.mock.calls[0][0];
+      expect(draft.webhookKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      view.rerender(<TriggerSelector value={draft} onChange={onChange} />);
+      expect(screen.getByLabelText("Webhook signing key")).toHaveAttribute("type", "password");
+      fireEvent.click(screen.getByText("Allow unsigned requests"));
+      const unsigned = onChange.mock.calls[1][0];
+      expect(unsigned.webhookKey).toBeUndefined();
+      view.rerender(<TriggerSelector value={unsigned} onChange={onChange} />);
+      expect(screen.getByText(/Anyone who knows this URL/)).toBeInTheDocument();
+      fireEvent.click(screen.getByText("Generate signing key"));
+      expect(onChange.mock.calls[2][0].webhookKey).not.toBe(draft.webhookKey);
+    });
+
+    it("never replaces an existing key on reselection and allows canceling rotation", () => {
+      const saved = { type: "webhook" as const, webhookPath: "original", hasWebhookKey: true };
+      const onChange = vi.fn();
+      const view = render(
+        <TriggerSelector value={{ type: "manual" }} savedWebhook={saved} onChange={onChange} />,
+      );
+      fireEvent.click(screen.getByText("Webhook"));
+      expect(onChange).toHaveBeenCalledWith(saved);
+      view.rerender(<TriggerSelector value={saved} onChange={onChange} />);
+      fireEvent.click(screen.getByText("Replace signing key"));
+      const rotating = onChange.mock.calls[1][0];
+      expect(rotating.webhookKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      view.rerender(<TriggerSelector value={rotating} onChange={onChange} />);
+      expect(screen.queryByText("Allow unsigned requests")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByText("Keep current key"));
+      expect(onChange).toHaveBeenLastCalledWith({ ...saved, webhookKey: undefined });
+    });
+
+    it("hides unsigned delivery when the deployment requires a key", () => {
+      vi.stubGlobal("__OPTIO_CONFIG", { requireSignedWebhooks: true });
+      try {
+        render(
+          <TriggerSelector
+            value={{ type: "webhook", webhookPath: "a", webhookKey: "pending" }}
+            onChange={vi.fn()}
+          />,
+        );
+        expect(screen.queryByText("Allow unsigned requests")).not.toBeInTheDocument();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("shows webhook path input when webhook is selected", () => {
       const onChange = vi.fn();
       render(

@@ -1,7 +1,12 @@
 "use client";
 
+import { PrChecks, prCheckTarget } from "@/components/pr-checks";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { flushSync } from "react-dom";
+import { SessionViewToggle } from "@/components/local/session-view-toggle";
+import type { SessionView } from "@/components/local/session-view";
+import { revealPane } from "./pane-controls";
 import { OpenTerminalButton } from "@/components/open-terminal-button";
 import {
   parsePodTerminals,
@@ -19,13 +24,10 @@ import {
   type WorkLink,
 } from "@optio/shared";
 import { usePageTitle } from "@/hooks/use-page-title";
-import { useRailStore } from "@/components/local/rail-store";
 import { api } from "@/lib/api-client";
 import { toast } from "sonner";
-import Link from "next/link";
 import { cn, formatRelativeTime, formatDuration } from "@/lib/utils";
 import {
-  ArrowLeft,
   Terminal,
   Loader2,
   FolderGit2,
@@ -37,14 +39,13 @@ import {
   AlertTriangle,
   DollarSign,
   X,
-  PanelLeftOpen,
 } from "lucide-react";
 import { PrIcon } from "@/components/brand-icon";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import dynamic from "next/dynamic";
 
 const SessionTerminal = dynamic(
@@ -72,7 +73,13 @@ export function PodWorkDetail({ id }: { id: string }) {
   const replaceLayout = (href: string) => router.replace(rememberSessionLayout(href));
   const searchParams = useSearchParams();
   const terminalPanes = parsePodTerminals(searchParams);
-  const railCollapsed = useRailStore((s) => s.collapsed);
+  const [agentTerminal, setAgentTerminal] = useState(false);
+  const [view, setView] = useState<SessionView>("transcript");
+  const agentPane = useRef<HTMLDivElement>(null);
+  const changeView = (next: SessionView) => {
+    revealPane(agentPane.current);
+    setView(next);
+  };
   const [session, setSession] = useState<any>(null);
   const [modelConfig, setModelConfig] = useState<{
     claudeModel: string;
@@ -97,6 +104,7 @@ export function PodWorkDetail({ id }: { id: string }) {
         api.getSessionPrs(id).catch(() => ({ prs: [] })),
       ]);
       setSession(sessionRes.session);
+      setAgentTerminal(sessionRes.agentTerminal === true);
       if ((sessionRes as any).modelConfig) {
         setModelConfig((sessionRes as any).modelConfig);
         // The session's model, unless one is already picked.
@@ -128,6 +136,7 @@ export function PodWorkDetail({ id }: { id: string }) {
       Promise.all([api.getSession(id), api.getSessionPrs(id).catch(() => ({ prs: [] }))])
         .then(([sessionRes, prsRes]) => {
           setSession(sessionRes.session);
+          setAgentTerminal(sessionRes.agentTerminal === true);
           setPrs(prsRes.prs);
         })
         .catch(() => {});
@@ -142,6 +151,8 @@ export function PodWorkDetail({ id }: { id: string }) {
     });
   }, []);
   const handleTerminalSelection = useCallback((text: string) => {
+    // A selection from a checkout shell belongs in the Chat draft, never in a live TUI.
+    flushSync(() => setView("transcript"));
     sendToAgentRef.current?.(text);
   }, []);
 
@@ -185,7 +196,18 @@ export function PodWorkDetail({ id }: { id: string }) {
   );
   const recordedIds = new Set(recordedLinks.map(workLinkIdentity));
   const untrackedLinks = links.filter((link) => !recordedIds.has(workLinkIdentity(link)));
-  const chatProps = { sessionId: id, repoUrl: session.repoUrl, onLinks: handleLinks };
+  const repoAgent = !!session.agentRuntime && !!session.repoUrl && !session.assistant;
+  const owner = authDisabled ? !session.userId : !!userId && userId === session.userId;
+  const shells = canMutate && !session.assistant && (!session.agentRuntime || (repoAgent && owner));
+  const canChat = canMutate && (!repoAgent || !!owner);
+  const chatProps = {
+    runtime: session.agentRuntime,
+    repoAgent,
+    initialPrompt: repoAgent ? session.initialPrompt : undefined,
+    sessionId: id,
+    repoUrl: session.repoUrl,
+    onLinks: handleLinks,
+  };
   const terminalProps = {
     sessionId: id,
     repoUrl: session.repoUrl,
@@ -193,141 +215,126 @@ export function PodWorkDetail({ id }: { id: string }) {
     onSendToAgent: handleTerminalSelection,
   };
   const isActive = session.state === "active";
+  const interactive = isActive && agentTerminal && repoAgent && canChat;
   const repoName = session.repoUrl?.replace("https://github.com/", "") ?? "Unknown";
   const displayCost = liveCost > 0 ? liveCost : session.costUsd ? parseFloat(session.costUsd) : 0;
 
   return (
-    <div className="@container h-full flex flex-col">
-      <DetailHeader
-        icon={
-          <AgentAvatar
-            origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}
-            runtime={session.agentRuntime ?? "terminal"}
-            className="h-8 w-8"
+    <RunWorkspace
+      icon={
+        <AgentAvatar
+          origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}
+          runtime={session.agentRuntime ?? "terminal"}
+          className="h-8 w-8"
+        />
+      }
+      title={
+        canMutate && (authDisabled || !session.userId || session.userId === userId) ? (
+          <TitleEditor
+            kind="pod"
+            terminalId={id}
+            title={session.title || session.branch || `Session ${session.id.slice(0, 8)}`}
+            onSaved={(updated) => setSession((previous: any) => ({ ...previous, ...updated }))}
+            inputClassName="text-base font-semibold tracking-tight"
           />
-        }
-        compact
-        title={
-          canMutate && (authDisabled || !session.userId || session.userId === userId) ? (
-            <TitleEditor
-              kind="pod"
-              terminalId={id}
-              title={session.title || session.branch || `Session ${session.id.slice(0, 8)}`}
-              onSaved={(updated) => setSession((previous: any) => ({ ...previous, ...updated }))}
-              inputClassName="text-xl font-semibold"
-            />
-          ) : (
-            session.title || session.branch || `Session ${session.id.slice(0, 8)}`
-          )
-        }
-        subtitle={
-          <Link href="/work" className="inline-flex items-center gap-1 hover:text-primary">
-            <ArrowLeft className="w-3 h-3" />
-            Work
-          </Link>
-        }
-        state={session.state}
-        actions={
-          links.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {prs.map((pr: any) => (
-                <PrBadge key={pr.id} pr={pr} />
-              ))}
-              <WorkLinkBadges links={untrackedLinks} size="xs" max={6} />
-            </div>
-          ) : undefined
-        }
-        metaItems={[
+        ) : (
+          session.title || session.branch || `Session ${session.id.slice(0, 8)}`
+        )
+      }
+      state={session.state}
+      views={interactive && <SessionViewToggle view={view} onChange={changeView} />}
+      actions={
+        links.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {prs.map((pr: any) => (
+              <PrBadge key={pr.id} sessionId={id} pr={pr} />
+            ))}
+            <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={6} />
+          </div>
+        ) : undefined
+      }
+      metaItems={[
+        session.agentRuntime && (
           <>
             <Terminal className="w-3 h-3" />
-            {session.agentRuntime ?? "Pod session"}
-          </>,
-          session.repoUrl && (
-            <span key="repo" className="inline-flex items-center gap-1 font-mono">
-              <FolderGit2 className="w-3 h-3" />
-              {repoName}
-            </span>
-          ),
-          <>
-            <Clock className="w-3 h-3" />
-            Started {formatRelativeTime(session.createdAt)}
-            {isActive && (
-              <span className="text-primary"> · {formatDuration(session.createdAt)}</span>
-            )}
-          </>,
-        ]}
-        rightSlot={
-          <>
-            {railCollapsed && (
-              <button
-                type="button"
-                aria-label="Show sessions"
-                title="Show sessions"
-                onClick={() => useRailStore.getState().setCollapsed(false)}
-                className="hidden md:inline-flex rounded-md p-1.5 text-text-muted hover:text-text"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            )}
-            {isActive && !session.agentRuntime && (
-              <OpenTerminalButton
-                disabled={terminalPanes.length >= 2}
-                onClick={() => {
-                  const next = (["1", "2"] as PodTerminalPane[]).find(
-                    (p) => !terminalPanes.includes(p),
-                  );
-                  if (next) replaceLayout(podTerminalsHref(id, [...terminalPanes, next]));
-                }}
-              />
-            )}
-            {!session.agentRuntime && (
-              <SessionShareButton kind="pod" id={id} ownerId={session.userId} />
-            )}
-            {/* Live cost counter */}
-            {displayCost > 0 && (
-              <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
-                <DollarSign className="w-3 h-3" />
-                {displayCost.toFixed(4)}
-              </span>
-            )}
-
-            {/* Model selector */}
-            {isActive && !session.agentRuntime && modelConfig && (
-              <select
-                aria-label="Chat model"
-                value={selectedModel}
-                onChange={(event) => setSelectedModel(event.target.value)}
-                className={inputClass({ size: "sm", className: "w-auto max-w-40" })}
-              >
-                {modelConfig.availableModels.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {/* PR indicator in header */}
-            {prs.length > 0 && (
-              <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
-                <PrIcon colored={false} className="w-3 h-3" />
-                {prs.length} PR{prs.length > 1 ? "s" : ""}
-              </span>
-            )}
-
-            {isActive && (
-              <button
-                onClick={() => setShowEndWarning(true)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-bg-card border border-border text-text-muted hover:text-error hover:border-error/30 transition-colors"
-              >
-                <StopCircle className="w-3.5 h-3.5" />
-                End Session
-              </button>
-            )}
+            {session.agentRuntime}
           </>
-        }
-      />
+        ),
+        session.repoUrl && (
+          <span key="repo" className="inline-flex items-center gap-1 font-mono">
+            <FolderGit2 className="w-3 h-3" />
+            {repoName}
+          </span>
+        ),
+        <>
+          <Clock className="w-3 h-3" />
+          Started {formatRelativeTime(session.createdAt)}
+          {isActive && <span className="text-primary"> · {formatDuration(session.createdAt)}</span>}
+        </>,
+      ]}
+      rightSlot={
+        <>
+          {isActive && shells && (
+            <OpenTerminalButton
+              disabled={terminalPanes.length >= 2}
+              onClick={() => {
+                const next = (["1", "2"] as PodTerminalPane[]).find(
+                  (p) => !terminalPanes.includes(p),
+                );
+                if (next) replaceLayout(podTerminalsHref(id, [...terminalPanes, next]));
+              }}
+            />
+          )}
+          {!session.agentRuntime && (
+            <SessionShareButton kind="pod" id={id} ownerId={session.userId} />
+          )}
+          {/* Live cost counter */}
+          {displayCost > 0 && (
+            <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
+              <DollarSign className="w-3 h-3" />
+              {displayCost.toFixed(4)}
+            </span>
+          )}
 
+          {/* Model selector */}
+          {isActive && canMutate && !session.agentRuntime && modelConfig && (
+            <select
+              aria-label="Chat model"
+              title={selectedModel}
+              value={selectedModel}
+              onChange={(event) => setSelectedModel(event.target.value)}
+              className={inputClass({ size: "sm", className: "w-auto max-w-24 @xl:max-w-40" })}
+            >
+              {modelConfig.availableModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* PR indicator in header */}
+          {prs.length > 0 && (
+            <span className="flex items-center gap-1 text-xs text-text-muted px-2 py-1 bg-bg-card rounded-md border border-border">
+              <PrIcon colored={false} className="w-3 h-3" />
+              {prs.length} PR{prs.length > 1 ? "s" : ""}
+            </span>
+          )}
+
+          {isActive && canMutate && (owner || !session.userId) && (
+            <button
+              aria-label="End Session"
+              title="End Session"
+              onClick={() => setShowEndWarning(true)}
+              className="flex items-center gap-1.5 px-2 py-2 rounded-lg text-xs font-medium text-text-muted hover:text-error hover:border-error/30 transition-colors"
+            >
+              <StopCircle className="w-3.5 h-3.5" />
+              <span className="hidden @xl:inline">End Session</span>
+            </button>
+          )}
+        </>
+      }
+    >
       <SessionRecoveryStatus kind="pod" id={id} />
       {/* End session warning dialog */}
       {showEndWarning && (
@@ -363,78 +370,99 @@ export function PodWorkDetail({ id }: { id: string }) {
       {/* Main content — split pane for active sessions */}
       <div className="flex-1 min-h-0">
         {isActive ? (
-          session.agentRuntime ? (
-            <SessionChat {...chatProps} onCostUpdate={handleCostUpdate} />
+          session.agentRuntime && !repoAgent ? (
+            <SessionChat {...chatProps} readOnly={!canChat} onCostUpdate={handleCostUpdate} />
           ) : (
             <SplitPane
-              leftLabel="Agent Chat"
-              rightLabel="Terminal"
+              leftLabel={interactive ? "Agent" : "Chat"}
+              rightLabel={interactive ? "Checkout shell" : "Terminal"}
               revealRightKey={terminalPanes.join(",")}
               left={
-                <ErrorBoundary label="Session chat">
-                  <SessionChat
-                    {...chatProps}
-                    selectedModel={selectedModel}
-                    onCostUpdate={handleCostUpdate}
-                    onSendToAgent={handleSendToAgentRegister}
-                  />
-                </ErrorBoundary>
+                <div className="h-full" ref={agentPane}>
+                  <ErrorBoundary label="Session chat">
+                    <SessionChat
+                      {...chatProps}
+                      readOnly={!canChat}
+                      selectedModel={repoAgent ? undefined : selectedModel}
+                      onCostUpdate={handleCostUpdate}
+                      onSendToAgent={handleSendToAgentRegister}
+                      agentView={interactive ? view : undefined}
+                      onChangeView={changeView}
+                      renderAgentTerminal={(turnId) => (
+                        <ErrorBoundary label="Agent terminal" key={turnId}>
+                          <SessionTerminal sessionId={id} agentTurnId={turnId} />
+                        </ErrorBoundary>
+                      )}
+                    />
+                  </ErrorBoundary>
+                </div>
               }
               right={
-                <div className="h-full flex flex-col">
-                  <div className="flex-1 min-h-0 flex flex-col">
-                    <div className="flex-1 min-h-0 basis-0" data-session-pane="pod-main">
-                      <ErrorBoundary label="Terminal">
-                        <SessionTerminal {...terminalProps} />
-                      </ErrorBoundary>
-                    </div>
-                    {terminalPanes.map((pane) => (
-                      <section
-                        key={pane}
-                        data-session-pane={`pod-${pane}`}
-                        aria-label={`Terminal ${Number(pane) + 1}`}
-                        className="flex flex-1 min-h-0 basis-0 flex-col border-t border-border"
-                      >
-                        <div className="flex shrink-0 items-center gap-2 bg-bg px-3 py-1.5 text-xs text-text-muted">
-                          <Terminal className="h-3.5 w-3.5 text-primary" />
-                          <span>Terminal {Number(pane) + 1}</span>
-                          <button
-                            type="button"
-                            aria-label={`Close terminal ${Number(pane) + 1} pane`}
-                            title="Close pane; keep the shell running"
-                            onClick={() =>
-                              replaceLayout(
-                                podTerminalsHref(
-                                  id,
-                                  terminalPanes.filter((p) => p !== pane),
-                                ),
-                              )
-                            }
-                            className="ml-auto rounded p-1 hover:bg-bg-hover hover:text-text"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                        <div className="flex-1 min-h-0">
+                !shells || (repoAgent && !terminalPanes.length) ? null : (
+                  <div className="h-full flex flex-col">
+                    <div className="flex-1 min-h-0 flex flex-col">
+                      {!repoAgent && (
+                        <div className="flex-1 min-h-0 basis-0" data-session-pane="pod-main">
                           <ErrorBoundary label="Terminal">
-                            <SessionTerminal {...terminalProps} terminal={pane} />
+                            <SessionTerminal {...terminalProps} />
                           </ErrorBoundary>
                         </div>
-                      </section>
-                    ))}
-                  </div>
-                  {/* PR cards inline below terminal when present */}
-                  {(prs.length > 0 || untrackedLinks.length > 0) && (
-                    <div className="shrink-0 border-t border-border bg-bg px-3 py-2">
-                      <div className="flex items-center gap-2 overflow-x-auto">
-                        <WorkLinkBadges links={untrackedLinks} size="xs" max={4} />
-                        {prs.map((pr: any) => (
-                          <PrBadge key={pr.id} pr={pr} />
-                        ))}
-                      </div>
+                      )}
+                      {terminalPanes.map((pane) => (
+                        <section
+                          key={pane}
+                          data-session-pane={`pod-${pane}`}
+                          aria-label={`Terminal ${Number(pane) + (repoAgent ? 0 : 1)}`}
+                          className="flex flex-1 min-h-0 basis-0 flex-col border-t border-border"
+                        >
+                          <div className="flex shrink-0 items-center gap-2 bg-bg px-3 py-1.5 text-xs text-text-muted">
+                            <Terminal className="h-3.5 w-3.5 text-primary" />
+                            <span>
+                              Terminal {Number(pane) + (repoAgent ? 0 : 1)}
+                              {repoAgent && " · Shared checkout"}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Close terminal ${Number(pane) + (repoAgent ? 0 : 1)} pane`}
+                              title="Close pane; keep the shell running"
+                              onClick={() =>
+                                replaceLayout(
+                                  podTerminalsHref(
+                                    id,
+                                    terminalPanes.filter((p) => p !== pane),
+                                  ),
+                                )
+                              }
+                              className="ml-auto rounded p-1 hover:bg-bg-hover hover:text-text"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex-1 min-h-0">
+                            <ErrorBoundary label="Terminal">
+                              <SessionTerminal
+                                {...terminalProps}
+                                agentShell={repoAgent}
+                                terminal={pane}
+                              />
+                            </ErrorBoundary>
+                          </div>
+                        </section>
+                      ))}
                     </div>
-                  )}
-                </div>
+                    {/* PR cards inline below terminal when present */}
+                    {(prs.length > 0 || untrackedLinks.length > 0) && (
+                      <div className="shrink-0 border-t border-border bg-bg px-3 py-2">
+                        <div className="flex items-center gap-2 overflow-x-auto">
+                          <WorkLinkBadges sessionId={id} links={untrackedLinks} size="xs" max={4} />
+                          {prs.map((pr: any) => (
+                            <PrBadge key={pr.id} sessionId={id} pr={pr} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
               }
             />
           )
@@ -454,12 +482,13 @@ export function PodWorkDetail({ id }: { id: string }) {
           </div>
         )}
       </div>
-    </div>
+    </RunWorkspace>
   );
 }
 
 /** Compact inline PR badge for the terminal footer */
-function PrBadge({ pr }: { pr: any }) {
+function PrBadge({ pr, sessionId }: { pr: any; sessionId: string }) {
+  const canExpand = !!prCheckTarget(pr.prUrl);
   const checksIcon =
     {
       passing: <CheckCircle2 className="w-3 h-3 text-success" />,
@@ -475,29 +504,41 @@ function PrBadge({ pr }: { pr: any }) {
     }[pr.prReviewStatus as string] ?? null;
 
   return (
-    <a
-      href={pr.prUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors"
-    >
-      <PrIcon state={pr.prState} className="w-3 h-3" />
-      <span className="font-medium">#{pr.prNumber}</span>
-      <span
-        className={cn(
-          "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
-          pr.prState === "merged"
-            ? "bg-purple-500/10 text-purple-400"
-            : pr.prState === "closed"
-              ? "bg-error/10 text-error"
-              : "bg-success/10 text-success",
-        )}
+    <span className="shrink-0 flex items-stretch rounded-md border border-border bg-bg-card text-xs hover:border-primary/30 transition-colors">
+      <a
+        href={pr.prUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex items-center gap-2 px-2.5 py-1.5"
       >
-        {pr.prState ?? "open"}
-      </span>
-      {checksIcon}
-      {reviewIcon}
-      <ExternalLink className="w-3 h-3 text-text-muted" />
-    </a>
+        <PrIcon state={pr.prState} className="w-3 h-3" />
+        <span className="font-medium">#{pr.prNumber}</span>
+        <span
+          className={cn(
+            "text-[10px] font-medium uppercase px-1 py-0.5 rounded",
+            pr.prState === "merged"
+              ? "bg-purple-500/10 text-purple-400"
+              : pr.prState === "closed"
+                ? "bg-error/10 text-error"
+                : "bg-success/10 text-success",
+          )}
+        >
+          {pr.prState ?? "open"}
+        </span>
+        {!canExpand && checksIcon}
+        {reviewIcon}
+        <ExternalLink className="w-3 h-3 text-text-muted" />
+      </a>
+      {canExpand && (
+        <PrChecks
+          sessionId={sessionId}
+          prUrl={pr.prUrl}
+          label={`CI checks for #${pr.prNumber}${pr.prChecksStatus ? `, ${pr.prChecksStatus}` : ""}`}
+          className="gap-1 rounded-l-none border-l border-border px-2"
+        >
+          {checksIcon} CI
+        </PrChecks>
+      )}
+    </span>
   );
 }

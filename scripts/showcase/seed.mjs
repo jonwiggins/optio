@@ -45,10 +45,10 @@ const repo = local
   ? "https://github.com/jonwiggins/optio"
   : "https://github.com/example/storefront";
 const hostId = id("host");
-const dir = "/workspace/storefront";
+const dir = local ? "/workspace/storefront" : "/src/storefront";
 insert("local_hosts", {
   id: hostId,
-  name: "Example MacBook",
+  name: local ? "Example MacBook" : "Studio",
   hostname: "optio-showcase.example",
   platform: "darwin",
   arch: "arm64",
@@ -108,7 +108,7 @@ for (const a of agents)
   insert("persistent_agents", {
     id: id(a.key),
     name: name(a.name),
-    slug: `example-${a.key}`,
+    slug: local ? `example-${a.key}` : a.key,
     description: "Example data. An on-demand specialist; no messages or turns are queued.",
     agent_runtime: a.runtime,
     initial_prompt: a.prompt,
@@ -117,6 +117,31 @@ for (const a of agents)
     state: local ? "paused" : "idle",
     enabled: !local,
     pod_secrets: [],
+  });
+// In the isolated lab, include a paused repo run beside the Local sessions.
+// No work is enqueued. The PR and its CI results come from browser fixtures.
+if (!local)
+  insert("tasks", {
+    id: id("orders"),
+    kind: "repo",
+    title: "Prevent duplicate orders",
+    prompt: "Keep retries from charging customers twice.",
+    repo_url: repo,
+    agent_type: "codex",
+    state: "needs_attention",
+    ticket_source: "linear",
+    pr_url: `${repo}/pull/218`,
+    pr_number: 218,
+    pr_state: "open",
+    pr_checks_status: "failing",
+    error_message: "Payment retry test failed",
+    auto_merge: false,
+    auto_resume: false,
+    pod_secrets: [],
+    metadata: { showcase: true },
+    created_at: ago(21),
+    started_at: ago(20),
+    updated_at: ago(2),
   });
 // Historical sample output: inserted already completed, never enqueued or run.
 const runs = [

@@ -1,3 +1,8 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { canUse } from "./ownership.js";
+import { liveReviewControllerGrant, type ReviewControllerGrant } from "./controller-auth.js";
+import { isAuthDisabled } from "./oauth/index.js";
+import { publicPrChecks } from "./pr-checks.js";
 import { readPrConversation } from "./pr-conversation.js";
 /**
  * PR Review service — operates on the `pr_reviews` primitive.
@@ -35,6 +40,7 @@ import {
   prReviewRuns,
   prReviewEvents,
   prReviewChatMessages,
+  agentPods,
 } from "../db/schema.js";
 import { eq, and, sql, asc, desc, inArray } from "drizzle-orm";
 import { getGitPlatformForRepo } from "./git-token-service.js";
@@ -44,6 +50,7 @@ import { publishEvent } from "./event-bus.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { logger } from "../logger.js";
+import { determineCheckStatus } from "../workers/pr-watcher-worker.js";
 
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
@@ -54,7 +61,7 @@ export async function transitionPrReview(
   id: string,
   to: PrReviewState,
   trigger: string,
-  opts?: { message?: string; userId?: string; runId?: string },
+  opts?: { message?: string; userId?: string; runId?: string; finishChat?: boolean },
 ): Promise<PrReview | null> {
   const [current] = await db.select().from(prReviews).where(eq(prReviews.id, id));
   if (!current) return null;
@@ -64,7 +71,17 @@ export async function transitionPrReview(
   const [updated] = await db
     .update(prReviews)
     .set({ state: to, updatedAt: new Date() })
-    .where(eq(prReviews.id, id))
+    .where(
+      and(
+        eq(prReviews.id, id),
+        opts?.finishChat
+          ? and(
+              eq(prReviews.state, PrReviewState.REVIEWING),
+              sql`${opts.runId} = (SELECT id FROM pr_review_runs WHERE pr_review_id = ${id} ORDER BY created_at DESC LIMIT 1)`,
+            )
+          : undefined,
+      ),
+    )
     .returning();
   if (!updated) return null;
 
@@ -411,15 +428,20 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
   };
   checkScope(repoConfig);
 
-  // Fetch PR context up-front to pin head_sha and build prompt.
-  const prContext = await fetchPrContext(repoUrl, prNumber, input.createdBy);
+  const existing = await findReviewByUrl(input.prUrl);
+  checkScope(existing);
+  // A teammate restarting an existing review uses the organization's git
+  // access for the PR context, just as the pod uses its credentials.
+  const prContext = await fetchPrContext(
+    repoUrl,
+    prNumber,
+    existing && existing.createdBy !== input.createdBy ? undefined : input.createdBy,
+  );
   if (!prContext.headSha) throw new Error("Could not determine PR head SHA");
 
   const origin = input.origin ?? "manual";
 
   // Upsert pr_reviews row.
-  const existing = await findReviewByUrl(input.prUrl);
-  checkScope(existing);
   if (existing && input.seenVersion === null) {
     // The caller saw no review; someone launched one since.
     logger.info({ prUrl: input.prUrl, reviewId: existing.id }, "PR review launched elsewhere");
@@ -555,6 +577,7 @@ export async function enqueueReviewRun(
     createdBy?: string;
     /** Event trigger for the parent transition; defaults to launch_<kind>. */
     trigger?: string;
+    controllerGrant?: ReviewControllerGrant;
   },
 ): Promise<PrReviewRun> {
   if (opts.id) {
@@ -597,12 +620,13 @@ export async function enqueueReviewRun(
   let renderedPrompt: string;
   let taskFileContent: string;
   let headSha = review.headSha;
+  const launcher = opts.createdBy === review.createdBy ? opts.createdBy : undefined;
   if (kind === "chat") {
     renderedPrompt = opts.prompt ?? "";
     taskFileContent = "";
   } else {
     const prContext =
-      opts.prContext ?? (await fetchPrContext(review.repoUrl, review.prNumber, opts.createdBy));
+      opts.prContext ?? (await fetchPrContext(review.repoUrl, review.prNumber, launcher));
     headSha = prContext.headSha || headSha;
 
     const template =
@@ -640,33 +664,93 @@ export async function enqueueReviewRun(
     });
   }
 
-  const [run] = await db
-    .insert(prReviewRuns)
-    .values({
-      ...(opts.id ? { id: opts.id } : {}),
+  const runId = opts.id ?? randomUUID();
+  const context =
+    kind === "chat"
+      ? await reviewChatContext(review, { controllerGrant: opts.controllerGrant })
+      : null;
+  const values: typeof prReviewRuns.$inferInsert = {
+    id: runId,
+    prReviewId,
+    kind,
+    state: PrReviewRunState.QUEUED,
+    prompt: renderedPrompt,
+    resumeSessionId: context?.sessionId ?? null,
+    metadata: {
+      taskFileContent,
+      taskFilePath: REVIEW_TASK_FILE_PATH,
+      claudeModel: repoConfig.reviewModel ?? "sonnet",
+      ...(context
+        ? {
+            rootRunId: context.id,
+            rootPodId: context.podId,
+            draftState: review.state,
+            controllerGrant: opts.controllerGrant,
+          }
+        : { creatorPermission: launcher ? creatorPermission(review, runId) : null }),
+    },
+  };
+  let run: PrReviewRun;
+  if (context) {
+    // Publish the user message before the worker can answer it. A second
+    // post or a re-review racing this one must not claim the same draft.
+    run = await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(prReviews)
+        .set({ state: PrReviewState.REVIEWING, userEngaged: true, updatedAt: new Date() })
+        .where(
+          and(
+            eq(prReviews.id, review.id),
+            eq(prReviews.state, review.state),
+            updatedAtMatches(prReviews.updatedAt, review.updatedAt),
+          ),
+        )
+        .returning({ id: prReviews.id });
+      if (!claimed) throw new Error("This review changed. Refresh and try again.");
+      const [chat] = await tx.insert(prReviewRuns).values(values).returning();
+      await tx
+        .insert(prReviewChatMessages)
+        .values({ prReviewId, runId: chat.id, role: "user", content: renderedPrompt });
+      const [launch] = await tx
+        .insert(prReviewEvents)
+        .values({
+          prReviewId,
+          runId: chat.id,
+          fromState: review.state,
+          toState: PrReviewState.REVIEWING,
+          trigger: "launch_chat",
+          userId: opts.createdBy,
+        })
+        .returning();
+      // Authorize and sign the saved launch before either the message or
+      // the job becomes visible. A refusal rolls the whole claim back.
+      if (launch.userId !== (opts.createdBy ?? null)) refuseReviewChat();
+      const chatBinding = reviewChatSignature(review, context, chat, launch);
+      const [signed] = await tx
+        .update(prReviewRuns)
+        .set({ metadata: { ...chat.metadata, chatBinding } })
+        .where(eq(prReviewRuns.id, chat.id))
+        .returning();
+      return signed;
+    });
+    await publishEvent({
+      type: "pr_review:state_changed" as never,
       prReviewId,
-      kind,
-      state: PrReviewRunState.QUEUED,
-      prompt: renderedPrompt,
-      resumeSessionId: opts.resumeSessionId ?? null,
-      metadata: {
-        taskFileContent,
-        taskFilePath: REVIEW_TASK_FILE_PATH,
-        claudeModel: repoConfig.reviewModel ?? "sonnet",
-      },
-    })
-    .returning();
-
-  // Ensure parent state reflects that a run is in flight.
-  if (review.state !== PrReviewState.REVIEWING) {
-    await transitionPrReview(
-      prReviewId,
-      PrReviewState.REVIEWING,
-      opts.trigger ?? `launch_${kind}`,
-      {
-        runId: run.id,
-      },
-    );
+      fromState: review.state as PrReviewState,
+      toState: PrReviewState.REVIEWING,
+      trigger: "launch_chat",
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
+  } else {
+    [run] = await db.insert(prReviewRuns).values(values).returning();
+    if (review.state !== PrReviewState.REVIEWING) {
+      await transitionPrReview(
+        prReviewId,
+        PrReviewState.REVIEWING,
+        opts.trigger ?? `launch_${kind}`,
+        { runId: run.id },
+      );
+    }
   }
   // Pin the fresh head_sha if it drifted.
   if (headSha !== review.headSha) {
@@ -677,11 +761,30 @@ export async function enqueueReviewRun(
   }
 
   const { prReviewRunQueue } = await import("../workers/pr-review-worker.js");
-  await prReviewRunQueue.add(
-    "process-pr-review-run",
-    { runId: run.id },
-    { jobId: run.id, priority: 10 },
-  );
+  try {
+    await prReviewRunQueue.add(
+      "process-pr-review-run",
+      { runId: run.id },
+      { jobId: run.id, priority: 10 },
+    );
+  } catch (err) {
+    if (context) {
+      const [aborted] = await db
+        .update(prReviewRuns)
+        .set({
+          state: PrReviewRunState.FAILED,
+          completedAt: new Date(),
+          errorMessage: "Could not queue review chat.",
+        })
+        .where(and(eq(prReviewRuns.id, run.id), eq(prReviewRuns.state, PrReviewRunState.QUEUED)))
+        .returning();
+      // A worker may already have claimed a job whose enqueue timed out.
+      if (!aborted) return run;
+      await db.delete(prReviewChatMessages).where(eq(prReviewChatMessages.runId, run.id));
+      await finishReviewChat(aborted);
+    }
+    throw err;
+  }
 
   logger.info(
     { prReviewId, runId: run.id, kind, prNumber: review.prNumber },
@@ -941,6 +1044,28 @@ export async function mergePr(input: {
   return { merged: true };
 }
 
+/**
+ * Resolve the current head via the workspace's registered repository. Never
+ * let a caller use the deployment token to look up an arbitrary commit.
+ */
+export async function getPrChecks(prUrl: string, workspaceId: string | null) {
+  const parsed = parsePrUrl(prUrl);
+  if (!parsed || parsed.platform === "codecommit" || !Number.isSafeInteger(parsed.prNumber))
+    return null;
+  const { getRepoByUrl } = await import("./repo-service.js");
+  const repo = await getRepoByUrl(
+    `https://${parsed.host}/${parsed.owner}/${parsed.repo}`,
+    workspaceId,
+  );
+  if (!repo) return null;
+  const { platform, ri } = await getGitPlatformForRepo(repo.repoUrl, { server: true, workspaceId });
+  if (!platform.getCheckDetails) return null;
+  const { headSha } = await platform.getPullRequest(ri, parsed.prNumber);
+  if (!headSha) throw new Error("No PR head");
+  const details = await platform.getCheckDetails(ri, headSha);
+  return publicPrChecks(ri, headSha, details);
+}
+
 // ── Get PR status (used by /reviews detail + poller) ────────────────────────
 
 export async function getPrStatus(prUrl: string, opts: { workspaceId?: string | null } = {}) {
@@ -954,14 +1079,7 @@ export async function getPrStatus(prUrl: string, opts: { workspaceId?: string | 
   const prData = await platform.getPullRequest(ri, parsed.prNumber);
 
   const checkRuns = await platform.getCIChecks(ri, prData.headSha).catch(() => []);
-  let checksStatus = "none";
-  if (checkRuns.length > 0) {
-    const allComplete = checkRuns.every((r) => r.status === "completed");
-    const allSuccess = checkRuns.every(
-      (r) => r.conclusion === "success" || r.conclusion === "skipped",
-    );
-    checksStatus = !allComplete ? "pending" : allSuccess ? "passing" : "failing";
-  }
+  const checksStatus = determineCheckStatus(checkRuns);
 
   const reviews = await platform.getReviews(ri, parsed.prNumber).catch(() => []);
   let reviewStatus = "none";
@@ -1022,65 +1140,227 @@ export async function listReviewChat(prReviewId: string) {
     .orderBy(asc(prReviewChatMessages.createdAt));
 }
 
-/**
- * Post a user chat turn. Records the user message, flips `userEngaged`,
- * and spawns a chat run that resumes the initial review's agent session.
- */
-export async function postReviewChat(input: {
-  prReviewId: string;
-  message: string;
-  userId?: string;
-}) {
-  const [review] = await db.select().from(prReviews).where(eq(prReviews.id, input.prReviewId));
-  if (!review) throw new Error("PR review not found");
+const CHAT_UNAVAILABLE = "The original review session is unavailable. Start a new review to chat.";
 
-  if (
-    review.state === PrReviewState.REVIEWING ||
-    review.state === PrReviewState.WAITING_CI ||
-    review.state === PrReviewState.QUEUED
-  ) {
-    throw new Error("Cannot chat while a review is still being generated");
+function reviewBinding(domain: string, ...fields: unknown[]) {
+  const key = process.env.OPTIO_ENCRYPTION_KEY;
+  if (!key) throw new Error("OPTIO_ENCRYPTION_KEY required for review sessions");
+  return createHmac("sha256", key)
+    .update(JSON.stringify([domain, ...fields]))
+    .digest("hex");
+}
+
+function creatorPermission(review: PrReview, runId: string) {
+  return reviewBinding("review-creator:v1", review.workspaceId, review.id, runId, review.createdBy);
+}
+
+/** The parent's creator can authorize their own launches only. In particular
+ * a fresh review requested by a teammate or a trigger is organization-only. */
+export async function reviewCredentialOwner(review: PrReview, run: PrReviewRun) {
+  if (!review.createdBy) return null;
+  const permission = run.metadata?.creatorPermission;
+  if (permission === creatorPermission(review, run.id)) return review.createdBy;
+  // An older initial run can use the creator recorded on the parent only
+  // for the very first launch. Never infer the author of a relaunch.
+  if (run.kind === "initial" && permission === undefined) {
+    const [other] = await db
+      .select({ id: prReviewRuns.id })
+      .from(prReviewRuns)
+      .where(and(eq(prReviewRuns.prReviewId, review.id), sql`${prReviewRuns.id} <> ${run.id}`))
+      .limit(1);
+    if (!other) return review.createdBy;
   }
+  return null;
+}
 
-  // Find the most recent non-chat run to resume from.
-  const [rootRun] = await db
+/** The session ID comes from agent output. Bind a review to the server's
+ * execution identity and the credential scope used when it started. */
+export function reviewPodBinding(
+  review: PrReview,
+  runId: string,
+  pod: Pick<typeof agentPods.$inferSelect, "id" | "isolationKey">,
+  credentialOwnerId: string | null,
+) {
+  return reviewBinding(
+    "review-session:v1",
+    review.id,
+    review.workspaceId,
+    review.createdBy,
+    runId,
+    pod.id,
+    pod.isolationKey,
+    credentialOwnerId,
+  );
+}
+
+function refuseReviewChat(): never {
+  throw Object.assign(
+    new Error(
+      "You cannot continue this session. Start a new review with organization credentials to chat as a team.",
+    ),
+    { statusCode: 403 },
+  );
+}
+
+function reviewChatSignature(
+  review: PrReview,
+  context: { binding: string; sessionId: string; credentialOwnerId: string | null },
+  chat: PrReviewRun,
+  launch: typeof prReviewEvents.$inferSelect,
+) {
+  if (
+    launch.prReviewId !== review.id ||
+    launch.runId !== chat.id ||
+    launch.trigger !== "launch_chat" ||
+    launch.toState !== PrReviewState.REVIEWING ||
+    launch.fromState !== chat.metadata?.draftState ||
+    !canUse(context.credentialOwnerId, launch.userId)
+  )
+    refuseReviewChat();
+  // Both rows come from Postgres at enqueue and dispatch. Never infer who
+  // launched a turn from its text, session or the parent review's creator.
+  const grant = chat.metadata?.controllerGrant;
+  if (grant !== undefined ? launch.userId !== null : !launch.userId && !isAuthDisabled())
+    refuseReviewChat();
+  return reviewBinding(
+    "review-chat:v2",
+    context.binding,
+    context.sessionId,
+    chat.id,
+    launch.id,
+    launch.fromState,
+    launch.userId,
+    chat.prompt,
+    grant,
+  );
+}
+
+/** Pin the latest independent review at post time and verify it again
+ * after queueing. The authenticated poster is recorded by the launch event. */
+export async function reviewChatContext(
+  review: PrReview,
+  input: { controllerGrant?: ReviewControllerGrant } | { run: PrReviewRun },
+) {
+  const chat = "run" in input ? input.run : null;
+  if (
+    !chat &&
+    review.state !== PrReviewState.READY &&
+    review.state !== PrReviewState.STALE &&
+    review.state !== PrReviewState.SUBMITTED
+  )
+    throw new Error("Chat requires a finished draft. Wait for the review or start a new review.");
+  const [root] = await db
     .select()
     .from(prReviewRuns)
     .where(
       and(
         eq(prReviewRuns.prReviewId, review.id),
-        sql`${prReviewRuns.kind} IN ('initial','rereview')`,
+        inArray(prReviewRuns.kind, ["initial", "rereview"]),
       ),
     )
     .orderBy(desc(prReviewRuns.createdAt))
     .limit(1);
-  if (!rootRun) throw new Error("No prior review run to resume from");
-  if (!rootRun.sessionId) {
-    throw new Error("Prior review run has no captured session — chat not available yet");
+  if (
+    !root?.sessionId ||
+    root.state !== PrReviewRunState.COMPLETED ||
+    !root.podId ||
+    root.lastPodId !== root.podId ||
+    (chat &&
+      (review.state !== PrReviewState.REVIEWING ||
+        chat.prReviewId !== review.id ||
+        chat.metadata?.rootRunId !== root.id ||
+        chat.metadata?.rootPodId !== root.podId ||
+        chat.resumeSessionId !== root.sessionId))
+  )
+    throw new Error(CHAT_UNAVAILABLE);
+  const [pod] = await db.select().from(agentPods).where(eq(agentPods.id, root.podId));
+  if (
+    pod?.state !== "ready" ||
+    pod.pool !== "repo" ||
+    pod.poolKey !== normalizeRepoUrl(review.repoUrl) ||
+    pod.workspaceId !== review.workspaceId ||
+    !pod.isolationKey
+  )
+    throw new Error(CHAT_UNAVAILABLE);
+  // Only an explicitly bound organization session may be shared. Unknown
+  // or legacy provenance is never inferred from today's secret inventory.
+  const binding = root.metadata?.reviewPodBinding;
+  const credentialOwnerId =
+    binding === reviewPodBinding(review, root.id, pod, null) ? null : review.createdBy;
+  if (binding !== reviewPodBinding(review, root.id, pod, credentialOwnerId))
+    throw new Error(CHAT_UNAVAILABLE);
+
+  // Check the live controller run outside the claim transaction, which
+  // already holds a database connection. The launch signature pins this grant.
+  const grant = "run" in input ? input.run.metadata?.controllerGrant : input.controllerGrant;
+  if (
+    grant !== undefined &&
+    (credentialOwnerId || !(await liveReviewControllerGrant(grant, review.workspaceId)))
+  )
+    refuseReviewChat();
+
+  const context = {
+    id: root.id,
+    podId: pod.id,
+    sessionId: root.sessionId,
+    credentialOwnerId,
+    binding,
+  };
+  if (chat) {
+    const events = await db
+      .select()
+      .from(prReviewEvents)
+      .where(
+        and(
+          eq(prReviewEvents.prReviewId, review.id),
+          eq(prReviewEvents.runId, chat.id),
+          eq(prReviewEvents.trigger, "launch_chat"),
+        ),
+      )
+      .limit(2);
+    if (events.length !== 1) refuseReviewChat();
+    const signature = reviewChatSignature(review, context, chat, events[0]);
+    if (chat.metadata?.chatBinding !== signature) refuseReviewChat();
   }
+  return context;
+}
 
-  // Enqueue first so we fail before committing a user-visible chat message
-  // if the run can't be created (e.g. repo not configured, queue down).
-  // Otherwise the UI shows an orphaned "unanswered" user turn indefinitely.
-  const run = await enqueueReviewRun(review.id, "chat", {
+export async function postReviewChat(input: {
+  prReviewId: string;
+  message: string;
+  userId?: string;
+  controllerGrant?: ReviewControllerGrant;
+}) {
+  const run = await enqueueReviewRun(input.prReviewId, "chat", {
     prompt: input.message,
-    resumeSessionId: rootRun.sessionId,
     createdBy: input.userId,
+    controllerGrant: input.controllerGrant,
   });
+  return { runId: run.id, prReviewId: input.prReviewId };
+}
 
-  await db.insert(prReviewChatMessages).values({
-    prReviewId: review.id,
+/** A lost chat session does not invalidate a draft or leave it reviewing.
+ * Only the latest turn may release the parent, never undo a cancellation. */
+export async function finishReviewChat(run: PrReviewRun, failure?: string) {
+  if (failure) {
+    await db.insert(prReviewChatMessages).values({
+      prReviewId: run.prReviewId,
+      runId: run.id,
+      role: "assistant",
+      content:
+        "This chat turn failed. Retry or start a new review if the original session is unavailable.",
+    });
+  }
+  const state =
+    run.metadata?.draftState === PrReviewState.SUBMITTED
+      ? PrReviewState.SUBMITTED
+      : run.metadata?.draftState === PrReviewState.STALE
+        ? PrReviewState.STALE
+        : PrReviewState.READY;
+  await transitionPrReview(run.prReviewId, state, "chat_finished", {
     runId: run.id,
-    role: "user",
-    content: input.message,
+    finishChat: true,
   });
-
-  await db
-    .update(prReviews)
-    .set({ userEngaged: true, updatedAt: new Date() })
-    .where(eq(prReviews.id, review.id));
-
-  return { runId: run.id, prReviewId: review.id };
 }
 
 /**

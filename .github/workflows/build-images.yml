@@ -72,7 +72,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}-base,push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=base-${{ matrix.platform-tag }}
-          cache-to: type=gha,mode=max,scope=base-${{ matrix.platform-tag }}
+          # A tag's cache can be read by that tag alone (GitHub scopes caches to the ref and the
+          # default branch), so a release writing one only evicts main's caches: ~4 GB a release,
+          # against the repository's 10 GB, and CI's next Android build starts cold (9 minutes, not
+          # 40 s). A tag still reads main's, written by the main push the tag points at.
+          cache-to: ${{ github.ref_type == 'branch' && format('type=gha,mode=max,scope=base-{0}', matrix.platform-tag) || '' }}
 
       - name: Export digest
         env:
@@ -196,7 +200,8 @@ jobs:
             BASE_IMAGE=${{ env.IMAGE_PREFIX }}-base:${{ needs.merge-base.outputs.base-tag }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}-${{ matrix.preset }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.preset }}-${{ matrix.platform-tag }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.preset }}-${{ matrix.platform-tag }}
+          # Main only, as for the base image above.
+          cache-to: ${{ github.ref_type == 'branch' && format('type=gha,mode=max,scope={0}-{1}', matrix.preset, matrix.platform-tag) || '' }}
 
       - name: Export digest
         env:

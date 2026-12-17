@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { CODEX_APP_SERVER_ERROR, CODEX_AUTH_MODE_ERROR } from "@optio/shared";
 import * as secretService from "../services/secret-service.js";
 import { actorOf } from "../services/ownership.js";
-import { getUserRole } from "../services/workspace-service.js";
+import { getMembershipRole } from "../services/workspace-service.js";
 import { requireDeploymentAdmin, requireRole } from "../plugins/auth.js";
 import { invalidateCredentialsCache } from "../services/auth-service.js";
 import { publishEvent } from "../services/event-bus.js";
@@ -200,11 +201,21 @@ export async function secretRoutes(rawApp: FastifyInstance) {
           "workspace scopes require a workspace admin, and members manage their own secrets.",
         tags: ["Setup & Settings"],
         body: createSecretSchema,
-        response: { 201: SecretCreatedResponseSchema },
+        response: { 201: SecretCreatedResponseSchema, 400: ErrorResponseSchema },
       },
     },
     async (req, reply) => {
       const input = req.body;
+      // Older setup clients wrote these directly, bypassing the credential picker.
+      if (
+        input.name === "CODEX_APP_SERVER_URL" ||
+        (input.name === "CODEX_AUTH_MODE" && input.value.trim() === "app-server")
+      ) {
+        return reply.status(400).send({ error: CODEX_APP_SERVER_ERROR });
+      }
+      if (input.name === "CODEX_AUTH_MODE" && input.value !== "api-key") {
+        return reply.status(400).send({ error: CODEX_AUTH_MODE_ERROR });
+      }
       const workspaceId = req.user?.workspaceId ?? null;
       const userId = req.user?.id ?? null;
 
@@ -295,13 +306,15 @@ export async function secretRoutes(rawApp: FastifyInstance) {
 
       // A private secret is deleted by its owner — or, for offboarding, by an
       // admin naming the owner (`?userId=`). Anyone else's id is ignored.
-      // The owner must be in the admin's workspace: an admin of a workspace
-      // they made can't reach a stranger's private secrets.
+      // The owner must be a member of the admin's workspace: an admin of a
+      // workspace they made can't reach a stranger's private secrets — nor a
+      // deployment admin's, who is admin of every workspace without being in
+      // it (so the membership, never getUserRole's grant).
       const actor = actorOf(req);
       const effectiveUserId =
         scope === "user" ? (actor.isAdmin && req.query.userId ? req.query.userId : userId) : null;
       if (scope === "user" && effectiveUserId && effectiveUserId !== userId) {
-        if (!workspaceId || !(await getUserRole(workspaceId, effectiveUserId))) {
+        if (!workspaceId || !(await getMembershipRole(workspaceId, effectiveUserId))) {
           return reply.status(404).send({ error: "Secret owner not found" });
         }
       }

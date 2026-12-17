@@ -134,7 +134,7 @@ async function openRollouts(pid: number): Promise<string[]> {
   }
 }
 
-function firstLine(path: string): string | null {
+export function firstLine(path: string): string | null {
   let fd: number;
   try {
     fd = openSync(path, "r");
@@ -142,11 +142,19 @@ function firstLine(path: string): string | null {
     return null;
   }
   try {
-    const buf = Buffer.alloc(64 * 1024);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    const text = buf.toString("utf-8", 0, n);
-    const end = text.indexOf("\n");
-    return end >= 0 ? text.slice(0, end) : text;
+    // Tool declarations and base instructions can make session_meta larger
+    // than one chunk. Do not misclassify its child as a parent in that case.
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (let offset = 0; offset < 4 * 1024 * 1024;) {
+      const n = readSync(fd, buf, 0, buf.length, offset);
+      if (!n) return Buffer.concat(chunks).toString("utf8");
+      const end = buf.subarray(0, n).indexOf(10);
+      chunks.push(Buffer.from(buf.subarray(0, end < 0 ? n : end)));
+      if (end >= 0) return Buffer.concat(chunks).toString("utf8");
+      offset += n;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -316,6 +324,8 @@ export interface LiveTerminal {
   pid: number;
   /** The terminal's working dir, for matching a rollout by its `cwd`. */
   dir?: string;
+  /** Exact daemon-validated transcript for a claimed conversation. */
+  codexRollout?: string;
 }
 
 /**
@@ -349,7 +359,16 @@ export class CodexSessionFinder {
       const now = (this.deps.now ?? Date.now)();
       const live = new Set<string>();
       let rollouts: RolloutInfo[] | null = null;
-      for (const { terminalId, pid, dir } of terminals) {
+      // Reserve exact paths before any directory-based matching, even if
+      // the rollout is years old or held only by a shared app-server.
+      const pinned = new Set<string>();
+      for (const { terminalId, codexRollout } of terminals) {
+        if (!codexRollout) continue;
+        pinned.add(codexRollout);
+        result.set(terminalId, codexRollout);
+      }
+      for (const { terminalId, pid, dir, codexRollout } of terminals) {
+        if (codexRollout) continue;
         live.add(terminalId);
         const codex = processTree(rows, pid).filter(isCodexProcess);
         if (codex.length === 0) {
@@ -357,14 +376,15 @@ export class CodexSessionFinder {
           continue;
         }
         const pidsKey = codex.map((r) => r.pid).join(",");
-        const prev = this.found.get(terminalId);
+        let prev = this.found.get(terminalId);
+        if (prev?.path && pinned.has(prev.path)) prev = undefined;
         if (prev && prev.pidsKey === pidsKey && prev.path && now - prev.checkedAt < RECHECK_MS) {
           result.set(terminalId, prev.path);
           continue;
         }
         const paths: string[] = [];
         for (const r of codex) paths.push(...(await this.deps.openRollouts(r.pid)));
-        let path = pickMainRollout(paths);
+        let path = pickMainRollout(paths.filter((p) => !pinned.has(p)));
         let inferred = false;
         if (!path && prev?.inferred && prev.pidsKey === pidsKey) {
           // Matched earlier by dir and time; the same process keeps it (the
@@ -374,7 +394,7 @@ export class CodexSessionFinder {
         } else if (!path && dir) {
           const started = Math.min(...codex.map((r) => r.startedAt ?? now));
           rollouts ??= this.index.list(now - 7 * DAY_MS, now);
-          const taken = new Set<string>();
+          const taken = new Set<string>(pinned);
           for (const [id, f] of this.found) if (id !== terminalId && f.path) taken.add(f.path);
           path = matchRollout(rollouts, dir, started, taken);
           inferred = path !== null;
@@ -401,7 +421,11 @@ const THREAD_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * so the id says roughly when the session started: that day's folder (and
  * the ones beside it, for a timezone change) is looked at first, then all.
  */
-export function findCodexRollout(threadId: string, home = codexHomeDir()): string | null {
+export function findCodexRollout(
+  threadId: string,
+  home = codexHomeDir(),
+  nearbyOnly = false,
+): string | null {
   if (!THREAD_ID_RE.test(threadId)) return null;
   const root = join(home, "sessions");
   const suffix = `-${threadId.toLowerCase()}.jsonl`;
@@ -429,6 +453,7 @@ export function findCodexRollout(threadId: string, home = codexHomeDir()): strin
       if (hit) return hit;
     }
   }
+  if (nearbyOnly) return null;
   const list = (dir: string) => {
     try {
       return readdirSync(dir).sort().reverse();

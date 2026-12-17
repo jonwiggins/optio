@@ -1,10 +1,11 @@
 import { defineConfig } from "tsup";
 export default defineConfig({
-  entry: { optio: "src/index.ts" },
+  entry: { optio: "src/index.ts", "subagent-observer": "src/local/subagent-observer.ts" },
   format: "esm",
-  target: "node20",
+  target: "node22",
   bundle: true,
   minify: false,
+  splitting: false,
   sourcemap: true,
   banner: { js: "#!/usr/bin/env node" },
   outDir: "dist",

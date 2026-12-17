@@ -27,10 +27,12 @@ import dev.optio.feature.local.stream.LocalTerminalStream
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.reflect.KClass
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -202,6 +204,18 @@ class LocalTerminalViewModelTest {
             backgroundScope.launch { vm.sendToAgent("hi") }
             awaitReal("the REST input") { server.count("POST", "/api/local/terminals/:id/input") == 1 }
             assertEquals("""{"data":"hi\r"}""", server.lastRequest("POST", "/api/local/terminals/t1/input")!!.body)
+        }
+
+    @Test
+    fun aRejectedSendReportsFailureSoTheComposerKeepsTheText() =
+        runTest(main.dispatcher) {
+            serveBasics(Samples.localTerminal(id = id))
+            server.error("POST", "/api/local/terminals/:id/input", 503, "The machine is offline")
+            val vm = newVm()
+            awaitReal("the row") { vm.terminal.value.value != null }
+            val sent = backgroundScope.async { vm.sendToAgent("hi") }
+            awaitReal("the answer") { sent.isCompleted }
+            assertFalse(sent.await())
         }
 
     @Test

@@ -56,6 +56,9 @@ store for S3; pvc for a volume). */}}
           name: {{ printf "%s-config" $root.Release.Name }}
           key: DATABASE_URL
           {{- end }}
+    {{- with include "optio.pgPasswordEnv" $root }}
+    {{- . | nindent 4 }}
+    {{- end }}
     {{- end }}
     {{- if .s3 }}
     - name: OPTIO_BACKUP_S3_ENDPOINT

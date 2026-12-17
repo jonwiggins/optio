@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { WorkSpec } from "@optio/shared";
+import type { InstanceUpdatePlan, WorkSpec } from "@optio/shared";
 
 /** A proposed action from Optio that needs user confirmation. */
 export interface OptioPendingAction {
@@ -19,6 +19,7 @@ export interface OptioChatMessage {
   timestamp: string;
   /** If this message is an action proposal */
   action?: OptioPendingAction;
+  instanceUpdate?: InstanceUpdatePlan;
   /** If this is a denial feedback from user */
   isDenialFeedback?: boolean;
   isError?: boolean;

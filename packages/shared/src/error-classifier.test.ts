@@ -1,7 +1,39 @@
 import { describe, it, expect } from "vitest";
-import { classifyError } from "./error-classifier.js";
+import {
+  classifyError,
+  CODEX_APP_SERVER_ERROR,
+  CODEX_AUTH_MODE_ERROR,
+  isCodexSignInError,
+} from "./error-classifier.js";
 
 describe("classifyError", () => {
+  it.each([CODEX_APP_SERVER_ERROR, CODEX_AUTH_MODE_ERROR])(
+    "treats Codex configuration errors as permanent before checking for API key names: %s",
+    (error) => {
+      for (const message of [error, "AgentCredentialError: " + error]) {
+        expect(isCodexSignInError(message)).toBe(true);
+        expect(classifyError(message)).toMatchObject({
+          category: "agent",
+          retryable: false,
+          remedy: expect.stringContaining("CODEX_AUTH_MODE"),
+        });
+      }
+      expect(isCodexSignInError("shell output: " + error)).toBe(false);
+    },
+  );
+
+  it("stops provisioning retries when two active MCP sources need different names", () => {
+    const error =
+      'Duplicate MCP name "timeout" from global MCP server (12345678) and connection (87654321).';
+    expect(
+      classifyError(error + " Rename one in Connections or turn one off for this work."),
+    ).toMatchObject({
+      title: "Duplicate MCP name",
+      description: error,
+      retryable: false,
+    });
+  });
+
   it("classifies ImagePullBackOff as image error", () => {
     const result = classifyError("Failed to pull image: ImagePullBackOff");
     expect(result.category).toBe("image");

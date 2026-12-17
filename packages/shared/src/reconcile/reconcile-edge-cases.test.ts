@@ -524,11 +524,9 @@ describe("PR_OPENED — combined signals", () => {
     expect(action.kind).not.toBe("launchReview");
   });
 
-  it("auto-merge with existing review subtask still allowed if review passed", () => {
-    // blockingSubtasks is authoritative for merge-gate; hasReviewSubtask only
-    // controls whether to spawn a new one.
+  it("a completed review subtask still needs provider approval for the current head", () => {
     const subs: DependencyObservation[] = [
-      { taskId: "rev", state: TaskState.COMPLETED, blocksParent: true },
+      { taskId: "rev", state: TaskState.COMPLETED, blocksParent: true, isReview: true },
     ];
     const s = repoSnapshot(
       {},
@@ -539,7 +537,12 @@ describe("PR_OPENED — combined signals", () => {
         prChecksStatus: "passing",
       },
       {
-        pr: makePr({ checksStatus: "passing" }),
+        pr: makePr({
+          checksStatus: "passing",
+          reviewStatus: "approved",
+          headSha: "head",
+          headApproved: true,
+        }),
         blockingSubtasks: subs,
         settings: {
           stallThresholdMs: 300_000,
@@ -556,6 +559,11 @@ describe("PR_OPENED — combined signals", () => {
         },
       },
     );
+    // A provider's general approval summary may refer to an earlier commit.
+    expect(reconcileRepo({ ...s, pr: { ...s.pr!, headApproved: false } }).kind).not.toBe(
+      "autoMergePr",
+    );
+    expect(reconcileRepo({ ...s, pr: { ...s.pr!, headSha: null } }).kind).not.toBe("autoMergePr");
     expect(reconcileRepo(s).kind).toBe("autoMergePr");
   });
 

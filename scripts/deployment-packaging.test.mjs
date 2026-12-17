@@ -127,7 +127,7 @@ describe("deployment package metadata", () => {
     assert.match(
       read("scripts/test-infra.sh"),
       new RegExp(
-        `^REDIS_IMAGE="\\$\\{OPTIO_TEST_REDIS_IMAGE:-redis:${tag.replaceAll(".", "\\.")}\\}"$`,
+        `^REDIS_IMAGE="\\$\\{OPTIO_TEST_REDIS_IMAGE:-\\$IMAGE_REGISTRY/redis:${tag.replaceAll(".", "\\.")}\\}"$`,
         "m",
       ),
     );

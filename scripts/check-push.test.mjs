@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   changedSince,
   diffBase,
   freePort,
+  lightRefOk,
+  modeFor,
   plan,
   runChecks,
   verify,
@@ -35,7 +37,7 @@ function repo(t) {
 test("only a successful check of the current commit authorizes its push", (t) => {
   const { root, git } = repo(t);
   assert.throws(() => verify(root), /No successful/);
-  runChecks(root, [[process.execPath, "-e", "process.exit(0)"]]);
+  runChecks(root, [[process.execPath, "-e", "process.exit(0)"]], { mode: "heavy" });
   const sha = git("rev-parse", "HEAD");
   assert.doesNotThrow(() =>
     verifyUpdates(root, `refs/heads/main ${sha} refs/heads/main ${"0".repeat(40)}\n`),
@@ -109,6 +111,127 @@ test("the base is where the branch left its upstream, else main, and the last co
   assert.equal(changedSince(root, null), null);
 });
 
+const Z = "0".repeat(40);
+const update = (remoteRef, sha) => `refs/heads/local ${sha} ${remoteRef} ${Z}\n`;
+
+test("the mode follows the flags: light by default, heavy for --main or --heavy, full for --full", () => {
+  assert.equal(modeFor([]), "light");
+  assert.equal(modeFor(["--plan"]), "light");
+  assert.equal(modeFor(["--working-tree"]), "light");
+  assert.equal(modeFor(["--main"]), "heavy");
+  assert.equal(modeFor(["--heavy", "--plan"]), "heavy");
+  assert.equal(modeFor(["--full"]), "full");
+  assert.equal(modeFor(["--main", "--full"]), "full");
+  assert.ok(lightRefOk("refs/heads/feat/x") && lightRefOk("refs/heads/mainline"));
+  assert.ok(!lightRefOk("refs/heads/main") && !lightRefOk("refs/tags/v1.0.0"));
+  assert.ok(!lightRefOk("refs/notes/commits") && !lightRefOk(""));
+});
+
+test("a light receipt pushes feature branches, never main, tags, or a push that mixes them in", (t) => {
+  const { root, git } = repo(t);
+  runChecks(root, []);
+  const sha = git("rev-parse", "HEAD");
+  assert.doesNotThrow(() => verifyUpdates(root, update("refs/heads/feat/a", sha)));
+  assert.doesNotThrow(() =>
+    verifyUpdates(root, update("refs/heads/feat/a", sha) + update("refs/heads/feat/b", sha)),
+  );
+  // Deleting main pushes no commit and needs no checks of it.
+  assert.doesNotThrow(() => verifyUpdates(root, `(delete) ${Z} refs/heads/main ${sha}\n`));
+  assert.throws(
+    () => verifyUpdates(root, update("refs/heads/main", sha)),
+    /refs\/heads\/main needs the full gate.*check:push --main/s,
+  );
+  git("tag", "-a", "v1.0.0", "-m", "release");
+  const tag = git("rev-parse", "v1.0.0"); // the tag object; the hook peels it to the commit
+  assert.throws(
+    () => verifyUpdates(root, `refs/tags/v1.0.0 ${tag} refs/tags/v1.0.0 ${Z}\n`),
+    /refs\/tags\/v1.0.0 needs the full gate/,
+  );
+  assert.throws(
+    () => verifyUpdates(root, update("refs/heads/feat/a", sha) + update("refs/heads/main", sha)),
+    /refs\/heads\/main needs the full gate/,
+  );
+  // A heavy (or full) receipt covers all of them.
+  for (const mode of ["heavy", "full"]) {
+    runChecks(root, [], { mode });
+    assert.doesNotThrow(() =>
+      verifyUpdates(
+        root,
+        update("refs/heads/feat/a", sha) +
+          update("refs/heads/main", sha) +
+          `refs/tags/v1.0.0 ${tag} refs/tags/v1.0.0 ${Z}\n`,
+      ),
+    );
+  }
+});
+
+test("heavy mode measures from origin/main, so a branch pushed light can't reach main narrowed", (t) => {
+  const { root, git } = repo(t);
+  const remote = mkdtempSync(join(tmpdir(), "optio-push-remote-"));
+  t.after(() => rmSync(remote, { recursive: true, force: true }));
+  git("branch", "-M", "main");
+  git("init", "-q", "--bare", remote);
+  git("remote", "add", "origin", remote);
+  git("push", "-q", "-u", "origin", "main");
+  const mainSha = git("rev-parse", "HEAD");
+  // 1. An API change on a feature branch, pushed light.
+  git("checkout", "-q", "-b", "feat/api");
+  mkdirSync(join(root, "apps/api/src"), { recursive: true });
+  writeFileSync(join(root, "apps/api/src/x.ts"), "export const x = 1;\n");
+  git("add", ".");
+  git("commit", "-qm", "api change");
+  git("push", "-q", "-u", "origin", "feat/api");
+  // 2. One more commit touching only a.txt.
+  writeFileSync(join(root, "a.txt"), "a\n");
+  git("add", ".");
+  git("commit", "-qm", "a.txt");
+  const head = git("rev-parse", "HEAD");
+  // The light base is the upstream (only a.txt); the heavy base is origin/main (the API change too).
+  const upstream = diffBase(root);
+  assert.equal(upstream.ref, "@{upstream}");
+  assert.deepEqual(changedSince(root, upstream), ["a.txt"]);
+  const heavyBase = diffBase(root, { refs: ["origin/main", "main"] });
+  assert.equal(heavyBase.sha, mainSha);
+  const heavyFiles = changedSince(root, heavyBase);
+  assert.deepEqual(heavyFiles, ["a.txt", "apps/api/src/x.ts"]);
+  const heavy = plan(heavyFiles, { base: heavyBase, heavy: true });
+  assert.ok(has(heavy, "@optio/api test:e2e") && has(heavy, "@optio/web test:e2e"));
+  assert.ok(has(heavy, "vitest.integration.config.ts"));
+  // 3–4. A heavy receipt measured from the upstream (the old bug) can't push main or a tag.
+  const toMain = `refs/heads/feat/api ${head} refs/heads/main ${mainSha}\n`;
+  git("tag", "-a", "v9.9.9", "-m", "release");
+  const tag = `refs/tags/v9.9.9 ${git("rev-parse", "v9.9.9")} refs/tags/v9.9.9 ${Z}\n`;
+  runChecks(root, [], { mode: "heavy", base: upstream });
+  assert.throws(() => verifyUpdates(root, toMain), /does not cover.*check:push --main/s);
+  assert.throws(() => verifyUpdates(root, tag), /does not cover/);
+  assert.doesNotThrow(() => verifyUpdates(root, update("refs/heads/feat/api", head)));
+  // Measured from origin/main, it covers both.
+  runChecks(root, [], { mode: "heavy", base: heavyBase });
+  assert.doesNotThrow(() => verifyUpdates(root, toMain + tag));
+  // If the remote's main moved past what we fetched, a push of main is refused until refetched.
+  const unknown = "1".repeat(40);
+  assert.throws(
+    () => verifyUpdates(root, `refs/heads/feat/api ${head} refs/heads/main ${unknown}\n`),
+    /git fetch origin main/,
+  );
+  // A heavy receipt with no base field (hand-made or older) covers nothing beyond branches.
+  const receipt = git("rev-parse", "--git-path", "optio-push-check.json");
+  const { base: _base, ...noBase } = JSON.parse(readFileSync(join(root, receipt), "utf8"));
+  writeFileSync(join(root, receipt), JSON.stringify(noBase));
+  assert.throws(() => verifyUpdates(root, toMain), /names no base/);
+});
+
+test("a receipt from before modes counts as light", (t) => {
+  const { root, git } = repo(t);
+  runChecks(root, [], { mode: "heavy" });
+  const receipt = git("rev-parse", "--git-path", "optio-push-check.json");
+  const { mode: _mode, ...old } = JSON.parse(readFileSync(join(root, receipt), "utf8"));
+  writeFileSync(join(root, receipt), JSON.stringify(old));
+  const sha = git("rev-parse", "HEAD");
+  assert.doesNotThrow(() => verifyUpdates(root, update("refs/heads/feat/a", sha)));
+  assert.throws(() => verifyUpdates(root, update("refs/heads/main", sha)), /full gate/);
+});
+
 const base = { ref: "origin/main", sha: "0123456789abcdef0123456789abcdef01234567" };
 const flat = (selection) => selection.groups.flat().map((c) => c.join(" "));
 const has = (selection, text) => flat(selection).some((c) => c.includes(text));
@@ -131,6 +254,46 @@ test("an unknown change, or --full, runs everything CI runs", () => {
   assert.ok(has(all, "@optio/api test:coverage") && has(all, "@optio/api test:e2e"));
   assert.ok(has(all, "@optio/web test:e2e"));
   assert.deepEqual(all.skipped, []);
+});
+
+test("light mode leaves the server suites to PR CI and keeps everything else", () => {
+  const light = plan(null, { heavy: false });
+  for (const suite of ["@optio/api test:coverage", "@optio/api test:e2e", "@optio/web test:e2e"])
+    assert.ok(!has(light, suite), suite);
+  for (const check of [
+    "pnpm format:check",
+    "pnpm lint",
+    "pnpm knip",
+    "pnpm turbo typecheck",
+    "pnpm turbo test",
+    "check-swift-types",
+    "security:audit",
+    "check-infra.sh",
+    "check-android.sh",
+  ])
+    assert.ok(has(light, check), check);
+  assert.deepEqual(light.skipped, [
+    "API integration, API e2e, web e2e (light mode: left to PR CI; pnpm check:push --main runs them here)",
+  ]);
+  // Narrowed the same way: only the server suites the change reaches are named.
+  const api = plan(["apps/api/src/a.test.ts"], { base, heavy: false });
+  assert.ok(!has(api, "vitest.integration.config.ts"));
+  assert.ok(api.skipped.some((s) => s.startsWith("API integration (light mode")));
+  assert.ok(api.skipped.includes("API e2e (only API test files changed)"));
+  const docs = plan(["README.md"], { base, heavy: false });
+  assert.ok(!docs.skipped.some((s) => s.includes("light mode")));
+});
+
+test("heavy mode reads the e2e and web surfaces: API test files alone reach no server", () => {
+  const tests = plan(["apps/api/src/services/a.test.ts", "apps/api/src/b.int.test.ts"], { base });
+  assert.ok(has(tests, "vitest.integration.config.ts"));
+  assert.ok(!has(tests, "test:e2e"));
+  assert.ok(tests.skipped.includes("API e2e (only API test files changed)"));
+  assert.ok(tests.skipped.some((s) => s.startsWith("web e2e")));
+  // The API's own e2e files run its e2e suite, not the browser's.
+  const e2e = plan(["apps/api/e2e/repo-task.e2e.test.ts"], { base });
+  assert.ok(has(e2e, "@optio/api test:e2e"));
+  assert.ok(!has(e2e, "@optio/web"));
 });
 
 test("a docs change formats that file and type-checks what reaches it, nothing more", (t) => {

@@ -57,7 +57,7 @@ describe("the Optio CLI downloads", () => {
     expect(res.body).toContain("DEFAULT_SERVER='https://configured.example.com'");
     expect(res.body).toContain('OPTIO_SERVER="${OPTIO_SERVER:-$DEFAULT_SERVER}"');
     expect(res.body).toContain("/api/cli/optio-cli.tgz");
-    expect(res.body).toContain('[ "$major" -ge 20 ]');
+    expect(res.body).toContain('[ "$major" -eq 22 ] && [ "$minor" -ge 12 ]');
   });
 
   it("prefer the configured public URL, and never put a quote into the script", () => {

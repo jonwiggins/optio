@@ -1,4 +1,7 @@
 "use client";
+import { SessionWorkspace, SessionHeader } from "../work-detail/session-workspace";
+
+import { LocalSubagents } from "../subagent-inspector";
 
 import { isWaitingOnYou } from "./session-order";
 import { forgetSessionPane } from "@/hooks/use-session-layout";
@@ -17,7 +20,6 @@ import { deleteSession } from "./delete-session";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
-  ArrowLeft,
   Bell,
   BellRing,
   Briefcase,
@@ -27,7 +29,6 @@ import {
   Laptop,
   Loader2,
   Maximize2,
-  PanelLeftOpen,
   Play,
   RotateCcw,
   Rows2,
@@ -41,7 +42,6 @@ import { StatusDot, attentionLabel, statusDescriptor } from "./terminal-card";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { collectWorkLinks, WorkLinkBadges } from "./work-links";
 import type { SplitLayout } from "./split-state";
-import { useRailStore } from "./rail-store";
 import { useBellStore } from "./bell-store";
 import { ensureNotificationPermission } from "./attention-watcher";
 import type { ConnState } from "./conn-state";
@@ -50,7 +50,7 @@ import { TitleEditor } from "./title-editor";
 import { LocalSessionIcon } from "./session-icon";
 import { SessionLimitsPills, SessionUsageChip } from "./usage-chips";
 import { useLocalTranscript } from "./use-transcript";
-import { TranscriptView } from "./transcript-view";
+import { SessionConversation } from "../work-detail/session-conversation";
 import { SessionViewToggle } from "./session-view-toggle";
 import { canShowChat, resolveSessionView, type SessionView } from "./session-view";
 import { LocalChatComposer } from "./chat-composer";
@@ -90,6 +90,7 @@ export function TerminalPane({
   chrome,
   onDeleted,
   onTitle,
+  onTerminal,
   embedded = false,
 }: {
   terminalId: string;
@@ -98,6 +99,7 @@ export function TerminalPane({
   chrome: PaneChrome;
   /** Primary pane: navigate away after a delete. */
   onDeleted?: () => void;
+  onTerminal?: (terminal: any) => void;
   onTitle?: (title: string) => void;
   /** A task workspace supplies the identity and workflow actions above this session. */
   embedded?: boolean;
@@ -146,7 +148,6 @@ export function TerminalPane({
     if (terminalAlive) wasAlive.current = true;
     else if (wasAlive.current) setViewChoice((c) => c ?? viewRef.current ?? "screen");
   }, [terminalAlive]);
-  const railCollapsed = useRailStore((s) => s.collapsed);
   const bellArmed = useBellStore((s) => s.armed.includes(terminalId));
 
   const toggleBell = async () => {
@@ -168,6 +169,10 @@ export function TerminalPane({
     useBellStore.getState().setArmed(terminalId, true);
     toast.success("You'll be pinged when this session needs you");
   };
+
+  useEffect(() => {
+    if (terminal) onTerminal?.(terminal);
+  }, [terminal, onTerminal]);
 
   const fetchTerminal = useCallback(async () => {
     try {
@@ -202,7 +207,7 @@ export function TerminalPane({
   const linkedTaskId = terminal?.taskId;
   const linkedRunId = terminal?.workflowRunId;
   useEffect(() => {
-    if (!hasTerminal) return;
+    if (!hasTerminal || embedded) return;
     if (linkedTaskId) {
       setRunHref({ href: `/work/${linkedTaskId}`, label: "Open task" });
       return;
@@ -214,7 +219,7 @@ export function TerminalPane({
         .then((res) => {
           if (!cancelled) {
             setRunHref({
-              href: `/jobs/${res.run.workflowId}/runs/${res.run.id}`,
+              href: `/jobs/${res.run.workflowId}/runs/${res.run.id}?session=${terminalId}`,
               label: "Open run",
             });
           }
@@ -226,7 +231,7 @@ export function TerminalPane({
     }
     setRunHref(null);
     return undefined;
-  }, [hasTerminal, linkedTaskId, linkedRunId]);
+  }, [hasTerminal, linkedTaskId, linkedRunId, embedded, terminalId]);
 
   const handleStart = async () => {
     setBusy(true);
@@ -483,7 +488,7 @@ export function TerminalPane({
           size="sm"
           onClick={handleResume}
           disabled={busy}
-          title="Open this session again as an interactive chat (claude --resume)"
+          title="Open this session again as an interactive chat"
           aria-label="Resume chat"
         >
           {busy ? <Loader2 className="animate-spin" /> : <RotateCcw />}
@@ -580,32 +585,11 @@ export function TerminalPane({
   );
 
   const header = (
-    <header
-      className="shrink-0 border-b border-border/70 bg-bg-card/40"
-      data-testid="local-session-header"
-    >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-3 py-1.5 @xl:px-4">
-        <div className="col-span-2 flex min-w-0 items-center gap-1.5 @3xl:col-span-1">
-          {variant === "primary" && railCollapsed && (
-            <button
-              type="button"
-              onClick={() => useRailStore.getState().setCollapsed(false)}
-              title="Show sessions (⌃⇧B)"
-              aria-label="Show sessions"
-              className={cn(iconButton, "hidden md:inline-flex")}
-            >
-              <PanelLeftOpen className="h-4 w-4" />
-            </button>
-          )}
-          {variant === "primary" && (
-            <Link
-              href="/work"
-              className={cn(iconButton, !railCollapsed && "md:hidden")}
-              aria-label="Back to Work"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-          )}
+    <SessionHeader
+      primary={variant === "primary"}
+      testId="local-session-header"
+      identity={
+        <>
           <LocalSessionIcon terminal={terminal} className="mr-2 h-7 w-7" />
           <h1 className="flex min-w-0 overflow-hidden">
             <TitleEditor
@@ -661,8 +645,10 @@ export function TerminalPane({
               </>
             )}
           </div>
-        </div>
-        <div className="col-span-2 row-start-2 flex min-w-0 items-center gap-3">
+        </>
+      }
+      location={
+        <>
           <div
             className="flex min-w-0 flex-1 items-center gap-2 text-[11px] text-text-muted"
             data-testid="local-session-location"
@@ -696,11 +682,16 @@ export function TerminalPane({
             )}
           </div>
           {usage}
-        </div>
-        <div
-          className="col-span-2 row-start-3 flex flex-wrap items-center gap-x-3 gap-y-1 @3xl:col-span-1 @3xl:col-start-2 @3xl:row-start-1"
-          aria-label="Session controls"
-        >
+        </>
+      }
+      controls={
+        <>
+          <LocalSubagents
+            key={terminal.id}
+            terminalId={terminal.id}
+            live={!isDead}
+            primary={variant === "primary"}
+          />
           {viewToggle ?? (
             <span className="inline-flex h-8 items-center gap-1.5 text-xs font-medium text-text-muted">
               <Terminal className="h-3.5 w-3.5" />
@@ -714,40 +705,40 @@ export function TerminalPane({
             {bellButton}
             {actions}
           </div>
-        </div>
-      </div>
-      {(links.length > 0 || (isDead && terminal.errorMessage)) && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/50 px-3 py-1.5 @xl:px-4">
-          <WorkLinkBadges links={links} size="xs" max={4} />
-          {isDead && terminal.errorMessage && (
-            <p className="text-xs text-warning break-words">{terminal.errorMessage}</p>
+        </>
+      }
+      footer={
+        <>
+          {(links.length > 0 || (isDead && terminal.errorMessage)) && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/50 px-3 py-1.5 @xl:px-4">
+              <WorkLinkBadges sessionId={terminal.id} links={links} size="xs" max={4} />
+              {isDead && terminal.errorMessage && (
+                <p className="text-xs text-warning break-words">{terminal.errorMessage}</p>
+              )}
+            </div>
           )}
-        </div>
-      )}
-    </header>
+        </>
+      }
+    />
   );
 
   return (
     // `@container`: header chrome hides by the PANE's width (container
     // queries), not the window's — a three-way split on a big screen is
     // three narrow panes.
-    <div className="@container h-full flex flex-col min-w-0 min-h-0">
+    <SessionWorkspace>
       {embedded ? (
         <header
           className="shrink-0 border-b border-border/70 bg-bg-card/40 px-3 py-2"
           data-testid="local-session-header"
         >
           <div className="flex flex-wrap items-center gap-2" aria-label="Session controls">
-            {variant === "primary" && railCollapsed && (
-              <button
-                type="button"
-                onClick={() => useRailStore.getState().setCollapsed(false)}
-                aria-label="Show sessions"
-                className={iconButton}
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            )}
+            <LocalSubagents
+              key={terminal.id}
+              terminalId={terminal.id}
+              live={!isDead}
+              primary={variant === "primary"}
+            />
             {viewToggle ?? <span className="text-xs text-text-muted">Terminal</span>}
             <div className="flex items-center gap-1.5 text-xs text-text-muted">
               <StatusDot terminal={terminal} />
@@ -790,7 +781,7 @@ export function TerminalPane({
           </div>
           {links.length > 0 && (
             <div className="mt-2">
-              <WorkLinkBadges links={links} size="xs" max={4} />
+              <WorkLinkBadges sessionId={terminal.id} links={links} size="xs" max={4} />
             </div>
           )}
           {isDead && terminal.errorMessage && (
@@ -827,19 +818,22 @@ export function TerminalPane({
               : "Loading session…"}
           </div>
         ) : view === "transcript" ? (
-          <div className="flex-1 min-h-0 flex flex-col">
-            <div className="flex-1 min-h-0">
-              <TranscriptView entries={transcript.entries} live={!isDead} compact={compact} />
-            </div>
-            {terminal.state === "running" && (
-              <LocalChatComposer
-                entries={transcript.entries}
-                terminalId={terminal.id}
-                working={terminal.attentionState === "working"}
-                compact={compact}
-              />
-            )}
-          </div>
+          <SessionConversation
+            runtime={terminal.spec?.kind === "agent" ? terminal.spec.agent : undefined}
+            entries={transcript.entries}
+            live={!isDead}
+            compact={compact}
+            composer={
+              terminal.state === "running" && (
+                <LocalChatComposer
+                  entries={transcript.entries}
+                  terminalId={terminal.id}
+                  working={terminal.attentionState === "working"}
+                  compact={compact}
+                />
+              )
+            }
+          />
         ) : queued ? (
           <div
             className="flex-1 min-h-0 bg-[#09090b] flex flex-col items-center justify-center gap-2 px-6 text-center"
@@ -909,6 +903,6 @@ export function TerminalPane({
           </div>
         )}
       </div>
-    </div>
+    </SessionWorkspace>
   );
 }

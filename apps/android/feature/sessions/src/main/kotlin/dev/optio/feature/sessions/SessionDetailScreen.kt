@@ -1,5 +1,6 @@
 package dev.optio.feature.sessions
 
+import dev.optio.core.ui.log.SessionSubagents
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -224,6 +226,8 @@ fun SessionDetailContent(
     val envelope = ui.session.value
     val session = envelope?.session
     val active = session?.state == InteractiveSessionState.ACTIVE
+    var showSubagents by rememberSaveable(session?.id) { mutableStateOf(false) }
+    if (session != null && showSubagents) SessionSubagents("/api/sessions/${session.id}/subagents") { showSubagents = false }
 
     Scaffold(
         modifier = modifier.testTag("session-detail"),
@@ -238,6 +242,7 @@ fun SessionDetailContent(
                 actions = {
                     if (session != null && active) {
                         SessionMenu(
+                            onSubagents = { showSubagents = true },
                             onOpenRepo = { navigator.openExternal(session.repoUrl) },
                             onEnd = {
                                 confirm.ask(
@@ -293,6 +298,7 @@ fun SessionDetailContent(
                                 )
                         }
                     } else {
+                        TextButton(onClick = { showSubagents = true }) { Text("Subagents") }
                         EndedBody(session, ui.prs, cost, onOpen = navigator::openExternal)
                     }
                 }
@@ -350,6 +356,7 @@ internal fun SessionHeaderView(
 
 @Composable
 private fun SessionMenu(
+    onSubagents: () -> Unit,
     onOpenRepo: () -> Unit,
     onEnd: () -> Unit,
 ) {
@@ -367,6 +374,7 @@ private fun SessionMenu(
             },
             modifier = Modifier.testTag("menu-open-repo"),
         )
+        DropdownMenuItem(text = { Text("Subagents") }, onClick = { open = false; onSubagents() })
         HorizontalDivider()
         val red = MaterialTheme.colorScheme.error
         DropdownMenuItem(

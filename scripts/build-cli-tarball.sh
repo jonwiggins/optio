@@ -49,7 +49,7 @@ cat > "$STAGE/tsup.config.mjs" <<CONFIG
 export default {
   entry: { optio: "src/index.ts" },
   format: "esm",
-  target: "node20",
+  target: "node22",
   bundle: true,
   sourcemap: true,
   outDir: "$CLI/dist",
@@ -76,7 +76,7 @@ cat > "$CLI/package.json" <<PACKAGE
   "version": "$VERSION",
   "type": "module",
   "bin": { "optio": "./dist/optio.js" },
-  "engines": { "node": ">=20" }
+  "engines": { "node": ">=22.12" }
 }
 PACKAGE
 

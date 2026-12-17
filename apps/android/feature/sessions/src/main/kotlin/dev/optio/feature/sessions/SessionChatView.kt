@@ -64,7 +64,13 @@ internal fun SessionChatView(
 ) {
     val colors = OptioTheme.colors
     val thinking = chat.status == SessionChatConnection.THINKING
-    FollowBottom(state, chat.rows.size + if (thinking) 1 else 0)
+    val parentRows = remember(chat.rows) {
+        chat.rows.filterNot { row ->
+            val metadata = (row as? SessionChatRow.Entry)?.entry?.metadata
+            metadata?.get("subagent") != null || (metadata?.get("frame") as? kotlinx.serialization.json.JsonObject)?.get("batch") != null
+        }
+    }
+    FollowBottom(state, parentRows.size + if (thinking) 1 else 0)
     Column(modifier) {
         LazyColumn(
             state = state,
@@ -73,8 +79,8 @@ internal fun SessionChatView(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when {
-                chat.rows.isEmpty() && !chat.historyLoaded && chat.error == null -> item { SkeletonRows(count = 3) }
-                chat.rows.isEmpty() ->
+                parentRows.isEmpty() && !chat.historyLoaded && chat.error == null -> item { SkeletonRows(count = 3) }
+                parentRows.isEmpty() ->
                     item {
                         Text(
                             "Send a message to start driving the agent in this session's worktree.",
@@ -85,7 +91,7 @@ internal fun SessionChatView(
                         )
                     }
             }
-            items(chat.rows, key = { it.id }) { row ->
+            items(parentRows, key = { it.id }) { row ->
                 when (row) {
                     is SessionChatRow.User -> MessageBubble(role = MessageRole.USER, text = row.text)
                     is SessionChatRow.Entry -> AgentLogRow(row.entry)

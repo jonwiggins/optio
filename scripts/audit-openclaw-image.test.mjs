@@ -66,8 +66,8 @@ const refused = (r, lock = pinned) => judgeAudit(r, lock).unaccepted;
 
 test("the listed tar advisories pass for the pinned tar, and only those", () => {
   const all = judgeAudit(report(), pinned);
-  assert.equal(ACCEPTED_TAR_ADVISORIES.size, 20);
-  assert.equal(all.accepted.length, 20);
+  assert.equal(ACCEPTED_TAR_ADVISORIES.size, 22);
+  assert.equal(all.accepted.length, 22);
   assert.deepEqual(all.unaccepted, []);
 });
 
@@ -100,7 +100,7 @@ test("an advisory for any other package fails, a low one too", () => {
     }),
     pinned,
   );
-  assert.equal(accepted.length, 20);
+  assert.equal(accepted.length, 22);
   assert.deepEqual(
     unaccepted.map((a) => [a.name, a.id]),
     [["minimatch", "GHSA-3924-r96c-gp9w"]],
@@ -115,10 +115,10 @@ test("a listed id reported for another package is not accepted", () => {
 });
 
 test("the exception holds for the pinned tar version only, and for one copy of it", () => {
-  assert.equal(refused(report(), lockWith("7.5.22")).length, 20);
-  assert.equal(refused(report(), lockWith(ACCEPTED_TAR_VERSION, "6.2.1")).length, 20);
-  assert.equal(refused(report(), { packages: {} }).length, 20);
-  assert.equal(refused(report(), {}).length, 20);
+  assert.equal(refused(report(), lockWith("7.5.22")).length, 22);
+  assert.equal(refused(report(), lockWith(ACCEPTED_TAR_VERSION, "6.2.1")).length, 22);
+  assert.equal(refused(report(), { packages: {} }).length, 22);
+  assert.equal(refused(report(), {}).length, 22);
   // A second copy installed under an alias.
   const aliased = {
     packages: {
@@ -127,18 +127,18 @@ test("the exception holds for the pinned tar version only, and for one copy of i
     },
   };
   assert.equal(tarCopies(aliased).length, 2);
-  assert.equal(refused(report(), aliased).length, 20);
+  assert.equal(refused(report(), aliased).length, 22);
   // Or reported by npm at any place but the one tar.
   const elsewhere = report(allListed, {}, (r) => {
     r.vulnerabilities.tar.nodes = ["node_modules/tar", "node_modules/tar6"];
     return r;
   });
-  assert.equal(refused(elsewhere).length, 20);
+  assert.equal(refused(elsewhere).length, 22);
   const nowhere = report(allListed, {}, (r) => {
     delete r.vulnerabilities.tar.nodes;
     return r;
   });
-  assert.equal(refused(nowhere).length, 20);
+  assert.equal(refused(nowhere).length, 22);
 });
 
 test("a clean report passes with nothing accepted", () => {

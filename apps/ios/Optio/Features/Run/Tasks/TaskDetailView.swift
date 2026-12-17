@@ -41,14 +41,20 @@ final class TaskDetailModel {
         activity = (try? await act) ?? []
     }
 
-    func run(api: APIClient, success: String? = nil, _ op: @escaping () async throws -> Void) async {
+    /// Runs `op`, showing its error as `actionError`; returns whether it succeeded.
+    @discardableResult
+    func run(api: APIClient, success: String? = nil, _ op: @escaping () async throws -> Void) async -> Bool {
         busy = true
         defer { busy = false }
         do {
             try await op()
-            if let success { notice = success }
-            await load(api: api)
-        } catch { actionError = error }
+        } catch {
+            actionError = error
+            return false
+        }
+        if let success { notice = success }
+        await load(api: api)
+        return true
     }
 
     // State predicates mirror apps/web/src/app/tasks/[id]/page.tsx

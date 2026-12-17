@@ -1,5 +1,7 @@
 package dev.optio.feature.local.transcript
 
+import dev.optio.core.ui.log.CodexQuestions
+
 import dev.optio.core.model.*
 import kotlin.test.*
 import org.junit.Test

@@ -128,6 +128,13 @@ export interface LocalHost {
    */
   refreshLimits?: boolean;
   /**
+   * Whether the connected daemon can look up a Claude Code or Codex session
+   * started outside Optio on the machine, so it can be claimed into Optio
+   * (`POST /api/local/hosts/:id/claim`). Live, so false whenever the host is
+   * offline.
+   */
+  claimSessions?: boolean;
+  /**
    * A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
    * when the machine is a workspace Optio started for a piece of work
    * (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -195,6 +202,8 @@ export type LocalTerminalSpec =
        * supports a headless resume (Claude Code: `claude -p --resume`).
        */
       resumeSessionId?: string;
+      /** Server-issued claim. The daemon validates the transcript and liveness again at spawn. */
+      claimSession?: boolean;
       /** Model override passed to the agent CLI (`--model` / `-m`), when set. */
       model?: string;
       /**
@@ -339,7 +348,29 @@ export const LOCAL_TRANSCRIPT_DETAIL_MAX = 8 * 1024;
 /** Entries kept per terminal; later ones are dropped (the daemon stops sending past it). */
 export const LOCAL_TRANSCRIPT_MAX_ENTRIES = 20_000;
 
+/** A native Claude or Codex child, scoped to one Optio session. */
+export interface SessionSubagent {
+  id: string;
+  parentId: string | null;
+  runtime: "claude" | "codex";
+  name: string;
+  status: "running" | "completed" | "interrupted" | "failed" | "unknown";
+  startedAt: string | null;
+  lastActivityAt: string | null;
+  entryCount: number;
+  toolCalls: number;
+  usage: LocalTerminalUsage | null;
+}
+
+/** Summary snapshot plus newly appended history, numbered independently per child. */
+export interface SubagentBatch {
+  agent: SessionSubagent;
+  entries: LocalTranscriptEntry[];
+}
+
 export interface LocalTerminal {
+  /** In session lists, the number of recorded native child agents. */
+  subagentCount?: number;
   id: string;
   hostId: string;
   /** Null only in auth-disabled dev installs. */
@@ -479,6 +510,7 @@ export type LocalDaemonMessage =
       claudeCredentials?: boolean;
       /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
       transcriptBackfill?: boolean;
+      subagentBackfill?: boolean;
       /** The daemon answers `dirs` (adds / removes an allowlisted directory when asked from Optio). */
       manageDirs?: boolean;
       /** The daemon runs agents through a model provider (`spec.provider`). */
@@ -487,6 +519,8 @@ export type LocalDaemonMessage =
       awsProfiles?: string[];
       /** The daemon answers `limits-refresh` (reads Codex's limits on request). */
       refreshLimits?: boolean;
+      /** The daemon answers `session-lookup` (finds a session to claim on the machine). */
+      claimSessions?: boolean;
       /**
        * The daemon answers its terminals' queries (cursor position, device
        * attributes, colors) itself and drops the viewers' answers: a program
@@ -513,6 +547,19 @@ export type LocalDaemonMessage =
       dirs?: LocalHostDir[];
       path?: string;
       error?: string;
+    }
+  /**
+   * Answer to `session-lookup`: the session as the machine found it — which
+   * agent wrote it, the allowlisted directory it ran in, and whether it
+   * still looks open in another terminal — or
+   * why it can't be claimed (`code`).
+   */
+  | {
+      type: "session-lookup-result";
+      requestId: string;
+      session?: LocalClaimableSession;
+      error?: string;
+      code?: LocalSessionLookupError;
     }
   /**
    * Answer to the server's `credentials` request: the machine's current
@@ -552,6 +599,7 @@ export type LocalDaemonMessage =
    * frame (in `seq` order). Sent as turns complete while the terminal runs
    * and flushed once more right before `exit`.
    */
+  | { type: "subagent"; terminalId: string; batch: SubagentBatch }
   | { type: "transcript"; terminalId: string; entries: LocalTranscriptEntry[] }
   /**
    * Answer to `transcript-request`: the whole conversation of a finished
@@ -562,6 +610,7 @@ export type LocalDaemonMessage =
    */
   | {
       type: "transcript-backfill";
+      subagent?: SubagentBatch;
       requestId: string;
       terminalId: string;
       entries: LocalTranscriptEntry[];
@@ -621,6 +670,9 @@ export type LocalServerMessage =
    */
   | {
       type: "transcript-request";
+      /** Recheck a claimed history before any later backfill. */
+      claimSession?: boolean;
+      subagentsOnly?: boolean;
       requestId: string;
       terminalId: string;
       agent: LocalAgentKind;
@@ -635,7 +687,52 @@ export type LocalServerMessage =
    * `dirs-result`.
    */
   | { type: "dirs"; requestId: string; op: LocalDirOp; path: string }
+  /**
+   * Find a Claude Code or Codex session started outside Optio, by its resume
+   * key, in the agent's own transcripts on the machine (`agent` narrows the
+   * search). Read-only: nothing is started. Only sent to daemons whose hello
+   * set `claimSessions`; answered with `session-lookup-result`.
+   */
+  | {
+      type: "session-lookup";
+      requestId: string;
+      sessionId: string;
+      agent?: LocalClaimAgent;
+    }
   | { type: "pong" };
+
+/** The agents whose sessions can be claimed: the two that resume by id. */
+export type LocalClaimAgent = "claude-code" | "codex";
+
+/** A session the machine found for `session-lookup`. */
+export interface LocalClaimableSession {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  /**
+   * The directory the session ran in, spelled as the allowlist spells it
+   * (the transcript's `cwd`, under one of the machine's allowlisted dirs).
+   * Absent with `code: "outside_allowlist"`, where `cwd` says where it ran.
+   */
+  dir?: string;
+  /** The working directory the transcript recorded. */
+  cwd: string;
+  /** When the transcript was last written (ISO). */
+  lastActivityAt?: string;
+  /**
+   * Why the session looks open in another terminal (a live `claude` process
+   * registered for it, a Codex holding its rollout open, a write in the last
+   * minute), or absent. Claiming it then would put two agents on one
+   * transcript.
+   */
+  live?: string;
+}
+
+/**
+ * Why a session can't be claimed: no transcript for that id on the machine,
+ * it ran in a directory the machine doesn't share with Optio, or that
+ * directory is gone.
+ */
+export type LocalSessionLookupError = "not_found" | "outside_allowlist" | "dir_missing";
 
 export type LocalDirOp = "add" | "remove";
 

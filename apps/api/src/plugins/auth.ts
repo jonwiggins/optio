@@ -4,6 +4,7 @@ import { validateSession, type SessionUser } from "../services/session-service.j
 import { validateApiKey } from "../services/api-key-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import { getUserRole, ensureUserHasWorkspace } from "../services/workspace-service.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
 import type { WorkspaceRole } from "@optio/shared";
 import { emitAuthFailureLog } from "../telemetry/logs.js";
 import { browserOriginAllowed } from "../utils/browser-origin.js";
@@ -11,6 +12,7 @@ import { browserOriginAllowed } from "../utils/browser-origin.js";
 declare module "fastify" {
   interface FastifyRequest {
     user?: SessionUser;
+    authenticatedByApiKey?: boolean;
   }
 }
 
@@ -52,12 +54,29 @@ export function requireRole(minimumRole: WorkspaceRole) {
 export async function requireDeploymentAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (isAuthDisabled()) return;
   if (!req.user) return reply.status(401).send({ error: "Authentication required" });
+  if (await callerIsDeploymentAdmin(req)) return;
+  return reply.status(403).send({ error: "Forbidden: requires a deployment admin" });
+}
+
+/**
+ * Whether the request's person passes `requireDeploymentAdmin`, for a route
+ * that shows a deployment admin more rather than refusing everyone else
+ * (everyone, with auth disabled: the local dev user acts as the admin).
+ */
+export async function callerIsDeploymentAdmin(req: FastifyRequest): Promise<boolean> {
+  return (await deploymentAdminAccess(req)).allowed;
+}
+
+/** Keep the designated role distinct from the temporary founding-workspace grant. */
+export async function deploymentAdminAccess(req: FastifyRequest) {
+  if (isAuthDisabled()) return { designated: true, allowed: true };
+  if (!req.user) return { designated: false, allowed: false };
   const { isDeploymentAdmin, hasDeploymentAdmin, isFoundingWorkspaceAdmin } =
     await import("../services/sign-in-config-service.js");
-  if (req.user && (await isDeploymentAdmin(req.user))) return;
-  if (req.user && !(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id)))
-    return;
-  return reply.status(403).send({ error: "Forbidden: requires a deployment admin" });
+  const designated = await isDeploymentAdmin(req.user);
+  const allowed =
+    designated || (!(await hasDeploymentAdmin()) && (await isFoundingWorkspaceAdmin(req.user.id)));
+  return { designated, allowed };
 }
 
 const SESSION_COOKIE_NAME = process.env.PUBLIC_URL?.startsWith("https://")
@@ -115,6 +134,7 @@ const PUBLIC_ROUTES = new Set([
   // MCP authenticates PATs / scoped run credentials itself, including read-only POSTs.
   "/api/mcp",
   "/api/health",
+  "/api/local/identity",
   "/api/config/schema.json",
   "/api/setup/status",
   "/api/notifications/vapid-public-key",
@@ -282,7 +302,8 @@ async function authPlugin(app: FastifyInstance) {
     }
 
     // PAT tokens (optio_pat_*) validated via api_keys table; session tokens via sessions table
-    const user = token.startsWith("optio_pat_")
+    req.authenticatedByApiKey = token.startsWith("optio_pat_");
+    const user = req.authenticatedByApiKey
       ? await validateApiKey(token)
       : await validateSession(token);
     if (!user) {
@@ -296,10 +317,12 @@ async function authPlugin(app: FastifyInstance) {
       parseCookie(req.headers.cookie, "optio_workspace");
     const workspaceId = requestedWorkspaceId || user.workspaceId;
 
-    const role = workspaceId ? await getUserRole(workspaceId, user.id) : null;
-    if (workspaceId && role) {
+    // A deployment admin acting here through the grant, not a membership:
+    // the workspace's activity log records it (once a day; never waited on).
+    const access = workspaceId ? await accessNotingDeploymentAdmin(workspaceId, user.id) : null;
+    if (workspaceId && access) {
       user.workspaceId = workspaceId;
-      user.workspaceRole = role;
+      user.workspaceRole = access.role;
     } else if (requestedWorkspaceId) {
       return reply.status(403).send({
         error: "Forbidden: not a member of requested workspace",

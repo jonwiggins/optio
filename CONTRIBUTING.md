@@ -96,7 +96,7 @@ chore: maintenance
 
 1. Fork the repo and create a feature branch
 2. Make your changes with tests
-3. Ensure `pnpm turbo typecheck` and `pnpm turbo test` pass (`pnpm check:push` runs the full pre-push gate)
+3. Ensure `pnpm turbo typecheck` and `pnpm turbo test` pass (`pnpm check:push` runs the pre-push gate: the fast checks the change reaches, with the integration, API e2e and browser suites left to PR CI; `pnpm check:push --heavy` runs those too)
 4. Submit a PR using the template
 5. Wait for CI to pass and a maintainer review
 

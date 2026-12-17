@@ -5,10 +5,13 @@
  * that belongs to the authenticated user; the instance it lands on becomes
  * the host's owner (local-relay.ts `claimHost`). See docs/optio-local.md.
  */
+import { storeSubagent } from "../services/local-subagent-service.js";
 import { deliverLimitsResult } from "../services/local-limits-service.js";
 import type { FastifyInstance } from "fastify";
 import type { LocalDaemonMessage } from "@optio/shared";
 import { logger } from "../logger.js";
+import { localChallenge, localProof } from "../services/local-identity.js";
+import { accessNotingDeploymentAdmin } from "../services/deployment-admin-audit.js";
 import { authenticateWs } from "./ws-auth.js";
 import { acceptWs } from "./ws-connection.js";
 import { isMessageWithinSizeLimit, WS_CLOSE_MESSAGE_TOO_LARGE } from "./ws-limits.js";
@@ -27,6 +30,7 @@ import {
   maybeRefreshOnHello,
 } from "../services/local-auth-refresh-service.js";
 import { deliverDirsResult } from "../services/local-dirs-service.js";
+import { deliverSessionLookupResult } from "../services/local-claim-service.js";
 import { saneGrid } from "../services/local-grid.js";
 
 const HELLO_TIMEOUT_MS = 10_000;
@@ -50,6 +54,9 @@ async function deliverReply(hostId: string, msg: relay.DaemonReply): Promise<voi
     case "transcript-backfill":
       await terminalService.handleTranscriptBackfill(hostId, msg);
       return;
+    case "session-lookup-result":
+      deliverSessionLookupResult(hostId, msg);
+      return;
   }
 }
 
@@ -69,6 +76,42 @@ export async function localDaemonWs(app: FastifyInstance) {
     const user = await authenticateWs(socket, req);
     if (!user) return conn.discard();
     if (conn.closed) return;
+
+    // New clients verify this socket before disclosing any Local resources.
+    // Older clients continue to send their hello immediately.
+    const challenge = req.headers["x-optio-local-challenge"];
+    const intended = req.headers["x-optio-local-host"];
+    if (challenge !== undefined || intended !== undefined) {
+      if (
+        typeof challenge !== "string" ||
+        !localChallenge.test(challenge) ||
+        typeof intended !== "string" ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(intended)
+      ) {
+        socket.close(4403, "Invalid Local challenge");
+        return conn.discard();
+      }
+      const target = await getHost(intended);
+      if (
+        !target ||
+        !canAccessHost(target, user.id) ||
+        (target.userId &&
+          (!target.workspaceId ||
+            !["admin", "member"].includes(
+              (await accessNotingDeploymentAdmin(target.workspaceId, user.id))?.role ?? "",
+            )))
+      ) {
+        socket.close(4403, "Local pairing unavailable");
+        return conn.discard();
+      }
+      if (conn.closed) return;
+      socket.send(
+        JSON.stringify({
+          type: "identity",
+          ...(await localProof(challenge, [target.id, target.userId, target.workspaceId])),
+        }),
+      );
+    }
 
     let hostId: string | null = null;
     const log = logger.child({ ws: "local-daemon" });
@@ -106,7 +149,7 @@ export async function localDaemonWs(app: FastifyInstance) {
       if (msg.type === "hello") {
         if (hostId) return; // duplicate hello
         const host = await getHost(msg.hostId);
-        if (!host || !canAccessHost(host, user!.id)) {
+        if (!host || (intended && host.id !== intended) || !canAccessHost(host, user!.id)) {
           socket.close(4403, "Unknown host or not yours — run `optio local up` to re-register");
           return;
         }
@@ -122,10 +165,12 @@ export async function localDaemonWs(app: FastifyInstance) {
         relay.registerDaemon(host.id, host.userId, socket, {
           claudeCredentials: msg.claudeCredentials === true,
           transcriptBackfill: msg.transcriptBackfill === true,
+          subagentBackfill: msg.subagentBackfill === true,
           manageDirs: msg.manageDirs === true,
           modelProviders: msg.modelProviders === true,
           refreshLimits: msg.refreshLimits === true,
           answersQueries: msg.answersQueries === true,
+          claimSessions: msg.claimSessions === true,
         });
         // The host's lease and bus channel: from here every API instance
         // routes this host's frames to this socket.
@@ -226,6 +271,9 @@ export async function localDaemonWs(app: FastifyInstance) {
         case "usage":
           await terminalService.handleUsage(hostId, msg.terminalId, msg.usage);
           return;
+        case "subagent":
+          await storeSubagent(hostId, msg.terminalId, msg.batch);
+          return;
         case "transcript":
           await terminalService.handleTranscript(hostId, msg.terminalId, msg.entries);
           return;
@@ -242,6 +290,7 @@ export async function localDaemonWs(app: FastifyInstance) {
         case "dirs-result":
         case "limits-refresh-result":
         case "transcript-backfill":
+        case "session-lookup-result":
           // Asked from another instance: the answer goes back there.
           if (relay.forwardDaemonReply(hostId, msg)) return;
           await deliverReply(hostId, msg);

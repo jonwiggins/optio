@@ -5,7 +5,7 @@ provider hosts, made from your template, image or repository. Optio creates
 (or starts) the workspace, the workspace pairs itself with Optio as a
 machine, and the agent runs there the way work runs on a paired laptop
 ([optio-local.md](optio-local.md)): in that environment, with its tools and
-network. The workspace needs only Node.js 20+, git, curl and the agent CLI;
+network. The workspace needs only Node.js 22.12+, git, curl and the agent CLI;
 Optio brings its own CLI.
 
 Four providers, each one a connection type:
@@ -127,7 +127,7 @@ Optio filled the parameters:
 
 ```sh
 if [ -n "${OPTIO_TOKEN:-}" ]; then
-  curl -fsSL "${OPTIO_SERVER}/api/cli/install.sh" | sh      # ~/.optio/bin/optio (Node 20+)
+  curl -fsSL "${OPTIO_SERVER}/api/cli/install.sh" | sh      # ~/.optio/bin/optio (Node 22.12+)
   export OPTIO_LOCAL_HOST_ID OPTIO_LOCAL_HOSTNAME="${CODER_WORKSPACE_NAME}"
   nohup ~/.optio/bin/optio --server "$OPTIO_SERVER"  local up \
     --no-remote-dirs --dir "${OPTIO_CHECKOUT_DIR:-/home/coder/repo}" --name "$OPTIO_LOCAL_HOSTNAME" \
@@ -156,7 +156,7 @@ complete Kubernetes template, including a private CA for the workspace.
 | Default checkout      | `/home/daytona/repo`                                                                                                                                                                                                                                 |
 
 Daytona counts the auto-stop interval from the sandbox's last activity.
-The snapshot's image needs Node.js 20+, git, curl (or wget), tar and the agent CLI.
+The snapshot's image needs Node.js 22.12+, git, curl (or wget), tar and the agent CLI.
 
 ### E2B
 

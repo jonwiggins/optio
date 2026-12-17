@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { Redis } from "ioredis";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../db/client.js";
 import { persistentAgents, taskEvents, users, workspaceMembers } from "../db/schema.js";
 import { createApiKey } from "../services/api-key-service.js";
+import authPlugin from "../plugins/auth.js";
+import { workflowRoutes } from "../routes/workflows.js";
+import { listActions } from "../services/optio-action-service.js";
 import { globalEventFor } from "../services/event-visibility.js";
 import { getRecentEvents } from "../services/task-service.js";
 import {
@@ -157,6 +161,62 @@ describe("event and log visibility", () => {
         actor(),
       ),
     ).toBeNull();
+  });
+
+  it("publishes a Job created by the auth-disabled operator to its socket only", async () => {
+    process.env.OPTIO_AUTH_DISABLED = "true";
+    const local = await listenWsApp([
+      eventsWs,
+      async (server) => {
+        server.setValidatorCompiler(validatorCompiler);
+        server.setSerializerCompiler(serializerCompiler);
+        await server.register(authPlugin);
+        await workflowRoutes(server);
+      },
+    ]);
+    const client = new WsTestClient(`${local.wsBase}/ws/events`);
+    try {
+      await client.opened;
+      // A successful upgrade can precede the Redis subscription.
+      const task = await insertTask({ workspaceId: null });
+      await expect
+        .poll(async () => {
+          await redis.publish(
+            "optio:events",
+            JSON.stringify({ type: "task:created", taskId: task.id }),
+          );
+          return client.frames.some((f) => f.taskId === task.id);
+        })
+        .toBe(true);
+      const res = await local.app.inject({
+        method: "POST",
+        url: "/api/jobs",
+        payload: { name: `Local ${randomUUID()}`, promptTemplate: "hello" },
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      const id = res.json().workflow.id;
+      const event = await client.next((f) => f.type === "activity:new" && f.resourceId === id);
+      expect(event.action).toBe("workflow.create");
+      expect(event).not.toHaveProperty("audience");
+      expect(
+        (await listActions("unscoped", { action: "workflow.create" })).actions.some(
+          (a) => a.result?.id === id,
+        ),
+      ).toBe(true);
+    } finally {
+      await client.close();
+      await local.app.close();
+      process.env.OPTIO_AUTH_DISABLED = "false";
+    }
+    // A later deployment admin must not inherit local audit records.
+    expect(
+      (
+        await listActions(
+          { workspaceId, viewerId: userId, includeDeployment: true },
+          { action: "workflow.create" },
+        )
+      ).total,
+    ).toBe(0);
   });
 
   it("drops unscoped activity and log payloads from the global socket, while forwarding authorized state events", async () => {

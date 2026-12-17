@@ -7,7 +7,10 @@
  * types on create.
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { readFileSync } from "node:fs";
+import { eq, sql } from "drizzle-orm";
+import { SELF_SECRET_TRIGGER_TYPES } from "@optio/shared";
+import { verifyTriggerSecret } from "../utils/webhook-signature.js";
 import { db } from "../db/client.js";
 import { tasks, workflowRuns, workflowTriggers } from "../db/schema.js";
 import * as triggerService from "./trigger-service.js";
@@ -15,7 +18,11 @@ import { taskQueue } from "../workers/task-worker.js";
 import { workflowRunQueue } from "../workers/workflow-worker.js";
 import { reconcileQueue } from "./reconcile-queue.js";
 import { getRedisClient } from "./event-bus.js";
-import { insertTaskConfig, insertWorkflow } from "../test-utils/integration/fixtures.js";
+import {
+  insertTaskConfig,
+  insertWorkflow,
+  insertWorkflowTrigger,
+} from "../test-utils/integration/fixtures.js";
 
 afterAll(async () => {
   await Promise.allSettled([
@@ -213,7 +220,36 @@ describe("Jira event triggers (fireEventTriggers)", () => {
 });
 
 describe("self-secret triggers (Alertmanager, Datadog)", () => {
-  it("createTrigger mints a secret for each, kept on the row and hidden from reads", async () => {
+  it("migrates existing bearer tokens once and leaves signing keys unchanged", async () => {
+    const job = await insertWorkflow();
+    const secret = "existing-ä-key";
+    const rows = await Promise.all(
+      [...SELF_SECRET_TRIGGER_TYPES, "webhook"].map((type) =>
+        insertWorkflowTrigger(job.id, { type, config: { secret, path: "keep" } }),
+      ),
+    );
+    const migration = readFileSync(
+      new URL("../db/migrations/1797041800_trigger_secret_digests.sql", import.meta.url),
+      "utf8",
+    );
+    await db.execute(sql.raw(migration));
+    await db.execute(sql.raw(migration));
+    for (const row of rows) {
+      const stored = await triggerService.getTrigger(row.id);
+      if (row.type === "webhook") {
+        expect(stored?.config).toEqual(row.config);
+        continue;
+      }
+      expect(JSON.stringify(stored)).not.toContain(secret);
+      expect(verifyTriggerSecret(secret, stored?.config?.secret)).toBe(true);
+      expect(triggerService.publicTrigger(stored!).config).toEqual({
+        path: "keep",
+        hasSecret: true,
+      });
+    }
+  });
+
+  it("createTrigger returns the token once and stores only its verifier", async () => {
     const job = await insertWorkflow({ promptTemplate: "p" });
     for (const type of ["alertmanager", "datadog"] as const) {
       const row = await triggerService.createTrigger({
@@ -224,7 +260,9 @@ describe("self-secret triggers (Alertmanager, Datadog)", () => {
       });
       const config = row.config as Record<string, unknown>;
       expect(config.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
-      expect(triggerService.publicTrigger(row).config).toEqual({
+      const stored = await triggerService.getTrigger(row.id);
+      expect(verifyTriggerSecret(config.secret as string, stored?.config?.secret)).toBe(true);
+      expect(triggerService.publicTrigger(stored!).config).toEqual({
         events: config.events,
         hasSecret: true,
       });

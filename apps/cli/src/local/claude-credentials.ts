@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
-import { runInLoginShell } from "./cli-probes.js";
+import { scrubSpawnEnv } from "./terminal-manager.js";
 
 /**
  * The machine's own Claude Code login, for refreshing the cluster's
@@ -35,8 +35,15 @@ const RENEW_TIMEOUT_MS = 90_000;
  * short turn on the smallest model, no tools, no session file. Run in a
  * scratch directory so no project's CLAUDE.md or hooks come along.
  */
-const RENEW_COMMAND =
-  'claude -p "Reply with only the word OK." --model haiku --max-turns 1 --no-session-persistence';
+const RENEW_ARGS = [
+  "-p",
+  "Reply with only the word OK.",
+  "--model",
+  "haiku",
+  "--max-turns",
+  "1",
+  "--no-session-persistence",
+];
 
 function credentialsFilePath(): string {
   const dir = process.env.CLAUDE_CONFIG_DIR || join(os.homedir(), ".claude");
@@ -107,16 +114,23 @@ export function credentialsExpireSoon(creds: ClaudeCredentials, now = Date.now()
 }
 
 /**
- * Make this machine's Claude Code renew its login: `RENEW_COMMAND` in a
- * scratch directory, through the login shell a spawn would use (so it is the
- * same `claude`). Claude Code refreshes an expired access token with its
+ * Renew the login with a fixed executable and arguments in a scratch
+ * directory. A refresh grant never starts an interactive or login shell. Claude Code refreshes an expired access token with its
  * refresh token before its first request and writes the new one where
  * `claude login` does. Resolves to the failure's message, or null.
  */
-export async function renewClaudeLogin(): Promise<string | null> {
+async function renewClaudeLogin(): Promise<string | null> {
   const dir = await mkdtemp(join(os.tmpdir(), "optio-claude-renew-"));
   try {
-    await runInLoginShell(RENEW_COMMAND, RENEW_TIMEOUT_MS, dir);
+    await new Promise<void>((resolve, reject) => {
+      const child = execFile(
+        "claude",
+        RENEW_ARGS,
+        { cwd: dir, timeout: RENEW_TIMEOUT_MS, env: scrubSpawnEnv(process.env) },
+        (err) => (err ? reject(err) : resolve()),
+      );
+      child.stdin?.end();
+    });
     return null;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

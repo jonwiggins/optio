@@ -995,6 +995,69 @@
       "when": 1795992000000,
       "tag": "1795992000_ticket_provider_workspace",
       "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797010000000,
+      "tag": "1797010000_local_subagents",
+      "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1797036139000,
+      "tag": "1797036139_activity_workspace_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797039044000,
+      "tag": "1797039044_local_terminal_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 145,
+      "version": "7",
+      "when": 1797039303000,
+      "tag": "1797039303_action_audience",
+      "breakpoints": true
+    },
+    {
+      "idx": 146,
+      "version": "7",
+      "when": 1797041800000,
+      "tag": "1797041800_trigger_secret_digests",
+      "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1797041801000,
+      "tag": "1797041801_trigger_signing_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1797212640000,
+      "tag": "1797212640_ask_preview_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1797215954000,
+      "tag": "1797215954_repo_worktree_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797219217000,
+      "tag": "1797219217_repo_pod_scope",
+      "breakpoints": true
     }
   ]
 }

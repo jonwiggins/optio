@@ -159,6 +159,7 @@ describe("deployment administration boundary", () => {
     ["GET", "/api/cluster/overview"],
     ["GET", "/api/cluster/health-events"],
     ["POST", "/api/cluster/update"],
+    ["GET", "/api/cluster/update-plan"],
   ] as const)("rejects a workspace admin on %s %s", async (method, url) => {
     mockIsDeploymentAdmin.mockResolvedValue(false);
     const app = await buildTestApp();

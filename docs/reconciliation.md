@@ -68,6 +68,8 @@ The repo decision function evaluates capacity, dependency state, pod health, PR 
 | `deferWithBackoff` | A required read failed; defer and retry with exponential backoff   |
 | `noop`             | The world matches the desired state                                |
 
+A run in `pr_opened` can still have its agent working (a run moves there as soon as its PR url is known). While the run is attached and its last activity is within the stall threshold, the decision is `noop` (`agent_still_running`): review, auto-merge, auto-resume and the `needs_attention` flag wait. A merged or closed PR is settled without waiting.
+
 ### Standalone runs (`workflow_runs` table)
 
 States: `queued`, `running`, `completed`, `failed`. Simpler — the decision function reads pod state and decides whether to enqueue the agent, transition, or back off.
@@ -116,11 +118,20 @@ The reconciler decides from `snapshot.execution` (the row's attachment; the open
 | `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`         |
 | `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                |
 | `running`                                    | attached                                          | Stall detection as before — **only while attached**; an unattached run is re-attached first                                                                                                         |
+| `pr_opened`                                  | attached, active within the stall threshold       | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent stops holding either                |
 | any active state, pod `error` / `terminated` | any                                               | The existing pod-death transition                                                                                                                                                                   |
 
 The executor applies `reattach` under the version CAS without writing anything (`updated_at = updated_at`), so a worker finishing the run at the same moment never loses its own CAS. The attach job's id dedupes every pass that saw the same expiry; jobs are removed when done, so the next expiry gets a new one.
 
 A worker's job lasts as long as its stream, so the run queues use `lockDuration` 60 s and `stalledInterval` 30 s; a stale BullMQ re-delivery is a no-op (the run is no longer queued, or its claim CAS loses). Cancelling a run (any kind) signals its process group from whichever instance took the request (`signalRun`: the pod and run directory from the database); a mid-run message to a task is appended to its agent's stdin by the route (`task-message-delivery.ts`); the reconciler's stall and pod-death failures stop a still-running agent the same way. A boot fails nothing: it re-enqueues `queued` work, repairs pod slot counts, sweeps expired attachments and kicks a resync.
+
+### When Claude Code returns a result but stays open
+
+A background command can keep the CLI running after a successful turn. On Docker and Kubernetes, Optio closes stdin when Claude Code returns a result. If a running repo task or PR review stays quiet and open for another minute, Optio adds a warning to the run log. Check the background work and cancel manually if appropriate. This warning leaves the process running by default. Ordinary stall detection and manual cancellation continue to apply.
+
+To request one TERM after sustained silence, set `OPTIO_CLAUDE_RESULT_STOP_MS` on the API to a whole number from `120000` through `86400000` milliseconds. For example, `180000` gives the agent about three minutes after its result and at least two minutes after the warning. Choose a delay below the deployment’s ordinary stall threshold. Missing or invalid values leave the new stop disabled.
+
+Any subsequent output byte cancels the pending stop. The stop also skips runs that received additional input. The API rechecks the current attempt, lease and state, and the pod checks output, stderr activity, closed stdin, supervisor identity and the exit file. Optio continues reading the actual exit and uses the existing result logic. This applies only to completed Claude Code turns in headless repo tasks and PR reviews. Planning and approval waits, review chat, terminals, Local agents, Jobs, persistent agents and other harnesses are excluded.
 
 ## Producers
 
@@ -185,11 +196,22 @@ Decision logic is exhaustively tested in `packages/shared/src/reconcile/*.test.t
 
 ## Debugging a decision
 
-Each decision emits a `reconcile.decision` log line:
+Each decision emits a `reconcile.decision` log line. For example, a PR read
+failure can produce the following entry.
 
-```
-{ kind: "repo", id: "...", action: "transition", from: "running",
-  to: "pr_opened", reason: "pr-detected", outcome: "applied" }
+```json
+{
+  "ref": { "kind": "repo", "id": "..." },
+  "decision": "deferWithBackoff",
+  "decisionReason": "world_read_failed:pr",
+  "outcome": "applied",
+  "outcomeReason": "backoff_written"
+}
 ```
 
-`outcome` is one of `applied`, `shadow`, `stale` (CAS failed, re-enqueued), `deferred` (backoff), or `error`. To understand why the reconciler chose an action, find the matching `reconcile.snapshot` log immediately preceding it — it contains the inputs the decision function saw.
+Search for `reconcile.pr_read_failed` with the same `runId` to find the retry
+deadline and, for GitHub and GitLab HTTP errors, the status and any known
+cause. Raw responses may contain sensitive data and stay out of these logs.
+A task in `pr_opened` also gets a warning in its own log when the reconciler
+records the delay. Polls during the delay report `reconcile_backoff_active`
+without adding another warning. See [GitHub token permissions](pull-requests.md#fine-grained-github-tokens-for-pr-monitoring).

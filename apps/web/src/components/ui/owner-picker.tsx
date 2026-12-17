@@ -19,6 +19,7 @@ export function OwnerPicker({
   orgHint,
   privateHint,
   label = "Owner",
+  compact = false,
   disabledReason,
   size = "sm",
 }: {
@@ -33,6 +34,7 @@ export function OwnerPicker({
   orgHint?: string;
   privateHint?: string;
   label?: string | null;
+  compact?: boolean;
   /** Lock the whole choice (e.g. a saved row whose scope can't move), with the reason. */
   disabledReason?: string | null;
   size?: "sm" | "md";
@@ -43,7 +45,7 @@ export function OwnerPicker({
         `Only you see this ${what}, and only your work can use it. Admins see that it exists.`)
       : (orgHint ?? `Everyone in the workspace sees and can use this ${what}.`);
   return (
-    <div>
+    <div className={compact ? "flex flex-wrap items-center gap-x-2 gap-y-1" : undefined}>
       {label && <span className="block text-xs text-text-muted mb-1">{label}</span>}
       <Segmented
         aria-label={label ?? "Owner"}
@@ -70,7 +72,15 @@ export function OwnerPicker({
           },
         ]}
       />
-      <p className="text-[11px] text-text-muted/80 mt-1.5">{hint}</p>
+      <p
+        className={
+          compact
+            ? "w-full text-[11px] text-text-muted/80"
+            : "text-[11px] text-text-muted/80 mt-1.5"
+        }
+      >
+        {hint}
+      </p>
     </div>
   );
 }

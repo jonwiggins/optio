@@ -28,12 +28,9 @@ workspaces:
 onboarding:
   enabled: false
 
-# The release check and in-app update (OPTIO_UPDATE_CHECK). On: the API asks
-# ghcr.io for newer releases, the Overview offers an update banner and deployment
-# admins can roll the API to a new tag from it. Off: no request to any registry,
-# no banner, and POST /api/cluster/update is refused. Turn it off when the
-# cluster has no route to the internet or upgrades only through Helm / Zarf
-# (docs/air-gapped.md).
+# The API queries api.github.com for the latest published release and
+# offers a read-only preview. Set false to skip the request and hide
+# the banner on managed or offline deployments (docs/air-gapped.md).
 updates:
   check: true
 
@@ -176,6 +173,24 @@ optio:
 # GITLAB_, OIDC_ISSUER_URL/OIDC_CLIENT_ID/OIDC_CLIENT_SECRET).
 existingSecrets: {}
 
+# Docker-in-Docker repo pods (a repo's `dockerInDocker`, allowed per workspace
+# by a workspace admin's `allowDockerInDocker`).
+dockerInDocker:
+  # Off (default): DinD pods get the base spec, SYS_CHROOT in a pod user
+  # namespace. On: they get the spec that runs rootful dockerd (uid 0, Docker's
+  # default capabilities plus SYS_ADMIN / SYS_PTRACE / NET_ADMIN, Unconfined
+  # seccomp and AppArmor), which is kept off the node only by the pod's user
+  # namespace (hostUsers: false). Turn it on only on a cluster that runs pods
+  # in user namespaces (Kubernetes 1.33+, a container runtime with support,
+  # not dropped by an admission policy). Optio checks anyway: it refuses a pod
+  # whose stored spec lost hostUsers: false, and each such pod has an init
+  # container that refuses to start it in the node's user namespace.
+  # Sets OPTIO_DIND_PRIVILEGED on the API. See docs/production-eks.md.
+  privileged: false
+  # Behind TLS-inspecting networks put the PEM CA here so registry pulls don't
+  # die at x509 (dind-entrypoint.sh installs it). Empty = no ConfigMap, no CA volume.
+  caCert: ""
+
 agent:
   # Separate identity from the API's Kubernetes administrator service account.
   # Attach an EKS Pod Identity/IRSA role here only when agents need AWS access.
@@ -248,6 +263,13 @@ agent:
     maxSizeTotalGi: 200               # Max total cache size across all dirs per repo
   # Repo init timeout (how long to wait for clone to complete)
   repoInitTimeoutMs: 120000           # 2 min default; increase for large repos
+  # What a repo's pods are shared across (OPTIO_POD_SCOPE), unless the repo
+  # says otherwise (repo settings → Pods, or podScope in a Repo manifest):
+  #   repo — one long-lived pod per repo and execution boundary, a worktree
+  #          per run (fast; runs of one owner share the pod).
+  #   run  — every task and PR review gets a pod of its own with a fresh
+  #          clone, removed with its volumes once idle.
+  podScope: repo
   # Who agents commit as (GIT_BOT_NAME / GIT_BOT_EMAIL on the API, which hands
   # them to agent pods). Empty preserves the GitHub App bot / Optio Agent default.
   git:
@@ -402,8 +424,15 @@ postgresql:
   auth:
     database: optio
     username: optio
-    # REQUIRED when auth is enabled. Override this in production.
+    # REQUIRED when auth is enabled, unless existingSecret is set. Override this in production.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no credentials Secret of its own, so
+    # nothing secret ends up in values or in `helm template` output (GitOps).
+    # DATABASE_URL then carries no password: the API and the backup job read
+    # it from PGPASSWORD.
+    existingSecret: ""
+    existingSecretKey: POSTGRES_PASSWORD
   # TLS encryption for the in-cluster Postgres connection.
   # When enabled, a self-signed CA + server cert are generated at install time
   # and the DATABASE_URL is configured with sslmode=verify-full.
@@ -472,6 +501,11 @@ redis:
     # Leave empty to auto-generate a 32-char password at install time.
     # The password is stored in a K8s Secret and persisted across upgrades.
     password: ""
+    # Name of an existing Secret holding the password, used instead of
+    # `password`. The chart then renders no auth Secret of its own, so nothing
+    # secret or random ends up in values or in `helm template` output (GitOps).
+    existingSecret: ""
+    existingSecretKey: REDIS_PASSWORD
   # Keep Redis state on a PVC (append-only file) so BullMQ's delayed and
   # in-flight jobs and short-lived keys survive a Redis pod restart or the
   # cluster's nodes scaling to zero. Off by default: Redis is then in-memory
@@ -626,6 +660,14 @@ auth:
     maxHours: 0       # a session ends this long after sign-in, 1-720 (OPTIO_SESSION_MAX_HOURS)
     idleMinutes: 0    # a session unused this long ends, 5-10080 (OPTIO_SESSION_IDLE_MINUTES)
   cliKeyMaxDays: 0    # a new CLI key expires after this, 1-3650 (OPTIO_CLI_KEY_MAX_DAYS)
+  # Make deployment admins also admins of every workspace, including ones they
+  # don't belong to (the deployment's "Optio admin"): each workspace's members
+  # list shows them (with their emails) and its activity log records their
+  # access. Off: they act only in workspaces they're members of.
+  # null (the default): Settings → Access decides, off until turned on there.
+  # true or false: this config decides, and Settings → Access shows it greyed
+  # out (docs/sign-in.md). (OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES)
+  deploymentAdminsAllWorkspaces: null
   # OAuth provider credentials — optional (see above).
   github:
     clientId: ""
@@ -687,9 +729,12 @@ auth:
     requireTls: false
 
 # ──────────────────────────────────────────────────────────────────────────────
-# GitHub webhook signature validation
+# Inbound webhook authentication
 # ──────────────────────────────────────────────────────────────────────────────
 webhook:
+  # Block POST /api/hooks/<path> without a configured HMAC key, including
+  # existing triggers. Configure senders before enabling this.
+  requireSigned: false
   # The receivers (/api/webhooks/github, /api/webhooks/slack/events,
   # /api/webhooks/slack/actions, /api/webhooks/linear, /api/webhooks/pagerduty,
   # /api/webhooks/gitlab, /api/webhooks/jira, /api/webhooks/sentry) take no
@@ -996,6 +1041,17 @@ metrics:
     labels:
       grafana_dashboard: "1"
     annotations: {}
+
+# Retention for what finished work leaves behind (docs/log-retention.md).
+retention:
+  # Days after which the logs, session transcripts and prompts of finished
+  # work are deleted, in every workspace (the run rows, their cost and the
+  # audit trail stay). Unset (the default): deployment admins choose on
+  # Settings -> Access -> Run retention, which keeps everything until they do.
+  # Set, it wins over the app, which then shows it read-only: whole days from
+  # 1 to 36500, or 0 to keep everything; any other value also keeps
+  # everything (with a warning in the API log). (OPTIO_RUN_LOG_RETENTION_DAYS)
+  runLogsDays: null
 
 # Starter prompts are added only on demand unless enabled here.
 prompts:
