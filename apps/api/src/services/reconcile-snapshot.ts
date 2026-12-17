@@ -584,6 +584,15 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
   const repoConfig = await loadRepoSettings(row.repoUrl, row.workspaceId ?? null);
   const maxAutoRereviews = repoConfig?.maxAutoResumes ?? parseIntEnv("OPTIO_MAX_AUTO_RESUMES", 10);
 
+  const recentAutoRereviewCount = await countRecentAutoRereviews(row.id).catch(() => 0);
+  const [prResult, activeRun, status] = await Promise.all([
+    loadPrStatusForReview(row).catch((err) => {
+      readErrors.push({ source: "pr", message: String(err) });
+      return null;
+    }),
+    loadActiveReviewRun(row.id),
+    buildPrReviewStatus(row, recentAutoRereviewCount),
+  ]);
   const run: Run = {
     kind: "pr-review",
     ref,
@@ -591,7 +600,7 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
       autoSubmitOnReady: false, // read below
       maxAutoRereviews,
     }),
-    status: await buildPrReviewStatus(row),
+    status,
   };
 
   // Auto-submit is encoded in repos.externalReviewMode === 'on_pr_post'.
@@ -602,15 +611,6 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
     autoSubmitOnReady,
   };
   const runWithAuto: Run = { ...run, spec: specWithAuto };
-
-  const [prResult, recentAutoRereviewCount, activeRun] = await Promise.all([
-    loadPrStatusForReview(row).catch((err) => {
-      readErrors.push({ source: "pr", message: String(err) });
-      return null;
-    }),
-    countRecentAutoRereviews(row.id).catch(() => 0),
-    loadActiveReviewRun(row.id),
-  ]);
 
   const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
 
@@ -681,7 +681,10 @@ function buildPrReviewSpec(
   };
 }
 
-async function buildPrReviewStatus(row: typeof prReviews.$inferSelect): Promise<PrReviewRunStatus> {
+async function buildPrReviewStatus(
+  row: typeof prReviews.$inferSelect,
+  recentAutoRereviewCount: number,
+): Promise<PrReviewRunStatus> {
   const [latestRun] = await db
     .select()
     .from(prReviewRuns)
@@ -695,13 +698,17 @@ async function buildPrReviewStatus(row: typeof prReviews.$inferSelect): Promise<
     summary: row.summary ?? null,
     fileComments: row.fileComments ?? null,
     submittedAt: row.submittedAt ?? null,
-    errorMessage: row.errorMessage ?? null,
+    // The worker writes a start failure to the run and the event, not to the
+    // parent row: transitionPrReview only stamps state and updatedAt.
+    errorMessage:
+      latestRun?.state === PrReviewRunState.FAILED && latestRun.errorMessage
+        ? latestRun.errorMessage
+        : (row.errorMessage ?? null),
     controlIntent:
       row.controlIntent === "cancel" || row.controlIntent === "rereview" ? row.controlIntent : null,
     latestRunKind: (latestRun?.kind as PrReviewRunKind) ?? null,
     latestRunState: (latestRun?.state as PrReviewRunState) ?? null,
-    // Seeded downstream via settings.recentAutoResumeCount.
-    recentAutoRereviewCount: 0,
+    recentAutoRereviewCount,
     reconcileBackoffUntil: row.reconcileBackoffUntil ?? null,
     reconcileAttempts: row.reconcileAttempts ?? 0,
     updatedAt: row.updatedAt,
@@ -747,7 +754,8 @@ async function countRecentAutoRereviews(prReviewId: string): Promise<number> {
     .from(prReviewEvents)
     .where(
       sql`${prReviewEvents.prReviewId} = ${prReviewId}
-        AND ${prReviewEvents.trigger} LIKE 'auto_rereview_%'
+        AND (${prReviewEvents.trigger} LIKE 'auto_rereview_%'
+             OR ${prReviewEvents.trigger} IN ('auto_relaunch', 'auto_relaunch_transient_start_failure'))
         AND ${prReviewEvents.createdAt} > COALESCE(
           (SELECT MAX(e2.created_at) FROM pr_review_events e2
            WHERE e2.pr_review_id = ${prReviewId}

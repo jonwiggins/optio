@@ -122,23 +122,24 @@ function mockDb(reviews: Review[]) {
   });
 }
 
-describe("sweepExternalPrs — failed auto review relaunch", () => {
+describe("sweepExternalPrs — failed auto reviews are left to the reconciler", () => {
   beforeEach(() => {
     launchMock.mockReset().mockResolvedValue({ review: failedAutoReview(), raced: false });
     warn.mockReset();
   });
 
-  it("relaunches a failed auto review whose head is unchanged", async () => {
+  it("does not relaunch a failed auto review with a transient start error", async () => {
     mockDb([failedAutoReview()]);
     const { sweepExternalPrs } = await import("./external-pr-review-worker.js");
     await sweepExternalPrs();
-    expect(launchMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        prUrl: PR.url,
-        origin: "auto",
-        seenVersion: UPDATED,
-      }),
-    );
+    expect(launchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not relaunch a failed auto review with a permanent error", async () => {
+    mockDb([{ ...failedAutoReview(), errorMessage: "RunStartError never happened: model error" }]);
+    const { sweepExternalPrs } = await import("./external-pr-review-worker.js");
+    await sweepExternalPrs();
+    expect(launchMock).not.toHaveBeenCalled();
   });
 
   it("does not relaunch a failed manual review", async () => {

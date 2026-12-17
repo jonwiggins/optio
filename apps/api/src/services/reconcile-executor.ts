@@ -1119,6 +1119,9 @@ async function applyLaunchReviewRun(
     await enqueueReviewRun(prReviewId, action.runKind, {
       prompt: action.prompt,
       resumeSessionId: action.resumeSessionId,
+      // Persist why the run was launched: the snapshot's retry budget counts
+      // auto relaunch events, and must not count user-initiated ones.
+      trigger: action.trigger,
     });
     return { status: "applied", reason: `launch_${action.runKind}` };
   } catch (err) {

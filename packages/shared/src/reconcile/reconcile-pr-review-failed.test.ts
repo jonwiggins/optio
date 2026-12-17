@@ -1,34 +1,34 @@
 import { describe, it, expect } from "vitest";
 import { reconcilePrReview } from "./reconcile-pr-review.js";
-import type {
-  PrReviewRunStatus,
-  PrStatus,
-  Run,
-  WorldSnapshot,
-} from "./types.js";
+import type { PrReviewRunSpec, PrReviewRunStatus, PrStatus, Run, WorldSnapshot } from "./types.js";
 import { PrReviewState, PrReviewRunState } from "../types/pr-review.js";
 
 const NOW = new Date("2026-12-07T12:00:00Z");
 const ago = (ms: number) => new Date(NOW.getTime() - ms);
 
-function reviewRun(status: Partial<PrReviewRunStatus>): Run {
+const BASE_SPEC: PrReviewRunSpec = {
+  prUrl: "https://github.com/acme/repo/pull/88",
+  prNumber: 88,
+  repoOwner: "acme",
+  repoName: "repo",
+  repoUrl: "https://github.com/acme/repo",
+  workspaceId: null,
+  origin: "auto",
+  userEngaged: false,
+  autoSubmitted: false,
+  headSha: "abc",
+  autoSubmitOnReady: false,
+  maxAutoRereviews: 3,
+};
+
+function reviewRun(
+  status: Partial<PrReviewRunStatus> = {},
+  spec: Partial<PrReviewRunSpec> = {},
+): Run {
   return {
     kind: "pr-review",
     ref: { kind: "pr-review", id: "review-1" },
-    spec: {
-      prUrl: "https://github.com/acme/repo/pull/88",
-      prNumber: 88,
-      repoOwner: "acme",
-      repoName: "repo",
-      repoUrl: "https://github.com/acme/repo",
-      workspaceId: null,
-      origin: "auto",
-      userEngaged: false,
-      autoSubmitted: false,
-      headSha: "abc",
-      autoSubmitOnReady: false,
-      maxAutoRereviews: 3,
-    },
+    spec: { ...BASE_SPEC, ...spec },
     status: {
       state: PrReviewState.FAILED,
       verdict: null,
@@ -89,7 +89,7 @@ function world(run: Run, extras: Partial<WorldSnapshot> = {}): WorldSnapshot {
 
 describe("reconcilePrReview — FAILED relaunch", () => {
   it("auto review that failed with a transient start error relaunches", () => {
-    const action = reconcilePrReview(world(reviewRun({})));
+    const action = reconcilePrReview(world(reviewRun()));
     expect(action.kind).toBe("launchReviewRun");
     if (action.kind === "launchReviewRun") {
       expect(action.runKind).toBe("rereview");
@@ -98,44 +98,26 @@ describe("reconcilePrReview — FAILED relaunch", () => {
   });
 
   it("manual-origin failed review is not relaunched", () => {
-    const manualRun = reviewRun({});
-    const manual: Run = {
-      ...manualRun,
-      spec: { ...(manualRun as { spec: Record<string, unknown> }).spec, origin: "manual" } as Run["spec"],
-    } as Run;
-    expect(reconcilePrReview(world(manual)).kind).toBe("noop");
+    expect(reconcilePrReview(world(reviewRun({}, { origin: "manual" }))).kind).toBe("noop");
   });
 
   it("user-engaged failed review is not relaunched", () => {
-    const run = reviewRun({});
-    const engaged: Run = {
-      ...run,
-      spec: { ...(run as { spec: Record<string, unknown> }).spec, userEngaged: true } as Run["spec"],
-    } as Run;
-    expect(reconcilePrReview(world(engaged)).kind).toBe("noop");
+    expect(reconcilePrReview(world(reviewRun({}, { userEngaged: true }))).kind).toBe("noop");
   });
 
   it("non-transient failure is not relaunched", () => {
     expect(
-      reconcilePrReview(
-        world(reviewRun({ errorMessage: "agent crashed with model error" })),
-      ).kind,
+      reconcilePrReview(world(reviewRun({ errorMessage: "agent crashed with model error" }))).kind,
     ).toBe("noop");
   });
 
   it("failed review above the auto-rereview cap is not relaunched", () => {
-    expect(
-      reconcilePrReview(
-        world(reviewRun({ recentAutoRereviewCount: 3 })),
-      ).kind,
-    ).toBe("noop");
+    expect(reconcilePrReview(world(reviewRun({ recentAutoRereviewCount: 3 }))).kind).toBe("noop");
   });
 
   it("failed review below the cap still relaunches", () => {
-    expect(
-      reconcilePrReview(
-        world(reviewRun({ recentAutoRereviewCount: 2 })),
-      ).kind,
-    ).toBe("launchReviewRun");
+    expect(reconcilePrReview(world(reviewRun({ recentAutoRereviewCount: 2 }))).kind).toBe(
+      "launchReviewRun",
+    );
   });
 });
