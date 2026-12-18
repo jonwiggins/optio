@@ -330,8 +330,10 @@ function namedStatefulSetRepoPod(
  * one named by the row. A status read can be slow: the health sweep may have
  * moved the row to `provisioning` (404) or retirement/deletion may have
  * claimed it meanwhile. The update is therefore conditional on the error
- * state and the observed pod identity, and a lost race re-reads the row
- * instead of overwriting the newer owner's state. Bare pods (whose creator or
+ * state, the observed pod identity and the row version (`updatedAt`, which
+ * also changes when a same-name recreation fails back to `error`), and a lost
+ * race re-reads the row instead of overwriting the newer owner's state. Bare
+ * pods (whose creator or
  * the cleanup worker commits to destroying them) and the other pools keep
  * their own recovery lifecycle.
  */
@@ -350,6 +352,8 @@ async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
         eq(agentPods.podName, pod.podName),
         eq(agentPods.statefulSetName, pod.statefulSetName),
         pod.podId ? eq(agentPods.podId, pod.podId) : isNull(agentPods.podId),
+        // DB-default timestamps carry microseconds; the row we read has millisecond Date precision.
+        sql`date_trunc('milliseconds', ${agentPods.updatedAt}) = ${pod.updatedAt.toISOString()}::timestamptz`,
       ),
     )
     .returning();

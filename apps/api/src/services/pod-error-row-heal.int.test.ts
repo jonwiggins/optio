@@ -268,6 +268,123 @@ describe("a status read that spans a change to the pod row", () => {
     expect(await podPool.getPod(row.id)).toMatchObject({ state: "ready", errorMessage: null });
     expect(c.created).toEqual([]);
   });
+
+  it("does not heal across a failed same-name recreation while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    // Production StatefulSet rows keep the ordinal name as their pod ID.
+    await db.update(agentPods).set({ podId: row.podName }).where(eq(agentPods.id, row.id));
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    // The StatefulSet vanished; another picker recreates it under the same row
+    // and fails during ensure: error -> provisioning -> error, same name and ID.
+    await podPool.markPodProvisioning(row.id);
+    await podPool.markPodError(row.id, new Error("ensureStatefulSet failed"));
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "error",
+      podName: row.podName,
+      podId: row.podName,
+    });
+    expect(c.created).toEqual([]);
+  });
+
+  it("preferredPodId does not heal across a failed same-name recreation while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    await db.update(agentPods).set({ podId: row.podName }).where(eq(agentPods.id, row.id));
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, { preferredPodId: row.id }, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await podPool.markPodProvisioning(row.id);
+    await podPool.markPodError(row.id, new Error("ensureStatefulSet failed"));
+    running.delete(row.podName!);
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "error",
+      podName: row.podName,
+      podId: row.podName,
+    });
+    expect(c.created).toEqual([]);
+  });
+
+  it("waitForProvisioning does not heal across a failed same-name recreation while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    await db.update(agentPods).set({ podId: row.podName }).where(eq(agentPods.id, row.id));
+    const gate = pauseStatus(row.podName!);
+
+    const waiting = podPool.waitForProvisioning(row, 10_000);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await podPool.markPodProvisioning(row.id);
+    await podPool.markPodError(row.id, new Error("ensureStatefulSet failed"));
+    running.delete(row.podName!);
+    gate.release.resolve();
+
+    await expect(waiting).rejects.toThrow("Pod failed");
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "error",
+      podName: row.podName,
+      podId: row.podName,
+    });
+  });
+
+  it("does not overwrite a row claimed as terminating while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await db
+      .update(agentPods)
+      .set({ state: "terminating", updatedAt: new Date() })
+      .where(eq(agentPods.id, row.id));
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({ state: "terminating" });
+    expect(c.created).toEqual([]);
+  });
+
+  it("does not recreate a row that was deleted while status was paused", async () => {
+    const k = nextKey();
+    const row = await errorRow(k);
+    const c = creator(k);
+    const gate = pauseStatus(row.podName!);
+
+    const picking = pick(k, {}, c);
+    await waitFor(gate.entered.promise, "the pod status read");
+
+    await db.delete(agentPods).where(eq(agentPods.id, row.id));
+    gate.release.resolve();
+
+    await expect(picking).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toBeNull();
+    expect(c.created).toEqual([]);
+  });
 });
 
 describe("pods that are being torn down", () => {
@@ -308,6 +425,32 @@ describe("pods that are being torn down", () => {
 
     expect(picked.id).not.toBe(row.id);
     expect(await podPool.getPod(row.id)).toBeNull();
+  });
+});
+
+describe("rows that do not name a StatefulSet pod", () => {
+  it("does not heal a StatefulSet error row without a podName", async () => {
+    const k = nextKey();
+    const row = await errorRow(k, { podName: null });
+    const c = creator(k);
+
+    await expect(pick(k, {}, c)).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({ state: "error", podName: null });
+    expect(c.created).toEqual([]);
+  });
+
+  it("does not heal a StatefulSet error row without a statefulSetName", async () => {
+    const k = nextKey();
+    const row = await errorRow(k, { statefulSetName: null });
+    const c = creator(k);
+
+    await expect(pick(k, {}, c)).rejects.toThrow(
+      "Pod needs recovery; its persistent workspace is retained",
+    );
+    expect(await podPool.getPod(row.id)).toMatchObject({ state: "error", statefulSetName: null });
+    expect(c.created).toEqual([]);
   });
 });
 
