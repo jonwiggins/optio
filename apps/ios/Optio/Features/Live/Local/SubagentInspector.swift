@@ -9,7 +9,9 @@ private struct SubagentPresentation: ViewModifier {
     let inspector: () -> SubagentInspector
 
     func body(content: Content) -> some View {
-        if sizeClass == .regular {
+        // On a Duo the hidden inspector can take over the session's side
+        // toolbar when a pane expands. Keep phone presentations in a sheet.
+        if sizeClass == .regular && UIDevice.current.userInterfaceIdiom != .phone {
             content.inspector(isPresented: $presented, content: inspector)
         } else {
             content.sheet(isPresented: $presented, content: inspector)

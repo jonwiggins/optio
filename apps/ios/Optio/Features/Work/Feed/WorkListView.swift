@@ -139,46 +139,49 @@ struct WorkListView: View {
         let open = workspace.isOpen(row.destination)
         let focused = workspace.focused?.destination == row.destination
         let offersBeside = canSplit && !open && !workspace.panes.isEmpty
-        HStack(spacing: Spacing.xs) {
-            Button { onOpen(row.destination) } label: {
+        // Include the age and list insets in the same hit target as the title.
+        // Only the split control should intercept a tap on this row.
+        Button { onOpen(row.destination) } label: {
+            HStack(spacing: Spacing.xs) {
                 WorkRowCompactView(row: row, showsAge: false)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            // The age and the split button share one column of a fixed width,
-            // and the button is laid over it: the name has the same room, and
-            // the row the same height, whether or not a pane is open. (A row
-            // whose height changed as panes opened was drawn a line short.)
-            Group {
-                if let last = row.lastActivity?.isoDate {
-                    Text(WorkRowCompactView.age(since: last))
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.mutedText)
-                        .monospacedDigit()
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: 32, alignment: .trailing)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.top, 3)
-            .overlay(alignment: .bottomTrailing) {
-                if offersBeside {
-                    Button { onOpenBeside(row.destination) } label: {
-                        Image(systemName: "rectangle.split.2x1")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.secondaryText)
-                            .frame(width: 36, height: 26, alignment: .bottomTrailing)
-                            .contentShape(Rectangle())
+                // Keep the same space for the age even when a split is offered.
+                Group {
+                    if let last = row.lastActivity?.isoDate {
+                        Text(WorkRowCompactView.age(since: last))
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.mutedText)
+                            .monospacedDigit()
+                            .fixedSize()
+                            .accessibilityHidden(true)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Open beside")
-                    .accessibilityIdentifier("work-row-open-beside")
                 }
+                .frame(width: 32, alignment: .trailing)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 3)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            if offersBeside {
+                Button { onOpenBeside(row.destination) } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .frame(width: 36, height: 26, alignment: .bottomTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open beside")
+                .accessibilityIdentifier("work-row-open-beside")
+                .padding(.trailing, Spacing.m)
+                .padding(.bottom, 6)
             }
         }
         .id(row.key)
-        .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+        .listRowInsets(EdgeInsets())
         .listRowBackground(
             ZStack(alignment: .leading) {
                 open ? AppTheme.accent.opacity(focused ? 0.12 : 0.06) : Surface.card
