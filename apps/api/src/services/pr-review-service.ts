@@ -881,13 +881,17 @@ export async function parseReviewOutput(runId: string, draftFile = ""): Promise<
   ) {
     try {
       await submitReview(review.id);
-      await db
-        .update(prReviews)
-        .set({ autoSubmitted: true, updatedAt: new Date() })
-        .where(eq(prReviews.id, review.id));
       logger.info({ prReviewId: review.id }, "Review auto-submitted (on_pr_post)");
     } catch (err) {
-      logger.warn({ err, prReviewId: review.id }, "Auto-submit failed — left in ready state");
+      // The reconciler may have won the claim between our read and our call.
+      // Whether its submission actually reached GitHub is decided there —
+      // `submitted` alone can also be an in-flight claim that later releases.
+      const [current] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+      if (current?.state === PrReviewState.SUBMITTED) {
+        logger.info({ prReviewId: review.id }, "Review submission owned by another caller");
+      } else {
+        logger.warn({ err, prReviewId: review.id }, "Auto-submit failed — left in ready state");
+      }
     }
   }
 }
@@ -916,6 +920,106 @@ function extractVerdictJson(
 
 // ── Submit review ──────────────────────────────────────────────────────────
 
+/**
+ * Claim a submittable review for submission: lock the row, check its current
+ * state, move it to `submitted` and write the event in one transaction. Only
+ * the caller that wins this claim contacts GitHub. Returns the state the claim
+ * actually replaced (not an earlier snapshot), so a failed call releases back
+ * to the right state.
+ */
+async function claimReviewSubmission(
+  id: string,
+  expectedStates: readonly PrReviewState[],
+  userId?: string,
+): Promise<{ review: PrReview; fromState: PrReviewState; claimedAt: Date } | null> {
+  const claimedAt = new Date();
+  const claimed = await db.transaction(async (tx) => {
+    const [current] = await tx.select().from(prReviews).where(eq(prReviews.id, id)).for("update");
+    if (!current) return null;
+    const fromState = current.state as PrReviewState;
+    if (!expectedStates.includes(fromState)) return null;
+
+    const [updated] = await tx
+      .update(prReviews)
+      .set({ state: PrReviewState.SUBMITTED, submittedAt: claimedAt, updatedAt: new Date() })
+      .where(eq(prReviews.id, id))
+      .returning();
+    if (!updated) return null;
+
+    // The event commits with the claim, so a failed insert leaves the row
+    // submittable instead of stranding it in `submitted`.
+    await tx.insert(prReviewEvents).values({
+      prReviewId: id,
+      fromState,
+      toState: PrReviewState.SUBMITTED,
+      trigger: "user_submit",
+      userId: userId ?? null,
+    });
+    return { review: updated, fromState, claimedAt };
+  });
+  if (!claimed) return null;
+
+  await publishEvent({
+    type: "pr_review:state_changed" as never,
+    prReviewId: id,
+    fromState: claimed.fromState,
+    toState: PrReviewState.SUBMITTED,
+    trigger: "user_submit",
+    timestamp: new Date().toISOString(),
+  }).catch(() => {});
+  await enqueueReconcile(
+    { kind: "pr-review", id },
+    { reason: `transition:${PrReviewState.SUBMITTED}` },
+  ).catch(() => {});
+  return claimed;
+}
+
+/**
+ * Release a claim whose GitHub call failed, so the review can be retried.
+ * The claim is keyed on its submittedAt timestamp: a newer claim (or a review
+ * moved on by someone else) is never overwritten by a failed older call.
+ */
+async function releaseReviewSubmissionClaim(
+  id: string,
+  fromState: PrReviewState,
+  claimedAt: Date,
+): Promise<void> {
+  const [released] = await db
+    .update(prReviews)
+    .set({ state: fromState, submittedAt: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(prReviews.id, id),
+        eq(prReviews.state, PrReviewState.SUBMITTED),
+        eq(prReviews.submittedAt, claimedAt),
+      ),
+    )
+    .returning();
+  // Someone already moved the review on (a new run, a cancel): leave it be.
+  if (!released) return;
+  try {
+    await db.insert(prReviewEvents).values({
+      prReviewId: id,
+      fromState: PrReviewState.SUBMITTED,
+      toState: fromState,
+      trigger: "submit_failed",
+    });
+  } catch (err) {
+    // The release itself committed; keep the original submit error and the
+    // reconciler retry even if the history row cannot be written.
+    logger.warn({ err, prReviewId: id }, "Failed to record submit_failed event");
+  }
+  await publishEvent({
+    type: "pr_review:state_changed" as never,
+    prReviewId: id,
+    fromState: PrReviewState.SUBMITTED,
+    toState: fromState,
+    trigger: "submit_failed",
+    timestamp: new Date().toISOString(),
+  }).catch(() => {});
+  await enqueueReconcile({ kind: "pr-review", id }, { reason: "submit_failed" }).catch(() => {});
+}
+
 export async function submitReview(
   id: string,
   userId?: string,
@@ -927,6 +1031,9 @@ export async function submitReview(
     throw new Error(`Cannot submit review in ${review.state} state`);
   }
 
+  // Resolve everything the platform call needs before claiming: a credential
+  // lookup failure here must leave the row submittable, not stranded in
+  // `submitted` with no release handler behind it.
   const repoUrl = review.repoUrl;
   const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
     userId,
@@ -949,22 +1056,52 @@ export async function submitReview(
       ...(c.side ? { side: c.side } : {}),
     }));
 
-  const result = await platform.submitReview(ri, review.prNumber, {
-    event,
-    body: review.summary ?? "Review by Optio",
-    commitId: review.headSha,
-    comments: comments.length > 0 ? comments : undefined,
-  });
+  // The atomic claim is the deduplication gate: only the caller that wins it
+  // contacts GitHub. Both automatic submit paths go through here.
+  const claim = await claimReviewSubmission(id, submittable, userId);
+  if (!claim) {
+    const [current] = await db
+      .select({ state: prReviews.state })
+      .from(prReviews)
+      .where(eq(prReviews.id, id));
+    throw new Error(`Cannot submit review in ${current?.state ?? "unknown"} state`);
+  }
 
-  await db
-    .update(prReviews)
-    .set({ submittedAt: new Date(), updatedAt: new Date() })
-    .where(eq(prReviews.id, id));
-  const updated = await transitionPrReview(id, PrReviewState.SUBMITTED, "user_submit", {
-    userId,
-  });
+  let result: { url: string };
+  try {
+    result = await platform.submitReview(ri, review.prNumber, {
+      event,
+      body: review.summary ?? "Review by Optio",
+      commitId: review.headSha,
+      comments: comments.length > 0 ? comments : undefined,
+    });
+  } catch (err) {
+    // The claim was written before the call. Release it under the claim's
+    // timestamp so a retry can post once; never release a newer claim. A
+    // release failure must not hide the original submit error.
+    try {
+      await releaseReviewSubmissionClaim(id, claim.fromState, claim.claimedAt);
+    } catch (releaseErr) {
+      logger.error(
+        { err: releaseErr, prReviewId: id },
+        "Failed to release review submission claim after submit failure",
+      );
+    }
+    throw err;
+  }
 
-  return { review: updated ?? review, reviewUrl: result.url };
+  // Server-side submissions (no userId) are the automatic ones; mark the row
+  // only after GitHub accepted it, so an in-flight claim never looks submitted.
+  if (!userId && review.origin === "auto" && !review.userEngaged) {
+    try {
+      await db.update(prReviews).set({ autoSubmitted: true }).where(eq(prReviews.id, id));
+      claim.review.autoSubmitted = true;
+    } catch (err) {
+      logger.warn({ err, prReviewId: id }, "Failed to mark review as auto-submitted");
+    }
+  }
+
+  return { review: claim.review, reviewUrl: result.url };
 }
 
 // ── Re-review ──────────────────────────────────────────────────────────────
