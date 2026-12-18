@@ -73,6 +73,22 @@ export function statefulSetCreationAbandoned(
 }
 
 /**
+ * Whether a StatefulSet pod's row is a create that failed before its pod was
+ * waited for: `error`, never named (the create names a row whose wait fails,
+ * and the health sweep puts a named row back in service when its pod runs).
+ * The Kubernetes API refused the StatefulSet or its scale-up, a 503 for
+ * example, and nothing else returns to such a row: its StatefulSet may exist,
+ * so it is not `workloadGone`, and the sweep skips rows without a name. The
+ * next pick provisions it again under the same id (`restore.recreate`), as
+ * often as it takes for the cluster to answer.
+ */
+export function statefulSetCreationFailed(
+  pod: Pick<AgentPod, "state" | "managedBy" | "podName">,
+): boolean {
+  return pod.state === "error" && pod.managedBy === "statefulset" && !pod.podName;
+}
+
+/**
  * Waits for another job's pod to finish provisioning — at most until the
  * row would count as abandoned (and never longer than `timeoutMs`). Null
  * when it timed out and the row is abandoned by now: the caller removes it
@@ -190,12 +206,21 @@ export async function pickPod(
   // null (nothing done) when it exists, can't be checked, or is being created.
   // Also when its creator went away before naming the row: the StatefulSet
   // may well exist then, its pod running, but nobody will ever mark it ready.
+  // And when a create failed before naming the row (a takeover that met a
+  // failing cluster, say): the next pick is the only thing that tries again.
   const restoreIfGone = async (pod: AgentPod): Promise<AgentPod | null> => {
     if (!opts.restore || pod.managedBy !== "statefulset") return null;
     if (statefulSetCreationAbandoned(pod)) {
       logger.warn(
         { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
         "Pod's creator went away before naming it; provisioning it again under the same row",
+      );
+      return opts.restore.recreate(pod);
+    }
+    if (statefulSetCreationFailed(pod)) {
+      logger.warn(
+        { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
+        "Pod's create failed before naming it; provisioning it again under the same row",
       );
       return opts.restore.recreate(pod);
     }
