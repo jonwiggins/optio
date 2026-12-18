@@ -1182,3 +1182,41 @@ describe("review precedence over auto-merge", () => {
     expect(ready()).toMatchObject({ kind: "autoMergePr" });
   });
 });
+
+// ── Provisioning retry boundaries (#9) ─────────────────────────────────────
+
+describe("reconcileRepo — provisioning retry boundaries", () => {
+  it("treats retryAfter == now as due", () => {
+    const s = snapshot({}, { provisioningRetryAfter: new Date(NOW.getTime()) });
+    expect(reconcileRepo(s)).toMatchObject({ kind: "requeueForAgent" });
+  });
+
+  it("waits for the retry deadline before local, off-peak and capacity branches", () => {
+    const retryAfter = new Date(NOW.getTime() + 7_500);
+    const s = snapshot(
+      { runTarget: "local" },
+      { provisioningRetryAfter: retryAfter },
+      {
+        capacity: { global: { running: 5, max: 5 }, repo: { running: 2, max: 2 } },
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: false,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: true,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toEqual({
+      kind: "requeueSoon",
+      delayMs: 7_500,
+      reason: "provisioning_retry_wait",
+    });
+  });
+});

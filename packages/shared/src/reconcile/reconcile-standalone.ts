@@ -1,4 +1,5 @@
 import { isDuplicateMcpNameError, isCodexSignInError } from "../error-classifier.js";
+import { MAX_PROVISIONING_RETRIES } from "../constants.js";
 import { WorkflowRunState } from "../types/workflow.js";
 import type {
   StandaloneAction,
@@ -75,6 +76,11 @@ function decideFailed(snapshot: WorldSnapshot): StandaloneAction {
     return { kind: "noop", reason: "duplicate_mcp_name" };
   }
   if (isCodexSignInError(status.errorMessage)) return { kind: "noop", reason: "codex_sign_in" };
+  // A provisioning retry that spent its whole budget is terminal: an
+  // automatic retry would re-queue the run and reset that budget.
+  if ((status.provisioningRetryCount ?? 0) >= MAX_PROVISIONING_RETRIES) {
+    return { kind: "noop", reason: "provisioning_retry_exhausted" };
+  }
   // Auto-retry with exponential backoff. Setting reconcileBackoffUntil in
   // the patch defers the next reconcile until the backoff window expires;
   // the executor schedules a delayed reconcile to fire at that time.

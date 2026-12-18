@@ -478,10 +478,9 @@ export function startWorkflowWorker() {
                 );
                 // Only while this attempt still owns the run: a cancel or the
                 // reconciler may have failed it meanwhile, and that stands.
-                const failed = await transitionWorkflowRunCas(
+                const requeued = await workflowService.requeueWorkflowRunAfterProvisioningFailure(
                   workflowRunId,
                   fromState,
-                  WorkflowRunState.FAILED,
                   {
                     errorMessage: message,
                     provisioningRetryCount: next.retryCount,
@@ -489,16 +488,9 @@ export function startWorkflowWorker() {
                   },
                   { startedAt: attemptStartedAt },
                 );
-                if (!failed) throw err;
-                await transitionWorkflowRunCas(
-                  workflowRunId,
-                  WorkflowRunState.FAILED,
-                  WorkflowRunState.QUEUED,
-                  {
-                    provisioningRetryCount: next.retryCount,
-                    provisioningRetryAfter: next.retryAfter,
-                  },
-                );
+                if (!requeued) {
+                  log.info("Run moved on; provisioning requeue skipped");
+                }
                 return;
               }
             }
@@ -515,13 +507,17 @@ export function startWorkflowWorker() {
                     : message,
                   recoveryRequired: executionAttempted,
                   finishedAt: new Date(),
+                  provisioningRetryAfter: null,
                 },
                 { startedAt: attemptStartedAt },
               );
             }
           }
-        } catch {
-          // May fail if already terminal
+        } catch (recordErr) {
+          log.error(
+            { err: recordErr, workflowRunId },
+            "Failed to record workflow run provisioning failure",
+          );
         }
         throw err;
       } finally {

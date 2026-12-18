@@ -113,24 +113,24 @@ export async function sweepPods(): Promise<void> {
   const rt = getRuntime();
   const pods = (await listRepoPods()).map((p) => ({ ...p, repoUrl: p.poolKey }));
 
+  const latestRows = new Map<string, (typeof pods)[number]>();
   for (const snapshot of pods) {
-    const podName = podNameOf(snapshot);
-    const pod = { ...snapshot, podName };
-    // Skip pods without a K8s name. For bare pods, also skip "provisioning"
-    // (still being created). For StatefulSet pods, "provisioning" means
-    // recovering from a crash — we need to check if they've come back.
-    if (!podName || pod.state === "terminating") continue;
-    if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
-    // A StatefulSet row without a recorded pod name is the creator's while it
-    // is still provisioning; once failed, it is only ours again when the
-    // StatefulSet was asked for by this exact row (not an older pod at the
-    // ordinal from a previous create).
-    if (!snapshot.podName && pod.managedBy === "statefulset") {
-      if (pod.state === "provisioning") continue;
-      if (!(await statefulSetOwnsRow(snapshot))) continue;
-    }
+    try {
+      const podName = podNameOf(snapshot);
+      const pod = { ...snapshot, podName };
+      // Skip pods without a K8s name. For bare pods, also skip "provisioning"
+      // (still being created). For StatefulSet pods, "provisioning" means
+      // recovering from a crash — we need to check if they've come back.
+      if (!podName || pod.state === "terminating") continue;
+      if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
+      // A StatefulSet row without a recorded pod name is the creator's while it
+      // is still provisioning; once failed, it is only ours again when its
+      // revision was applied to the StatefulSet.
+      if (!snapshot.podName && pod.managedBy === "statefulset") {
+        if (pod.state === "provisioning") continue;
+        if (!(await statefulSetOwnsRow(snapshot))) continue;
+      }
 
-    {
       const observation = await observePod(pod);
       if (observation.kind === "unreachable") {
         logger.warn(
@@ -146,6 +146,7 @@ export async function sweepPods(): Promise<void> {
             pod.id,
             podName,
             `Pod not found, may be restarting: ${describeError(observation.error)}`,
+            { fromStates: [pod.state] },
           );
         } else {
           // Bare pod not found — clean up the record
@@ -191,7 +192,7 @@ export async function sweepPods(): Promise<void> {
         if (pod.managedBy === "statefulset") {
           // StatefulSet pods auto-restart (restartPolicy: Always).
           // Mark as provisioning and wait for recovery rather than deleting.
-          await markPodAwaitingRestart(pod.id, podName, message);
+          await markPodAwaitingRestart(pod.id, podName, message, { fromStates: [pod.state] });
 
           logger.warn(
             { repoUrl: pod.repoUrl, podName: pod.podName, eventType },
@@ -199,7 +200,7 @@ export async function sweepPods(): Promise<void> {
           );
         } else {
           // Bare pod: delete and clear record for auto-recreation
-          await markBarePodFailed(pod.id, message);
+          await markBarePodFailed(pod.id, message, { fromStates: [pod.state] });
 
           try {
             await deleteNetworkPolicy(podName).catch(() => {});
@@ -218,14 +219,23 @@ export async function sweepPods(): Promise<void> {
         (pod.state === "error" || pod.state === "provisioning")
       ) {
         // Pod recovered (StatefulSet auto-restart, or unexpected recovery)
-        await markPodRecovered(pod.id, { podName });
+        const recovered = await markPodRecovered(pod.id, {
+          podName,
+          fromStates: [pod.state],
+        });
+        if (recovered) latestRows.set(pod.id, { ...snapshot, ...recovered, repoUrl: pod.repoUrl });
       }
+    } catch (err) {
+      logger.warn({ err, podId: snapshot.id }, "Pod health check failed; retaining row");
     }
   }
 
   // Clean up orphaned worktrees inside running pods
-  for (const pod of pods) {
-    if (!pod.podName || pod.state !== "ready") continue;
+  for (const snapshot of pods) {
+    const latest = latestRows.get(snapshot.id) ?? snapshot;
+    const podName = podNameOf(latest);
+    if (!podName || latest.state !== "ready") continue;
+    const pod = { ...snapshot, ...latest, repoUrl: snapshot.repoUrl, podName };
 
     try {
       // List worktrees in the pod

@@ -559,6 +559,7 @@ export const agentPods = pgTable(
     errorMessage: text("error_message"),
     managedBy: text("managed_by").notNull().default("bare-pod"), // "bare-pod" | "statefulset" | "job"
     statefulSetName: text("statefulset_name"), // repo pods
+    workloadEnsured: boolean("workload_ensured").notNull().default(false), // this row's revision was applied to its workload
     jobName: text("job_name"), // Job and persistent-agent pods
     cachePvcName: text("cache_pvc_name"), // repo pods
     cachePvcState: text("cache_pvc_state"), // "pending" | "bound" | "error"

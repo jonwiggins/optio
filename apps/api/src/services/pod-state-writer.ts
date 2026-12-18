@@ -10,11 +10,10 @@
  * writes, guarded by CAS-style conditions so concurrent writers never stomp a
  * foreign transition.
  */
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentPods, podHealthEvents } from "../db/schema.js";
 import { getRuntime } from "./container-service.js";
-import { getWorkloadManager } from "./k8s-workload-service.js";
 import { isPodNotFound } from "../utils/pod-status.js";
 import { logger } from "../logger.js";
 import { recordPodHealthEvent } from "../telemetry/metrics.js";
@@ -43,22 +42,10 @@ export function podNameOf(
  * because an older pod from a previous row happens to run at its ordinal.
  */
 export async function statefulSetOwnsRow(
-  pod: Pick<PodRow, "id" | "managedBy" | "statefulSetName">,
+  pod: Pick<PodRow, "id" | "managedBy" | "statefulSetName" | "workloadEnsured">,
 ): Promise<boolean> {
   if (pod.managedBy !== "statefulset" || !pod.statefulSetName) return false;
-  try {
-    const manager = getWorkloadManager() as {
-      statefulSetRowId?: (name: string) => Promise<string | null>;
-    };
-    if (typeof manager.statefulSetRowId !== "function") return false;
-    return (await manager.statefulSetRowId(pod.statefulSetName)) === pod.id;
-  } catch (err) {
-    logger.warn(
-      { err, statefulSetName: pod.statefulSetName, podId: pod.id },
-      "Could not tell which row a StatefulSet belongs to; leaving the row alone",
-    );
-    return false;
-  }
+  return pod.workloadEnsured === true;
 }
 
 export type PodObservation =
@@ -95,16 +82,11 @@ export async function markPodRecovered(
     .set({
       state: "ready",
       podName: opts.podName,
+      activeCount: 0,
       errorMessage: null,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(agentPods.id, podId),
-        inArray(agentPods.state, fromStates),
-        ne(agentPods.state, "terminating"),
-      ),
-    )
+    .where(and(eq(agentPods.id, podId), inArray(agentPods.state, fromStates)))
     .returning();
   if (!row) return null;
   await db.insert(podHealthEvents).values({
@@ -132,11 +114,16 @@ export async function markPodRecovered(
 }
 
 /** A StatefulSet pod died or vanished: its controller will restart it, wait for it. */
+type PodState = PodRow["state"];
+const CURRENT_STATES: PodState[] = ["ready", "provisioning", "error"];
+
 export async function markPodAwaitingRestart(
   podId: string,
   podName: string,
   errorMessage: string,
+  opts: { fromStates?: PodState[] } = {},
 ): Promise<void> {
+  const fromStates = opts.fromStates ?? CURRENT_STATES;
   await db
     .update(agentPods)
     .set({
@@ -146,13 +133,18 @@ export async function markPodAwaitingRestart(
       errorMessage,
       updatedAt: new Date(),
     })
-    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")));
+    .where(and(eq(agentPods.id, podId), inArray(agentPods.state, fromStates)));
 }
 
 /** A bare pod died or vanished: mark its row failed before it is removed. */
-export async function markBarePodFailed(podId: string, errorMessage: string): Promise<void> {
+export async function markBarePodFailed(
+  podId: string,
+  errorMessage: string,
+  opts: { fromStates?: PodState[] } = {},
+): Promise<void> {
+  const fromStates = opts.fromStates ?? CURRENT_STATES;
   await db
     .update(agentPods)
     .set({ state: "error", errorMessage, updatedAt: new Date() })
-    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")));
+    .where(and(eq(agentPods.id, podId), inArray(agentPods.state, fromStates)));
 }

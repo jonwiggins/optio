@@ -6,7 +6,7 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { Queue } from "bullmq";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { reconcileRepo, TaskState } from "@optio/shared";
 import type { RunRef } from "@optio/shared";
 import { db } from "../db/client.js";
@@ -59,7 +59,18 @@ describe("provisioning retry state", () => {
     expect(next.retryAfter?.getTime()).toBe(now + 31_234);
     expect(nextProvisioningRetry(MAX_PROVISIONING_RETRIES, now, 0)).toMatchObject({
       exhausted: true,
+      retryCount: MAX_PROVISIONING_RETRIES,
+      retryAfter: null,
+      delayMs: 0,
     });
+  });
+
+  it("clamps jitter into 0..4999 (#9)", () => {
+    expect(nextProvisioningRetry(0, 1_000, -500).delayMs).toBe(30_000);
+    expect(nextProvisioningRetry(0, 1_000, 5_000).delayMs).toBe(34_999);
+    expect(nextProvisioningRetry(0, 1_000, 12_345).delayMs).toBe(34_999);
+    expect(nextProvisioningRetry(0, 1_000, 0).delayMs).toBe(30_000);
+    expect(nextProvisioningRetry(0, 1_000, 4_999).delayMs).toBe(34_999);
   });
 
   it("a recoverable provisioning failure queues the task with a durable retry deadline and no direct job", async () => {
@@ -192,5 +203,160 @@ describe("provisioning retry reset", () => {
     const row = await getTask(task.id);
     expect(row.provisioningRetryCount).toBe(0);
     expect(row.provisioningRetryAfter).toBeNull();
+  });
+});
+
+describe("provisioning failure atomicity and guards (#3)", () => {
+  it("returns skipped when the task is no longer provisioning", async () => {
+    const task = await taskInProvisioning();
+    await taskService.transitionTask(task.id, TaskState.RUNNING, "agent_started");
+
+    const outcome = await handleProvisioningFailure(task.id, new Error("transient failure"));
+
+    expect(outcome).toBe("skipped");
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({ state: "running", provisioningRetryCount: 0 });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "provisioning_retry")).toHaveLength(0);
+  });
+
+  it("returns skipped when the task does not exist", async () => {
+    await expect(
+      handleProvisioningFailure("00000000-0000-4000-8000-000000000000", new Error("x")),
+    ).resolves.toBe("skipped");
+  });
+
+  it("two concurrent provisioning failures apply exactly one retry", async () => {
+    const task = await taskInProvisioning();
+
+    const outcomes = await Promise.all([
+      handleProvisioningFailure(task.id, new Error("transient failure")),
+      handleProvisioningFailure(task.id, new Error("transient failure")),
+    ]);
+
+    expect(outcomes.sort()).toEqual(["requeued", "skipped"]);
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({ state: "queued", provisioningRetryCount: 1 });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "provisioning_retry")).toHaveLength(1);
+  });
+
+  it("rolls back the requeue when recording the transition event fails", async () => {
+    const task = await taskInProvisioning({
+      provisioningRetryCount: 1,
+      errorMessage: "before",
+    });
+    const fnName = `fail_events_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const trgName = `${fnName}_trg`;
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${fnName}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'event insert failed'; END; $$ LANGUAGE plpgsql`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${trgName} BEFORE INSERT ON task_events FOR EACH ROW WHEN (NEW.task_id = '${task.id}'::uuid AND NEW.trigger = 'provisioning_retry') EXECUTE FUNCTION ${fnName}()`,
+      ),
+    );
+    try {
+      const err = await handleProvisioningFailure(task.id, new Error("transient failure")).catch(
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect(String((err as { cause?: Error }).cause?.message ?? (err as Error).message)).toContain(
+        "event insert failed",
+      );
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${trgName} ON task_events`));
+      await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${fnName}()`));
+    }
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({
+      state: "provisioning",
+      provisioningRetryCount: 1,
+      provisioningRetryAfter: null,
+      errorMessage: "before",
+    });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "provisioning_retry")).toHaveLength(0);
+  });
+
+  it("rolls back the terminal failure when recording its event fails", async () => {
+    const task = await taskInProvisioning({ provisioningRetryCount: 3 });
+    const fnName = `fail_term_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const trgName = `${fnName}_trg`;
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${fnName}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'terminal event insert failed'; END; $$ LANGUAGE plpgsql`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${trgName} BEFORE INSERT ON task_events FOR EACH ROW WHEN (NEW.task_id = '${task.id}'::uuid AND NEW.trigger = 'provisioning_permanent_failure') EXECUTE FUNCTION ${fnName}()`,
+      ),
+    );
+    try {
+      const err = await handleProvisioningFailure(task.id, new Error("still broken")).catch(
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect(String((err as { cause?: Error }).cause?.message ?? (err as Error).message)).toContain(
+        "terminal event insert failed",
+      );
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${trgName} ON task_events`));
+      await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${fnName}()`));
+    }
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({
+      state: "provisioning",
+      provisioningRetryCount: 3,
+      errorMessage: null,
+    });
+  });
+
+  it("clears the provisioning retry budget and deadline on permanent failure", async () => {
+    const task = await taskInProvisioning({
+      provisioningRetryCount: 2,
+      provisioningRetryAfter: new Date(Date.now() + 30_000),
+    });
+
+    const outcome = await handleProvisioningFailure(
+      task.id,
+      new Error("Secret not found: ANTHROPIC_API_KEY (scope: global)"),
+    );
+
+    expect(outcome).toBe("failed");
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({
+      state: "failed",
+      provisioningRetryCount: 0,
+      provisioningRetryAfter: null,
+    });
+    expect(row.errorMessage).toContain("Secret not found");
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "provisioning_permanent_failure")).toHaveLength(1);
+  });
+});
+
+describe("forceRedoTask resets the provisioning retry budget (#2)", () => {
+  it("clears count and deadline when force-redoing a task", async () => {
+    const task = await taskInProvisioning({
+      provisioningRetryCount: 2,
+      provisioningRetryAfter: new Date(Date.now() + 60_000),
+    });
+
+    const redone = await taskService.forceRedoTask(task.id);
+
+    expect(redone).toMatchObject({
+      state: "queued",
+      provisioningRetryCount: 0,
+      provisioningRetryAfter: null,
+    });
+    expect(await getTask(task.id)).toMatchObject({
+      state: "queued",
+      provisioningRetryCount: 0,
+      provisioningRetryAfter: null,
+    });
   });
 });

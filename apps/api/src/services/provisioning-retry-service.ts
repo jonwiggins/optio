@@ -1,12 +1,20 @@
-import { and, eq } from "drizzle-orm";
-import { classifyError, describeError, TaskState } from "@optio/shared";
+import { eq } from "drizzle-orm";
+import {
+  classifyError,
+  describeError,
+  InvalidTransitionError,
+  MAX_PROVISIONING_RETRIES,
+  stripNul,
+  TaskState,
+} from "@optio/shared";
 import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { RunPrunedError } from "./pruned-run.js";
 
-export const MAX_PROVISIONING_RETRIES = 3;
-export const PROVISIONING_RETRY_BASE_DELAY_MS = 30_000;
-export const PROVISIONING_RETRY_JITTER_MS = 5_000;
+export { MAX_PROVISIONING_RETRIES };
+const PROVISIONING_RETRY_BASE_DELAY_MS = 30_000;
+const PROVISIONING_RETRY_JITTER_MS = 5_000;
 
 export interface ProvisioningRetryStep {
   exhausted: boolean;
@@ -49,43 +57,72 @@ export async function handleProvisioningFailure(
   const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
   if (!task || task.state !== TaskState.PROVISIONING) return "skipped";
   const taskService = await import("./task-service.js");
+  const { StateRaceError } = taskService;
 
   const errStr = describeError(err);
   const classified = classifyError(errStr);
   const retryCount = task.provisioningRetryCount ?? 0;
   const retriesExhausted = retryCount >= MAX_PROVISIONING_RETRIES;
+  const skippable = (e: unknown) =>
+    e instanceof StateRaceError ||
+    e instanceof InvalidTransitionError ||
+    e instanceof RunPrunedError ||
+    (e instanceof Error && e.message.startsWith("Task not found:"));
 
   if (!classified.retryable || retriesExhausted) {
     const reason = !classified.retryable
       ? `Unrecoverable provisioning error (${classified.title})`
       : `Provisioning failed after ${retryCount} retries`;
+    try {
+      await taskService.transitionTask(
+        taskId,
+        TaskState.FAILED,
+        "provisioning_permanent_failure",
+        stripNul(errStr),
+        undefined,
+        {
+          onlyFrom: [TaskState.PROVISIONING],
+          extraFields: {
+            errorMessage: stripNul(errStr),
+            provisioningRetryCount: 0,
+            provisioningRetryAfter: null,
+          },
+        },
+      );
+    } catch (e) {
+      if (skippable(e)) return "skipped";
+      throw e;
+    }
     logger.error(
       { taskId, err: errStr, provisioningRetryCount: retryCount, classified: classified.title },
       reason,
-    );
-    await taskService.updateTaskResult(taskId, undefined, errStr);
-    await taskService.transitionTask(
-      taskId,
-      TaskState.FAILED,
-      "provisioning_permanent_failure",
-      errStr,
     );
     return "failed";
   }
 
   const next = nextProvisioningRetry(retryCount);
-  await db
-    .update(tasks)
-    .set({
-      provisioningRetryCount: next.retryCount,
-      provisioningRetryAfter: next.retryAfter,
-    })
-    .where(and(eq(tasks.id, taskId), eq(tasks.state, TaskState.PROVISIONING)));
+  try {
+    await taskService.transitionTask(
+      taskId,
+      TaskState.QUEUED,
+      "provisioning_retry",
+      stripNul(errStr),
+      undefined,
+      {
+        onlyFrom: [TaskState.PROVISIONING],
+        extraFields: {
+          provisioningRetryCount: next.retryCount,
+          provisioningRetryAfter: next.retryAfter,
+        },
+      },
+    );
+  } catch (e) {
+    if (skippable(e)) return "skipped";
+    throw e;
+  }
   logger.warn(
     { taskId, err: errStr, provisioningRetryCount: next.retryCount, retryAfter: next.retryAfter },
     "Pod provisioning failed, re-queuing task",
   );
-  await taskService.updateTaskResult(taskId, undefined, errStr);
-  await taskService.transitionTask(taskId, TaskState.QUEUED, "provisioning_retry", errStr);
   return "requeued";
 }

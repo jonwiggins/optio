@@ -155,8 +155,10 @@ export async function pickPod(
   opts: PickPodOpts,
   attempt = 0,
 ): Promise<AgentPod> {
-  const take = async (pod: AgentPod): Promise<AgentPod | null> =>
-    opts.reserveSlot ? takeFreeSlot(pod.id, opts.maxAgentsPerPod) : pod;
+  const take = async (pod: AgentPod): Promise<AgentPod | null> => {
+    const usable = await normalizeReadyPodName(pod);
+    return opts.reserveSlot ? takeFreeSlot(usable.id, opts.maxAgentsPerPod) : usable;
+  };
   // After losing a pod's last slot: the rows read so far are stale. Losing is
   // not a creation race (others got somewhere), so those retries start over.
   const pickAgain = () => pickPod(pool, poolKey, opts, 0);
@@ -183,6 +185,7 @@ export async function pickPod(
     return opts.restore.recreate(pod);
   };
 
+  let recoveryError: Error | null = null;
   if (opts.preferredPodId) {
     const preferred = await getPod(opts.preferredPodId);
     if (
@@ -190,11 +193,16 @@ export async function pickPod(
       preferred.pool === pool &&
       preferred.poolKey === poolKey &&
       preferred.isolationKey === opts.isolationKey &&
-      preferred.activeCount < opts.maxAgentsPerPod &&
-      (await isRunning(preferred))
+      preferred.activeCount < opts.maxAgentsPerPod
     ) {
-      const taken = await take(preferred);
-      if (taken) return taken;
+      try {
+        if (await isRunning(preferred)) {
+          const taken = await take(preferred);
+          if (taken) return taken;
+        }
+      } catch (err) {
+        recoveryError = err instanceof Error ? err : new Error(String(err));
+      }
     }
   }
 
@@ -219,11 +227,17 @@ export async function pickPod(
   // A row that cannot be put in service must not hide the healthy ones behind
   // it: remember why it failed and keep looking, throwing only if nothing else
   // in the pool can be used.
-  let recoveryError: Error | null = null;
   for (const pod of pods) {
     if (pod.state === "ready" && pod.activeCount < opts.maxAgentsPerPod) {
       if (!podNameOf(pod)) continue;
-      if (await isRunning(pod)) {
+      let running = false;
+      try {
+        running = await isRunning(pod);
+      } catch (err) {
+        recoveryError ??= err instanceof Error ? err : new Error(String(err));
+        continue;
+      }
+      if (running) {
         return (await take(pod)) ?? pickAgain();
       }
       if (pod.managedBy === "statefulset") {
@@ -247,11 +261,16 @@ export async function pickPod(
       );
       await deletePod(pod.id);
     } else if (pod.state === "error") {
-      const healed = await healErrorRow(pod);
-      if (healed) return (await take(healed)) ?? pickAgain();
-      const fresh = await getPod(pod.id);
-      if (fresh && fresh.state === "ready" && podNameOf(fresh) && (await isRunning(fresh))) {
-        return (await take(fresh)) ?? pickAgain();
+      try {
+        const healed = await healErrorRow(pod);
+        if (healed) return (await take(healed)) ?? pickAgain();
+        const fresh = await getPod(pod.id);
+        if (fresh && fresh.state === "ready" && podNameOf(fresh) && (await isRunning(fresh))) {
+          return (await take(fresh)) ?? pickAgain();
+        }
+      } catch (err) {
+        recoveryError ??= err instanceof Error ? err : new Error(String(err));
+        continue;
       }
       if (pod.managedBy === "statefulset") {
         const restored = await restoreIfGone(pod);
@@ -292,9 +311,12 @@ export async function pickPod(
           await deletePod(coming.id);
         return pickAgain();
       }
-      if (busy) return (await acquireSlot(busy.id)) ?? pickAgain();
+      if (busy) {
+        const named = await normalizeReadyPodName(busy);
+        return (await acquireSlot(named.id)) ?? pickAgain();
+      }
     }
-    if (busy) return busy;
+    if (busy) return normalizeReadyPodName(busy);
     if (coming) {
       const ready = (await restoreIfGone(coming)) ?? (await waitForProvisioning(coming));
       if (ready) return ready;
@@ -319,6 +341,24 @@ export async function pickPod(
   }
   // The runs that waited for this pod to come up may have filled it already.
   return (await take(created)) ?? pickAgain();
+}
+
+/**
+ * A ready StatefulSet row's pod name can be derived from its controller and
+ * ordinal even when the create failed before writing it. Persist it so
+ * callers holding the row (and health records) have the real pod name.
+ */
+async function normalizeReadyPodName(pod: AgentPod): Promise<AgentPod> {
+  if (pod.podName || pod.state !== "ready") return pod;
+  if (pod.managedBy !== "statefulset") return pod;
+  const podName = podNameOf(pod);
+  if (!podName) return pod;
+  const [updated] = await db
+    .update(agentPods)
+    .set({ podName, updatedAt: new Date() })
+    .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "ready")))
+    .returning();
+  return updated ?? (await getPod(pod.id)) ?? { ...pod, podName };
 }
 
 async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
@@ -398,10 +438,23 @@ export async function markPodReady(
 export async function markPodProvisioning(podId: string): Promise<AgentPod | null> {
   const [row] = await db
     .update(agentPods)
-    .set({ state: "provisioning", errorMessage: null, updatedAt: new Date() })
+    .set({
+      state: "provisioning",
+      errorMessage: null,
+      workloadEnsured: false,
+      updatedAt: new Date(),
+    })
     .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")))
     .returning();
   return row ?? null;
+}
+
+/** The row's revision has been applied to its workload (StatefulSet). */
+export async function markWorkloadEnsured(podId: string): Promise<void> {
+  await db
+    .update(agentPods)
+    .set({ workloadEnsured: true, updatedAt: new Date() })
+    .where(eq(agentPods.id, podId));
 }
 
 /** The pod could not be provisioned. */

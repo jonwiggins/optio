@@ -147,6 +147,54 @@ export class K8sWorkloadManager {
     await this.ensureHeadlessService(name, spec.labels);
     logger.info({ name }, "Headless service ensured");
 
+    const desiredPodTemplate = this.buildPodTemplate(spec, name, "Always");
+    const templateNeedsUpdate = (sts: V1StatefulSet): boolean => {
+      const currentEnv = sts.spec?.template?.spec?.containers?.[0]?.env ?? [];
+      const desiredEnv = desiredPodTemplate.spec?.containers?.[0]?.env ?? [];
+      const envChanged = JSON.stringify(currentEnv) !== JSON.stringify(desiredEnv);
+      const serviceAccountChanged =
+        sts.spec?.template?.spec?.serviceAccountName !==
+        desiredPodTemplate.spec?.serviceAccountName;
+      // A template made with the privileged DinD spec must not keep it once
+      // the deployment gate is off (or the other way round).
+      const securityChanged =
+        podSecurityShape(sts.spec?.template) !== podSecurityShape(desiredPodTemplate);
+      return envChanged || serviceAccountChanged || securityChanged;
+    };
+
+    // Bring an existing StatefulSet's pod template up to date without
+    // clobbering concurrent changes (scaling updates resourceVersion): re-read
+    // and retry on 409, always keeping the latest object's replicas.
+    const reconcileExisting = async (existingSts: V1StatefulSet) => {
+      let current = existingSts;
+      for (let attempt = 0; ; attempt++) {
+        if (!templateNeedsUpdate(current)) {
+          await checkStored(current);
+          return { name, replicas: current.spec?.replicas ?? 0 };
+        }
+        logger.info({ name }, "StatefulSet pod template needs update");
+        const body = structuredClone(current);
+        body.spec = { ...body.spec!, template: desiredPodTemplate };
+        try {
+          const stored = await this.appsApi.replaceNamespacedStatefulSet({
+            name,
+            namespace: this.namespace,
+            body,
+          });
+          logger.info({ name }, "StatefulSet pod template updated");
+          await checkStored(stored);
+          return { name, replicas: stored.spec?.replicas ?? body.spec?.replicas ?? 0 };
+        } catch (err: unknown) {
+          if (!this.isConflictError(err) || attempt >= 4) throw err;
+          logger.info({ name, attempt }, "StatefulSet changed during replace; re-reading");
+          current = await this.appsApi.readNamespacedStatefulSet({
+            name,
+            namespace: this.namespace,
+          });
+        }
+      }
+    };
+
     // Check if StatefulSet already exists
     let existingSts: V1StatefulSet | null = null;
     try {
@@ -155,51 +203,7 @@ export class K8sWorkloadManager {
         namespace: this.namespace,
       });
       logger.info({ name, replicas: existingSts.spec?.replicas }, "StatefulSet already exists");
-
-      // Build desired pod template to compare with existing
-      const desiredPodTemplate = this.buildPodTemplate(spec, name, "Always");
-
-      // Check if pod template needs updating (environment variables might have changed)
-      const currentEnv = existingSts.spec?.template?.spec?.containers?.[0]?.env ?? [];
-      const desiredEnv = desiredPodTemplate.spec?.containers?.[0]?.env ?? [];
-      const currentServiceAccount = existingSts.spec?.template?.spec?.serviceAccountName;
-      const desiredServiceAccount = desiredPodTemplate.spec?.serviceAccountName;
-
-      const envChanged = JSON.stringify(currentEnv) !== JSON.stringify(desiredEnv);
-      const serviceAccountChanged = currentServiceAccount !== desiredServiceAccount;
-      // A template made with the privileged DinD spec must not keep it once
-      // the deployment gate is off (or the other way round).
-      const securityChanged =
-        podSecurityShape(existingSts.spec?.template) !== podSecurityShape(desiredPodTemplate);
-      // The pod template names the row it was asked for; a reused
-      // StatefulSet must move to the new row as well.
-      const rowIdOf = (template?: V1PodTemplateSpec | null) =>
-        template?.metadata?.annotations?.["optio.row-id"];
-      const rowIdChanged = rowIdOf(existingSts.spec?.template) !== rowIdOf(desiredPodTemplate);
-
-      let stored: V1StatefulSet = existingSts;
-      if (envChanged || serviceAccountChanged || securityChanged || rowIdChanged) {
-        logger.info(
-          { name, envChanged, serviceAccountChanged, securityChanged },
-          "StatefulSet pod template needs update",
-        );
-
-        // Update the StatefulSet's pod template
-        existingSts.spec!.template = desiredPodTemplate;
-
-        stored = await this.appsApi.replaceNamespacedStatefulSet({
-          name,
-          namespace: this.namespace,
-          body: existingSts,
-        });
-        logger.info({ name }, "StatefulSet pod template updated");
-      }
-      await checkStored(stored);
-
-      return {
-        name,
-        replicas: existingSts.spec?.replicas ?? 0,
-      };
+      return await reconcileExisting(existingSts);
     } catch (err: unknown) {
       if (!this.isNotFoundError(err)) {
         logger.error({ err, name }, "Error checking StatefulSet existence");
@@ -210,7 +214,7 @@ export class K8sWorkloadManager {
 
     // Build the StatefulSet
     logger.info({ name }, "Building pod template");
-    const podTemplate = this.buildPodTemplate(spec, name, "Always");
+    const podTemplate = desiredPodTemplate;
     logger.info(
       { name, serviceAccountName: podTemplate.spec?.serviceAccountName },
       "Pod template built",
@@ -254,13 +258,13 @@ export class K8sWorkloadManager {
       },
       "Creating StatefulSet",
     );
+    let created: V1StatefulSet;
     try {
-      const created = await this.appsApi.createNamespacedStatefulSet({
+      created = await this.appsApi.createNamespacedStatefulSet({
         namespace: this.namespace,
         body: sts,
       });
       logger.info({ name }, "StatefulSet created successfully");
-      await checkStored(created, true);
     } catch (err: unknown) {
       logger.error({ err, name, namespace: this.namespace }, "Error creating StatefulSet");
       // Another API replica may have created it concurrently (409 Conflict)
@@ -270,9 +274,35 @@ export class K8sWorkloadManager {
           name,
           namespace: this.namespace,
         });
-        await checkStored(existing);
-        return { name, replicas: existing.spec?.replicas ?? 0 };
+        return await reconcileExisting(existing);
       }
+      // The create request may have reached the API server before the
+      // connection failed. Read back: a stored StatefulSet with the desired
+      // template was ensured even though the response was lost.
+      try {
+        const storedAfterError = await this.appsApi.readNamespacedStatefulSet({
+          name,
+          namespace: this.namespace,
+        });
+        if (!templateNeedsUpdate(storedAfterError)) {
+          try {
+            (err as { workloadEnsured?: boolean }).workloadEnsured = true;
+          } catch {
+            // A frozen or primitive error cannot carry the flag; keep it as thrown.
+          }
+        }
+      } catch {
+        // Read-back failed too; keep the original create error.
+      }
+      throw err;
+    }
+    try {
+      await checkStored(created, true);
+    } catch (err: unknown) {
+      logger.error(
+        { err, name, namespace: this.namespace },
+        "Error validating created StatefulSet",
+      );
       throw err;
     }
 
@@ -322,24 +352,6 @@ export class K8sWorkloadManager {
       replicas: sts.spec?.replicas ?? 0,
       ready: sts.status?.readyReplicas ?? 0,
     };
-  }
-
-  /**
-   * The `agent_pods` row id recorded on the StatefulSet's pod template, or
-   * null when the StatefulSet does not exist / predates the annotation.
-   * Other cluster failures throw: they say nothing about ownership.
-   */
-  async statefulSetRowId(name: string): Promise<string | null> {
-    try {
-      const sts = await this.appsApi.readNamespacedStatefulSet({
-        name,
-        namespace: this.namespace,
-      });
-      return sts.spec?.template?.metadata?.annotations?.["optio.row-id"] ?? null;
-    } catch (err: unknown) {
-      if (this.isNotFoundError(err)) return null;
-      throw err;
-    }
   }
 
   /**

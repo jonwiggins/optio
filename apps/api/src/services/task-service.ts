@@ -393,19 +393,26 @@ export async function searchTasks(opts: SearchTasksOpts) {
  */
 export type TransitionExecutor = Pick<typeof db, "select" | "update" | "insert">;
 
+export interface TransitionOptions {
+  /** Written in the same CAS update as the state change. */
+  extraFields?: Record<string, unknown>;
+  /** Only transition from one of these states (anything else is a StateRaceError). */
+  onlyFrom?: TaskState[];
+}
+
 export async function transitionTask(
   id: string,
   toState: TaskState,
   trigger: string,
   message?: string,
   userId?: string,
+  opts: TransitionOptions = {},
 ) {
-  // Back to queued is a new attempt: the reset and the state write share a
-  // transaction (runLogService.resetRunAttempt).
-  const written =
-    toState === TaskState.QUEUED
-      ? await db.transaction((tx) => writeTransition(tx, id, toState, trigger, message, userId))
-      : await writeTransition(db, id, toState, trigger, message, userId);
+  // Every transition commits its state write together with its event row;
+  // back to queued it is also a new attempt (runLogService.resetRunAttempt).
+  const written = await db.transaction((tx) =>
+    writeTransition(tx, id, toState, trigger, message, userId, opts),
+  );
   await announceTransition(written);
   return written.updatedTask;
 }
@@ -446,12 +453,16 @@ async function writeTransition(
   trigger: string,
   message?: string,
   userId?: string,
+  opts: TransitionOptions = {},
 ) {
   const [task] = await exec.select().from(tasks).where(eq(tasks.id, id));
   if (!task) throw new Error(`Task not found: ${id}`);
 
   const currentState = task.state as TaskState;
   transition(currentState, toState); // throws if invalid
+  if (opts.onlyFrom && !opts.onlyFrom.includes(currentState)) {
+    throw new StateRaceError(currentState, toState, currentState);
+  }
   // Back to queued runs the agent on the task's prompt: one the run retention
   // removed would run nothing (services/pruned-run.ts). Every way back —
   // retry, resume, force-restart, a chat message, bulk retry, Slack, the
@@ -520,6 +531,9 @@ async function writeTransition(
     updateFields.provisioningRetryCount = 0;
     updateFields.provisioningRetryAfter = null;
   }
+  // Caller-supplied fields land in the same atomic update (the transition's
+  // own rules above stay the default).
+  if (opts.extraFields) Object.assign(updateFields, opts.extraFields);
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
   // (and, back to queued, if the run retention hasn't cleared the prompt since:
@@ -901,6 +915,8 @@ export async function forceRedoTask(id: string) {
             resultSummary: null,
             costUsd: null,
             errorMessage: null,
+            provisioningRetryCount: 0,
+            provisioningRetryAfter: null,
             startedAt: null,
             completedAt: null,
             ...fresh,

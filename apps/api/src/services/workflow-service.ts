@@ -612,6 +612,76 @@ export async function transitionWorkflowRunCas(
   return row;
 }
 
+export interface WorkflowProvisioningRequeueFields {
+  errorMessage: string;
+  provisioningRetryCount: number;
+  provisioningRetryAfter: Date | null;
+}
+
+/**
+ * Sends a run whose provisioning failed back to `queued` as a new attempt:
+ * the transition to `failed` (carrying the spent provisioning budget) and
+ * the requeue happen in one transaction, so no observer ever sees the
+ * intermediate failed state and a lost second CAS rolls the first back.
+ */
+export async function requeueWorkflowRunAfterProvisioningFailure(
+  runId: string,
+  fromState: WorkflowRunState,
+  fields: WorkflowProvisioningRequeueFields,
+  opts: { startedAt?: Date } = {},
+) {
+  const committed = await db.transaction(async (tx) => {
+    let failedRow: typeof workflowRuns.$inferSelect | null = null;
+    if (fromState !== WorkflowRunState.FAILED) {
+      failedRow = await writeWorkflowRunCas(
+        tx,
+        runId,
+        fromState,
+        WorkflowRunState.FAILED,
+        fields,
+        opts,
+      );
+      if (!failedRow) return null;
+    }
+    const { result: row, previous } = await runLogs.resetRunAttempt(
+      tx,
+      { kind: "work-run", id: runId },
+      (fresh) =>
+        writeWorkflowRunCas(
+          tx,
+          runId,
+          WorkflowRunState.FAILED,
+          WorkflowRunState.QUEUED,
+          { ...fields, ...fresh },
+          {},
+        ),
+    );
+    if (!row) {
+      throw new Error(
+        `Workflow run ${runId} changed state while requeueing after provisioning failure`,
+      );
+    }
+    return { row, previous, failedRow };
+  });
+  if (!committed) return null;
+  runLogs.stopPreviousAttempt(committed.previous);
+  if (committed.failedRow) {
+    await announceWorkflowRunTransition(
+      committed.failedRow,
+      fromState,
+      WorkflowRunState.FAILED,
+      {},
+    );
+  }
+  await announceWorkflowRunTransition(
+    committed.row,
+    WorkflowRunState.FAILED,
+    WorkflowRunState.QUEUED,
+    {},
+  );
+  return committed.row;
+}
+
 /**
  * `transitionWorkflowRunCas` inside a claim (`withClaimLock`): the CAS on
  * the claim's transaction, so it commits with it, and the announcement —

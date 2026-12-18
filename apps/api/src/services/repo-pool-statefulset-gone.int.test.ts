@@ -19,8 +19,8 @@ import { agentPods, tasks } from "../db/schema.js";
 const cluster = vi.hoisted(() => ({
   /** StatefulSet name → replicas. */
   sets: new Map<string, number>(),
-  /** StatefulSet name → the agent_pods row id its pod template was asked for. */
-  rowIds: new Map<string, string>(),
+  /** StatefulSet name → the object the stand-in API stored (for the real manager). */
+  stsBodies: new Map<string, Record<string, any>>(),
   /** Names of the pods that are running. */
   running: new Set<string>(),
   /** Run-only PVC retention policies reaching the API server. */
@@ -71,11 +71,19 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       },
       readNamespacedStatefulSet: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
-        const rowId = cluster.rowIds.get(name);
+        const stored = cluster.stsBodies.get(name);
+        if (stored) {
+          return structuredClone({
+            ...stored,
+            metadata: { ...(stored.metadata ?? {}), name, resourceVersion: "1" },
+            spec: { ...(stored.spec ?? {}), replicas: cluster.sets.get(name) },
+          });
+        }
         return {
+          metadata: { name, resourceVersion: "1" },
           spec: {
             replicas: cluster.sets.get(name),
-            template: rowId ? { metadata: { annotations: { "optio.row-id": rowId } } } : undefined,
+            template: undefined,
           },
         };
       },
@@ -83,7 +91,7 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         body,
       }: {
         body: {
-          metadata: { name: string };
+          metadata: { name: string; resourceVersion?: string };
           spec: {
             replicas: number;
             persistentVolumeClaimRetentionPolicy?: unknown;
@@ -99,22 +107,29 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         cluster.creates++;
         cluster.ensured.push(body.metadata.name);
         cluster.sets.set(body.metadata.name, body.spec.replicas);
-        const rowId = body.spec?.template?.metadata?.annotations?.["optio.row-id"];
-        if (typeof rowId === "string") cluster.rowIds.set(body.metadata.name, rowId);
         if (cluster.dropPolicy) delete body.spec.persistentVolumeClaimRetentionPolicy;
         cluster.policies.set(body.metadata.name, body.spec.persistentVolumeClaimRetentionPolicy);
+        cluster.stsBodies.set(body.metadata.name, structuredClone(body));
         return body;
       },
       replaceNamespacedStatefulSet: async ({
         body,
       }: {
         body: {
-          metadata: { name: string };
-          spec?: { template?: { metadata?: { annotations?: Record<string, string> } } };
+          metadata: { name: string; resourceVersion?: string };
+          spec?: {
+            replicas?: number;
+            template?: { metadata?: { annotations?: Record<string, string> } };
+          };
         };
       }) => {
-        const rowId = body.spec?.template?.metadata?.annotations?.["optio.row-id"];
-        if (typeof rowId === "string") cluster.rowIds.set(body.metadata.name, rowId);
+        cluster.stsBodies.set(body.metadata.name, structuredClone(body));
+        if (typeof body.spec?.replicas === "number") {
+          cluster.sets.set(body.metadata.name, body.spec.replicas);
+        }
+        const stored = structuredClone(body);
+        stored.metadata = { ...(stored.metadata ?? {}), resourceVersion: "2" };
+        return stored;
       },
       readNamespacedStatefulSetScale: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
@@ -146,20 +161,14 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
     },
   });
   const fake = {
-    ensureStatefulSet: async ({
-      name,
-      spec,
-    }: {
-      name: string;
-      spec?: { annotations?: Record<string, string> };
-    }) => {
+    ensureStatefulSet: async ({ name }: { name: string }) => {
       if (cluster.beforeEnsure) await cluster.beforeEnsure();
       cluster.ensured.push(name);
       if (!cluster.sets.has(name)) cluster.sets.set(name, 1);
-      const rowId = spec?.annotations?.["optio.row-id"];
-      if (typeof rowId === "string") cluster.rowIds.set(name, rowId);
       if (cluster.failEnsureAfterCreate) {
-        throw new Error("transient Kubernetes API error after StatefulSet create");
+        throw Object.assign(new Error("transient Kubernetes API error after StatefulSet create"), {
+          workloadEnsured: true,
+        });
       }
       return { name, replicas: cluster.sets.get(name)! };
     },
@@ -176,7 +185,6 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       if (cluster.apiDown) throw Object.assign(new Error("Service Unavailable"), { code: 503 });
       return !cluster.sets.has(name);
     },
-    statefulSetRowId: async (name: string) => cluster.rowIds.get(name) ?? null,
     deleteStatefulSet: async (name: string) => {
       cluster.sets.delete(name);
     },
@@ -363,7 +371,7 @@ beforeEach(() => {
   cluster.beforeDelete = null;
   cluster.holdDelete = false;
   cluster.asked = 0;
-  cluster.rowIds.clear();
+  cluster.stsBodies.clear();
   cluster.apiDown = false;
   cluster.beforeEnsure = null;
   cluster.failEnsureAfterCreate = false;

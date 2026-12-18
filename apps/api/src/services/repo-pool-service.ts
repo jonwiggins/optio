@@ -683,11 +683,6 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
-      // Names the row this create asked the StatefulSet for. A row whose
-      // create failed before its pod name was recorded is only put in
-      // service by the sweep / pick when the StatefulSet carries its id —
-      // never because an older pod from a previous row runs at the ordinal.
-      annotations: { "optio.row-id": record.id },
       // dockerd via the dind entrypoint, stopped by a preStop hook; the
       // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker
@@ -816,6 +811,12 @@ async function createRepoPodViaStatefulSet(
       // A run's own pod: its home and workspace volumes go when it does.
       deleteVolumesWithPods: !!isolation.runId,
     });
+    // The StatefulSet's template has now been applied for this row. A row
+    // whose create fails after this point (scale, wait) may still be put in
+    // service by a later sweep once its pod runs; a row whose create failed
+    // before this point never is.
+    await podPool.markWorkloadEnsured(record.id);
+    record = { ...record, workloadEnsured: true };
 
     // Scale up if needed. A recreated StatefulSet starts at zero or one replica.
     // bring it back to cover every row it still has (the highest index held),
@@ -875,6 +876,9 @@ async function createRepoPodViaStatefulSet(
 
     return ready;
   } catch (err) {
+    if ((err as { workloadEnsured?: boolean } | null)?.workloadEnsured === true) {
+      await podPool.markWorkloadEnsured(record.id);
+    }
     await podPool.markPodError(record.id, err);
     if (existing) await removeStatefulSetWithoutRows(repoUrl, stsName, record.id);
     throw err;

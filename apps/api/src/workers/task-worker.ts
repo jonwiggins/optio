@@ -914,7 +914,13 @@ export function startTaskWorker() {
             // The worker only records the failure and queues the task; the
             // reconciler schedules the next attempt from the row's deadline.
             if (shouldRetryProvisioning(startAttempted, currentTask.state)) {
-              await handleProvisioningFailure(taskId, err);
+              const outcome = await handleProvisioningFailure(taskId, err);
+              if (outcome === "skipped") {
+                log.info(
+                  { taskId },
+                  "Provisioning failure not recorded — task moved on or is no longer provisioning",
+                );
+              }
               return;
             }
             await taskService.updateTaskResult(taskId, undefined, describeError(err));
@@ -930,8 +936,8 @@ export function startTaskWorker() {
               "Task state changed — not marking as failed (likely force-redo)",
             );
           }
-        } catch {
-          // May fail if already terminal
+        } catch (recordErr) {
+          log.error({ err: recordErr, taskId }, "Failed to record task failure");
         }
         throw err;
       } finally {

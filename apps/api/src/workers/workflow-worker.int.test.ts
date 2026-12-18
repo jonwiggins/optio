@@ -1,8 +1,8 @@
 import { afterAll, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { workflowRuns } from "../db/schema.js";
-import { reconcileStandalone } from "@optio/shared";
+import { reconcileStandalone, WorkflowRunState } from "@optio/shared";
 import {
   insertWorkflow,
   insertWorkflowRun,
@@ -18,7 +18,12 @@ import { registerHost } from "../services/local-host-service.js";
 import { executeAction } from "../services/reconcile-executor.js";
 import { buildWorldSnapshot } from "../services/reconcile-snapshot.js";
 import { storeSecret } from "../services/secret-service.js";
-import { getWorkflowRun, retryWorkflowRun, updateWorkflow } from "../services/workflow-service.js";
+import {
+  getWorkflowRun,
+  requeueWorkflowRunAfterProvisioningFailure,
+  retryWorkflowRun,
+  updateWorkflow,
+} from "../services/workflow-service.js";
 import { getOrCreateWorkflowPod } from "../services/workflow-pool-service.js";
 import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
 
@@ -197,4 +202,120 @@ it("resets the provisioning retry budget on a user retry and stops at the cap", 
   });
   expect(row?.finishedAt).toBeInstanceOf(Date);
   expect(await workflowRunQueue.getDelayed()).toEqual([]);
+});
+
+it("a terminal provisioning failure clears the deadline and is not auto-retried by the reconciler (#1)", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id, {
+    provisioningRetryCount: 3,
+    provisioningRetryAfter: new Date(Date.now() + 60_000),
+  });
+
+  await processOnce(run.id);
+
+  const row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "failed",
+    provisioningRetryCount: 3,
+    provisioningRetryAfter: null,
+    finishedAt: expect.any(Date),
+  });
+  const snapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+  expect(reconcileStandalone(snapshot!)).toEqual({
+    kind: "noop",
+    reason: "provisioning_retry_exhausted",
+  });
+});
+
+it("requeues a provisioning retry atomically; a failed second transition rolls everything back (#6)", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+
+  const fnName = `fail_requeue_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const trgName = `${fnName}_trg`;
+  await db.execute(
+    sql.raw(
+      `CREATE FUNCTION ${fnName}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'requeue write failed'; END; $$ LANGUAGE plpgsql`,
+    ),
+  );
+  await db.execute(
+    sql.raw(
+      `CREATE TRIGGER ${trgName} BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id = '${run.id}'::uuid AND OLD.state = 'failed' AND NEW.state = 'queued' AND NEW.provisioning_retry_after IS NOT NULL) EXECUTE FUNCTION ${fnName}()`,
+    ),
+  );
+  try {
+    await processOnce(run.id);
+  } finally {
+    await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${trgName} ON tasks`));
+    await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${fnName}()`));
+  }
+
+  // The first CAS (running -> failed with a spent budget) rolled back too.
+  const row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "running",
+    provisioningRetryCount: 0,
+    provisioningRetryAfter: null,
+  });
+});
+
+it("a concurrent state change wins over the provisioning requeue CAS (#6)", async () => {
+  const ws = await insertWorkspace();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id, {
+    state: "failed",
+    errorMessage: "Cancelled by user",
+  });
+
+  const requeued = await requeueWorkflowRunAfterProvisioningFailure(
+    run.id,
+    WorkflowRunState.RUNNING,
+    { errorMessage: "transient", provisioningRetryCount: 1, provisioningRetryAfter: new Date() },
+    { startedAt: new Date() },
+  );
+
+  expect(requeued).toBeNull();
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "failed",
+    errorMessage: "Cancelled by user",
+    provisioningRetryCount: 0,
+  });
+});
+
+it("writeWorkflowRunCas keeps the provisioning budget only when the patch carries the deadline (#9)", async () => {
+  const ws = await insertWorkspace();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id, {
+    state: "failed",
+    provisioningRetryCount: 2,
+    provisioningRetryAfter: new Date(Date.now() + 60_000),
+  });
+
+  // `provisioningRetryAfter: null` in the patch is still a provisioning retry
+  // (the key is present), so the count survives.
+  const kept = await requeueWorkflowRunAfterProvisioningFailure(
+    run.id,
+    WorkflowRunState.FAILED,
+    {
+      errorMessage: "transient",
+      provisioningRetryCount: 2,
+      provisioningRetryAfter: null,
+    },
+    {},
+  );
+  expect(kept).toMatchObject({ state: "queued", provisioningRetryCount: 2 });
+
+  await db.update(workflowRuns).set({ state: "failed" }).where(eq(workflowRuns.id, run.id));
+  const reset = await retryWorkflowRun(run.id);
+  expect(reset).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 0,
+    provisioningRetryAfter: null,
+  });
 });

@@ -633,3 +633,59 @@ describe("uncertain execution recovery", () => {
     });
   });
 });
+
+// ── Provisioning retry cap (#1) and boundaries (#9) ────────────────────────
+
+describe("reconcileStandalone — provisioning retry budget", () => {
+  it("never auto-retries a FAILED run whose provisioning budget is exhausted", () => {
+    const s = snapshot(
+      { maxRetries: 5 },
+      { state: WorkflowRunState.FAILED, retryCount: 0, provisioningRetryCount: 3 },
+    );
+    expect(reconcileStandalone(s)).toEqual({
+      kind: "noop",
+      reason: "provisioning_retry_exhausted",
+    });
+  });
+
+  it("still lets an explicit user retry through after the provisioning budget is exhausted", () => {
+    const s = snapshot(
+      { maxRetries: 5 },
+      {
+        state: WorkflowRunState.FAILED,
+        retryCount: 0,
+        provisioningRetryCount: 3,
+        controlIntent: "retry",
+      },
+    );
+    expect(reconcileStandalone(s)).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.QUEUED,
+      trigger: "user_retry",
+    });
+  });
+
+  it("waits for provisioningRetryAfter before local runs and capacity checks", () => {
+    const retryAfter = new Date(NOW.getTime() + 12_345);
+    for (const spec of [{ runTarget: "local" as const }, {}]) {
+      const s = snapshot(
+        spec,
+        { state: WorkflowRunState.QUEUED, provisioningRetryAfter: retryAfter },
+        { capacity: { global: { running: 5, max: 5 } } },
+      );
+      expect(reconcileStandalone(s)).toEqual({
+        kind: "requeueSoon",
+        delayMs: 12_345,
+        reason: "provisioning_retry_wait",
+      });
+    }
+  });
+
+  it("treats retryAfter == now as due (not waiting)", () => {
+    const s = snapshot(
+      {},
+      { state: WorkflowRunState.QUEUED, provisioningRetryAfter: new Date(NOW.getTime()) },
+    );
+    expect(reconcileStandalone(s)).toMatchObject({ kind: "enqueueAgent" });
+  });
+});
