@@ -998,6 +998,40 @@ describe("a row whose creator went away before naming it", () => {
     expect((await onlyRow(repo)).id).toBe(row.id);
   }, 20_000);
 
+  it("a takeover the cluster refuses is tried again by the next pick, and takes the running pod", async () => {
+    const repo = nextRepo();
+    const { row } = await creatorDiesWaitingForThePod(repo);
+    await untouched(row.id, podPool.STALE_PROVISIONING_MS + 60_000);
+    cluster.ensured.length = 0;
+    // The Kubernetes API is down for the first takeover.
+    cluster.beforeEnsure = async () => {
+      throw Object.assign(new Error("Service Unavailable"), { code: 503 });
+    };
+
+    await expect(pick(repo)).rejects.toThrow("Service Unavailable");
+    expect(await onlyRow(repo)).toMatchObject({ id: row.id, state: "error", podName: null });
+    // The StatefulSet and its pod are untouched by the failed takeover.
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+
+    // Still down: the row stays as it is, to be tried again.
+    await expect(pick(repo)).rejects.toThrow("Service Unavailable");
+    expect(await onlyRow(repo)).toMatchObject({ id: row.id, state: "error", podName: null });
+    expect(cluster.ensured).toEqual([]);
+
+    cluster.beforeEnsure = null;
+    const picked = await pick(repo);
+
+    expect(picked).toMatchObject({
+      id: row.id,
+      state: "ready",
+      podName: `${row.statefulSetName}-0`,
+      errorMessage: null,
+    });
+    expect(cluster.ensured).toEqual([row.statefulSetName]);
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+    expect((await onlyRow(repo)).id).toBe(row.id);
+  }, 20_000);
+
   it("is waited on while its creator may still be waiting for the pod", async () => {
     const repo = nextRepo();
     const { row, creator, release } = await creatorDiesWaitingForThePod(repo);
@@ -1031,5 +1065,15 @@ describe("a row whose creator went away before naming it", () => {
     expect(podPool.statefulSetCreationAbandoned({ ...row, state: "error" })).toBe(false);
     // A bare pod's row has its own rule (provisioningAbandoned): removed, not remade.
     expect(podPool.statefulSetCreationAbandoned({ ...row, managedBy: "bare-pod" })).toBe(false);
+  });
+
+  it("only a never-named failed StatefulSet row counts as a failed create", () => {
+    const row = { state: "error", managedBy: "statefulset", podName: null } as const;
+    expect(podPool.statefulSetCreationFailed(row)).toBe(true);
+    // A named row's pod was waited for: the health sweep's to put back in service.
+    expect(podPool.statefulSetCreationFailed({ ...row, podName: "optio-repo-x-0" })).toBe(false);
+    expect(podPool.statefulSetCreationFailed({ ...row, state: "provisioning" })).toBe(false);
+    // A bare pod's failed row is removed, not remade.
+    expect(podPool.statefulSetCreationFailed({ ...row, managedBy: "bare-pod" })).toBe(false);
   });
 });
