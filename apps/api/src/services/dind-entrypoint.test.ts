@@ -55,7 +55,13 @@ function sandboxedEntrypoint(): string {
   return file;
 }
 
-function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; ca?: boolean }) {
+function run(opts: {
+  uid: number;
+  dockerStarts: boolean;
+  mountWorks?: boolean;
+  ca?: boolean;
+  legacy?: boolean;
+}) {
   if (opts.ca) {
     mkdirSync(join(root, "ca"), { recursive: true });
     writeFileSync(join(root, "ca", "corp.crt"), "-----BEGIN CERTIFICATE-----\nTESTCA\n");
@@ -79,7 +85,10 @@ function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; c
   stub("mount", opts.mountWorks ? "exit 0" : "exit 32");
   return spawnSync("/bin/bash", [sandboxedEntrypoint(), "arg1"], {
     encoding: "utf8",
-    env: { PATH: `${root}/bin:/usr/bin:/bin` },
+    env: {
+      PATH: `${root}/bin:/usr/bin:/bin`,
+      ...(opts.legacy ? {} : { OPTIO_READY_MARKER: "pod-scoped" }),
+    },
     timeout: 20_000,
   });
 }
@@ -118,8 +127,19 @@ describe("dind-entrypoint.sh: base pod (gate off, uid 1001)", () => {
   });
 
   it("clears only this pod's marker when /workspace is shared", () => {
+    writeFileSync(join(root, "workspace", ".ready"), "");
     run({ uid: 1001, dockerStarts: false });
     expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`))).toBe(true);
+    expect(existsSync(join(root, "workspace", ".ready"))).toBe(true);
+  });
+
+  it("legacy pod (previous version, no marker env): clears the flat marker and leaves pod-scoped ones", () => {
+    writeFileSync(join(root, "workspace", ".ready"), "");
+    const result = run({ uid: 1001, dockerStarts: false, legacy: true });
+    expect(result.status).toBe(0);
+    expect(existsSync(join(root, "workspace", ".ready"))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(true);
     expect(existsSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`))).toBe(true);
   });
 

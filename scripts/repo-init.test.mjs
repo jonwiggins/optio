@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { READY_MARKER_SETUP } from "../apps/api/src/utils/ready-marker.ts";
 
 // A repo pod's init (scripts/repo-init.sh; images/dind-entrypoint.sh in front of it on a
 // Docker-in-Docker pod) and the readiness marker a run waits for, /workspace/.ready-<hostname>.
@@ -70,7 +71,13 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
   const hostnameOf = (container) => ok("exec", container, "hostname").trim();
   /** The gate a run's start script waits on (`taskSetupLines`), as one exec into the pod. */
   const gate = (container) =>
-    docker("exec", container, "sh", "-c", '[ -f "/workspace/.ready-$(hostname)" ]').status;
+    docker(
+      "exec",
+      container,
+      "sh",
+      "-c",
+      [...READY_MARKER_SETUP, '[ -f "$OPTIO_READY_MARKER_FILE" ]'].join("\n"),
+    ).status;
   const running = (container) =>
     ok("inspect", "--format", "{{.State.Running}}", container) === "true";
   const logs = (container) => {
@@ -91,7 +98,7 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
    * One boot of the pod on `volume`: the checkout's scripts copied over the image's, `stubs`
    * first on PATH, `entrypoint` as the container's command. No network.
    */
-  const boot = (name, volume, { entrypoint, env = {}, stubs = {} }) => {
+  const boot = (name, volume, { entrypoint, env = {}, stubs = {}, hostname }) => {
     const container = `${id}-${name}`;
     const dir = mkdtempSync(join(scratch, `${name}-`));
     const stubDir = join(dir, "stubs");
@@ -104,6 +111,7 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
     for (const stub of Object.keys(stubs)) chmodSync(join(stubDir, stub), 0o755);
     for (const file of ["repo-init.sh", "dind-entrypoint.sh"]) chmodSync(join(dir, file), 0o755);
     const allEnv = {
+      OPTIO_READY_MARKER: "pod-scoped",
       OPTIO_REPO_URL: "/workspace/.seed",
       OPTIO_REPO_BRANCH: "main",
       PATH: `${STUBS}:${imagePath}`,
@@ -113,6 +121,7 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
       "create",
       "--name",
       container,
+      ...(hostname ? ["--hostname", hostname] : []),
       "--network",
       "none",
       "-v",
@@ -157,17 +166,22 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
         "git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m seed",
       ].join("\n"),
     );
-    const first = boot(`${name}-boot1`, volume, { entrypoint: "/opt/optio/repo-init.sh" });
+    const hostname = `${name}-pod`;
+    const first = boot(`${name}-boot1`, volume, {
+      entrypoint: "/opt/optio/repo-init.sh",
+      hostname,
+    });
     await until("the first boot's marker", first, () => gate(first) === 0);
     ok("rm", "-f", first);
-    return volume;
+    return { volume, hostname };
   };
 
   it("repo-init.sh: a run's gate does not pass while the next boot is still installing packages", async () => {
-    const volume = await initializedVolume("init");
-    // The second boot of the same volume, held at its package install.
+    const { volume, hostname } = await initializedVolume("init");
+    // The second boot of the same volume and pod hostname, held at its package install.
     const pod = boot("init-boot2", volume, {
       entrypoint: "/opt/optio/repo-init.sh",
+      hostname,
       env: { OPTIO_EXTRA_PACKAGES: "jq" },
       stubs: { sudo: slowStep("sudo") },
     });
@@ -208,9 +222,13 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
         "git init -q -b main /workspace/.seed",
         "cd /workspace/.seed",
         "git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m seed",
+        "touch /workspace/.ready",
       ].join("\n"),
     );
-    const first = boot("shared-boot1", volume, { entrypoint: "/opt/optio/repo-init.sh" });
+    const first = boot("shared-boot1", volume, {
+      entrypoint: "/opt/optio/repo-init.sh",
+      hostname: "shared-pod-1",
+    });
     await until("the first pod's own marker", first, () => gate(first) === 0);
     const firstHostname = hostnameOf(first);
     assert.equal(
@@ -219,6 +237,7 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
     );
     const second = boot("shared-boot2", volume, {
       entrypoint: "/opt/optio/repo-init.sh",
+      hostname: "shared-pod-2",
       env: { OPTIO_EXTRA_PACKAGES: "jq" },
       stubs: { sudo: slowStep("sudo") },
     });
@@ -237,13 +256,75 @@ describe("repo pod init and a readiness marker left by the previous boot", { ski
     await until("the second pod's own marker", second, () => gate(second) === 0);
     const secondHostname = hostnameOf(second);
     assert.notEqual(firstHostname, secondHostname);
+    assert.equal(
+      docker("exec", second, "test", "-f", "/workspace/.ready").status,
+      0,
+      "a pod-scoped pod's init must leave an older pod's flat marker alone",
+    );
+  });
+
+  it("repo-init.sh: legacy pod env writes the flat marker", async () => {
+    const volume = `${id}-legacy-init`;
+    ok("volume", "create", volume);
+    volumes.push(volume);
+    ok(
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "-v",
+      `${volume}:/workspace`,
+      "--entrypoint",
+      "bash",
+      image,
+      "-c",
+      [
+        "set -e",
+        "git init -q -b main /workspace/.seed",
+        "cd /workspace/.seed",
+        "git -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m seed",
+      ].join("\n"),
+    );
+    const pod = boot("legacy-init-boot", volume, {
+      entrypoint: "/opt/optio/repo-init.sh",
+      hostname: "legacy-pod-name",
+      env: { OPTIO_READY_MARKER: "" },
+    });
+    await until("the legacy pod's marker", pod, () => logs(pod).includes("Repo pod ready"));
+    assert.equal(docker("exec", pod, "test", "-f", "/workspace/.ready").status, 0);
+    assert.equal(docker("exec", pod, "test", "-f", "/workspace/.ready-legacy-pod-name").status, 1);
+  });
+
+  it("legacy pod (no marker env): the gate accepts the flat marker a previous version wrote", () => {
+    const volume = `${id}-legacy`;
+    ok("volume", "create", volume);
+    volumes.push(volume);
+    const pod = `${id}-legacy-pod`;
+    ok(
+      "create",
+      "--name",
+      pod,
+      "--network",
+      "none",
+      "-v",
+      `${volume}:/workspace`,
+      "--entrypoint",
+      "bash",
+      image,
+      "-c",
+      "touch /workspace/.ready && exec sleep infinity",
+    );
+    containers.push(pod);
+    ok("start", pod);
+    assert.equal(gate(pod), 0, "a pod without OPTIO_READY_MARKER keeps using the flat marker");
   });
 
   it("dind-entrypoint.sh: a run's gate does not pass while the next boot waits for dockerd", async () => {
-    const volume = await initializedVolume("dind");
+    const { volume, hostname } = await initializedVolume("dind");
     // The second boot, through the Docker-in-Docker entrypoint, held at `docker info`.
     const pod = boot("dind-boot2", volume, {
       entrypoint: "/opt/optio/dind-entrypoint.sh",
+      hostname,
       stubs: { dockerd: "#!/bin/bash\nexec sleep 300\n", docker: slowStep("docker") },
     });
     await until(

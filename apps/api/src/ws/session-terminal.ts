@@ -8,7 +8,7 @@ import {
   addSessionLinks,
 } from "../services/interactive-session-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
-import { POOLED_CHECKOUT_DIR } from "../utils/pod-env.js";
+import { POOLED_CHECKOUT_DIR, READY_MARKER_SETUP } from "../utils/pod-env.js";
 import { getPod, podHandle } from "../services/agent-pod-pool.js";
 import { logger } from "../logger.js";
 import { shellQuote, createPodLinkScanner } from "@optio/shared";
@@ -36,6 +36,67 @@ function agentAttachCommand(turnId: string) {
     ["unbind-key", "-a", ";"],
     ["attach-session", "-E", "-t", "=agent"],
   ].flat();
+}
+
+export function buildSessionTerminalSetupScript(input: {
+  agentShell: boolean;
+  sessionId: string;
+  worktreePath: string;
+  branch: string;
+  shellName: string;
+  terminal: boolean;
+}): string {
+  const { agentShell, sessionId, worktreePath, branch, shellName, terminal } = input;
+  return (
+    agentShell
+      ? [
+          "set -e",
+          `cd ${shellQuote(POOLED_CHECKOUT_DIR)}`,
+          'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
+          // An end racing the final attach either kills this shell or fences
+          // its creation. Never leave a lock descriptor in the tmux server.
+          "exec 9>/workspace/.session-shell.lock",
+          "flock 9",
+          "[ ! -e /workspace/.session-ended ] || exit 1",
+          `tmux -L optio has-session -t =${shellQuote(shellName)} 2>/dev/null || tmux -L optio -f /dev/null new-session -d -s ${shellQuote(shellName)} -c "$PWD" 'bash -l' 9>&-`,
+          "flock -u 9",
+          "exec 9>&-",
+          `exec tmux -L optio attach-session -t =${shellQuote(shellName)}`,
+        ]
+      : [
+          "set -e",
+          // Wait for repo to be ready
+          ...READY_MARKER_SETUP,
+          'for i in $(seq 1 60); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
+          '[ -f "$OPTIO_READY_MARKER_FILE" ] || { echo "Repo not ready"; exit 1; }',
+          // Acquire repo lock for worktree setup
+          "exec 9>/workspace/.repo-lock",
+          "flock 9",
+          "cd /workspace/repo",
+          "git fetch origin 2>/dev/null || true",
+          // Create worktree if not exists
+          `if [ ! -d "${worktreePath}" ]; then`,
+          `  git branch -D "${branch}" 2>/dev/null || true`,
+          `  git worktree add "${worktreePath}" -b "${branch}" origin/$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo main) 2>/dev/null || git worktree add "${worktreePath}" -b "${branch}" HEAD`,
+          `fi`,
+          "flock -u 9",
+          "exec 9>&-",
+          // Launch interactive shell in worktree. An exec gets no TERM or locale
+          // of its own: without them programs drop to no color (or 256) and
+          // mangle anything outside ASCII. The viewer is xterm.js.
+          `cd "${worktreePath}"`,
+          'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
+          "command -v tmux >/dev/null || { echo 'This agent image needs tmux for recoverable sessions. Update the image.'; exit 1; }",
+          `terminalDir=${shellQuote(worktreePath)}`,
+          ...(terminal
+            ? [
+                `currentDir=$(tmux -L optio display-message -p -t ${shellQuote(`session-${sessionId}`)} '#{pane_current_path}' 2>/dev/null || true)`,
+                '[ -z "$currentDir" ] || { [ ! -d "$currentDir" ] || terminalDir="$currentDir"; }',
+              ]
+            : []),
+          `exec tmux -L optio -f /dev/null new-session -A -s ${shellQuote(shellName)} -c "$terminalDir" 'bash -l'`,
+        ]
+  ).join("\n");
 }
 
 export async function sessionTerminalWs(app: FastifyInstance) {
@@ -198,55 +259,14 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     const worktreePath = session.worktreePath ?? "/workspace/repo";
     const branch = session.branch;
 
-    const setupScript = (
-      agentShell
-        ? [
-            "set -e",
-            `cd ${shellQuote(POOLED_CHECKOUT_DIR)}`,
-            'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
-            // An end racing the final attach either kills this shell or fences
-            // its creation. Never leave a lock descriptor in the tmux server.
-            "exec 9>/workspace/.session-shell.lock",
-            "flock 9",
-            "[ ! -e /workspace/.session-ended ] || exit 1",
-            `tmux -L optio has-session -t =${shellQuote(shellName)} 2>/dev/null || tmux -L optio -f /dev/null new-session -d -s ${shellQuote(shellName)} -c "$PWD" 'bash -l' 9>&-`,
-            "flock -u 9",
-            "exec 9>&-",
-            `exec tmux -L optio attach-session -t =${shellQuote(shellName)}`,
-          ]
-        : [
-            "set -e",
-            // Wait for repo to be ready
-            'for i in $(seq 1 60); do [ -f "/workspace/.ready-$(hostname)" ] && break; sleep 1; done',
-            '[ -f "/workspace/.ready-$(hostname)" ] || { echo "Repo not ready"; exit 1; }',
-            // Acquire repo lock for worktree setup
-            "exec 9>/workspace/.repo-lock",
-            "flock 9",
-            "cd /workspace/repo",
-            "git fetch origin 2>/dev/null || true",
-            // Create worktree if not exists
-            `if [ ! -d "${worktreePath}" ]; then`,
-            `  git branch -D "${branch}" 2>/dev/null || true`,
-            `  git worktree add "${worktreePath}" -b "${branch}" origin/$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo main) 2>/dev/null || git worktree add "${worktreePath}" -b "${branch}" HEAD`,
-            `fi`,
-            "flock -u 9",
-            "exec 9>&-",
-            // Launch interactive shell in worktree. An exec gets no TERM or locale
-            // of its own: without them programs drop to no color (or 256) and
-            // mangle anything outside ASCII. The viewer is xterm.js.
-            `cd "${worktreePath}"`,
-            'export TERM=xterm-256color COLORTERM=truecolor LANG="${LANG:-C.UTF-8}"',
-            "command -v tmux >/dev/null || { echo 'This agent image needs tmux for recoverable sessions. Update the image.'; exit 1; }",
-            `terminalDir=${shellQuote(worktreePath)}`,
-            ...(terminal
-              ? [
-                  `currentDir=$(tmux -L optio display-message -p -t ${shellQuote(`session-${session.id}`)} '#{pane_current_path}' 2>/dev/null || true)`,
-                  '[ -z "$currentDir" ] || { [ ! -d "$currentDir" ] || terminalDir="$currentDir"; }',
-                ]
-              : []),
-            `exec tmux -L optio -f /dev/null new-session -A -s ${shellQuote(shellName)} -c "$terminalDir" 'bash -l'`,
-          ]
-    ).join("\n");
+    const setupScript = buildSessionTerminalSetupScript({
+      agentShell,
+      sessionId: session.id,
+      worktreePath,
+      branch,
+      shellName,
+      terminal: !!terminal,
+    });
 
     let execSession: ExecSession | null = null;
     const detected = new Set<string>();

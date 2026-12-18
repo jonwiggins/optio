@@ -69,6 +69,19 @@ describe("persistent agent node placement", () => {
     );
   });
 
+  it("marks the pod pod-scoped and its init writes the hostname marker", async () => {
+    await acquirePodForAgent("agent-1");
+    const spec = mocks.create.mock.calls[0][0];
+    expect(spec.env.OPTIO_READY_MARKER).toBe("pod-scoped");
+    expect(spec.command).toEqual([
+      "bash",
+      "-c",
+      expect.stringContaining(
+        'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; else touch /workspace/.ready; fi',
+      ),
+    ]);
+  });
+
   it("omits placement when unset", async () => {
     vi.stubEnv("OPTIO_AGENT_NODE_SELECTOR", undefined);
     vi.stubEnv("OPTIO_AGENT_TOLERATIONS", undefined);

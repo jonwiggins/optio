@@ -4,9 +4,16 @@ set -euo pipefail
 # /workspace is a volume that outlives the pod, so the readiness marker of the
 # previous boot is still on it. Remove it before anything else: a run exec'd
 # while this init is still working would pass its gate on the old marker.
-# The hostname suffix keeps a pod's marker apart from another pod's when
-# /workspace is shared between pod instances (#810).
-rm -f "/workspace/.ready-$(hostname)"
+# A pod created by this version carries OPTIO_READY_MARKER=pod-scoped and uses
+# its own hostname-suffixed marker, so another pod's marker on a shared
+# /workspace cannot satisfy its gate (#810); pods from a previous version keep
+# the flat marker they wrote and gate on.
+if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then
+  READY_MARKER="/workspace/.ready-$(hostname)"
+else
+  READY_MARKER="/workspace/.ready"
+fi
+rm -f "${READY_MARKER}"
 
 echo "[optio] Initializing repo pod"
 echo "[optio] Repo: ${OPTIO_REPO_URL} (branch: ${OPTIO_REPO_BRANCH})"
@@ -174,7 +181,7 @@ fi
 fi
 
 # Signal that the pod is ready for tasks
-touch "/workspace/.ready-$(hostname)"
+touch "${READY_MARKER}"
 echo "[optio] Repo pod ready — waiting for tasks"
 
 # Keep the pod alive under a pid 1 that reaps: a run's supervisor is

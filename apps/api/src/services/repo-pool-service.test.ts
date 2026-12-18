@@ -995,6 +995,7 @@ describe("getOrCreateRepoPod — nodeSelector and tolerations env vars", () => {
           spec: expect.objectContaining({
             nodeSelector: { workload: "agent" },
             tolerations: [{ key: "agent", operator: "Exists", effect: "NoSchedule" }],
+            env: expect.objectContaining({ OPTIO_READY_MARKER: "pod-scoped" }),
           }),
         }),
       );
@@ -1156,6 +1157,7 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(spec.labels["optio.instance-index"]).toBe("2");
     expect(spec.env.OPTIO_REPO_URL).toBe(REPO_URL);
     expect(spec.env.OPTIO_REPO_BRANCH).toBe("develop");
+    expect(spec.env.OPTIO_READY_MARKER).toBe("pod-scoped");
     expect(podPool.markPodReady).toHaveBeenCalledWith("pod-1", {
       podName: "optio-repo-abc",
       podId: "k8s-id",
@@ -1338,6 +1340,24 @@ describe("the task start script (the run protocol)", () => {
   const taskId = "0f2e1c1a-1111-4222-8333-444444444444";
   const env = { OPTIO_REPO_URL: "https://github.com/o/r", OPTIO_REPO_BRANCH: "main" };
   const agent = ["export X='1'", "claude -p --output-format stream-json"];
+
+  it("gates on the pod-scoped marker and keeps the flat marker for pods from previous versions", () => {
+    const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });
+    expect(script).toContain(
+      'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then OPTIO_READY_MARKER_FILE="/workspace/.ready-$(hostname)"; else OPTIO_READY_MARKER_FILE="/workspace/.ready"; fi',
+    );
+    expect(script).toContain(
+      'for i in $(seq 1 ${REPO_INIT_TIMEOUT_SECS}); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
+    );
+    expect(script).toContain('[ -f "$OPTIO_READY_MARKER_FILE" ] ||');
+    expect(script).not.toContain("[ -f /workspace/.ready ]");
+    expect(script).not.toContain('[ -f "/workspace/.ready-$(hostname)" ]');
+    // The marker mode is chosen before run env exports, so a run env cannot
+    // switch OPTIO_READY_MARKER out from under the pod's own marker contract.
+    expect(script.indexOf('if [ "${OPTIO_READY_MARKER:-flat}"')).toBeLessThan(
+      script.indexOf("export OPTIO_TASK_ID="),
+    );
+  });
 
   it("does the task's setup: lock, worktree, credential helper, setup files, git exclude", () => {
     const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });

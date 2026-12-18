@@ -166,6 +166,7 @@ async function createPod(
         OPTIO_PERSISTENT_AGENT_ID: agent.id,
         OPTIO_PERSISTENT_AGENT_SLUG: agent.slug,
         OPTIO_AGENT_RUNTIME: agent.agentRuntime,
+        OPTIO_READY_MARKER: "pod-scoped",
       }),
       workDir: "/workspace",
       serviceAccountName: process.env.OPTIO_AGENT_SERVICE_ACCOUNT_NAME,
@@ -211,7 +212,7 @@ function buildInitScript(): string {
   return [
     "set -e",
     "mkdir -p /workspace/turns",
-    'touch "/workspace/.ready-$(hostname)"',
+    'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; else touch /workspace/.ready; fi',
     "echo '[optio] Persistent agent pod ready'",
     KEEP_POD_ALIVE,
   ].join("\n");
