@@ -206,10 +206,18 @@ export function startPrReviewWorker() {
         return;
       }
 
-      // If the parent got cancelled while we were in the queue, abort.
-      if (review.state === PrReviewState.CANCELLED || review.state === PrReviewState.SUBMITTED) {
+      const queuePolicy = prReviewService.queuedReviewRunPolicy(review);
+      if (queuePolicy === "cancel") {
         await transitionRun(runId, PrReviewRunState.CANCELLED, {
           errorMessage: `Parent review is ${review.state}`,
+        });
+        return;
+      }
+      if (queuePolicy === "wait") {
+        await prReviewRunQueue.add(job.name, job.data, {
+          jobId: `${runId}-claim-wait-${Date.now()}`,
+          delay: 15_000,
+          removeOnComplete: true,
         });
         return;
       }

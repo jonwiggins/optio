@@ -21,13 +21,16 @@
  * Steps 2-3 are not atomic: two concurrent callers both see `ready` at step
  * 2 and both execute step 3.
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq, sql } from "drizzle-orm";
-import { parseRepoUrl } from "@optio/shared";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desc, eq, sql } from "drizzle-orm";
+import { parseRepoUrl, reconcilePrReview } from "@optio/shared";
 import { db } from "../db/client.js";
-import { prReviewRuns, prReviews } from "../db/schema.js";
-import { getRedisClient } from "./event-bus.js";
+import { prReviewEvents, prReviewRuns, prReviews } from "../db/schema.js";
+import { createSubscriber, getRedisClient } from "./event-bus.js";
 import { reconcileQueue } from "./reconcile-queue.js";
+import { buildWorldSnapshot } from "./reconcile-snapshot.js";
+import { executeAction } from "./reconcile-executor.js";
+import { logger } from "../logger.js";
 import { insertRepo } from "../test-utils/integration/fixtures.js";
 
 // The platform submit is the externally visible side effect we count.
@@ -117,6 +120,74 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
+async function waitFor<T>(check: () => T | Promise<T>, timeoutMs = 3000): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() - started > timeoutMs) throw new Error("waitFor timed out");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+async function reviewEvents(reviewId: string) {
+  return db
+    .select()
+    .from(prReviewEvents)
+    .where(eq(prReviewEvents.prReviewId, reviewId))
+    .orderBy(desc(prReviewEvents.createdAt));
+}
+
+async function reconcileJobsFor(reviewId: string) {
+  const jobs = await reconcileQueue.getJobs([
+    "waiting",
+    "active",
+    "delayed",
+    "prioritized",
+    "completed",
+    "failed",
+  ]);
+  return jobs.filter((j) => {
+    const data = j.data as { ref?: { kind?: string; id?: string } };
+    return data?.ref?.kind === "pr-review" && data.ref.id === reviewId;
+  });
+}
+
+function snapshotPlatform(repoUrl: string, prHeadSha: string) {
+  return {
+    platform: {
+      type: "github",
+      submitReview: platformSubmit,
+      getPullRequest: async () => ({
+        number: 14,
+        title: "PR",
+        body: "",
+        state: "open" as const,
+        merged: false,
+        mergeable: true,
+        draft: false,
+        headSha: prHeadSha,
+        baseBranch: "main",
+        url: `${repoUrl}/pull/14`,
+        author: "octocat",
+        assignees: [],
+        labels: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      getCIChecks: async () => [],
+      getReviews: async () => [],
+    },
+    ri: parseRepoUrl(repoUrl),
+  };
+}
+
+afterEach(() => {
+  delete process.env.OPTIO_PR_REVIEW_SUBMIT_TIMEOUT_MS;
+  delete process.env.OPTIO_PR_REVIEW_SUBMIT_LEASE_MS;
+  vi.restoreAllMocks();
+});
+
 describe("submitReview race — two concurrent submits, one GitHub call", () => {
   it("calls platform.submitReview exactly once; the second caller is rejected", async () => {
     const review = await readyReview();
@@ -163,6 +234,18 @@ describe("submitReview race — two concurrent submits, one GitHub call", () => 
     const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
     expect(row.state).toBe("ready");
     expect(row.submittedAt).toBeNull();
+    expect(row.submitClaimToken).toBeNull();
+
+    const failedEvents = (await reviewEvents(review.id)).filter(
+      (e) => e.trigger === "submit_failed",
+    );
+    expect(failedEvents).toHaveLength(1);
+    expect(failedEvents[0]).toMatchObject({
+      prReviewId: review.id,
+      fromState: "submitted",
+      toState: "ready",
+      trigger: "submit_failed",
+    });
 
     platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-y" });
     await expect(submitReview(review.id)).resolves.toMatchObject({
@@ -241,32 +324,89 @@ describe("submitReview race — two concurrent submits, one GitHub call", () => 
     expect(platformSubmit).toHaveBeenCalledTimes(1);
   });
 
-  it("still releases the claim and reports the submit error when the failure event cannot be recorded", async () => {
+  it("rolls the release back and surfaces the release error when the failure event cannot be recorded", async () => {
     const review = await readyReview();
     const cleanup = await failReviewEventInserts(review.id, "submit_failed", "release");
     const { submitReview } = await import("./pr-review-service.js");
     platformSubmit.mockRejectedValueOnce(new Error("GitHub is down"));
     try {
-      await expect(submitReview(review.id)).rejects.toThrow("GitHub is down");
+      const err = await submitReview(review.id).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch("GitHub is down");
+      expect((err as Error).message).toMatch(/release/i);
 
       const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
-      expect(row.state).toBe("ready");
-      expect(row.submittedAt).toBeNull();
+      expect(row.state).toBe("submitted");
+      expect(row.submittedAt).toBeInstanceOf(Date);
+      expect(row.submitClaimToken).toEqual(expect.any(String));
     } finally {
       await cleanup();
     }
   });
 
-  it("marks an automatic submission as auto-submitted once GitHub accepts it", async () => {
+  it("marks an automatic submission as auto-submitted and returns the updated row", async () => {
     const review = await readyReview();
+    await new Promise((r) => setTimeout(r, 5));
     platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-auto" });
     const { submitReview } = await import("./pr-review-service.js");
 
-    await submitReview(review.id);
+    const result = await submitReview(review.id, undefined, { autoSubmit: true });
 
+    expect(result.review.state).toBe("submitted");
+    expect(result.review.autoSubmitted).toBe(true);
+    expect(result.review.submittedAt).toBeInstanceOf(Date);
+    expect(result.review.updatedAt.getTime()).toBeGreaterThan(review.updatedAt.getTime());
     const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
     expect(row.state).toBe("submitted");
     expect(row.autoSubmitted).toBe(true);
+    expect(row.updatedAt.getTime()).toBeGreaterThan(review.updatedAt.getTime());
+  });
+
+  it("does not mark a manual submission as auto-submitted when the caller has no user id", async () => {
+    const review = await readyReview();
+    platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-manual" });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const result = await submitReview(review.id);
+
+    expect(result.review.autoSubmitted).toBe(false);
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("submitted");
+    expect(row.autoSubmitted).toBe(false);
+  });
+
+  it("does not mark a manual-origin review as auto-submitted when the caller requests autoSubmit", async () => {
+    const review = await readyReview();
+    await db
+      .update(prReviews)
+      .set({ origin: "manual", updatedAt: new Date() })
+      .where(eq(prReviews.id, review.id));
+    platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-manual-origin" });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const result = await submitReview(review.id, undefined, { autoSubmit: true });
+
+    expect(result.review.autoSubmitted).toBe(false);
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("submitted");
+    expect(row.autoSubmitted).toBe(false);
+  });
+
+  it("does not mark a user-engaged review as auto-submitted when the caller requests autoSubmit", async () => {
+    const review = await readyReview();
+    await db
+      .update(prReviews)
+      .set({ userEngaged: true, updatedAt: new Date() })
+      .where(eq(prReviews.id, review.id));
+    platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-engaged" });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const result = await submitReview(review.id, undefined, { autoSubmit: true });
+
+    expect(result.review.autoSubmitted).toBe(false);
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("submitted");
+    expect(row.autoSubmitted).toBe(false);
   });
 
   it("does not flag an in-flight submission as auto-submitted when parseReviewOutput loses the claim", async () => {
@@ -334,5 +474,595 @@ describe("submitReview race — two concurrent submits, one GitHub call", () => 
     const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
     expect(row.state).toBe("ready");
     expect(row.autoSubmitted).toBe(false);
+  });
+
+  it("keeps the claim on an ambiguous submit error so a retry cannot post a duplicate", async () => {
+    const review = await readyReview();
+    const timeoutErr = Object.assign(new Error("The operation was aborted due to timeout"), {
+      name: "TimeoutError",
+    });
+    platformSubmit.mockRejectedValueOnce(timeoutErr);
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow(/timeout/i);
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("submitted");
+    expect(row.submittedAt).toBeInstanceOf(Date);
+    expect(row.submitClaimToken).toEqual(expect.any(String));
+
+    await expect(submitReview(review.id)).rejects.toThrow(/submitted/);
+    expect(platformSubmit).toHaveBeenCalledTimes(1);
+    const failedEvents = (await reviewEvents(review.id)).filter(
+      (e) => e.trigger === "submit_failed",
+    );
+    expect(failedEvents).toHaveLength(0);
+  });
+
+  it("times out a hung submit and recovers the claim to stale for explicit recovery", async () => {
+    process.env.OPTIO_PR_REVIEW_SUBMIT_TIMEOUT_MS = "40";
+    const review = await readyReview();
+    platformLookup.mockImplementation(async (repoUrl: string) =>
+      snapshotPlatform(repoUrl, review.headSha),
+    );
+    platformSubmit.mockImplementationOnce(
+      () => new Promise<{ url: string }>((_res, rej) => setTimeout(() => rej(new Error("mock guard")), 800)),
+    );
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const started = Date.now();
+    const err = await submitReview(review.id).catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(700);
+    expect((err as Error).message).toMatch(/timed out/i);
+
+    const [inflight] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(inflight.state).toBe("submitted");
+    expect(inflight.submitClaimToken).toEqual(expect.any(String));
+    expect(inflight.submitClaimExpiresAt).toBeInstanceOf(Date);
+
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: review.id });
+    expect(snapshot).not.toBeNull();
+    const action = reconcilePrReview(snapshot!);
+    expect(action).toMatchObject({
+      kind: "transition",
+      to: "stale",
+      trigger: "submit_claim_expired",
+    });
+    const outcome = await executeAction(action, snapshot!);
+    expect(outcome.status).toBe("applied");
+
+    const [recovered] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(recovered.state).toBe("stale");
+    expect(recovered.submittedAt).toBeNull();
+    expect(recovered.submitClaimToken).toBeNull();
+    expect(recovered.submitClaimExpiresAt).toBeNull();
+    expect(recovered.origin).toBe("manual");
+    expect(recovered.userEngaged).toBe(true);
+    const expired = (await reviewEvents(review.id)).filter(
+      (e) => e.trigger === "submit_claim_expired",
+    );
+    expect(expired).toHaveLength(1);
+    expect(expired[0]).toMatchObject({ fromState: "submitted", toState: "stale" });
+  });
+
+  it("recovers a crashed claim after its lease expired without overwriting the recovery", async () => {
+    process.env.OPTIO_PR_REVIEW_SUBMIT_TIMEOUT_MS = "5000";
+    const review = await readyReview();
+    platformLookup.mockImplementation(async (repoUrl: string) =>
+      snapshotPlatform(repoUrl, review.headSha),
+    );
+    const submitGate = deferred<{ url: string }>();
+    platformSubmit.mockReturnValueOnce(submitGate.promise);
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const pending = submitReview(review.id);
+    await waitFor(() => platformSubmit.mock.calls.length === 1);
+    await db
+      .update(prReviews)
+      .set({ submitClaimExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(prReviews.id, review.id));
+
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: review.id });
+    expect(snapshot).not.toBeNull();
+    const action = reconcilePrReview(snapshot!);
+    expect(action).toMatchObject({
+      kind: "transition",
+      to: "stale",
+      trigger: "submit_claim_expired",
+    });
+    const outcome = await executeAction(action, snapshot!);
+    expect(outcome.status).toBe("applied");
+
+    submitGate.reject(new Error("socket hang up"));
+    await expect(pending).rejects.toThrow("socket hang up");
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("stale");
+    expect(row.submittedAt).toBeNull();
+    expect(row.submitClaimToken).toBeNull();
+    expect(row.origin).toBe("manual");
+    expect(row.userEngaged).toBe(true);
+    const failed = (await reviewEvents(review.id)).filter((e) => e.trigger === "submit_failed");
+    expect(failed).toHaveLength(0);
+  });
+
+  it("serializes concurrent claims on the row lock: exactly one submit wins", async () => {
+    const review = await readyReview();
+    platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-lock" });
+    const lockHeld = deferred<void>();
+    const releaseLock = deferred<void>();
+    const holder = db.transaction(async (tx) => {
+      await tx.select().from(prReviews).where(eq(prReviews.id, review.id)).for("update");
+      lockHeld.resolve();
+      await releaseLock.promise;
+    });
+    await lockHeld.promise;
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const a = submitReview(review.id);
+    const b = submitReview(review.id);
+    try {
+      await waitFor(async () => {
+        const rows = (await db.execute(
+          sql`SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND wait_event_type = 'Lock'
+                AND pid <> pg_backend_pid()`,
+        )) as unknown as { n: number }[];
+        return Number(rows[0]?.n ?? 0) >= 2;
+      }, 3000);
+    } finally {
+      releaseLock.resolve();
+      await holder;
+    }
+    const results = await Promise.allSettled([a, b]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(platformSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not release when the review state changed during the submit", async () => {
+    const review = await readyReview();
+    platformSubmit.mockImplementationOnce(async () => {
+      await db
+        .update(prReviews)
+        .set({ state: "cancelled", updatedAt: new Date() })
+        .where(eq(prReviews.id, review.id));
+      throw new Error("GitHub is down");
+    });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow("GitHub is down");
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("cancelled");
+    const failed = (await reviewEvents(review.id)).filter((e) => e.trigger === "submit_failed");
+    expect(failed).toHaveLength(0);
+  });
+
+  it("does not release a newer claim when its token changed during the submit", async () => {
+    const review = await readyReview();
+    let claimedSubmittedAt: Date | null = null;
+    platformSubmit.mockImplementationOnce(async () => {
+      const [inflight] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+      claimedSubmittedAt = inflight.submittedAt;
+      await db
+        .update(prReviews)
+        .set({ submitClaimToken: "newer-claim-token" })
+        .where(eq(prReviews.id, review.id));
+      throw new Error("GitHub is down");
+    });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow("GitHub is down");
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("submitted");
+    expect(row.submitClaimToken).toBe("newer-claim-token");
+    expect(row.submittedAt).toEqual(claimedSubmittedAt);
+    const failed = (await reviewEvents(review.id)).filter((e) => e.trigger === "submit_failed");
+    expect(failed).toHaveLength(0);
+  });
+
+  it("does not expire a newer claim when an older ambiguous submit fails afterwards", async () => {
+    const review = await readyReview();
+    platformLookup.mockImplementation(async (repoUrl: string) =>
+      snapshotPlatform(repoUrl, review.headSha),
+    );
+    const gateA = deferred<{ url: string }>();
+    const gateB = deferred<{ url: string }>();
+    platformSubmit.mockReturnValueOnce(gateA.promise).mockReturnValueOnce(gateB.promise);
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const firstOutcome = submitReview(review.id).catch((e: unknown) => e);
+    await waitFor(() => platformSubmit.mock.calls.length === 1);
+
+    await db
+      .update(prReviews)
+      .set({ submitClaimExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(prReviews.id, review.id));
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: review.id });
+    const action = reconcilePrReview(snapshot!);
+    expect(action).toMatchObject({
+      kind: "transition",
+      to: "stale",
+      trigger: "submit_claim_expired",
+    });
+    expect(await executeAction(action, snapshot!)).toMatchObject({ status: "applied" });
+
+    const second = submitReview(review.id);
+    await waitFor(() => platformSubmit.mock.calls.length === 2);
+    const [claimed] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(claimed.state).toBe("submitted");
+    expect(claimed.submitClaimToken).toEqual(expect.any(String));
+    const newerToken = claimed.submitClaimToken;
+    const newerLease = claimed.submitClaimExpiresAt!;
+    const newerError = claimed.errorMessage;
+
+    gateA.reject(new Error("socket hang up"));
+    expect(((await firstOutcome) as Error).message).toMatch("socket hang up");
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.submitClaimToken).toBe(newerToken);
+    expect(row.submitClaimExpiresAt).toEqual(newerLease);
+    expect(row.errorMessage).toBe(newerError);
+
+    gateB.resolve({ url: "https://github.com/o/r/pull/14#review-b" });
+    await expect(second).resolves.toMatchObject({ review: { state: "submitted" } });
+  });
+
+  it("does not clear a newer claim when an older submit succeeds afterwards", async () => {
+    const review = await readyReview();
+    platformLookup.mockImplementation(async (repoUrl: string) =>
+      snapshotPlatform(repoUrl, review.headSha),
+    );
+    const gateA = deferred<{ url: string }>();
+    const gateB = deferred<{ url: string }>();
+    platformSubmit.mockReturnValueOnce(gateA.promise).mockReturnValueOnce(gateB.promise);
+    const { submitReview } = await import("./pr-review-service.js");
+
+    const first = submitReview(review.id);
+    await waitFor(() => platformSubmit.mock.calls.length === 1);
+
+    await db
+      .update(prReviews)
+      .set({ submitClaimExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(prReviews.id, review.id));
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: review.id });
+    const action = reconcilePrReview(snapshot!);
+    expect(action).toMatchObject({
+      kind: "transition",
+      to: "stale",
+      trigger: "submit_claim_expired",
+    });
+    expect(await executeAction(action, snapshot!)).toMatchObject({ status: "applied" });
+
+    const second = submitReview(review.id);
+    await waitFor(() => platformSubmit.mock.calls.length === 2);
+    const [claimed] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(claimed.state).toBe("submitted");
+    expect(claimed.submitClaimToken).toEqual(expect.any(String));
+    const newerToken = claimed.submitClaimToken;
+    const newerLease = claimed.submitClaimExpiresAt!;
+
+    gateA.resolve({ url: "https://github.com/o/r/pull/14#review-a" });
+    await expect(first).resolves.toMatchObject({ review: { state: "submitted" } });
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.submitClaimToken).toBe(newerToken);
+    expect(row.submitClaimExpiresAt).toEqual(newerLease);
+
+    gateB.resolve({ url: "https://github.com/o/r/pull/14#review-b" });
+    await expect(second).resolves.toMatchObject({ review: { state: "submitted" } });
+  });
+
+  it("posts the review payload from the claim snapshot, not the earlier lookup snapshot", async () => {
+    const review = await readyReview();
+    platformLookup.mockImplementationOnce(async (repoUrl: string) => {
+      await db
+        .update(prReviews)
+        .set({
+          summary: "Updated summary",
+          verdict: "approve",
+          headSha: "abcdef1234567890abcdef1234567890abcdef12",
+          fileComments: [{ path: "src/new.ts", line: 3, body: "new comment" }],
+          updatedAt: new Date(),
+        })
+        .where(eq(prReviews.id, review.id));
+      return {
+        platform: { type: "github", submitReview: platformSubmit },
+        ri: parseRepoUrl(repoUrl),
+      };
+    });
+    platformSubmit.mockResolvedValueOnce({ url: "https://github.com/o/r/pull/14#review-new" });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await submitReview(review.id);
+
+    expect(platformSubmit).toHaveBeenCalledWith(expect.anything(), 14, {
+      event: "APPROVE",
+      body: "Updated summary",
+      commitId: "abcdef1234567890abcdef1234567890abcdef12",
+      comments: [{ path: "src/new.ts", line: 3, body: "new comment" }],
+    });
+  });
+
+  it("emits the submitted event and reconcile job only after GitHub accepts the review", async () => {
+    const review = await readyReview();
+    await reconcileQueue.drain(true).catch(() => {});
+    const sub = createSubscriber();
+    await sub.subscribe(`optio:pr-review:${review.id}`);
+    const messages: Array<Record<string, unknown>> = [];
+    sub.on("message", (_channel: string, message: string) => {
+      messages.push(JSON.parse(message) as Record<string, unknown>);
+    });
+    const submitGate = deferred<{ url: string }>();
+    platformSubmit.mockReturnValueOnce(submitGate.promise);
+    const { submitReview } = await import("./pr-review-service.js");
+    try {
+      const pending = submitReview(review.id);
+      await waitFor(() => platformSubmit.mock.calls.length === 1);
+      const [inflight] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+      expect(inflight.state).toBe("submitted");
+      expect(inflight.submitClaimToken).toEqual(expect.any(String));
+      expect(inflight.submitClaimToken).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+      await new Promise((r) => setTimeout(r, 100));
+      expect(messages.filter((m) => m.type === "pr_review:state_changed")).toEqual([]);
+      expect(await reconcileJobsFor(review.id)).toEqual([]);
+
+      submitGate.resolve({ url: "https://github.com/o/r/pull/14#review-ordered" });
+      await pending;
+      await waitFor(() =>
+        messages.find((m) => m.type === "pr_review:state_changed" && m.toState === "submitted"),
+      );
+      const published = messages.find(
+        (m) => m.type === "pr_review:state_changed" && m.toState === "submitted",
+      );
+      expect(published).toMatchObject({
+        prReviewId: review.id,
+        fromState: "ready",
+        toState: "submitted",
+        trigger: "user_submit",
+      });
+      await waitFor(async () =>
+        (await reconcileJobsFor(review.id)).some(
+          (j) => (j.data as { reason?: string }).reason === "transition:submitted",
+        ),
+      );
+    } finally {
+      await sub.quit();
+    }
+  });
+
+  it("publishes only the failure event when GitHub refuses the submit", async () => {
+    const review = await readyReview();
+    await reconcileQueue.drain(true).catch(() => {});
+    const sub = createSubscriber();
+    await sub.subscribe(`optio:pr-review:${review.id}`);
+    const messages: Array<Record<string, unknown>> = [];
+    sub.on("message", (_channel: string, message: string) => {
+      messages.push(JSON.parse(message) as Record<string, unknown>);
+    });
+    const submitGate = deferred<{ url: string }>();
+    platformSubmit.mockReturnValueOnce(submitGate.promise);
+    const { submitReview } = await import("./pr-review-service.js");
+    try {
+      const pending = submitReview(review.id).catch((e: unknown) => e);
+      await waitFor(() => platformSubmit.mock.calls.length === 1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(messages.filter((m) => m.type === "pr_review:state_changed")).toEqual([]);
+      submitGate.reject(new Error("GitHub is down"));
+      await pending;
+      await waitFor(() =>
+        messages.find((m) => m.type === "pr_review:state_changed" && m.trigger === "submit_failed"),
+      );
+      expect(
+        messages.some((m) => m.type === "pr_review:state_changed" && m.toState === "submitted"),
+      ).toBe(false);
+      const event = messages.find(
+        (m) => m.type === "pr_review:state_changed" && m.trigger === "submit_failed",
+      );
+      expect(event).toMatchObject({
+        prReviewId: review.id,
+        fromState: "submitted",
+        toState: "ready",
+        trigger: "submit_failed",
+      });
+      await waitFor(async () =>
+        (await reconcileJobsFor(review.id)).some(
+          (j) => (j.data as { reason?: string }).reason === "submit_failed",
+        ),
+      );
+    } finally {
+      await sub.quit();
+    }
+  });
+
+  it("releases to stale instead of ready when another active review owns the PR URL", async () => {
+    const review = await readyReview();
+    platformSubmit.mockImplementationOnce(async () => {
+      await db.insert(prReviews).values({
+        prUrl: review.prUrl,
+        prNumber: review.prNumber,
+        repoOwner: review.repoOwner,
+        repoName: review.repoName,
+        repoUrl: review.repoUrl,
+        headSha: review.headSha,
+        state: "ready",
+        verdict: "comment",
+        summary: "Other review",
+        origin: "manual",
+      });
+      throw new Error("GitHub is down");
+    });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow("GitHub is down");
+
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("stale");
+    expect(row.submittedAt).toBeNull();
+    expect(row.submitClaimToken).toBeNull();
+    const failed = (await reviewEvents(review.id)).filter((e) => e.trigger === "submit_failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({
+      fromState: "submitted",
+      toState: "stale",
+      trigger: "submit_failed",
+    });
+  });
+
+  it("logs ownership when parseReviewOutput loses the claim instead of warning", async () => {
+    const repo = await insertRepo({ externalReviewMode: "on_pr_post" });
+    const [review] = await db
+      .insert(prReviews)
+      .values({
+        prUrl: `${repo.repoUrl}/pull/16`,
+        prNumber: 16,
+        repoOwner: "it-org",
+        repoName: repo.fullName.split("/")[1] ?? "it-repo",
+        repoUrl: repo.repoUrl,
+        headSha: "f1f28b33d0255bbc5902526154ae6dcff4d39209",
+        state: "reviewing",
+        verdict: "comment",
+        summary: "Summary",
+        origin: "auto",
+        userEngaged: false,
+        autoSubmitted: false,
+      })
+      .returning();
+    const [run] = await db
+      .insert(prReviewRuns)
+      .values({ prReviewId: review.id, resultSummary: "Done." })
+      .returning();
+    const parseLookupStarted = deferred<void>();
+    const releaseParseLookup = deferred<void>();
+    let lookupCalls = 0;
+    platformLookup.mockImplementation(async (repoUrl: string) => {
+      lookupCalls++;
+      if (lookupCalls === 1) {
+        parseLookupStarted.resolve();
+        await releaseParseLookup.promise;
+      }
+      return {
+        platform: { type: "github", submitReview: platformSubmit },
+        ri: parseRepoUrl(repoUrl),
+      };
+    });
+    const reconcilerClaimed = deferred<void>();
+    const submitGate = deferred<{ url: string }>();
+    platformSubmit.mockImplementationOnce(() => {
+      reconcilerClaimed.resolve();
+      return submitGate.promise;
+    });
+    const infoSpy = vi.spyOn(logger, "info");
+    const warnSpy = vi.spyOn(logger, "warn");
+    const { submitReview, parseReviewOutput } = await import("./pr-review-service.js");
+    const parsePromise = parseReviewOutput(
+      run.id,
+      JSON.stringify({ verdict: "comment", summary: "Summary" }),
+    );
+    await parseLookupStarted.promise;
+    const reconcilerPromise = submitReview(review.id);
+    await reconcilerClaimed.promise;
+    releaseParseLookup.resolve();
+    await parsePromise;
+    submitGate.reject(new Error("GitHub is down"));
+    await expect(reconcilerPromise).rejects.toThrow("GitHub is down");
+
+    const owned = infoSpy.mock.calls.some(
+      (args) =>
+        args[1] === "Review submission owned by another caller" &&
+        (args[0] as { prReviewId?: string }).prReviewId === review.id,
+    );
+    expect(owned).toBe(true);
+    const warned = warnSpy.mock.calls.some(
+      (args) => args[1] === "Auto-submit failed — left in ready state",
+    );
+    expect(warned).toBe(false);
+  });
+
+  it("warns when parseReviewOutput's own auto-submit fails and leaves the review ready", async () => {
+    const repo = await insertRepo({ externalReviewMode: "on_pr_post" });
+    const [review] = await db
+      .insert(prReviews)
+      .values({
+        prUrl: `${repo.repoUrl}/pull/17`,
+        prNumber: 17,
+        repoOwner: "it-org",
+        repoName: repo.fullName.split("/")[1] ?? "it-repo",
+        repoUrl: repo.repoUrl,
+        headSha: "f1f28b33d0255bbc5902526154ae6dcff4d39209",
+        state: "reviewing",
+        verdict: "comment",
+        summary: "Summary",
+        origin: "auto",
+        userEngaged: false,
+        autoSubmitted: false,
+      })
+      .returning();
+    const [run] = await db
+      .insert(prReviewRuns)
+      .values({ prReviewId: review.id, resultSummary: "Done." })
+      .returning();
+    platformSubmit.mockRejectedValueOnce(new Error("GitHub is down"));
+    const warnSpy = vi.spyOn(logger, "warn");
+    const { parseReviewOutput } = await import("./pr-review-service.js");
+
+    await parseReviewOutput(run.id, JSON.stringify({ verdict: "comment", summary: "Summary" }));
+
+    const warned = warnSpy.mock.calls.some(
+      (args) => args[1] === "Auto-submit failed — left in ready state",
+    );
+    expect(warned).toBe(true);
+  });
+
+  it("rejects a non-submittable review before resolving credentials", async () => {
+    const review = await readyReview();
+    await db
+      .update(prReviews)
+      .set({ state: "submitted", submittedAt: new Date() })
+      .where(eq(prReviews.id, review.id));
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow(
+      "Cannot submit review in submitted state",
+    );
+    expect(platformLookup).not.toHaveBeenCalled();
+    expect(platformSubmit).not.toHaveBeenCalled();
+  });
+
+  it("does not claim a review whose state stopped being submittable during the lookup", async () => {
+    const review = await readyReview();
+    platformLookup.mockImplementationOnce(async (repoUrl: string) => {
+      await db
+        .update(prReviews)
+        .set({ state: "cancelled", updatedAt: new Date() })
+        .where(eq(prReviews.id, review.id));
+      return {
+        platform: { type: "github", submitReview: platformSubmit },
+        ri: parseRepoUrl(repoUrl),
+      };
+    });
+    const { submitReview } = await import("./pr-review-service.js");
+
+    await expect(submitReview(review.id)).rejects.toThrow(/cancelled/);
+    expect(platformSubmit).not.toHaveBeenCalled();
+    const [row] = await db.select().from(prReviews).where(eq(prReviews.id, review.id));
+    expect(row.state).toBe("cancelled");
+    expect(row.submittedAt).toBeNull();
+  });
+
+  it("waits with a queued run instead of cancelling it while the submission claim is unconfirmed", async () => {
+    const { queuedReviewRunPolicy } = (await import("./pr-review-service.js")) as unknown as {
+      queuedReviewRunPolicy?: (r: { state: string; submitClaimToken?: string | null }) => string;
+    };
+    expect(typeof queuedReviewRunPolicy).toBe("function");
+    expect(queuedReviewRunPolicy!({ state: "submitted", submitClaimToken: "token" })).toBe("wait");
+    expect(queuedReviewRunPolicy!({ state: "submitted", submitClaimToken: null })).toBe("cancel");
+    expect(queuedReviewRunPolicy!({ state: "cancelled", submitClaimToken: null })).toBe("cancel");
+    expect(queuedReviewRunPolicy!({ state: "stale", submitClaimToken: null })).toBe("run");
   });
 });
