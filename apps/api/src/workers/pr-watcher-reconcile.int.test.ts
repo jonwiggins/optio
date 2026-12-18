@@ -146,12 +146,18 @@ async function triggersOf(taskId: string) {
  */
 /**
  * What the task worker does with a resume job before the agent has done
- * anything: claims the task and starts the agent. Each transition wakes the
- * reconciler, which moves a running task that has a PR back to pr_opened.
+ * anything: claims the task and starts the agent. The kept PR is marked
+ * inherited, so the reconciler leaves the task running.
  */
 async function workerStartsAgent(taskId: string) {
   await taskService.transitionTask(taskId, TaskState.PROVISIONING, "worker_pickup");
   await taskService.transitionTask(taskId, TaskState.RUNNING, "agent_started");
+  await settled();
+}
+
+/** What the task worker does when the agent ends a run that has its PR. */
+async function workerFinishesWithPr(taskId: string) {
+  await taskService.transitionTask(taskId, TaskState.PR_OPENED, "pr_detected");
   await settled();
 }
 
@@ -217,19 +223,20 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     await workerStartsAgent(task.id);
     await watcherTick();
     await watcherTick();
-    expect(await rowOf(task.id)).toMatchObject({ state: "pr_opened", prChecksStatus: "failing" });
+    expect(await rowOf(task.id)).toMatchObject({ state: "running", prChecksStatus: "failing" });
     expect(await triggersOf(task.id)).toEqual([
       "ci_failing",
       "auto_resume_ci-fix",
       "worker_pickup",
       "agent_started",
-      "pr_detected",
     ]);
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
 
-    // The agent pushes: a new head, whose CI runs and fails too.
+    // The agent pushes and finishes its run: the worker moves the task to
+    // pr_opened. The new head's CI runs and fails too.
     pr.headSha = "head-b";
     checks = PENDING;
+    await workerFinishesWithPr(task.id);
     await watcherTick();
     expect(await rowOf(task.id)).toMatchObject({ state: "pr_opened", prChecksStatus: "pending" });
     checks = FAILING;
@@ -245,7 +252,10 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     checks = FAILING;
     await watcherTick();
     for (let i = 0; i < 4; i++) {
-      if ((await rowOf(task.id)).state === "queued") await workerStartsAgent(task.id);
+      if ((await rowOf(task.id)).state === "queued") {
+        await workerStartsAgent(task.id);
+        await workerFinishesWithPr(task.id);
+      }
       await watcherTick();
     }
     expect((await rowOf(task.id)).state).toBe("pr_opened");

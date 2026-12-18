@@ -12,7 +12,7 @@ import {
   parseIntEnv,
   toLocalAgentKind,
   stripNul,
-  withPrInherited,
+  PR_INHERITED_METADATA_KEY,
   type CreateTaskInput,
   type WorkSettings,
 } from "@optio/shared";
@@ -512,8 +512,14 @@ async function writeTransition(
     // Keep the primary PR on the row (an attached PR may live on any branch
     // and can't be re-found by branch detection), but mark it as this run's
     // inheritance so reconcile doesn't promote on it before a new detection.
-    // Written in this transaction so the returned row and storage agree.
-    updateFields.metadata = withPrInherited(task.metadata, Boolean(task.prUrl));
+    // Written in this transaction so the returned row and storage agree, and
+    // derived from the row at update time: an attachment that commits after
+    // our unlocked read still gets its marker, and other metadata keys
+    // written concurrently are kept.
+    updateFields.metadata = sql`CASE WHEN ${tasks.prUrl} IS NOT NULL
+      THEN COALESCE(${tasks.metadata}, '{}'::jsonb) || ${JSON.stringify({ [PR_INHERITED_METADATA_KEY]: true })}::jsonb
+      ELSE COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text
+    END`;
   }
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
@@ -803,7 +809,7 @@ export async function updateTaskPr(
       ...(prNumber != null && { prNumber }),
       // This write is a detection in the current run: the old primary is no
       // longer merely inherited, so reconcile may promote on the new one.
-      metadata: withPrInherited(current?.metadata, false),
+      metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text`,
       updatedAt: new Date(),
     })
     .where(eq(tasks.id, id));

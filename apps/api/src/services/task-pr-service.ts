@@ -13,7 +13,7 @@
  * lifecycle (reconciler, watcher, review, auto-merge) is unchanged. Every PR,
  * the primary included, has a `task_prs` row.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   TASK_BRANCH_PREFIX,
   TaskState,
@@ -26,7 +26,7 @@ import {
   type RepoIdentifier,
   type TaskPr,
   type TaskPrSource,
-  withPrInherited,
+  PR_INHERITED_METADATA_KEY,
 } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskPrs, tasks } from "../db/schema.js";
@@ -330,7 +330,7 @@ export async function adoptTaskPrs(
       .set({
         prUrl: primaryUrl,
         prNumber: adopted[0].number,
-        metadata: withPrInherited(task.metadata, false),
+        metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text`,
         updatedAt: new Date(),
       })
       .where(eq(tasks.id, taskId));
