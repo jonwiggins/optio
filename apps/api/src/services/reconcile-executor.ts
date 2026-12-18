@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   GitLabNotReadyError,
   classifyGitLabFailure,
@@ -44,6 +45,7 @@ import { enqueueReconcile } from "./reconcile-queue.js";
 import { insertLog, resetRunAttempt, stopPreviousAttempt } from "./run-log-service.js";
 import { classifyGitHubFailure, type GitHubFailure } from "./git-platform/github.js";
 import { logger } from "../logger.js";
+import { reviewClaimLeaseUntil } from "./review-claim.js";
 
 /**
  * Outcome of executing a reconcile action.
@@ -207,15 +209,15 @@ async function applyRepoTransition(
   // based on stale decisions. Default to clearing backoff + intent on a
   // transition; the decision function can override by setting
   // reconcileBackoffUntil in its statusPatch.
+  const clearsReviewEpisode =
+    action.trigger === "ci_failing" ||
+    action.trigger === "user_resume" ||
+    action.trigger === "force_restart";
   const patch: Record<string, unknown> = {
     reconcileBackoffUntil: null,
     reconcileAttempts: 0,
     ...(action.statusPatch ?? {}),
-    ...(action.statusPatch?.prChecksStatus === "failing"
-      ? {
-          metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb`,
-        }
-      : {}),
+    ...(clearsReviewEpisode ? { metadata: reviewMarkerSql(false, null) } : {}),
   };
   if (action.clearControlIntent) {
     patch.controlIntent = null;
@@ -448,12 +450,6 @@ async function applyResumeAgent(
   if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
-  await db
-    .update(tasks)
-    .set({
-      metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":false}'::jsonb`,
-    })
-    .where(eq(tasks.id, taskId));
   const { prompt, trigger, jobSuffix, freshSession } = buildResumeContext(action.resumeReason, {
     prLabel,
     reviewComments: status.prReviewComments ?? "",
@@ -462,6 +458,7 @@ async function applyResumeAgent(
 
   // Two-step transition matches the existing pr-watcher behavior so the UI
   // briefly sees NEEDS_ATTENTION (signaling the auto-resume) before QUEUED.
+  let queuedTask: Awaited<ReturnType<typeof taskService.transitionTask>>;
   try {
     if (status.state !== TaskState.NEEDS_ATTENTION) {
       await taskService.transitionTask(
@@ -471,7 +468,14 @@ async function applyResumeAgent(
         prompt.slice(0, 200),
       );
     }
-    await taskService.transitionTask(taskId, TaskState.QUEUED, `auto_resume_${jobSuffix}`);
+    queuedTask = await taskService.transitionTask(
+      taskId,
+      TaskState.QUEUED,
+      `auto_resume_${jobSuffix}`,
+    );
+    if (queuedTask?.updatedAt) {
+      await resetReviewMarkerAtVersion(taskId, queuedTask.updatedAt);
+    }
   } catch (err) {
     // Nothing was resumed. If the row is still as this pass left it, the
     // failure goes back to unseen so the next pass acts on it; if a
@@ -502,24 +506,99 @@ async function applyResumeAgent(
   return { status: "applied", reason: `resume:${action.resumeReason}` };
 }
 
+function reviewMarkerSql(done: boolean, headSha: string | null) {
+  return sql`(COALESCE(${tasks.metadata}, '{}'::jsonb) - 'ciPassReviewLeaseUntil' - 'ciPassReviewClaimId') || jsonb_build_object('ciPassReviewed', ${done}::boolean, 'ciPassReviewedHead', ${headSha}::text)`;
+}
+
+function reviewClaimSql(headSha: string | null, claimId: string, leaseUntil: string) {
+  return sql`(COALESCE(${tasks.metadata}, '{}'::jsonb) - 'ciPassReviewLeaseUntil' - 'ciPassReviewClaimId') || jsonb_build_object('ciPassReviewed', true, 'ciPassReviewedHead', ${headSha}::text, 'ciPassReviewLeaseUntil', ${leaseUntil}::text, 'ciPassReviewClaimId', ${claimId}::text)`;
+}
+
+async function resetReviewMarkerAtVersion(taskId: string, version: Date): Promise<boolean> {
+  const rows = await db
+    .update(tasks)
+    .set({ metadata: reviewMarkerSql(false, null) })
+    .where(and(eq(tasks.id, taskId), updatedAtMatches(tasks.updatedAt, version)))
+    .returning({ id: tasks.id });
+  return rows.length > 0;
+}
+
 async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcome> {
   if (snapshot.run.kind !== "repo") {
     return { status: "error", reason: "wrong_kind", error: new Error("not repo") };
   }
   const taskId = snapshot.run.ref.id;
+  const status = snapshot.run.status;
+  const headSha = snapshot.pr?.headSha ?? null;
+  const claimId = randomUUID();
+  const leaseUntil = reviewClaimLeaseUntil();
+  const metadata = sql`COALESCE(${tasks.metadata}, '{}'::jsonb)`;
+  const activeLease = sql`(
+    NULLIF(${metadata}->>'ciPassReviewLeaseUntil', '') IS NOT NULL
+    AND (NULLIF(${metadata}->>'ciPassReviewLeaseUntil', ''))::timestamptz > NOW()
+  )`;
+  const notClaimedForHead = headSha
+    ? sql`NOT (COALESCE(${metadata}->>'ciPassReviewed', 'false') = 'true' AND ((${metadata}->>'ciPassReviewedHead') IS NULL OR (${metadata}->>'ciPassReviewedHead') = ${headSha}) AND ${activeLease})`
+    : sql`NOT (COALESCE(${metadata}->>'ciPassReviewed', 'false') = 'true' AND ${activeLease})`;
+  const claimPatch: Record<string, unknown> = {
+    metadata: reviewClaimSql(headSha, claimId, leaseUntil),
+    updatedAt: new Date(),
+  };
+  const observedChecks = snapshot.pr?.checksStatus ?? null;
+  if (snapshot.pr && status.prChecksStatus !== observedChecks) {
+    claimPatch.prChecksStatus = observedChecks;
+  }
+  let claimed: { id: string }[];
+  try {
+    claimed = await db
+      .update(tasks)
+      .set(claimPatch)
+      .where(
+        and(
+          eq(tasks.id, taskId),
+          updatedAtMatches(tasks.updatedAt, status.updatedAt),
+          notClaimedForHead,
+        ),
+      )
+      .returning({ id: tasks.id });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { status: "error", reason: msg, error: err };
+  }
+  if (claimed.length === 0) {
+    return { status: "skipped", reason: "review_already_launched" };
+  }
   const { launchReview } = await import("./review-service.js");
+  const claimMatches = and(
+    eq(tasks.id, taskId),
+    sql`${metadata}->>'ciPassReviewClaimId' = ${claimId}`,
+  );
   try {
     await launchReview(taskId);
-    await db
-      .update(tasks)
-      .set({
-        metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) || '{"ciPassReviewed":true}'::jsonb`,
-      })
-      .where(eq(tasks.id, taskId));
-    // The checks this pass read go on the row now that it has acted on them.
-    await recordObservedChecks(snapshot);
+    try {
+      await db
+        .update(tasks)
+        .set({ metadata: reviewMarkerSql(true, headSha) })
+        .where(claimMatches);
+    } catch (finalizeErr) {
+      logger.error(
+        { err: finalizeErr, taskId, headSha, claimId },
+        "reconcile.review_claim_finalize_failed",
+      );
+    }
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
+    try {
+      await db
+        .update(tasks)
+        .set({ metadata: reviewMarkerSql(false, null), updatedAt: new Date() })
+        .where(claimMatches);
+    } catch (rollbackErr) {
+      logger.error(
+        { err: rollbackErr, taskId, headSha },
+        "reconcile.review_marker_rollback_failed",
+      );
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return { status: "error", reason: msg, error: err };
   }

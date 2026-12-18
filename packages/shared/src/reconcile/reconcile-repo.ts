@@ -540,23 +540,6 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "launchReview", reason: "ci_passing_launch_review" };
   }
 
-  // Level-triggered catch-up: the edge above only fires when this pass saw a
-  // non-passing state first. Downtime, deploys or review-blocking subtasks can
-  // swallow that transition; once CI is green and no review covers the PR,
-  // launch one. Requires an explicit false so callers that don't read
-  // pr_reviews keep edge-only semantics.
-  if (
-    pr.checksStatus === "passing" &&
-    pr.state === "open" &&
-    snapshot.settings.reviewEnabled &&
-    snapshot.settings.reviewTrigger === "on_ci_pass" &&
-    snapshot.settings.hasActiveReviewSubtask === false &&
-    snapshot.settings.hasReviewForPr === false &&
-    snapshot.settings.reviewCatchupDone !== true
-  ) {
-    return { kind: "launchReview", reason: "ci_passing_no_review_catchup" };
-  }
-
   // First PR detection → trigger review if configured for on_pr.
   if (
     prev.checks === null &&
@@ -601,6 +584,23 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
       trigger: "review_changes_requested",
       reason: "review_changes_needs_attention",
     };
+  }
+
+  // Level-triggered catch-up: the edge above only fires when this pass saw a
+  // non-passing state first. Downtime, deploys or review-blocking subtasks can
+  // swallow that transition; once CI is green and no review covers the PR,
+  // launch one. Requires an explicit false so callers that don't read
+  // pr_reviews keep edge-only semantics.
+  if (
+    pr.checksStatus === "passing" &&
+    pr.state === "open" &&
+    snapshot.settings.reviewEnabled &&
+    snapshot.settings.reviewTrigger === "on_ci_pass" &&
+    snapshot.settings.hasActiveReviewSubtask === false &&
+    snapshot.settings.hasReviewForPr === false &&
+    snapshot.settings.reviewCatchupDone !== true
+  ) {
+    return { kind: "launchReview", reason: "ci_passing_no_review_catchup" };
   }
 
   // Persist current PR snapshot so the UI reflects the latest.

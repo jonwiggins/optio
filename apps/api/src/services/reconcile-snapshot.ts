@@ -57,6 +57,7 @@ import { hasHeadApproval, matchesGitHubTarget, policyRepoUrl } from "./auto-merg
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
 import { logger } from "../logger.js";
+import { reviewCatchupDone } from "./review-claim.js";
 
 /**
  * Build a WorldSnapshot for a given run.
@@ -93,8 +94,6 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     podResult,
     repoConfig,
     recentAutoResumeCount,
-    reviewCoversPr,
-    activeReviewSubtask,
   ] = await Promise.all([
     loadDependencies(ref.id).catch((err) => {
       readErrors.push({ source: "deps", message: String(err) });
@@ -132,12 +131,15 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       return undefined;
     }),
     countRecentAutoResumes(ref.id).catch(() => 0),
-    // Does a pr_reviews row already cover this task's PR (live or submitted)?
-    // Only coding tasks own their PR; the review-repo catch-up needs this.
-    row.taskType === "coding" && row.prUrl ? loadReviewCoversPr(row.prUrl) : Promise.resolve(false),
-    row.taskType === "coding"
-      ? loadActiveReviewSubtask(ref.id).catch(() => false)
+  ]);
+
+  const [reviewCoversPr, activeReviewSubtask] = await Promise.all([
+    // Does a pr_reviews row already cover this task's PR (live or submitted
+    // for the current head)? Only coding tasks own their PR.
+    row.taskType === "coding" && row.prUrl
+      ? loadReviewCoversPr(row.prUrl, prResult?.headSha ?? null)
       : Promise.resolve(false),
+    row.taskType === "coding" ? loadActiveReviewSubtask(ref.id) : Promise.resolve(false),
   ]);
 
   const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
@@ -158,6 +160,11 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
   const hasReviewSubtask = subtaskCounts.some(
     (s) => s.isReview && s.state !== TaskState.FAILED && s.blocksParent,
   );
+  const completedReviewSubtask = subtaskCounts.some(
+    (s) => s.isReview && s.state === TaskState.COMPLETED && s.blocksParent,
+  );
+  const currentHeadSha = prResult?.headSha ?? null;
+  const catchupDone = reviewCatchupDone(row.metadata, currentHeadSha, completedReviewSubtask, now);
 
   const snapshot: WorldSnapshot = {
     now,
@@ -191,8 +198,7 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       hasReviewSubtask,
       hasReviewForPr: reviewCoversPr,
       hasActiveReviewSubtask: activeReviewSubtask,
-      reviewCatchupDone:
-        (row.metadata as { ciPassReviewed?: unknown } | null)?.ciPassReviewed === true,
+      reviewCatchupDone: catchupDone,
       recentAutoResumeCount,
     },
     readErrors,
@@ -248,35 +254,59 @@ const PR_REVIEW_COVERING_STATES: PrReviewState[] = [
   PrReviewState.SUBMITTED,
 ];
 
-async function loadReviewCoversPr(prUrl: string): Promise<boolean> {
-  const [review] = await db
-    .select({ state: prReviews.state })
-    .from(prReviews)
-    .where(eq(prReviews.prUrl, prUrl))
-    .limit(1);
-  if (!review) return false;
-  return PR_REVIEW_COVERING_STATES.includes(review.state as PrReviewState);
+export async function loadReviewCoversPr(
+  prUrl: string,
+  headSha: string | null,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<boolean> {
+  if (!headSha) return false;
+  try {
+    const [review] = await executor
+      .select({ state: prReviews.state })
+      .from(prReviews)
+      .where(
+        and(
+          eq(prReviews.prUrl, prUrl),
+          eq(prReviews.headSha, headSha),
+          inArray(prReviews.state, PR_REVIEW_COVERING_STATES),
+        ),
+      )
+      .orderBy(desc(prReviews.updatedAt), desc(prReviews.createdAt), desc(prReviews.id))
+      .limit(1);
+    return !!review;
+  } catch (err) {
+    logger.warn({ err, prUrl, headSha }, "reconcile.review_coverage_read_failed");
+    return true;
+  }
 }
 
 /** Is a review subtask of this task currently executing? hasReviewSubtask
  *  counts completed review subtasks forever; the catch-up needs liveness. */
-async function loadActiveReviewSubtask(parentTaskId: string): Promise<boolean> {
-  const [{ count }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(tasks)
-    .where(
-      and(
-        eq(tasks.parentTaskId, parentTaskId),
-        eq(tasks.taskType, "review"),
-        inArray(tasks.state, [
-          TaskState.PENDING,
-          TaskState.QUEUED,
-          TaskState.PROVISIONING,
-          TaskState.RUNNING,
-        ]),
-      ),
-    );
-  return Number(count) > 0;
+export async function loadActiveReviewSubtask(
+  parentTaskId: string,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<boolean> {
+  try {
+    const [{ count }] = await executor
+      .select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.parentTaskId, parentTaskId),
+          eq(tasks.taskType, "review"),
+          inArray(tasks.state, [
+            TaskState.PENDING,
+            TaskState.QUEUED,
+            TaskState.PROVISIONING,
+            TaskState.RUNNING,
+          ]),
+        ),
+      );
+    return Number(count) > 0;
+  } catch (err) {
+    logger.warn({ err, parentTaskId }, "reconcile.active_review_subtask_read_failed");
+    return true;
+  }
 }
 
 /**

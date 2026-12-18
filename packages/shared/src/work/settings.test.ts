@@ -118,13 +118,27 @@ describe("effectivePrSettings", () => {
     });
   });
 
-  it("a review the work asks for launches by itself: its trigger, the repo's, or after CI", () => {
+  it("a review the work asks for follows its own trigger or the repo's, never inventing one", () => {
     expect(
       effectivePrSettings({ review: { enabled: true } }, { reviewTrigger: "on_pr" }, 10),
     ).toMatchObject({ reviewTrigger: "on_pr" });
     expect(
-      effectivePrSettings({ review: { enabled: true } }, { reviewTrigger: "manual" }, 10),
+      effectivePrSettings({ review: { enabled: true, trigger: "on_ci_pass" } }, {}, 10),
     ).toMatchObject({ reviewTrigger: "on_ci_pass" });
+    expect(
+      effectivePrSettings(
+        { review: { enabled: true, trigger: "on_pr" } },
+        { reviewTrigger: "manual" },
+        10,
+      ),
+    ).toMatchObject({ reviewEnabled: true, reviewTrigger: "on_pr" });
+    // A manual repo trigger stays manual when the work only turns review on.
+    expect(
+      effectivePrSettings({ review: { enabled: true } }, { reviewTrigger: "manual" }, 10),
+    ).toMatchObject({ reviewEnabled: true, reviewTrigger: null });
+    expect(
+      effectivePrSettings({ review: { enabled: true } }, { reviewTrigger: null }, 10),
+    ).toMatchObject({ reviewEnabled: true, reviewTrigger: null });
     // A repo review that is manual only launches nothing by itself.
     expect(
       effectivePrSettings({}, { reviewEnabled: true, reviewTrigger: "manual" }, 10),

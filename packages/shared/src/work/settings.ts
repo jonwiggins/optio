@@ -147,9 +147,9 @@ function automaticReviewTrigger(trigger: string | null | undefined): WorkReviewT
  * piece of work can make its runs more careful than the repo but never less:
  * draft PRs if either says so, a review if either asks for one, and the lower
  * resume cap. A run that asks for a review gets one on its own trigger, else
- * the repo's when that one launches reviews, else once CI passes;
- * `reviewTrigger` is null when no review launches by itself. The reconciler's
- * snapshot and the New work form's plan both read this.
+ * on the repo's when that one launches reviews; `reviewTrigger` is null when
+ * no review launches by itself. The reconciler's snapshot and the New work
+ * form's plan both read this.
  */
 export function effectivePrSettings(
   own: WorkSettings | null | undefined,
@@ -166,11 +166,9 @@ export function effectivePrSettings(
   return {
     cautiousMode: own?.cautiousMode === true || !!repo?.cautiousMode,
     reviewEnabled: ownReview || !!repo?.reviewEnabled,
-    reviewTrigger: ownReview
-      ? (automaticReviewTrigger(own?.review?.trigger) ??
-        automaticReviewTrigger(repo?.reviewTrigger) ??
-        "on_ci_pass")
-      : automaticReviewTrigger(repo?.reviewTrigger),
+    reviewTrigger:
+      automaticReviewTrigger(ownReview ? own?.review?.trigger : null) ??
+      automaticReviewTrigger(repo?.reviewTrigger),
     maxAutoResumes: Math.min(own?.maxAutoResumes ?? repoCap, repoCap),
   };
 }

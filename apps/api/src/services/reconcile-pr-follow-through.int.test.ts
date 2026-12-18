@@ -111,7 +111,7 @@ describe("a task's own settings over the repo's", () => {
     expect(s.reviewTrigger).toBe("on_pr");
   });
 
-  it("a repo with review set to manual still reviews when the task asks", async () => {
+  it("a task asking for review does not loosen a manual repo trigger", async () => {
     const repo = await insertRepo({ reviewEnabled: false, reviewTrigger: "manual" });
     const task = await insertTask({
       repoUrl: repo.repoUrl,
@@ -119,7 +119,7 @@ describe("a task's own settings over the repo's", () => {
     });
     const s = await settingsFor(task.id);
     expect(s.reviewEnabled).toBe(true);
-    expect(s.reviewTrigger).toBe("on_ci_pass");
+    expect(s.reviewTrigger).toBeNull();
   });
 });
 
