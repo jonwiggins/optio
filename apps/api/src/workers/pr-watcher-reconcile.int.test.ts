@@ -352,6 +352,80 @@ describe("a PR whose review requests changes, seen by the watcher first", () => 
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
   });
 
+  it("records the approval when approved and merged between polls", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+    });
+
+    await workerStartsAgent(task.id);
+
+    // The reviewer approves and merges before the next poll.
+    git.getReviews.mockResolvedValue([{ author: "reviewer", state: "APPROVED", body: "" }]);
+    pr.merged = true;
+    pr.state = "closed";
+    checks = PASSING;
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "completed",
+      prState: "merged",
+      prReviewStatus: "approved",
+    });
+  });
+
+  it("records the approval when auto-merge settles the PR", async () => {
+    const task = await taskWithOpenPr({ autoResume: true, autoMerge: true });
+    await watcherTick();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+    });
+
+    await workerStartsAgent(task.id);
+
+    git.getReviews.mockResolvedValue([{ author: "reviewer", state: "APPROVED", body: "" }]);
+    checks = PASSING;
+    await watcherTick();
+    await watcherTick();
+
+    expect(git.mergePullRequest).toHaveBeenCalled();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "completed",
+      prState: "merged",
+      prReviewStatus: "approved",
+    });
+  });
+
+  it("records the approval while the host refuses the auto-merge", async () => {
+    const task = await taskWithOpenPr({ autoResume: true, autoMerge: true });
+    await watcherTick();
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+
+    await workerStartsAgent(task.id);
+
+    git.getReviews.mockResolvedValue([{ author: "reviewer", state: "APPROVED", body: "" }]);
+    checks = PASSING;
+    git.mergePullRequest.mockRejectedValue(
+      Object.assign(new Error("At least 1 approving review is required"), { status: 405 }),
+    );
+    await watcherTick({ retries: "pending" });
+    await watcherTick({ retries: "pending" });
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "approved",
+    });
+  });
+
   it("asks for a person once when the repo does not auto-resume", async () => {
     const task = await taskWithOpenPr({ autoResume: false });
     await watcherTick();

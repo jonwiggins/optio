@@ -502,7 +502,7 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   try {
     await launchReview(taskId);
     // The checks this pass read go on the row now that it has acted on them.
-    await recordObservedChecks(snapshot);
+    await recordObservedPrStatus(snapshot);
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -522,13 +522,14 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   }
   const parsed = parsePrUrl(status.prUrl);
   if (!parsed) return { status: "skipped", reason: "unparseable_pr_url" };
-  const headSha = snapshot.pr?.headSha;
-  if (!headSha) return { status: "skipped", reason: "missing_pr_head" };
+  const prStatus = snapshot.pr;
+  const headSha = prStatus?.headSha;
+  if (!prStatus || !headSha) return { status: "skipped", reason: "missing_pr_head" };
   // The checks this pass read go on the row whether or not the merge goes
   // through: a merge the host refuses, or one still waiting, ends the pass
   // before the decision's own refresh of the PR fields. (A row that moved on
   // is not written; the steps below find that out for themselves, as before.)
-  await recordObservedChecks(snapshot);
+  await recordObservedPrStatus(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
   const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
@@ -623,6 +624,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   const version = status.updatedAt;
   const casResult = await casUpdate("tasks", taskId, version, {
     prState: "merged",
+    prReviewStatus: prStatus.reviewStatus,
   });
   if (casResult === "stale") return { status: "stale", reason: "cas_failed_post_merge" };
 
@@ -882,17 +884,22 @@ const CONSUMED_RESUME_PATCH: Partial<
 };
 
 /**
- * Put the checks status this pass read from the PR on the task row, under
- * the snapshot's version and without moving it (the pass's later writes
- * still match). False when the row moved on meanwhile.
+ * Put the PR status this pass read on the task row, under the snapshot's
+ * version and without moving it (the pass's later writes still match).
+ * False when the row moved on meanwhile.
  */
-async function recordObservedChecks(snapshot: WorldSnapshot): Promise<boolean> {
+async function recordObservedPrStatus(snapshot: WorldSnapshot): Promise<boolean> {
   const run = snapshot.run;
   if (run.kind !== "repo" || !snapshot.pr) return true;
-  if (run.status.prChecksStatus === snapshot.pr.checksStatus) return true;
-  return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, {
-    prChecksStatus: snapshot.pr.checksStatus,
-  });
+  const patch: { prChecksStatus?: string | null; prReviewStatus?: string | null } = {};
+  if (run.status.prChecksStatus !== snapshot.pr.checksStatus) {
+    patch.prChecksStatus = snapshot.pr.checksStatus;
+  }
+  if (run.status.prReviewStatus !== snapshot.pr.reviewStatus) {
+    patch.prReviewStatus = snapshot.pr.reviewStatus;
+  }
+  if (Object.keys(patch).length === 0) return true;
+  return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, patch);
 }
 
 /**
