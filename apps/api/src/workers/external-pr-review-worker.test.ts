@@ -136,10 +136,25 @@ describe("sweepExternalPrs — failed auto reviews are left to the reconciler", 
   });
 
   it("does not relaunch a failed auto review with a permanent error", async () => {
-    mockDb([{ ...failedAutoReview(), errorMessage: "RunStartError never happened: model error" }]);
+    mockDb([{ ...failedAutoReview(), errorMessage: "model error: repeated rate-limit failures" }]);
     const { sweepExternalPrs } = await import("./external-pr-review-worker.js");
     await sweepExternalPrs();
     expect(launchMock).not.toHaveBeenCalled();
+  });
+
+  it("relaunches a failed auto review when the PR head advanced", async () => {
+    mockDb([failedAutoReview()]);
+    listOpenPullRequestsMock.mockResolvedValue([{ ...PR, headSha: "def456" }]);
+    const { sweepExternalPrs } = await import("./external-pr-review-worker.js");
+    await sweepExternalPrs();
+    expect(launchMock).toHaveBeenCalledTimes(1);
+    expect(launchMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prUrl: PR.url,
+        origin: "auto",
+        seenVersion: UPDATED,
+      }),
+    );
   });
 
   it("does not relaunch a failed manual review", async () => {

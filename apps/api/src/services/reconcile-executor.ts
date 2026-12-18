@@ -1173,6 +1173,11 @@ async function applyLaunchReviewRun(
     return { status: "error", reason: "wrong_kind", error: new Error("not pr-review") };
   }
   const prReviewId = snapshot.run.ref.id;
+  // Claim this snapshot's version before launching: two concurrent passes over
+  // the same review (e.g. the failure transition's enqueue and a resync) must
+  // not both insert a run and spend the same retry budget.
+  const casResult = await casUpdate("pr_reviews", prReviewId, snapshot.run.status.updatedAt, {});
+  if (casResult === "stale") return { status: "stale", reason: "cas_failed_launch" };
   const { enqueueReviewRun } = await import("./pr-review-service.js");
   try {
     await enqueueReviewRun(prReviewId, action.runKind, {

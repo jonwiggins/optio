@@ -120,4 +120,15 @@ describe("reconcilePrReview — FAILED relaunch", () => {
       "launchReviewRun",
     );
   });
+
+  it("a zero cap disables relaunching even with no retries used", () => {
+    expect(
+      reconcilePrReview(world(reviewRun({ recentAutoRereviewCount: 0 }, { maxAutoRereviews: 0 })))
+        .kind,
+    ).toBe("noop");
+  });
+
+  it("a failed review without an error message is not relaunched", () => {
+    expect(reconcilePrReview(world(reviewRun({ errorMessage: null }))).kind).toBe("noop");
+  });
 });

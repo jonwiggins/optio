@@ -5,7 +5,7 @@
  * an error that isn't visible in the snapshot fails here.
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { PrReviewState, reconcilePrReview } from "@optio/shared";
 import { db } from "../db/client.js";
 import { prReviewEvents, prReviewRuns, prReviews } from "../db/schema.js";
@@ -14,7 +14,8 @@ import { getRedisClient } from "./event-bus.js";
 import { executeAction } from "./reconcile-executor.js";
 import { reconcileQueue } from "./reconcile-queue.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
-import { transitionPrReview } from "./pr-review-service.js";
+import { launchPrReview, transitionPrReview } from "./pr-review-service.js";
+import { prReviewRunQueue } from "../workers/pr-review-worker.js";
 
 const git = vi.hoisted(() => ({
   getPullRequest: vi.fn(),
@@ -68,6 +69,7 @@ beforeEach(() => {
 
 afterAll(async () => {
   await reconcileQueue.close();
+  await prReviewRunQueue.close();
   await getRedisClient().quit();
 });
 
@@ -167,5 +169,188 @@ describe("failed auto review retries through the real snapshot", () => {
     expect(snapshot.run.status.errorMessage).toBe("model error: repeated rate-limit failures");
     expect(action.kind).toBe("noop");
     expect(await reviewRuns()).toHaveLength(1);
+  });
+
+  it("applies only one retry when two decisions come from the same failed version", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+    if (!snapshot || snapshot.run.kind !== "pr-review") throw new Error("missing snapshot");
+    const action = reconcilePrReview(snapshot);
+    expect(action.kind).toBe("launchReviewRun");
+
+    const first = await executeAction(action, snapshot);
+    const second = await executeAction(action, snapshot);
+
+    expect(first.status).toBe("applied");
+    expect(second.status).toBe("stale");
+    const runs = await reviewRuns();
+    expect(runs).toHaveLength(2);
+    const runIds = new Set(runs.map((run) => run.id));
+    const jobs = await prReviewRunQueue.getJobs(["waiting", "prioritized", "delayed"]);
+    const queued = jobs.filter((job) => runIds.has((job.data as { runId?: string }).runId ?? ""));
+    expect(queued).toHaveLength(1);
+  });
+
+  it("defers instead of relaunching when the retry count cannot be read", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    await db.insert(prReviewEvents).values({
+      prReviewId: reviewId,
+      toState: PrReviewState.FAILED,
+      trigger: "auto_relaunch_transient_start_failure",
+    });
+
+    await db.execute(sql`ALTER TABLE pr_review_events RENAME TO pr_review_events_unavailable`);
+    try {
+      const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+      if (!snapshot || snapshot.run.kind !== "pr-review") throw new Error("missing snapshot");
+      expect(snapshot.readErrors.length).toBeGreaterThan(0);
+      const action = reconcilePrReview(snapshot);
+      expect(action.kind).toBe("deferWithBackoff");
+      const outcome = await executeAction(action, snapshot);
+      expect(outcome.status).toBe("applied");
+      expect(await reviewRuns()).toHaveLength(1);
+    } finally {
+      await db.execute(sql`ALTER TABLE pr_review_events_unavailable RENAME TO pr_review_events`);
+    }
+  });
+
+  it("stops when the retry fails with a permanent error, even below the cap", async () => {
+    await seedFailedReview(TRANSIENT, 3);
+    const first = await sweep();
+    expect(first.action.kind).toBe("launchReviewRun");
+    const retried = (await reviewRuns()).find((run) => run.state === "queued");
+    if (!retried) throw new Error("retry did not enqueue a run");
+
+    const permanent = "agent crashed: model error";
+    await db
+      .update(prReviewRuns)
+      .set({ state: "failed", errorMessage: permanent, completedAt: new Date() })
+      .where(eq(prReviewRuns.id, retried.id));
+    await transitionPrReview(reviewId, PrReviewState.FAILED, "worker_exception", {
+      message: permanent,
+      runId: retried.id,
+    });
+
+    const second = await sweep();
+    if (second.snapshot.run.kind !== "pr-review") throw new Error("wrong run kind");
+    expect(second.snapshot.run.status.errorMessage).toBe(permanent);
+    expect(second.action.kind).toBe("noop");
+    expect(await reviewRuns()).toHaveLength(2);
+  });
+
+  it("counts an auto_relaunch event against the retry cap", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    await db.insert(prReviewEvents).values({
+      prReviewId: reviewId,
+      toState: PrReviewState.FAILED,
+      trigger: "auto_relaunch",
+    });
+
+    const { snapshot, action } = await sweep();
+    if (snapshot.run.kind !== "pr-review") throw new Error("wrong run kind");
+    expect(snapshot.run.status.recentAutoRereviewCount).toBe(1);
+    expect(action.kind).toBe("noop");
+    expect(await reviewRuns()).toHaveLength(1);
+  });
+
+  it("resets the retry budget after a user action", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    const now = Date.now();
+    await db.insert(prReviewEvents).values([
+      {
+        prReviewId: reviewId,
+        toState: PrReviewState.FAILED,
+        trigger: "auto_relaunch_transient_start_failure",
+        createdAt: new Date(now - 20_000),
+      },
+      {
+        prReviewId: reviewId,
+        toState: PrReviewState.REVIEWING,
+        trigger: "user_rereview",
+        createdAt: new Date(now - 10_000),
+      },
+    ]);
+
+    const { snapshot, action } = await sweep();
+    if (snapshot.run.kind !== "pr-review") throw new Error("wrong run kind");
+    expect(snapshot.run.status.recentAutoRereviewCount).toBe(0);
+    expect(action.kind).toBe("launchReviewRun");
+    expect(await reviewRuns()).toHaveLength(2);
+  });
+
+  it("claims the version for a queued initial launch too", async () => {
+    const repo = await insertRepo({
+      reviewEnabled: true,
+      externalReviewMode: "on_pr_post",
+      maxAutoResumes: 1,
+    });
+    const [review] = await db
+      .insert(prReviews)
+      .values({
+        prUrl: `${repo.repoUrl}/pull/7`,
+        prNumber: 7,
+        repoOwner: "it-org",
+        repoName: "review",
+        repoUrl: repo.repoUrl,
+        headSha: HEAD,
+        state: "queued",
+        origin: "auto",
+      })
+      .returning();
+    reviewId = review.id;
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+    if (!snapshot || snapshot.run.kind !== "pr-review") throw new Error("missing snapshot");
+    const action = reconcilePrReview(snapshot);
+    expect(action).toMatchObject({ kind: "launchReviewRun", runKind: "initial" });
+
+    const first = await executeAction(action, snapshot);
+    const second = await executeAction(action, snapshot);
+
+    expect(first.status).toBe("applied");
+    expect(second.status).toBe("stale");
+    const runs = await reviewRuns();
+    expect(runs).toHaveLength(1);
+    const runIds = new Set(runs.map((run) => run.id));
+    const jobs = await prReviewRunQueue.getJobs(["waiting", "prioritized", "delayed"]);
+    const queued = jobs.filter((job) => runIds.has((job.data as { runId?: string }).runId ?? ""));
+    expect(queued).toHaveLength(1);
+  });
+
+  it("lets a poller relaunch on a new head win over a stale reconciler retry", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    const snapshot = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+    if (!snapshot || snapshot.run.kind !== "pr-review") throw new Error("missing snapshot");
+    const action = reconcilePrReview(snapshot);
+    expect(action.kind).toBe("launchReviewRun");
+
+    // The poller saw the same failed version and the PR's new head.
+    git.getPullRequest.mockImplementation(async () => ({
+      number: 7,
+      title: "review me",
+      body: "",
+      state: "open",
+      merged: false,
+      mergeable: true,
+      draft: false,
+      headSha: "head-b",
+      baseBranch: "main",
+      url: "",
+      author: "it",
+      assignees: [],
+      labels: [],
+      createdAt: "",
+      updatedAt: "",
+    }));
+    const launched = await launchPrReview({
+      prUrl: snapshot.run.spec.prUrl,
+      workspaceId: snapshot.run.spec.workspaceId ?? undefined,
+      origin: "auto",
+      seenVersion: snapshot.run.status.updatedAt,
+    });
+    expect("raced" in launched && launched.raced).toBeFalsy();
+
+    const outcome = await executeAction(action, snapshot);
+    expect(outcome.status).toBe("stale");
+    expect(await reviewRuns()).toHaveLength(2);
   });
 });

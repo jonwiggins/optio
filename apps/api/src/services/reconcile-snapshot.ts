@@ -693,7 +693,13 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
   const repoConfig = await loadRepoSettings(row.repoUrl, row.workspaceId ?? null);
   const maxAutoRereviews = repoConfig?.maxAutoResumes ?? parseIntEnv("OPTIO_MAX_AUTO_RESUMES", 10);
 
-  const recentAutoRereviewCount = await countRecentAutoRereviews(row.id).catch(() => 0);
+  // An unread count is not zero: the retry budget would look fresh and the
+  // reconciler could relaunch past the cap. Record the failure so the decision
+  // defers instead.
+  const recentAutoRereviewCount = await countRecentAutoRereviews(row.id).catch((err) => {
+    readErrors.push({ source: "deps", message: String(err) });
+    return 0;
+  });
   const [prResult, activeRun, status] = await Promise.all([
     loadPrStatusForReview(row).catch((err) => {
       readErrors.push(prReadError(err));
