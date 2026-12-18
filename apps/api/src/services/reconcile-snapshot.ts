@@ -19,7 +19,7 @@ import {
 import {
   TaskState,
   WorkflowRunState,
-  type PrReviewState,
+  PrReviewState,
   PrReviewRunState,
   PersistentAgentState,
   type PersistentAgentPodLifecycle,
@@ -57,6 +57,7 @@ import { hasHeadApproval, matchesGitHubTarget, policyRepoUrl } from "./auto-merg
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
 import { logger } from "../logger.js";
+import { reviewCatchupDone } from "./review-claim.js";
 
 /**
  * Build a WorldSnapshot for a given run.
@@ -132,6 +133,15 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     countRecentAutoResumes(ref.id).catch(() => 0),
   ]);
 
+  const [reviewCoversPr, activeReviewSubtask] = await Promise.all([
+    // Does a pr_reviews row already cover this task's PR (live or submitted
+    // for the current head)? Only coding tasks own their PR.
+    row.taskType === "coding" && row.prUrl
+      ? loadReviewCoversPr(row.prUrl, prResult?.headSha ?? null)
+      : Promise.resolve(false),
+    row.taskType === "coding" ? loadActiveReviewSubtask(ref.id) : Promise.resolve(false),
+  ]);
+
   const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
   // Local tasks have no server-side activity feed; the daemon owns liveness.
   const heartbeat = computeHeartbeat(
@@ -150,6 +160,11 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
   const hasReviewSubtask = subtaskCounts.some(
     (s) => s.isReview && s.state !== TaskState.FAILED && s.blocksParent,
   );
+  const completedReviewSubtask = subtaskCounts.some(
+    (s) => s.isReview && s.state === TaskState.COMPLETED && s.blocksParent,
+  );
+  const currentHeadSha = prResult?.headSha ?? null;
+  const catchupDone = reviewCatchupDone(row.metadata, currentHeadSha, completedReviewSubtask, now);
 
   const snapshot: WorldSnapshot = {
     now,
@@ -181,6 +196,9 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
       offPeakOnly: repoConfig?.offPeakOnly ?? false,
       offPeakActive: offPeak.isOffPeak,
       hasReviewSubtask,
+      hasReviewForPr: reviewCoversPr,
+      hasActiveReviewSubtask: activeReviewSubtask,
+      reviewCatchupDone: catchupDone,
       recentAutoResumeCount,
     },
     readErrors,
@@ -218,6 +236,77 @@ function latest(a: Date | null | undefined, b: Date | null | undefined): Date | 
   if (!a) return b ?? null;
   if (!b) return a;
   return a.getTime() >= b.getTime() ? a : b;
+}
+
+/**
+ * Count auto_resume_* events for this task since the last manual action
+ * (force_restart, user_resume, etc.). Used by decideFromPrStatus to cap
+ * resumeAgent firing.
+ */
+/** States of a pr_reviews row that mean the review already covers its PR:
+ *  live (queued/waiting_ci/reviewing/ready) or finished with a verdict
+ *  (submitted). stale/failed/cancelled don't cover the current head. */
+const PR_REVIEW_COVERING_STATES: PrReviewState[] = [
+  PrReviewState.QUEUED,
+  PrReviewState.WAITING_CI,
+  PrReviewState.REVIEWING,
+  PrReviewState.READY,
+  PrReviewState.SUBMITTED,
+];
+
+export async function loadReviewCoversPr(
+  prUrl: string,
+  headSha: string | null,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<boolean> {
+  if (!headSha) return false;
+  try {
+    const [review] = await executor
+      .select({ state: prReviews.state })
+      .from(prReviews)
+      .where(
+        and(
+          eq(prReviews.prUrl, prUrl),
+          eq(prReviews.headSha, headSha),
+          inArray(prReviews.state, PR_REVIEW_COVERING_STATES),
+        ),
+      )
+      .orderBy(desc(prReviews.updatedAt), desc(prReviews.createdAt), desc(prReviews.id))
+      .limit(1);
+    return !!review;
+  } catch (err) {
+    logger.warn({ err, prUrl, headSha }, "reconcile.review_coverage_read_failed");
+    return true;
+  }
+}
+
+/** Is a review subtask of this task currently executing? hasReviewSubtask
+ *  counts completed review subtasks forever; the catch-up needs liveness. */
+export async function loadActiveReviewSubtask(
+  parentTaskId: string,
+  executor: Pick<typeof db, "select"> = db,
+): Promise<boolean> {
+  try {
+    const [{ count }] = await executor
+      .select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.parentTaskId, parentTaskId),
+          eq(tasks.taskType, "review"),
+          inArray(tasks.state, [
+            TaskState.PENDING,
+            TaskState.QUEUED,
+            TaskState.PROVISIONING,
+            TaskState.RUNNING,
+          ]),
+        ),
+      );
+    return Number(count) > 0;
+  } catch (err) {
+    logger.warn({ err, parentTaskId }, "reconcile.active_review_subtask_read_failed");
+    return true;
+  }
 }
 
 /**

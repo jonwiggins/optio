@@ -292,6 +292,16 @@ export interface WorldSnapshot {
     offPeakOnly: boolean;
     offPeakActive: boolean;
     hasReviewSubtask: boolean;
+    /** A pr_reviews row covers this PR (live or submitted) — set only by
+     *  callers that read pr_reviews; unset keeps legacy edge-only behaviour. */
+    hasReviewForPr?: boolean;
+    /** A review subtask of this task is currently running. hasReviewSubtask
+     *  counts completed review subtasks forever and would block any later
+     *  relaunch; this tracks liveness instead. */
+    hasActiveReviewSubtask?: boolean;
+    /** The catch-up review for the current green CI episode already launched
+     *  (executor marker on the parent row); unset keeps legacy behaviour. */
+    reviewCatchupDone?: boolean;
     /** Cap on auto_resume_* events since the last manual action. When the
      *  count reaches this value, decideFromPrStatus escalates to
      *  NEEDS_ATTENTION instead of returning resumeAgent. */
