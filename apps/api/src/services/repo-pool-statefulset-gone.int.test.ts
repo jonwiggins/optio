@@ -488,7 +488,7 @@ describe("run-scoped StatefulSets", () => {
     expect(during).toBeInstanceOf(Error);
     expect(await podPool.getPod(first.id)).toMatchObject({ state: "terminating", activeCount: 0 });
     expect(await podPool.acquireSlot(first.id)).toBeNull();
-    expect(await podPool.markPodProvisioning(first.id)).toBeNull();
+    expect(await podPool.markPodProvisioning(first.id, first.updatedAt)).toBeNull();
     await expect(retry()).rejects.toThrow(/retired/);
     expect(cluster.creates).toBe(1);
     cluster.beforeDelete = null;
@@ -769,6 +769,37 @@ describe("a repo pod whose StatefulSet no longer exists is provisioned again und
     expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "ready", errorMessage: null });
     expect((await pick(repo)).id).toBe(first.id);
     expect(cluster.ensured).toEqual([first.statefulSetName]);
+  }, 20_000);
+
+  it("a failed wait does not write a pod name onto a row that left provisioning", async () => {
+    const repo = nextRepo();
+    const first = await pick(repo);
+    deleteStatefulSet(first.statefulSetName!);
+    await db
+      .update(agentPods)
+      .set({
+        state: "error",
+        podName: null,
+        podId: null,
+        errorMessage: "old failure",
+      })
+      .where(eq(agentPods.id, first.id));
+    cluster.podWait = async (podName) => {
+      await db
+        .update(agentPods)
+        .set({ state: "terminating", workloadEnsured: false })
+        .where(eq(agentPods.id, first.id));
+      throw new Error(`Timed out waiting for pod "${podName}" to reach Running state after 300s`);
+    };
+
+    await expect(pick(repo)).rejects.toThrow("Timed out waiting for pod");
+    expect(await podPool.getPod(first.id)).toMatchObject({
+      state: "terminating",
+      podName: null,
+      podId: null,
+      workloadEnsured: false,
+    });
+    cluster.podWait = null;
   }, 20_000);
 
   it("the idle cleanup removing the row mid-recreate: the pick fails cleanly and no StatefulSet is left without a row", async () => {

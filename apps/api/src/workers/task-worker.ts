@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -113,7 +114,10 @@ import {
 } from "../services/review-delivery.js";
 import { activityFlusher } from "../services/activity-flush.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
-import { handleProvisioningFailure } from "../services/provisioning-retry-service.js";
+import {
+  handleProvisioningFailure,
+  provisioningRetryDelayMs,
+} from "../services/provisioning-retry-service.js";
 
 /**
  * A task still provisioning may retry; once the agent start was attempted an
@@ -174,6 +178,7 @@ export function startTaskWorker() {
       // pod), not provisioning's: no provisioning retry, as when the task
       // was already `running` for it.
       let startAttempted = false;
+      let attemptToken: string | undefined;
 
       try {
         // Verify task is in queued state before proceeding
@@ -181,6 +186,16 @@ export function startTaskWorker() {
         const currentTask = await taskService.getTask(taskId);
         if (!currentTask || currentTask.state !== "queued") {
           log.info({ state: currentTask?.state }, "Skipping — task is not in queued state");
+          return;
+        }
+        if (
+          currentTask.provisioningRetryAfter &&
+          currentTask.provisioningRetryAfter.getTime() > Date.now()
+        ) {
+          log.info(
+            { retryAfter: currentTask.provisioningRetryAfter },
+            "Skipping — provisioning retry deadline has not passed",
+          );
           return;
         }
 
@@ -355,18 +370,26 @@ export function startTaskWorker() {
             taskId,
             TaskState.PROVISIONING,
             "worker_pickup",
+            { requireProvisioningRetryDue: true, attemptToken: randomUUID() },
           );
         });
 
         if (!claimed) {
+          const latest = await taskService.getTask(taskId);
+          if (!latest || latest.state !== "queued") {
+            log.info({ state: latest?.state }, "Claim skipped — task moved on");
+            return;
+          }
           const jitter = Math.floor(Math.random() * 5000);
+          const delay = provisioningRetryDelayMs(latest.provisioningRetryAfter) + jitter;
           await taskQueue.add("process-task", injectTraceContextIntoJob(job.data), {
             jobId: `${taskId}-delayed-${Date.now()}`,
-            priority: currentTask.priority ?? 100,
-            delay: 10000 + jitter,
+            priority: latest.priority ?? 100,
+            delay,
           });
           return;
         }
+        attemptToken = claimed.attemptToken ?? undefined;
         log.info("Provisioning");
         hold = await beginHold(taskRef(taskId));
 
@@ -907,14 +930,20 @@ export function startTaskWorker() {
           // Only try to fail the task if it's still in a state we own.
           // A force-redo may have reset the task to queued while we were running.
           const currentTask = await taskService.getTask(taskId);
-          if (currentTask && ["provisioning", "running"].includes(currentTask.state)) {
-            await repoPool.updateWorktreeState(taskId, "dirty").catch(() => {});
+          const ownsAttempt =
+            attemptToken !== undefined && currentTask?.attemptToken === attemptToken;
+          if (
+            currentTask &&
+            ownsAttempt &&
+            ["provisioning", "running"].includes(currentTask.state)
+          ) {
+            await repoPool.updateWorktreeState(taskId, "dirty", { attemptToken }).catch(() => {});
             // If the task is still provisioning (pod never started), check if
             // the error is recoverable and we haven't exceeded the retry cap.
             // The worker only records the failure and queues the task; the
             // reconciler schedules the next attempt from the row's deadline.
             if (shouldRetryProvisioning(startAttempted, currentTask.state)) {
-              const outcome = await handleProvisioningFailure(taskId, err);
+              const outcome = await handleProvisioningFailure(taskId, err, { attemptToken });
               if (outcome === "skipped") {
                 log.info(
                   { taskId },
@@ -923,12 +952,16 @@ export function startTaskWorker() {
               }
               return;
             }
-            await taskService.updateTaskResult(taskId, undefined, describeError(err));
+            await taskService.updateTaskResult(taskId, undefined, describeError(err), {
+              requireAttemptToken: attemptToken,
+            });
             await taskService.transitionTask(
               taskId,
               TaskState.FAILED,
               "worker_error",
               describeError(err),
+              undefined,
+              { requireAttemptToken: attemptToken },
             );
           } else {
             log.info(

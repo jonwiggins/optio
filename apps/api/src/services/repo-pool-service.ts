@@ -384,16 +384,7 @@ spec:
       : await getSharedDirectoriesForRepo(repoUrl, workspaceId);
     if (sharedDirs.length > 0) {
       cacheInfo = await ensureCachePvcForPod(repoUrl, instanceIndex, sharedDirs, isolationKey);
-      if (cacheInfo) {
-        await db
-          .update(agentPods)
-          .set({
-            cachePvcName: cacheInfo.pvcName,
-            cachePvcState: "bound",
-            updatedAt: new Date(),
-          })
-          .where(eq(agentPods.id, record.id));
-      }
+      if (cacheInfo) await podPool.markCachePvcBound(record.id, cacheInfo.pvcName);
     }
   } catch (err) {
     logger.warn({ err, repoUrl }, "Failed to set up cache PVC — continuing without cache");
@@ -631,7 +622,7 @@ async function createRepoPodViaStatefulSet(
   if (existing) {
     // Same row, so what points at it (runs, sessions, the idle reaper's
     // recovery guard) still does; the StatefulSet finds its claims by name.
-    const row = await podPool.markPodProvisioning(existing.id);
+    const row = await podPool.markPodProvisioning(existing.id, existing.updatedAt);
     if (!row) throw new Error(`Pod record ${existing.id} disappeared`);
     record = row;
   } else {
@@ -757,16 +748,7 @@ async function createRepoPodViaStatefulSet(
         : await getSharedDirectoriesForRepo(repoUrl, workspaceId);
       if (sharedDirs.length > 0) {
         cacheInfo = await ensureCachePvcForPod(repoUrl, instanceIndex, sharedDirs, isolationKey);
-        if (cacheInfo) {
-          await db
-            .update(agentPods)
-            .set({
-              cachePvcName: cacheInfo.pvcName,
-              cachePvcState: "bound",
-              updatedAt: new Date(),
-            })
-            .where(eq(agentPods.id, record.id));
-        }
+        if (cacheInfo) await podPool.markCachePvcBound(record.id, cacheInfo.pvcName);
       }
     } catch (err) {
       logger.warn({ err, repoUrl }, "Failed to set up cache PVC — continuing without cache");
@@ -845,7 +827,7 @@ async function createRepoPodViaStatefulSet(
       await db
         .update(agentPods)
         .set({ podName, podId: podName })
-        .where(eq(agentPods.id, record.id))
+        .where(and(eq(agentPods.id, record.id), eq(agentPods.state, "provisioning")))
         .catch((err: unknown) => logger.warn({ err, podName }, "Could not record the pod's name"));
       throw waitErr;
     }
@@ -877,10 +859,25 @@ async function createRepoPodViaStatefulSet(
     return ready;
   } catch (err) {
     if ((err as { workloadEnsured?: boolean } | null)?.workloadEnsured === true) {
-      await podPool.markWorkloadEnsured(record.id);
+      try {
+        await podPool.markWorkloadEnsured(record.id);
+        record = { ...record, workloadEnsured: true };
+      } catch (markErr) {
+        logger.warn({ err: markErr, podId: record.id }, "Could not mark StatefulSet ensured");
+      }
     }
-    await podPool.markPodError(record.id, err);
-    if (existing) await removeStatefulSetWithoutRows(repoUrl, stsName, record.id);
+    try {
+      await podPool.markPodError(record.id, err);
+    } catch (markErr) {
+      logger.warn({ err: markErr, podId: record.id }, "Could not mark pod row errored");
+    }
+    if (existing) {
+      try {
+        await removeStatefulSetWithoutRows(repoUrl, stsName, record.id);
+      } catch (cleanupErr) {
+        logger.warn({ err: cleanupErr, stsName }, "Could not clean up the StatefulSet");
+      }
+    }
     throw err;
   }
 }
@@ -1159,8 +1156,20 @@ export async function releaseRepoPodTask(podId: string): Promise<void> {
 /**
  * Update worktree state for a task.
  */
-export async function updateWorktreeState(taskId: string, worktreeState: string): Promise<void> {
-  await db.update(tasks).set({ worktreeState, updatedAt: new Date() }).where(eq(tasks.id, taskId));
+export async function updateWorktreeState(
+  taskId: string,
+  worktreeState: string,
+  opts: { attemptToken?: string } = {},
+): Promise<void> {
+  await db
+    .update(tasks)
+    .set({ worktreeState, updatedAt: new Date() })
+    .where(
+      and(
+        eq(tasks.id, taskId),
+        opts.attemptToken ? eq(tasks.attemptToken, opts.attemptToken) : undefined,
+      ),
+    );
 }
 
 /**

@@ -19,19 +19,32 @@ import { executeAction } from "../services/reconcile-executor.js";
 import { buildWorldSnapshot } from "../services/reconcile-snapshot.js";
 import { storeSecret } from "../services/secret-service.js";
 import {
+  claimWorkflowRunIn,
   getWorkflowRun,
   requeueWorkflowRunAfterProvisioningFailure,
   retryWorkflowRun,
   updateWorkflow,
 } from "../services/workflow-service.js";
-import { getOrCreateWorkflowPod } from "../services/workflow-pool-service.js";
+import { WORKFLOW_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
+import { getOrCreateWorkflowPod, startRunInPod } from "../services/workflow-pool-service.js";
 import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
+
+const budget = vi.hoisted(() => ({
+  runBudgetHold: vi.fn(),
+}));
 
 // Run the real queue and claims against this file's Redis and Postgres.
 // Stop at the pod boundary even if a setup check regresses.
 vi.mock("../services/workflow-pool-service.js", () => ({
   getOrCreateWorkflowPod: vi.fn().mockRejectedValue(new Error("Temporary pod timeout")),
+  startRunInPod: vi.fn(),
+  releaseRun: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("../services/usage-budget-service.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../services/usage-budget-service.js")>();
+  budget.runBudgetHold.mockImplementation(original.runBudgetHold);
+  return { ...original, runBudgetHold: budget.runBudgetHold };
+});
 
 afterAll(async () => {
   await workflowRunQueue.close();
@@ -168,6 +181,132 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   expect(reconcileStandalone(dueSnapshot!)).toMatchObject({ kind: "enqueueAgent" });
 });
 
+it("does not claim a queued run before its provisioning retry deadline", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const retryAfter = new Date(Date.now() + 60_000);
+  const run = await insertWorkflowRun(job.id, {
+    provisioningRetryCount: 1,
+    provisioningRetryAfter: retryAfter,
+  });
+  vi.mocked(getOrCreateWorkflowPod).mockClear();
+
+  await processOnce(run.id);
+
+  expect(getOrCreateWorkflowPod).not.toHaveBeenCalled();
+  const row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 1,
+    provisioningRetryAfter: retryAfter,
+  });
+  const jobs = await workflowRunQueue.getJobs(["waiting", "prioritized", "delayed"]);
+  expect(
+    jobs.filter((j) => (j.data as { workflowRunId?: string }).workflowRunId === run.id),
+  ).toHaveLength(0);
+});
+
+it("the claim CAS refuses a queued run whose provisioning retry deadline is in the future", async () => {
+  const ws = await insertWorkspace();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id, {
+    provisioningRetryCount: 1,
+    provisioningRetryAfter: new Date(Date.now() + 60_000),
+  });
+  const now = new Date();
+  const claimed = await withClaimLock([WORKFLOW_CLAIM_KEY], (claim) =>
+    claimWorkflowRunIn(
+      claim,
+      run.id,
+      WorkflowRunState.QUEUED,
+      WorkflowRunState.RUNNING,
+      { startedAt: now, lastActivityAt: now },
+      { requireProvisioningRetryDue: true },
+    ),
+  );
+  expect(claimed).toBeNull();
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 1,
+  });
+});
+
+it("a lost claim re-queues no earlier than the durable retry deadline", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+  let locked!: () => void;
+  const lockHeld = new Promise<void>((resolve) => (locked = resolve));
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const holder = db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${WORKFLOW_CLAIM_KEY}))`);
+    locked();
+    await released;
+  });
+  await lockHeld;
+  const worker = startWorkflowWorker();
+  try {
+    const processed = new Promise<void>((resolve) => {
+      worker.once("completed", () => resolve());
+      worker.once("failed", () => resolve());
+    });
+    await workflowRunQueue.add("process-workflow-run", { workflowRunId: run.id });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const deadline = new Date(Date.now() + 120_000);
+    await db
+      .update(workflowRuns)
+      .set({ provisioningRetryCount: 1, provisioningRetryAfter: deadline })
+      .where(eq(workflowRuns.id, run.id));
+    await processed;
+    const jobs = await workflowRunQueue.getJobs(["waiting", "prioritized", "delayed"]);
+    const mine = jobs.filter(
+      (j) => (j.data as { workflowRunId?: string }).workflowRunId === run.id,
+    );
+    expect(mine).toHaveLength(1);
+    expect(mine[0].opts.delay).toBeGreaterThanOrEqual(55_000);
+    await mine[0].remove();
+  } finally {
+    await worker.close();
+    release();
+    await holder;
+  }
+}, 20_000);
+
+it("a successful pod provision resets the provisioning retry budget before execution", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id, {
+    provisioningRetryCount: 3,
+    provisioningRetryAfter: new Date(Date.now() - 1_000),
+  });
+  vi.mocked(getOrCreateWorkflowPod).mockResolvedValueOnce({
+    id: "00000000-0000-4000-8000-000000000001",
+    podName: "job-pod-0",
+  } as never);
+  vi.mocked(startRunInPod).mockRejectedValueOnce(new Error("normal agent error"));
+
+  await processOnce(run.id);
+
+  const row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "failed",
+    provisioningRetryCount: 0,
+    provisioningRetryAfter: null,
+  });
+  const snapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+  expect(reconcileStandalone(snapshot!)).not.toEqual({
+    kind: "noop",
+    reason: "provisioning_retry_exhausted",
+  });
+});
+
 it("resets the provisioning retry budget on a user retry and stops at the cap", async () => {
   const ws = await insertWorkspace();
   await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
@@ -211,7 +350,7 @@ it("a terminal provisioning failure clears the deadline and is not auto-retried 
   const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
   const run = await insertWorkflowRun(job.id, {
     provisioningRetryCount: 3,
-    provisioningRetryAfter: new Date(Date.now() + 60_000),
+    provisioningRetryAfter: new Date(Date.now() - 1_000),
   });
 
   await processOnce(run.id);
@@ -317,5 +456,138 @@ it("writeWorkflowRunCas keeps the provisioning budget only when the patch carrie
     state: "queued",
     provisioningRetryCount: 0,
     provisioningRetryAfter: null,
+  });
+});
+
+it("a pre-claim failure does not requeue a run that a newer attempt claimed meanwhile", async () => {
+  const ws = await insertWorkspace();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+  const freshStartedAt = new Date(Date.now() + 1000);
+  let claimedMeanwhile = false;
+  budget.runBudgetHold.mockImplementationOnce(async () => {
+    await withClaimLock([WORKFLOW_CLAIM_KEY], (claim) =>
+      claimWorkflowRunIn(
+        claim,
+        run.id,
+        WorkflowRunState.QUEUED,
+        WorkflowRunState.RUNNING,
+        { startedAt: freshStartedAt, lastActivityAt: freshStartedAt },
+        {},
+      ),
+    );
+    await db
+      .update(workflowRuns)
+      .set({ provisioningRetryCount: 1 })
+      .where(eq(workflowRuns.id, run.id));
+    claimedMeanwhile = true;
+    throw new Error("transient budget lookup failure");
+  });
+
+  await processOnce(run.id);
+
+  expect(claimedMeanwhile).toBe(true);
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "running",
+    startedAt: freshStartedAt,
+    provisioningRetryCount: 1,
+    errorMessage: null,
+  });
+});
+
+it("a stale attempt cannot fail a run that was requeued for another attempt", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+  let rejectPod!: (err: Error) => void;
+  const podGate = new Promise<never>((_, reject) => (rejectPod = reject));
+  vi.mocked(getOrCreateWorkflowPod).mockClear();
+  vi.mocked(getOrCreateWorkflowPod).mockImplementationOnce(() => podGate);
+
+  const processing = processOnce(run.id);
+  await vi.waitFor(
+    async () => {
+      expect(getOrCreateWorkflowPod).toHaveBeenCalled();
+      expect((await getWorkflowRun(run.id))?.state).toBe("running");
+    },
+    { timeout: 5000 },
+  );
+  const running = await getWorkflowRun(run.id);
+  await requeueWorkflowRunAfterProvisioningFailure(
+    run.id,
+    WorkflowRunState.RUNNING,
+    {
+      errorMessage: "requeued by test",
+      provisioningRetryCount: 1,
+      provisioningRetryAfter: null,
+    },
+    { startedAt: running.startedAt! },
+  );
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 1,
+    errorMessage: "requeued by test",
+  });
+  rejectPod(new Error("Temporary pod timeout"));
+  await processing;
+
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 1,
+    errorMessage: "requeued by test",
+  });
+});
+
+it("a stale attempt cannot requeue or fail a newer attempt that claimed the run meanwhile", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+  let rejectPod!: (err: Error) => void;
+  const podGate = new Promise<never>((_, reject) => (rejectPod = reject));
+  vi.mocked(getOrCreateWorkflowPod).mockClear();
+  vi.mocked(getOrCreateWorkflowPod).mockImplementationOnce(() => podGate);
+
+  const processing = processOnce(run.id);
+  await vi.waitFor(
+    async () => {
+      expect(getOrCreateWorkflowPod).toHaveBeenCalled();
+      expect((await getWorkflowRun(run.id))?.state).toBe("running");
+    },
+    { timeout: 5000 },
+  );
+  const running = await getWorkflowRun(run.id);
+  await requeueWorkflowRunAfterProvisioningFailure(
+    run.id,
+    WorkflowRunState.RUNNING,
+    { errorMessage: "requeued by test", provisioningRetryCount: 0, provisioningRetryAfter: null },
+    { startedAt: running.startedAt! },
+  );
+  const newerStartedAt = new Date(Date.now() + 1000);
+  await withClaimLock([WORKFLOW_CLAIM_KEY], (claim) =>
+    claimWorkflowRunIn(
+      claim,
+      run.id,
+      WorkflowRunState.QUEUED,
+      WorkflowRunState.RUNNING,
+      { startedAt: newerStartedAt, lastActivityAt: newerStartedAt },
+      {},
+    ),
+  );
+  await db
+    .update(workflowRuns)
+    .set({ provisioningRetryCount: 1, errorMessage: null })
+    .where(eq(workflowRuns.id, run.id));
+  rejectPod(new Error("Temporary pod timeout"));
+  await processing;
+
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "running",
+    startedAt: newerStartedAt,
+    provisioningRetryCount: 1,
+    errorMessage: null,
   });
 });

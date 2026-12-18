@@ -1072,6 +1072,13 @@
       "when": 1797260000000,
       "tag": "1797260000_agent_pods_workload_ensured",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797260100000,
+      "tag": "1797260100_task_attempt_token",
+      "breakpoints": true
     }
   ]
 }

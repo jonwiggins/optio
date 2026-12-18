@@ -10,10 +10,27 @@ import {
   ingestPrToolCallLine,
   runResultColumns,
   shouldEscalateNoPr,
+  shouldRetryProvisioning,
 } from "./task-worker.js";
 import { buildInitialClaudeStreamMessage } from "../services/pooled-agent-command.js";
 import { ClaudeCodeAdapter } from "@optio/agent-adapters";
 import { PrToolCallTracker, shellQuote } from "@optio/shared";
+
+describe("shouldRetryProvisioning", () => {
+  it("retries a provisioning failure before the agent start was attempted", () => {
+    expect(shouldRetryProvisioning(false, "provisioning")).toBe(true);
+  });
+
+  it("never retries once the agent start was attempted", () => {
+    expect(shouldRetryProvisioning(true, "provisioning")).toBe(false);
+  });
+
+  it("only retries a task still in provisioning", () => {
+    for (const state of ["queued", "running", "failed", "completed", "cancelled"]) {
+      expect(shouldRetryProvisioning(false, state)).toBe(false);
+    }
+  });
+});
 
 describe("buildAgentCommand", () => {
   describe("claude-code agent", () => {

@@ -4,6 +4,16 @@ import { stageDatabase } from "../test-utils/integration/staged-migration.js";
 
 const BEFORE = "1797219217_repo_pod_scope";
 
+function pgErrorCode(err: unknown): string | undefined {
+  for (let e = err as { code?: string; cause?: unknown } | undefined; e;) {
+    if (typeof e.code === "string") return e.code;
+    e = e.cause as { code?: string; cause?: unknown } | undefined;
+  }
+  return undefined;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function retryColumns(sql: postgres.Sql) {
   const rows = await sql`
     SELECT column_name, column_default, is_nullable
@@ -71,7 +81,7 @@ describe("1797219300_provisioning_retry", () => {
     }
   });
 
-  it("fails fast on a held lock with lock_timeout instead of hanging", async () => {
+  it("migrateSafe fails with lock_not_available on a held table lock instead of hanging", async () => {
     const db = await stageDatabase(BEFORE);
     try {
       const { sql } = db;
@@ -79,23 +89,11 @@ describe("1797219300_provisioning_retry", () => {
         await tx`LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE`;
         await tx`SELECT pg_sleep(3)`;
       });
-      const contender = postgres(
-        process.env.OPTIO_TEST_PG_URL ??
-          "postgres://optio_test:optio_test@127.0.0.1:54329/postgres",
-        { max: 1, onnotice: () => {} },
-      );
       const started = Date.now();
-      let timedOut = false;
-      try {
-        await contender.unsafe(
-          `SET lock_timeout = '1s'; ALTER TABLE tasks ADD COLUMN IF NOT EXISTS provisioning_retry_count integer NOT NULL DEFAULT 0`,
-        );
-      } catch {
-        timedOut = true;
-      }
-      expect(timedOut).toBe(true);
-      expect(Date.now() - started).toBeLessThan(3_000);
-      await contender.end({ timeout: 5 });
+      const err = await db.migrateRest(undefined, { lockTimeoutMs: 1_000 }).catch((e) => e);
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(3_000);
+      expect(pgErrorCode(err)).toBe("55P03");
       await holder;
 
       expect(await retryColumns(sql)).toEqual([]);
@@ -106,6 +104,60 @@ describe("1797219300_provisioning_retry", () => {
         "provisioning_retry_count",
       ]);
     } finally {
+      await db.drop();
+    }
+  });
+
+  it("migrateSafe enforces statement_timeout and rolls the migration back", async () => {
+    const db = await stageDatabase(BEFORE);
+    try {
+      const { sql } = db;
+      const extra = [
+        {
+          tag: "9999999999001_statement_timeout_probe",
+          sql: "ALTER TABLE tasks ADD COLUMN statement_probe integer; --> statement-breakpoint SELECT pg_sleep(3);",
+        },
+      ];
+      const started = Date.now();
+      const err = await db
+        .migrateWith(extra, { lockTimeoutMs: 1_000, statementTimeoutMs: 500 })
+        .catch((e) => e);
+      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(pgErrorCode(err)).toBe("57014");
+      const cols = await sql`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_name = 'tasks' AND column_name = 'statement_probe'`;
+      expect(cols).toHaveLength(0);
+    } finally {
+      await db.drop();
+    }
+  });
+
+  it("migrateSafe bounds the wait for another migrator's advisory lock", async () => {
+    const db = await stageDatabase(BEFORE);
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const { sql } = db;
+      const holding = (async () => {
+        await holder`SELECT pg_advisory_lock(8675309)`;
+        await sleep(3_000);
+        await holder`SELECT pg_advisory_unlock(8675309)`;
+      })();
+      await sleep(200);
+      const started = Date.now();
+      const err = await db.migrateRest(undefined, { lockTimeoutMs: 500 }).catch((e) => e);
+      expect(Date.now() - started).toBeLessThan(2_500);
+      expect(pgErrorCode(err)).toBe("55P03");
+      await holding;
+      expect(await retryColumns(sql)).toEqual([]);
+      await db.migrateRest();
+      const cols = await retryColumns(sql);
+      expect(cols.map((c) => c.column_name).sort()).toEqual([
+        "provisioning_retry_after",
+        "provisioning_retry_count",
+      ]);
+    } finally {
+      await holder.end({ timeout: 5 });
       await db.drop();
     }
   });

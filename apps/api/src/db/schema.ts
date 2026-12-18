@@ -219,6 +219,7 @@ function runColumns() {
     // failure; the reconciler is the one scheduler).
     provisioningRetryCount: integer("provisioning_retry_count").notNull().default(0),
     provisioningRetryAfter: timestamp("provisioning_retry_after", { withTimezone: true }),
+    attemptToken: uuid("attempt_token"),
     // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
     // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
     // set) | "exited". consumed_bytes: how much of the pod-side output file

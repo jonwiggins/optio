@@ -262,6 +262,23 @@ describe("reconcileStandalone — QUEUED", () => {
     }
   });
 
+  it("fails a disabled workflow even while a provisioning retry deadline is pending", () => {
+    const s = snapshot(
+      { workflowEnabled: false },
+      {
+        provisioningRetryCount: 1,
+        provisioningRetryAfter: new Date(NOW.getTime() + 30_000),
+      },
+    );
+    expect(reconcileStandalone(s)).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.FAILED,
+      trigger: "workflow_disabled",
+      reason: "workflow_disabled",
+      statusPatch: { errorMessage: "Workflow is disabled" },
+    });
+  });
+
   it("requeues when global capacity is saturated", () => {
     const s = snapshot({}, {}, { capacity: { global: { running: 5, max: 5 } } });
     const action = reconcileStandalone(s);

@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
-import postgres from "postgres";
+import type postgres from "postgres";
 import { stageDatabase } from "../test-utils/integration/staged-migration.js";
 
 const BEFORE = "1797219300_provisioning_retry";
+
+function pgErrorCode(err: unknown): string | undefined {
+  for (let e = err as { code?: string; cause?: unknown } | undefined; e;) {
+    if (typeof e.code === "string") return e.code;
+    e = e.cause as { code?: string; cause?: unknown } | undefined;
+  }
+  return undefined;
+}
 
 async function column(sql: postgres.Sql) {
   const rows = await sql`
@@ -21,13 +29,21 @@ async function column(sql: postgres.Sql) {
 }
 
 describe("1797260000_agent_pods_workload_ensured", () => {
-  it("adds workload_ensured boolean not null default false, leaving existing rows false", async () => {
+  it("adds workload_ensured default false and backfills existing StatefulSet rows", async () => {
     const db = await stageDatabase(BEFORE);
     try {
       const { sql } = db;
       const [pod] = await sql`
         INSERT INTO agent_pods (pool, pool_key, state, managed_by)
         VALUES ('repo', 'key', 'error', 'statefulset')
+        RETURNING id`;
+      const [legacy] = await sql`
+        INSERT INTO agent_pods (pool, pool_key, state, managed_by, pod_name)
+        VALUES ('repo', 'legacy-key', 'error', 'statefulset', NULL)
+        RETURNING id`;
+      const [bare] = await sql`
+        INSERT INTO agent_pods (pool, pool_key, state, managed_by)
+        VALUES ('repo', 'bare-key', 'error', 'bare-pod')
         RETURNING id`;
 
       expect(await column(sql)).toBeUndefined();
@@ -40,9 +56,13 @@ describe("1797260000_agent_pods_workload_ensured", () => {
       });
       expect((await column(sql))?.column_default).toBe("false");
 
-      const [existing] = await sql`
-        SELECT workload_ensured FROM agent_pods WHERE id = ${pod.id}`;
-      expect(existing.workload_ensured).toBe(false);
+      const rows = await sql`
+        SELECT id, workload_ensured FROM agent_pods
+        WHERE id IN (${pod.id}, ${legacy.id}, ${bare.id})`;
+      const byId = new Map(rows.map((r) => [r.id, r.workload_ensured]));
+      expect(byId.get(pod.id)).toBe(true);
+      expect(byId.get(legacy.id)).toBe(true);
+      expect(byId.get(bare.id)).toBe(false);
 
       const [fresh] = await sql`
         INSERT INTO agent_pods (pool, pool_key, state, managed_by)
@@ -71,7 +91,7 @@ describe("1797260000_agent_pods_workload_ensured", () => {
     }
   });
 
-  it("fails fast on a held lock with lock_timeout instead of hanging", async () => {
+  it("migrateSafe fails with lock_not_available on a held lock instead of hanging", async () => {
     const db = await stageDatabase(BEFORE);
     try {
       const { sql } = db;
@@ -79,23 +99,10 @@ describe("1797260000_agent_pods_workload_ensured", () => {
         await tx`LOCK TABLE agent_pods IN ACCESS EXCLUSIVE MODE`;
         await tx`SELECT pg_sleep(3)`;
       });
-      const contender = postgres(
-        process.env.OPTIO_TEST_PG_URL ??
-          "postgres://optio_test:optio_test@127.0.0.1:55432/postgres",
-        { max: 1, onnotice: () => {} },
-      );
       const started = Date.now();
-      let timedOut = false;
-      try {
-        await contender.unsafe(
-          `SET lock_timeout = '1s'; ALTER TABLE agent_pods ADD COLUMN IF NOT EXISTS workload_ensured boolean NOT NULL DEFAULT false`,
-        );
-      } catch {
-        timedOut = true;
-      }
-      expect(timedOut).toBe(true);
+      const err = await db.migrateRest(undefined, { lockTimeoutMs: 1_000 }).catch((e) => e);
       expect(Date.now() - started).toBeLessThan(3_000);
-      await contender.end({ timeout: 5 });
+      expect(pgErrorCode(err)).toBe("55P03");
       await holder;
 
       expect(await column(sql)).toBeUndefined();

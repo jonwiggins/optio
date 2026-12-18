@@ -85,6 +85,7 @@ const podPool = vi.hoisted(() => ({
   pickPod: vi.fn(),
   insertPod: vi.fn(),
   markPodReady: vi.fn(),
+  markPodProvisioning: vi.fn(),
   markPodError: vi.fn(),
   markWorkloadEnsured: vi.fn(),
   getPod: vi.fn(),
@@ -146,6 +147,7 @@ vi.mock("../logger.js", () => ({
 const workloadManager = vi.hoisted(() => ({
   ensureStatefulSet: vi.fn(),
   waitForPodRunning: vi.fn(),
+  deleteStatefulSet: vi.fn(),
 }));
 vi.mock("./k8s-workload-service.js", () => ({
   isStatefulSetEnabled: vi.fn(() => false),
@@ -1177,6 +1179,60 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(podPool.markPodReady).not.toHaveBeenCalled();
     const podName = mockRuntimeCreate.mock.calls[0][0].name;
     expect(mockRuntimeDestroy).toHaveBeenCalledWith({ id: podName, name: podName });
+  });
+});
+
+describe("getOrCreateRepoPod — StatefulSet failure cleanup", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (db as any).where.mockReset().mockReturnThis();
+    vi.mocked(isStatefulSetEnabled).mockReturnValue(true);
+    podPool.getPod.mockResolvedValue(null);
+    podPool.listPods.mockResolvedValue([]);
+    workloadManager.deleteStatefulSet.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.mocked(isStatefulSetEnabled).mockReturnValue(false);
+  });
+
+  function restoreExisting() {
+    const existing = repoPod({
+      state: "ready",
+      managedBy: "statefulset",
+      statefulSetName: "optio-repo-sts",
+      workloadEnsured: true,
+    });
+    podPool.pickPod.mockImplementation((_pool, _key, pickOpts) =>
+      pickOpts.restore!.recreate(existing),
+    );
+    podPool.markPodProvisioning.mockResolvedValue({ ...existing, state: "provisioning" });
+    return existing;
+  }
+
+  it("rethrows the original error and still cleans up when markWorkloadEnsured rejects", async () => {
+    restoreExisting();
+    const original = Object.assign(new Error("ensure failed after create"), {
+      workloadEnsured: true,
+    });
+    workloadManager.ensureStatefulSet.mockRejectedValueOnce(original);
+    podPool.markWorkloadEnsured.mockRejectedValueOnce(new Error("row update failed"));
+
+    await expect(getOrCreateRepoPod(REPO_URL, "main", {})).rejects.toBe(original);
+
+    expect(podPool.markPodError).toHaveBeenCalledWith("pod-1", original);
+    expect(workloadManager.deleteStatefulSet).toHaveBeenCalled();
+  });
+
+  it("rethrows the original error and still cleans up when markPodError rejects", async () => {
+    restoreExisting();
+    const original = new Error("ensure failed before create");
+    workloadManager.ensureStatefulSet.mockRejectedValueOnce(original);
+    podPool.markPodError.mockRejectedValueOnce(new Error("row update failed"));
+
+    await expect(getOrCreateRepoPod(REPO_URL, "main", {})).rejects.toBe(original);
+
+    expect(workloadManager.deleteStatefulSet).toHaveBeenCalled();
   });
 });
 

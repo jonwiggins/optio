@@ -1,15 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
 
-const annotationOwner = vi.hoisted(() => ({ id: null as string | null }));
-vi.mock("./k8s-workload-service.js", () => ({
-  getWorkloadManager: () => ({
-    statefulSetRowId: async () => annotationOwner.id,
-  }),
-}));
-
+import { markPodError, markPodReady, markWorkloadEnsured } from "./agent-pod-pool.js";
 import {
   markBarePodFailed,
   markPodAwaitingRestart,
@@ -51,22 +45,62 @@ async function get(id: string) {
   return row;
 }
 
-beforeEach(() => {
-  annotationOwner.id = null;
-});
-
 describe("pod-state-writer ownership and CAS guards", () => {
-  it("statefulSetOwnsRow trusts the row's workload_ensured flag, not a StatefulSet annotation", async () => {
+  it("statefulSetOwnsRow trusts the row's workload_ensured flag", async () => {
     const owned = await insertPod();
     await setEnsured(owned.id, true);
-    annotationOwner.id = null;
     expect(await statefulSetOwnsRow(await get(owned.id))).toBe(true);
 
     const notOwned = await insertPod();
     await setEnsured(notOwned.id, false);
-    // Even an old annotation naming this row must not put an unensured row in service.
-    annotationOwner.id = notOwned.id;
     expect(await statefulSetOwnsRow(await get(notOwned.id))).toBe(false);
+  });
+
+  it("markPodError does not overwrite a row that was healed meanwhile", async () => {
+    const row = await insertPod({ state: "error", errorMessage: "old" });
+    await markPodRecovered(row.id, { podName: row.podName!, fromStates: ["error"] });
+
+    await markPodError(row.id, new Error("late provisioning failure"));
+
+    expect(await get(row.id)).toMatchObject({ state: "ready", errorMessage: null });
+  });
+
+  it("markPodError marks a provisioning row failed", async () => {
+    const row = await insertPod({ state: "provisioning", errorMessage: null });
+
+    await markPodError(row.id, new Error("create failed"));
+
+    expect(await get(row.id)).toMatchObject({
+      state: "error",
+      errorMessage: "Error: create failed",
+    });
+  });
+
+  it("markPodReady does not overwrite a row that left provisioning", async () => {
+    const row = await insertPod({
+      state: "error",
+      managedBy: "bare-pod",
+      errorMessage: "old",
+      podName: "old-pod",
+      podId: "old-id",
+    });
+
+    await expect(markPodReady(row.id, { podName: "late-pod", podId: "late-id" })).rejects.toThrow();
+    expect(await get(row.id)).toMatchObject({
+      state: "error",
+      podName: "old-pod",
+      podId: "old-id",
+      errorMessage: "old",
+    });
+  });
+
+  it("markWorkloadEnsured does not revive a terminating row", async () => {
+    const row = await insertPod({ state: "terminating" });
+    await setEnsured(row.id, false);
+
+    await markWorkloadEnsured(row.id);
+
+    expect((await get(row.id)).workloadEnsured).toBe(false);
   });
 
   it("markPodRecovered resets activeCount when a row comes back in service", async () => {

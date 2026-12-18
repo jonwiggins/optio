@@ -173,6 +173,63 @@ describe("K8sWorkloadManager.ensureStatefulSet reconciliation", () => {
     expect((caught as { workloadEnsured?: boolean }).workloadEnsured).toBe(false);
   });
 
+  it("does not mark workloadEnsured when the read-back shows a stale template", async () => {
+    const cluster = fakeCluster();
+    const apps = (
+      cluster.manager as unknown as {
+        appsApi: { createNamespacedStatefulSet: (args: { body: any }) => Promise<any> };
+      }
+    ).appsApi;
+    const originalCreate = apps.createNamespacedStatefulSet;
+    apps.createNamespacedStatefulSet = async (args) => {
+      await originalCreate(args);
+      cluster.state.sts.spec.template.spec.containers[0].env = [{ name: "A", value: "stale" }];
+      throw new Error("connection reset after apply");
+    };
+
+    let caught: unknown;
+    try {
+      await cluster.manager.ensureStatefulSet({ name: "optio-repo-stale", spec: spec() });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("connection reset after apply");
+    expect((caught as { workloadEnsured?: boolean }).workloadEnsured).not.toBe(true);
+  });
+
+  it("stops retrying a replace conflict after the retry limit", async () => {
+    const cluster = fakeCluster();
+    await cluster.manager.ensureStatefulSet({ name: "optio-repo-conflict", spec: spec() });
+    const apps = (
+      cluster.manager as unknown as {
+        appsApi: {
+          replaceNamespacedStatefulSet: (args: { body: any }) => Promise<any>;
+        };
+      }
+    ).appsApi;
+    let replaces = 0;
+    apps.replaceNamespacedStatefulSet = async () => {
+      replaces++;
+      throw status(409, "optimistic concurrency conflict");
+    };
+
+    let caught: unknown;
+    try {
+      await cluster.manager.ensureStatefulSet({
+        name: "optio-repo-conflict",
+        spec: spec({ env: { A: "new" } }),
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as { code?: number }).code).toBe(409);
+    expect(replaces).toBe(5);
+  });
+
   it("reconciles the pod template on the create-conflict (409) path too", async () => {
     const cluster = fakeCluster();
     await cluster.manager.ensureStatefulSet({ name: "optio-repo-race", spec: spec() });

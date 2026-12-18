@@ -398,6 +398,12 @@ export interface TransitionOptions {
   extraFields?: Record<string, unknown>;
   /** Only transition from one of these states (anything else is a StateRaceError). */
   onlyFrom?: TaskState[];
+  /** Refuse the CAS while `provisioning_retry_after` is still in the future. */
+  requireProvisioningRetryDue?: boolean;
+  /** Set the attempt token on this transition (a new worker claim). */
+  attemptToken?: string;
+  /** Land only while the row still belongs to this attempt token. */
+  requireAttemptToken?: string;
 }
 
 export async function transitionTask(
@@ -429,9 +435,18 @@ export async function claimTransitionIn(
   id: string,
   toState: TaskState,
   trigger: string,
+  opts: TransitionOptions = {},
 ) {
   try {
-    const written = await writeTransition(claim.tx, id, toState, trigger);
+    const written = await writeTransition(
+      claim.tx,
+      id,
+      toState,
+      trigger,
+      undefined,
+      undefined,
+      opts,
+    );
     claim.afterCommit(() => announceTransition(written));
     return written.updatedTask;
   } catch (err) {
@@ -519,6 +534,7 @@ async function writeTransition(
     updateFields.completedAt = null;
     updateFields.startedAt = null;
     updateFields.containerId = null;
+    updateFields.attemptToken = null;
     // A user/force requeue starts a new retry budget; the provisioning
     // retry itself keeps its count and deadline for the reconciler.
     if (trigger !== "provisioning_retry") {
@@ -526,6 +542,7 @@ async function writeTransition(
       updateFields.provisioningRetryAfter = null;
     }
   }
+  if (opts.attemptToken !== undefined) updateFields.attemptToken = opts.attemptToken;
   // A run that actually started starts a new provisioning retry budget too.
   if (toState === TaskState.RUNNING) {
     updateFields.provisioningRetryCount = 0;
@@ -547,6 +564,10 @@ async function writeTransition(
           eq(tasks.id, id),
           eq(tasks.state, currentState as any),
           toState === TaskState.QUEUED ? notPruned : undefined,
+          opts.requireProvisioningRetryDue
+            ? sql`(${tasks.provisioningRetryAfter} IS NULL OR ${tasks.provisioningRetryAfter} <= NOW())`
+            : undefined,
+          opts.requireAttemptToken ? eq(tasks.attemptToken, opts.requireAttemptToken) : undefined,
         ),
       )
       .returning();
@@ -827,7 +848,12 @@ export async function updateTaskSession(id: string, sessionId: string) {
   await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
 }
 
-export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {
+export async function updateTaskResult(
+  id: string,
+  resultSummary?: string,
+  errorMessage?: string,
+  opts: { requireAttemptToken?: string } = {},
+) {
   // Agent text (a result, a stderr tail) can carry a NUL, which a text column can't hold.
   await db
     .update(tasks)
@@ -836,7 +862,12 @@ export async function updateTaskResult(id: string, resultSummary?: string, error
       errorMessage: typeof errorMessage === "string" ? stripNul(errorMessage) : errorMessage,
       updatedAt: new Date(),
     })
-    .where(eq(tasks.id, id));
+    .where(
+      and(
+        eq(tasks.id, id),
+        opts.requireAttemptToken ? eq(tasks.attemptToken, opts.requireAttemptToken) : undefined,
+      ),
+    );
 }
 
 export async function appendTaskLog(

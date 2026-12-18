@@ -42,6 +42,15 @@ export function nextProvisioningRetry(
   };
 }
 
+export function provisioningRetryDelayMs(
+  retryAfter: Date | null | undefined,
+  nowMs = Date.now(),
+  minMs = 10_000,
+): number {
+  const remaining = retryAfter ? retryAfter.getTime() - nowMs : 0;
+  return Math.max(minMs, remaining);
+}
+
 export type ProvisioningFailureOutcome = "failed" | "requeued" | "skipped";
 
 /**
@@ -53,9 +62,13 @@ export type ProvisioningFailureOutcome = "failed" | "requeued" | "skipped";
 export async function handleProvisioningFailure(
   taskId: string,
   err: unknown,
+  opts: { attemptToken?: string } = {},
 ): Promise<ProvisioningFailureOutcome> {
   const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
   if (!task || task.state !== TaskState.PROVISIONING) return "skipped";
+  if (opts.attemptToken !== undefined && task.attemptToken !== opts.attemptToken) {
+    return "skipped";
+  }
   const taskService = await import("./task-service.js");
   const { StateRaceError } = taskService;
 
@@ -82,6 +95,7 @@ export async function handleProvisioningFailure(
         undefined,
         {
           onlyFrom: [TaskState.PROVISIONING],
+          requireAttemptToken: opts.attemptToken,
           extraFields: {
             errorMessage: stripNul(errStr),
             provisioningRetryCount: 0,
@@ -110,6 +124,7 @@ export async function handleProvisioningFailure(
       undefined,
       {
         onlyFrom: [TaskState.PROVISIONING],
+        requireAttemptToken: opts.attemptToken,
         extraFields: {
           provisioningRetryCount: next.retryCount,
           provisioningRetryAfter: next.retryAfter,

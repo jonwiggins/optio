@@ -631,9 +631,8 @@ export async function requeueWorkflowRunAfterProvisioningFailure(
   opts: { startedAt?: Date } = {},
 ) {
   const committed = await db.transaction(async (tx) => {
-    let failedRow: typeof workflowRuns.$inferSelect | null = null;
     if (fromState !== WorkflowRunState.FAILED) {
-      failedRow = await writeWorkflowRunCas(
+      const failedRow = await writeWorkflowRunCas(
         tx,
         runId,
         fromState,
@@ -653,7 +652,7 @@ export async function requeueWorkflowRunAfterProvisioningFailure(
           WorkflowRunState.FAILED,
           WorkflowRunState.QUEUED,
           { ...fields, ...fresh },
-          {},
+          { keepProvisioningRetry: true },
         ),
     );
     if (!row) {
@@ -661,24 +660,11 @@ export async function requeueWorkflowRunAfterProvisioningFailure(
         `Workflow run ${runId} changed state while requeueing after provisioning failure`,
       );
     }
-    return { row, previous, failedRow };
+    return { row, previous };
   });
   if (!committed) return null;
   runLogs.stopPreviousAttempt(committed.previous);
-  if (committed.failedRow) {
-    await announceWorkflowRunTransition(
-      committed.failedRow,
-      fromState,
-      WorkflowRunState.FAILED,
-      {},
-    );
-  }
-  await announceWorkflowRunTransition(
-    committed.row,
-    WorkflowRunState.FAILED,
-    WorkflowRunState.QUEUED,
-    {},
-  );
+  await announceWorkflowRunTransition(committed.row, fromState, WorkflowRunState.QUEUED, {});
   return committed.row;
 }
 
@@ -694,9 +680,10 @@ export async function claimWorkflowRunIn(
   from: WorkflowRunState,
   to: WorkflowRunState,
   fields: PgUpdateSetSource<typeof workflowRuns> = {},
+  opts: { requireProvisioningRetryDue?: boolean } = {},
 ) {
   if (to === WorkflowRunState.QUEUED) throw new Error("A claim never queues a run again");
-  const row = await writeWorkflowRunCas(claim.tx, runId, from, to, fields, {});
+  const row = await writeWorkflowRunCas(claim.tx, runId, from, to, fields, opts);
   if (!row) return null;
   claim.afterCommit(() => announceWorkflowRunTransition(row, from, to, {}));
   return row;
@@ -708,7 +695,12 @@ async function writeWorkflowRunCas(
   from: WorkflowRunState,
   to: WorkflowRunState,
   fields: PgUpdateSetSource<typeof workflowRuns>,
-  opts: { version?: Date; startedAt?: Date },
+  opts: {
+    version?: Date;
+    startedAt?: Date;
+    requireProvisioningRetryDue?: boolean;
+    keepProvisioningRetry?: boolean;
+  },
 ) {
   if (!canTransitionWorkflowRun(from, to)) {
     logger.warn({ runId, from, to }, "Invalid workflow run state transition");
@@ -721,7 +713,7 @@ async function writeWorkflowRunCas(
   // running — so running must not clear the budget before provisioning has
   // even been tried.
   const keepProvisioningRetry =
-    to === WorkflowRunState.QUEUED && "provisioningRetryAfter" in fields;
+    to === WorkflowRunState.QUEUED && opts.keepProvisioningRetry === true;
   const retryReset =
     to === WorkflowRunState.QUEUED && !keepProvisioningRetry
       ? { provisioningRetryCount: 0, provisioningRetryAfter: null }
@@ -742,6 +734,9 @@ async function writeWorkflowRunCas(
         eq(workflowRuns.state, from),
         opts.version ? updatedAtMatches(workflowRuns.updatedAt, opts.version) : undefined,
         opts.startedAt ? updatedAtMatches(workflowRuns.startedAt, opts.startedAt) : undefined,
+        opts.requireProvisioningRetryDue
+          ? sql`(${workflowRuns.provisioningRetryAfter} IS NULL OR ${workflowRuns.provisioningRetryAfter} <= NOW())`
+          : undefined,
       ),
     )
     .returning();

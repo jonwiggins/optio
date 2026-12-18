@@ -13,6 +13,7 @@ import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
+import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { preservedWorktreeRetentionMs } from "./preserved-worktree-retention.js";
 import { markPodRecovered, observePod, podNameOf, statefulSetOwnsRow } from "./pod-state-writer.js";
 
@@ -190,6 +191,7 @@ export async function pickPod(
     const preferred = await getPod(opts.preferredPodId);
     if (
       preferred?.state === "ready" &&
+      (preferred.managedBy !== "statefulset" || preferred.workloadEnsured === true) &&
       preferred.pool === pool &&
       preferred.poolKey === poolKey &&
       preferred.isolationKey === opts.isolationKey &&
@@ -229,6 +231,10 @@ export async function pickPod(
   // in the pool can be used.
   for (const pod of pods) {
     if (pod.state === "ready" && pod.activeCount < opts.maxAgentsPerPod) {
+      if (pod.managedBy === "statefulset" && !(await statefulSetOwnsRow(pod))) {
+        recoveryError ??= new Error("Pod is recovering; its persistent workspace is retained");
+        continue;
+      }
       if (!podNameOf(pod)) continue;
       let running = false;
       try {
@@ -296,7 +302,9 @@ export async function pickPod(
     .orderBy(asc(agentPods.activeCount));
   if (live.some((p) => p.state === "terminating")) throw new Error(RETIRING);
   if (live.length >= opts.maxPodInstances) {
-    const busy = live.find((p) => p.state === "ready");
+    const busy = live.find(
+      (p) => p.state === "ready" && (p.managedBy !== "statefulset" || p.workloadEnsured === true),
+    );
     const coming = live.find((p) => p.state === "provisioning");
     if (opts.reserveSlot) {
       // A full pod is shared only when no pod has a slot and none is coming
@@ -351,21 +359,28 @@ export async function pickPod(
 async function normalizeReadyPodName(pod: AgentPod): Promise<AgentPod> {
   if (pod.podName || pod.state !== "ready") return pod;
   if (pod.managedBy !== "statefulset") return pod;
+  if (!(await statefulSetOwnsRow(pod))) return pod;
   const podName = podNameOf(pod);
   if (!podName) return pod;
   const [updated] = await db
     .update(agentPods)
     .set({ podName, updatedAt: new Date() })
-    .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "ready")))
+    .where(
+      and(
+        eq(agentPods.id, pod.id),
+        eq(agentPods.state, "ready"),
+        eq(agentPods.workloadEnsured, true),
+      ),
+    )
     .returning();
-  return updated ?? (await getPod(pod.id)) ?? { ...pod, podName };
+  return updated ?? (await getPod(pod.id)) ?? pod;
 }
 
 async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
   if (pod.state !== "error") return null;
+  if (pod.managedBy === "statefulset" && !(await statefulSetOwnsRow(pod))) return null;
   const podName = podNameOf(pod);
   if (!podName) return null;
-  if (!pod.podName && !(await statefulSetOwnsRow(pod))) return null;
   if (!(await isRunning({ ...pod, podName }))) return null;
   return markPodRecovered(pod.id, { podName, fromStates: ["error"] });
 }
@@ -428,14 +443,21 @@ export async function markPodReady(
   const [row] = await db
     .update(agentPods)
     .set({ podName: where.podName, podId: where.podId, state: "ready", updatedAt: new Date() })
-    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")))
+    .where(and(eq(agentPods.id, podId), eq(agentPods.state, "provisioning")))
     .returning();
-  if (!row) throw new Error(`Pod record ${podId} disappeared`);
-  return row;
+  if (row) return row;
+  const existing = await getPod(podId);
+  if (existing && existing.state === "ready" && existing.podName === where.podName) {
+    return existing;
+  }
+  throw new Error(`Pod record ${podId} disappeared`);
 }
 
 /** The pod is being provisioned again under its existing row. Null when the row is gone. */
-export async function markPodProvisioning(podId: string): Promise<AgentPod | null> {
+export async function markPodProvisioning(
+  podId: string,
+  expectedUpdatedAt: Date,
+): Promise<AgentPod | null> {
   const [row] = await db
     .update(agentPods)
     .set({
@@ -444,9 +466,17 @@ export async function markPodProvisioning(podId: string): Promise<AgentPod | nul
       workloadEnsured: false,
       updatedAt: new Date(),
     })
-    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")))
+    .where(
+      and(
+        eq(agentPods.id, podId),
+        ne(agentPods.state, "terminating"),
+        updatedAtMatches(agentPods.updatedAt, expectedUpdatedAt),
+      ),
+    )
     .returning();
-  return row ?? null;
+  if (row) return row;
+  const current = await getPod(podId);
+  return current?.state === "provisioning" ? current : null;
 }
 
 /** The row's revision has been applied to its workload (StatefulSet). */
@@ -454,7 +484,7 @@ export async function markWorkloadEnsured(podId: string): Promise<void> {
   await db
     .update(agentPods)
     .set({ workloadEnsured: true, updatedAt: new Date() })
-    .where(eq(agentPods.id, podId));
+    .where(and(eq(agentPods.id, podId), inArray(agentPods.state, ["provisioning", "error"])));
 }
 
 /** The pod could not be provisioned. */
@@ -462,7 +492,16 @@ export async function markPodError(podId: string, err: unknown): Promise<void> {
   await db
     .update(agentPods)
     .set({ state: "error", errorMessage: String(err), updatedAt: new Date() })
-    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")));
+    .where(and(eq(agentPods.id, podId), inArray(agentPods.state, ["provisioning", "error"])));
+}
+
+export async function markCachePvcBound(podId: string, pvcName: string): Promise<AgentPod | null> {
+  const [row] = await db
+    .update(agentPods)
+    .set({ cachePvcName: pvcName, cachePvcState: "bound", updatedAt: new Date() })
+    .where(and(eq(agentPods.id, podId), eq(agentPods.state, "provisioning")))
+    .returning();
+  return row ?? null;
 }
 
 export async function getPod(id: string): Promise<AgentPod | null> {
@@ -537,7 +576,7 @@ export async function releaseSlot(podId: string): Promise<AgentPod | null> {
       activeCount: sql`GREATEST(${agentPods.activeCount} - 1, 0)`,
       updatedAt: new Date(),
     })
-    .where(eq(agentPods.id, podId))
+    .where(and(eq(agentPods.id, podId), eq(agentPods.state, "ready")))
     .returning();
   return row ?? null;
 }

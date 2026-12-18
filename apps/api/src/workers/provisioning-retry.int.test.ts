@@ -4,10 +4,13 @@
  * task when its durable retry_after deadline passes. The retry count lives on
  * the task row, so a reconciler-enqueued job cannot reset it.
  */
+import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 import { Queue } from "bullmq";
 import { eq, sql } from "drizzle-orm";
 import { reconcileRepo, TaskState } from "@optio/shared";
+import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
+import { startTaskWorker } from "./task-worker.js";
 import type { RunRef } from "@optio/shared";
 import { db } from "../db/client.js";
 import { tasks, taskEvents } from "../db/schema.js";
@@ -43,6 +46,22 @@ async function processJobsFor(taskId: string) {
   const jobs = await tasksQueueInspect.getJobs(["waiting", "prioritized", "delayed"]);
   return jobs.filter((j) => (j.data as { taskId?: string }).taskId === taskId);
 }
+
+async function processTaskOnce(taskId: string) {
+  const worker = startTaskWorker();
+  try {
+    const processed = new Promise<void>((resolve) => {
+      worker.once("completed", () => resolve());
+      worker.once("failed", () => resolve());
+    });
+    await tasksQueueInspect.add("process-task", { taskId });
+    await processed;
+  } finally {
+    await worker.close();
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function taskInProvisioning(overrides: Partial<typeof tasks.$inferInsert> = {}) {
   const task = await insertTask({ state: "queued", updatedAt: new Date(), ...overrides });
@@ -336,6 +355,159 @@ describe("provisioning failure atomicity and guards (#3)", () => {
     expect(row.errorMessage).toContain("Secret not found");
     const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
     expect(events.filter((e) => e.trigger === "provisioning_permanent_failure")).toHaveLength(1);
+  });
+});
+
+describe("provisioning retry deadline guards", () => {
+  it("does not claim a task while provisioning_retry_after is in the future", async () => {
+    const task = await insertTask({
+      state: "queued",
+      provisioningRetryCount: 1,
+      provisioningRetryAfter: new Date(Date.now() + 60_000),
+    });
+
+    const claimed = await withClaimLock([TASK_CLAIM_KEY], (claim) =>
+      taskService.claimTransitionIn(claim, task.id, TaskState.PROVISIONING, "worker_pickup", {
+        requireProvisioningRetryDue: true,
+      }),
+    );
+
+    expect(claimed).toBeNull();
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({ state: "queued", provisioningRetryCount: 1 });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "worker_pickup")).toHaveLength(0);
+  });
+
+  it("allows the claim once provisioning_retry_after has passed", async () => {
+    const task = await insertTask({
+      state: "queued",
+      provisioningRetryCount: 1,
+      provisioningRetryAfter: new Date(Date.now() - 1_000),
+    });
+
+    const claimed = await withClaimLock([TASK_CLAIM_KEY], (claim) =>
+      taskService.claimTransitionIn(claim, task.id, TaskState.PROVISIONING, "worker_pickup", {
+        requireProvisioningRetryDue: true,
+      }),
+    );
+
+    expect(claimed?.state).toBe("provisioning");
+  });
+
+  it("the worker skips a queued task whose retry deadline is still in the future", async () => {
+    const retryAfter = new Date(Date.now() + 60_000);
+    const task = await insertTask({
+      state: "queued",
+      provisioningRetryCount: 1,
+      provisioningRetryAfter: retryAfter,
+    });
+    const blocker = await insertTask({ state: "provisioning" });
+    const previous = process.env.OPTIO_MAX_CONCURRENT;
+    process.env.OPTIO_MAX_CONCURRENT = "1";
+    try {
+      await processTaskOnce(task.id);
+    } finally {
+      if (previous === undefined) delete process.env.OPTIO_MAX_CONCURRENT;
+      else process.env.OPTIO_MAX_CONCURRENT = previous;
+      await db.delete(tasks).where(eq(tasks.id, blocker.id));
+    }
+
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({ state: "queued", provisioningRetryCount: 1 });
+    expect(row.provisioningRetryAfter?.getTime()).toBe(retryAfter.getTime());
+    expect(await processJobsFor(task.id)).toHaveLength(0);
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "worker_pickup")).toHaveLength(0);
+  });
+
+  it("a lost claim re-queues no earlier than the durable retry deadline", async () => {
+    const task = await insertTask({ state: "queued" });
+    let locked!: () => void;
+    const lockHeld = new Promise<void>((resolve) => (locked = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${TASK_CLAIM_KEY}))`);
+      locked();
+      await released;
+    });
+    await lockHeld;
+    const worker = startTaskWorker();
+    try {
+      const processed = new Promise<void>((resolve) => {
+        worker.once("completed", () => resolve());
+        worker.once("failed", () => resolve());
+      });
+      await tasksQueueInspect.add("process-task", { taskId: task.id });
+      await sleep(1_000);
+      const deadline = new Date(Date.now() + 120_000);
+      await db
+        .update(tasks)
+        .set({ provisioningRetryCount: 1, provisioningRetryAfter: deadline })
+        .where(eq(tasks.id, task.id));
+      await processed;
+      const jobs = await processJobsFor(task.id);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0].opts.delay).toBeGreaterThanOrEqual(55_000);
+      await jobs[0].remove();
+    } finally {
+      await worker.close();
+      release();
+      await holder;
+    }
+  }, 20_000);
+});
+
+describe("task attempt fencing", () => {
+  async function claimAs(taskId: string, attemptToken: string) {
+    return withClaimLock([TASK_CLAIM_KEY], (claim) =>
+      taskService.claimTransitionIn(claim, taskId, TaskState.PROVISIONING, "worker_pickup", {
+        attemptToken,
+      }),
+    );
+  }
+
+  it("a claim stores a fresh attempt token that the next attempt replaces", async () => {
+    const task = await insertTask({ state: "queued" });
+
+    const first = await claimAs(task.id, randomUUID());
+    expect(first?.attemptToken).toBeTruthy();
+    expect(await getTask(task.id)).toMatchObject({ attemptToken: first!.attemptToken });
+
+    await taskService.transitionTask(task.id, TaskState.QUEUED, "user_retry");
+    expect((await getTask(task.id)).attemptToken).toBeNull();
+
+    const secondToken = randomUUID();
+    const second = await claimAs(task.id, secondToken);
+    expect(second?.attemptToken).toBe(secondToken);
+    expect(secondToken).not.toBe(first!.attemptToken);
+  });
+
+  it("a stale provisioning failure leaves a fresh provisioning attempt untouched", async () => {
+    const task = await insertTask({ state: "queued" });
+    const staleToken = randomUUID();
+    await claimAs(task.id, staleToken);
+    await taskService.transitionTask(task.id, TaskState.QUEUED, "user_retry");
+    const freshToken = randomUUID();
+    await claimAs(task.id, freshToken);
+
+    const outcome = await handleProvisioningFailure(
+      task.id,
+      new Error("transient old pod failure"),
+      { attemptToken: staleToken },
+    );
+
+    expect(outcome).toBe("skipped");
+    const row = await getTask(task.id);
+    expect(row).toMatchObject({
+      state: "provisioning",
+      provisioningRetryCount: 0,
+      provisioningRetryAfter: null,
+      attemptToken: freshToken,
+    });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events.filter((e) => e.trigger === "provisioning_retry")).toHaveLength(0);
   });
 });
 

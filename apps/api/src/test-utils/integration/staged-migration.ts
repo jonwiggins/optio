@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "../../db/schema.js";
-import { migrateSafe } from "../../db/migrate-safe.js";
+import { migrateSafe, type MigrateTiming } from "../../db/migrate-safe.js";
 import { RUN_DB_PREFIX } from "./setup.js";
 
 const MIGRATIONS = path.resolve(
@@ -32,10 +32,12 @@ const MIGRATIONS = path.resolve(
 export interface StagedDatabase {
   /** Raw client on the staged database, for seeding and assertions. */
   sql: postgres.Sql;
+  databaseName: string;
+  url: string;
   /** Apply the migrations after the staged one: all of them, or up to and including `untilTag`. */
-  migrateRest(untilTag?: string): Promise<void>;
+  migrateRest(untilTag?: string, timing?: MigrateTiming): Promise<void>;
   /** Apply every migration, then `extra` ones as if a later release had added them. */
-  migrateWith(extra: Array<{ tag: string; sql: string }>): Promise<void>;
+  migrateWith(extra: Array<{ tag: string; sql: string }>, timing?: MigrateTiming): Promise<void>;
   drop(): Promise<void>;
 }
 
@@ -96,11 +98,13 @@ export async function stageDatabase(untilTag: string): Promise<StagedDatabase> {
 
   return {
     sql,
-    async migrateRest(tag?: string) {
-      await migrateSafe(db, tag ? partialUntil(tag) : MIGRATIONS);
+    databaseName: name,
+    url: url.toString(),
+    async migrateRest(tag?: string, timing?: MigrateTiming) {
+      await migrateSafe(db, tag ? partialUntil(tag) : MIGRATIONS, timing);
     },
-    async migrateWith(extra) {
-      await migrateSafe(db, copyWith(journal.entries, extra));
+    async migrateWith(extra, timing?: MigrateTiming) {
+      await migrateSafe(db, copyWith(journal.entries, extra), timing);
     },
     async drop() {
       await sql.end({ timeout: 5 });

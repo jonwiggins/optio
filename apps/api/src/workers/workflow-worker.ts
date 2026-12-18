@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
+  classifyError,
   isDuplicateMcpNameError,
   isCodexSignInError,
   stripNul,
@@ -24,6 +25,7 @@ import {
 } from "../services/workflow-service.js";
 import {
   MAX_PROVISIONING_RETRIES,
+  provisioningRetryDelayMs,
   nextProvisioningRetry,
 } from "../services/provisioning-retry-service.js";
 import { COMMAND_SCRIPT, commandResult, parseCommandLine } from "../services/command-run.js";
@@ -88,7 +90,11 @@ export function shouldRetryWorkflowProvisioning(
   if (state !== "running") return false;
   if (executionAttempted) return false;
   const message = describeError(err);
-  return !isDuplicateMcpNameError(message) && !isCodexSignInError(message);
+  return (
+    !isDuplicateMcpNameError(message) &&
+    !isCodexSignInError(message) &&
+    classifyError(message).retryable
+  );
 }
 
 const bullmqOpts = getBullMQOptions();
@@ -185,6 +191,13 @@ export function startWorkflowWorker() {
         const run = await workflowService.getWorkflowRun(workflowRunId);
         if (!run || run.state !== WorkflowRunState.QUEUED) {
           log.info({ state: run?.state }, "Skipping — run is not in queued state");
+          return;
+        }
+        if (run.provisioningRetryAfter && run.provisioningRetryAfter.getTime() > Date.now()) {
+          log.info(
+            { retryAfter: run.provisioningRetryAfter },
+            "Skipping — provisioning retry deadline has not passed",
+          );
           return;
         }
 
@@ -291,15 +304,22 @@ export function startWorkflowWorker() {
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
             { startedAt: now, lastActivityAt: now },
+            { requireProvisioningRetryDue: true },
           );
         });
 
         if (!claimed) {
+          const latest = await workflowService.getWorkflowRun(workflowRunId);
+          if (!latest || latest.state !== WorkflowRunState.QUEUED) {
+            log.info({ state: latest?.state }, "Claim skipped — run moved on");
+            return;
+          }
           // Re-queue with delay
           const jitter = Math.floor(Math.random() * 5000);
+          const delay = provisioningRetryDelayMs(latest.provisioningRetryAfter) + jitter;
           await workflowRunQueue.add("process-workflow-run", job.data, {
             jobId: `${workflowRunId}-delayed-${Date.now()}`,
-            delay: 10_000 + jitter,
+            delay,
           });
           return;
         }
@@ -387,15 +407,22 @@ export function startWorkflowWorker() {
 
         // Record the assigned pod on the run so reconcile/zombie code can find
         // it, and remember it as lastPodId for retry affinity.
-        await db
+        const [recordedPod] = await db
           .update(workflowRuns)
           .set({
             podName: pod.podName,
             podId: pod.id,
             lastPodId: pod.id,
+            provisioningRetryCount: 0,
+            provisioningRetryAfter: null,
             updatedAt: new Date(),
           })
-          .where(eq(workflowRuns.id, workflowRunId));
+          .where(thisAttempt())
+          .returning({ id: workflowRuns.id });
+        if (!recordedPod) {
+          log.info("Run moved on before its pod could be recorded; stopping");
+          return;
+        }
 
         log.info({ podName: pod.podName }, "Workflow pod ready, executing agent");
 
@@ -463,7 +490,12 @@ export function startWorkflowWorker() {
         log.error({ err }, "Workflow worker error");
         try {
           const currentRun = await workflowService.getWorkflowRun(workflowRunId);
-          if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
+          const ownsRun =
+            attemptStartedAt === undefined
+              ? currentRun?.state === WorkflowRunState.QUEUED
+              : currentRun?.state === WorkflowRunState.RUNNING &&
+                currentRun.startedAt?.getTime() === attemptStartedAt.getTime();
+          if (currentRun && ownsRun) {
             const fromState = currentRun.state as WorkflowRunState;
 
             const message = describeError(err);

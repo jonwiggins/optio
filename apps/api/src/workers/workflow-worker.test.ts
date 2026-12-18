@@ -266,6 +266,16 @@ describe("shouldRetryWorkflowProvisioning", () => {
     }
   });
 
+  it("does not provision-retry non-retryable provisioning errors", () => {
+    expect(
+      shouldRetryWorkflowProvisioning(
+        new Error("Secret not found: ANTHROPIC_API_KEY (scope: global)"),
+        false,
+        "running",
+      ),
+    ).toBe(false);
+  });
+
   it("does not provision-retry duplicate MCP names or Codex sign-in errors", () => {
     expect(
       shouldRetryWorkflowProvisioning(
