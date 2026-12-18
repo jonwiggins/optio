@@ -8,7 +8,7 @@ import { isPodNotFound } from "../utils/pod-status.js";
  * workflow-pool-service: Jobs; persistent-agent-pool-service: warm windows);
  * picking a pod, the row's lifecycle, slots, and count repair live here.
  */
-import { and, asc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { parseIntEnv, type ContainerHandle } from "@optio/shared";
 import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
@@ -73,19 +73,23 @@ export function statefulSetCreationAbandoned(
 }
 
 /**
- * Whether a StatefulSet pod's row is a create that failed before its pod was
- * waited for: `error`, never named (the create names a row whose wait fails,
- * and the health sweep puts a named row back in service when its pod runs).
- * The Kubernetes API refused the StatefulSet or its scale-up, a 503 for
- * example, and nothing else returns to such a row: its StatefulSet may exist,
- * so it is not `workloadGone`, and the sweep skips rows without a name. The
- * next pick provisions it again under the same id (`restore.recreate`), as
- * often as it takes for the cluster to answer.
+ * After a takeover of an abandoned row (`statefulSetCreationAbandoned`) that
+ * failed before its pod was waited for — the Kubernetes API answered 503,
+ * say: the row is put back as it was found, so the next pick takes it over
+ * again. The failed create left it `error` with no name, and nothing returns
+ * to such a row while its StatefulSet exists (it is not `workloadGone`, and
+ * the health sweep skips rows without a name). A takeover that got as far as
+ * the pod wait named the row and is the sweep's; a row someone else changed
+ * meanwhile is theirs. The error stays on the row to be read.
  */
-export function statefulSetCreationFailed(
-  pod: Pick<AgentPod, "state" | "managedBy" | "podName">,
-): boolean {
-  return pod.state === "error" && pod.managedBy === "statefulset" && !pod.podName;
+async function abandonAgain(pod: AgentPod): Promise<void> {
+  await db
+    .update(agentPods)
+    .set({ state: "provisioning", updatedAt: pod.updatedAt })
+    .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "error"), isNull(agentPods.podName)))
+    .catch((err: unknown) =>
+      logger.warn({ err, podId: pod.id }, "Could not put a failed takeover's row back"),
+    );
 }
 
 /**
@@ -206,8 +210,6 @@ export async function pickPod(
   // null (nothing done) when it exists, can't be checked, or is being created.
   // Also when its creator went away before naming the row: the StatefulSet
   // may well exist then, its pod running, but nobody will ever mark it ready.
-  // And when a create failed before naming the row (a takeover that met a
-  // failing cluster, say): the next pick is the only thing that tries again.
   const restoreIfGone = async (pod: AgentPod): Promise<AgentPod | null> => {
     if (!opts.restore || pod.managedBy !== "statefulset") return null;
     if (statefulSetCreationAbandoned(pod)) {
@@ -215,14 +217,12 @@ export async function pickPod(
         { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
         "Pod's creator went away before naming it; provisioning it again under the same row",
       );
-      return opts.restore.recreate(pod);
-    }
-    if (statefulSetCreationFailed(pod)) {
-      logger.warn(
-        { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
-        "Pod's create failed before naming it; provisioning it again under the same row",
-      );
-      return opts.restore.recreate(pod);
+      try {
+        return await opts.restore.recreate(pod);
+      } catch (err) {
+        await abandonAgain(pod);
+        throw err;
+      }
     }
     const beingCreated =
       pod.state === "provisioning" &&
