@@ -12,11 +12,13 @@ interface ChatInputProps {
   disabled?: boolean;
   placeholder?: string;
   rows?: number;
+  label?: string;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
 }
 
 /** All chat surfaces share draft sizing and keyboard behavior. The caller
  * determines whether to send immediately, queue a message or resume work. */
-export function ChatInput({
+function ChatInput({
   value,
   onChange,
   onSend,
@@ -25,12 +27,7 @@ export function ChatInput({
   rows = 1,
   inputRef,
   label,
-  className,
-}: ChatInputProps & {
-  inputRef?: RefObject<HTMLTextAreaElement | null>;
-  label?: string;
-  className?: string;
-}) {
+}: ChatInputProps) {
   const fallback = useRef<HTMLTextAreaElement>(null);
   const ref = inputRef ?? fallback;
   useLayoutEffect(() => {
@@ -48,7 +45,7 @@ export function ChatInput({
       onChange={(e) => onChange(e.target.value)}
       rows={rows}
       placeholder={placeholder}
-      className={className ?? inputClass({ className: "min-w-0 flex-1 resize-none" })}
+      className={inputClass({ className: "min-w-0 flex-1 resize-none" })}
       onKeyDown={(e) => {
         if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
         e.preventDefault();
@@ -63,6 +60,10 @@ export function ChatComposer({
   onChange,
   onSend,
   sending,
+  inputRef,
+  label,
+  hideSend,
+  interruptWithoutDraft,
   disabled,
   placeholder = "Send a message...",
   rows = 1,
@@ -75,6 +76,9 @@ export function ChatComposer({
   sendTitle = sendLabel,
 }: ChatInputProps & {
   sending?: boolean;
+  /** A running session can accept an interrupt even without a replacement prompt. */
+  interruptWithoutDraft?: boolean;
+  hideSend?: boolean;
   sendTitle?: string;
   onInterrupt?: () => void;
   interruptLabel?: string;
@@ -86,21 +90,26 @@ export function ChatComposer({
   return (
     <div className="flex gap-2 items-end">
       <ChatInput
+        inputRef={inputRef}
+        label={label}
         value={value}
         onChange={onChange}
-        onSend={onSend}
+        onSend={hideSend ? () => {} : onSend}
         placeholder={placeholder}
         disabled={disabled || sending}
         rows={rows}
       />
-      <Button onClick={onSend} disabled={!canSend} title={sendTitle}>
-        {sending ? <Loader2 className="animate-spin" /> : <Send />}
-        <span className="hidden sm:inline">{sendLabel}</span>
-      </Button>
+      {!hideSend && (
+        <Button onClick={onSend} disabled={!canSend} title={sendTitle} aria-label={sendLabel}>
+          {sending ? <Loader2 className="animate-spin" /> : <Send />}
+          <span className="hidden sm:inline">{sendLabel}</span>
+        </Button>
+      )}
       {onInterrupt && (
         <button
           onClick={onInterrupt}
-          disabled={!canSend}
+          disabled={interruptWithoutDraft ? sending : !canSend}
+          aria-label={interruptLabel}
           title={interruptLabel}
           className="px-3 py-2 rounded-md text-sm font-medium transition-colors bg-warning text-white hover:bg-warning/90 disabled:opacity-30 disabled:cursor-not-allowed flex items-center gap-1.5"
         >

@@ -21,6 +21,7 @@ export function SessionTerminal({
   sessionId,
   terminal,
   agentShell = false,
+  agentTurnId,
   repoUrl,
   onLinks,
   onSendToAgent,
@@ -28,6 +29,7 @@ export function SessionTerminal({
   sessionId: string;
   terminal?: "1" | "2";
   agentShell?: boolean;
+  agentTurnId?: string;
   repoUrl?: string;
   onLinks?: (links: WorkLink[]) => void;
   onSendToAgent?: (text: string) => void;
@@ -49,7 +51,11 @@ export function SessionTerminal({
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     installTerminalLinks(term);
-    const uninstallClipboard = installTerminalClipboard(term, containerRef.current);
+    // Only the user can copy out of the agent terminal. A TUI can emit
+    // tool output containing arbitrary clipboard control sequences.
+    const uninstallClipboard = installTerminalClipboard(term, containerRef.current, {
+      replaying: () => !!agentTurnId,
+    });
     const container = containerRef.current;
     const uninstallTouchScroll = installTouchWheel(term, container);
     const uninstallWheel = installWheel(term, container);
@@ -79,6 +85,8 @@ export function SessionTerminal({
       output = "";
     };
     const writeOutput = (data: string | Uint8Array) => {
+      // Raw agent output can include private URLs. Do not promote it into work links.
+      if (agentTurnId) return term.write(data);
       output = (
         output + (typeof data === "string" ? data : decoder.decode(data, { stream: true }))
       ).slice(-65536);
@@ -108,14 +116,23 @@ export function SessionTerminal({
       let rejected = false;
       ready = false;
       setRetryable(false);
-      ws = new WebSocket(
-        `${getWsBaseUrl()}/ws/sessions/${sessionId}/terminal${terminal ? `?terminal=${terminal}` : ""}`,
-      );
+      const query = agentTurnId
+        ? `?terminal=agent&turnId=${encodeURIComponent(agentTurnId)}`
+        : terminal
+          ? `?terminal=${terminal}`
+          : "";
+      ws = new WebSocket(`${getWsBaseUrl()}/ws/sessions/${sessionId}/terminal${query}`);
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
         if (disposed) return;
-        ready = !agentShell;
-        setConnection(agentShell ? "Provisioning checkout…" : "Connected");
+        ready = !agentShell && !agentTurnId;
+        setConnection(
+          agentTurnId
+            ? "Attaching to the agent…"
+            : agentShell
+              ? "Provisioning checkout…"
+              : "Connected",
+        );
         ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
       };
       ws.onmessage = (msg) => {
@@ -129,6 +146,7 @@ export function SessionTerminal({
               return;
             }
             if (parsed.error) {
+              ready = false;
               rejected = true;
               setRetryable(true);
               setConnection(parsed.error);
@@ -142,11 +160,16 @@ export function SessionTerminal({
       };
       ws.onclose = (event) => {
         if (disposed) return;
-        if (rejected) return;
+        ready = false;
         if (event.code === 4403 || event.code === 4401) {
+          if (agentTurnId) {
+            setRetryable(false);
+            term.reset();
+          }
           setConnection("Session access ended");
           return;
         }
+        if (rejected) return;
         setConnection("Reconnecting to the session");
         retry = setTimeout(connect, 2000);
       };
@@ -180,7 +203,7 @@ export function SessionTerminal({
       ws.close();
       term.dispose();
     };
-  }, [sessionId, terminal, repoUrl, agentShell, attempt]);
+  }, [sessionId, terminal, repoUrl, agentShell, agentTurnId, attempt]);
 
   return (
     <div className="h-full min-h-0 flex flex-col bg-[#09090b]">

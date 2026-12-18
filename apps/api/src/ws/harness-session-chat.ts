@@ -1,3 +1,4 @@
+import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
@@ -115,8 +116,10 @@ export async function attachHarnessChat(
       });
     send({ type: "history_done", count: history.length });
   }
+  let terminalUpdate = false;
   conn.onClose(
     subscribeSessionChat(sessionId, (frame) => {
+      if (frame.type === "agent_terminal") terminalUpdate = true;
       if (!frame.instanceUpdate) return send(frame);
       void previewAccess()
         .then((enabled) => {
@@ -165,6 +168,17 @@ export async function attachHarnessChat(
         )
       : undefined,
   });
+  if (
+    !panel &&
+    session &&
+    agentTerminalEnabled(session) &&
+    latest?.state === "running" &&
+    !latest.finishedAt
+  ) {
+    const state = await terminalState(latest.id);
+    // Never overwrite a live state transition received during this snapshot.
+    if (!terminalUpdate) send({ type: "agent_terminal", turnId: latest.id, state });
+  }
   send({ type: "queue", messages: queue });
   conn.ready(
     serializeWsInput(socket, async (data) => {

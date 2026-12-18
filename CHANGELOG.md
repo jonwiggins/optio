@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-16
+
+### Added
+
+- Switch between Chat and the live Codex or Claude Code terminal during interactive repository pod turns. Deployments can enable this with `OPTIO_AGENT_TERMINAL=true`. Chat flags native input requests and stalled turns (#1024).
+
+### Changed
+
+- Web sessions now share navigation, pane controls and a workspace layout across work types. Pod conversations use the same chat view as Local sessions (#1019, #1021, #1022).
+- Session rows include subagent counts (#1016).
+- Updated Node.js in the operations assistant image (#996), OpenTelemetry packages (#999), the Android Kotlin and Compose toolchain and Roborazzi (#1004), and the Node.js setup action in CI (#998).
+
+### Fixed
+
+- Fresh repo pods configure the Git credential helper before the first task fetches from origin (#1012).
+- Release verification accepts Helm manifests that omit the optional top-level `mediaType` field and still checks their signed digest (#1009).
+
+### Security
+
+- Updated semver to 7.8.6 in the workspace and the Pi and OpenClaw images to fix a denial of service in version range parsing ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), #1027).
+
 ## [0.29.0] - 2026-12-14
 
 ### Added

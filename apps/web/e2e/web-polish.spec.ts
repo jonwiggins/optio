@@ -99,7 +99,8 @@ test("session split resizes by keyboard, switches on mobile without reconnecting
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/sessions/${session.id}`);
-    const resize = page.getByRole("separator", { name: "Resize agent chat and terminal" });
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    const resize = page.getByRole("separator", { name: "Resize chat and terminal" });
     await resize.focus();
     const before = Number(await resize.getAttribute("aria-valuenow"));
     await page.keyboard.press("ArrowRight");
@@ -130,7 +131,7 @@ test("session split resizes by keyboard, switches on mobile without reconnecting
     await expect(views).toBeVisible();
     await views.getByRole("button", { name: "Terminal", exact: true }).click();
     await expect(page.locator('[data-session-pane="pod-main"]')).toBeVisible();
-    await views.getByRole("button", { name: "Agent Chat", exact: true }).click();
+    await views.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(page.getByRole("textbox", { name: "Message the agent" })).toBeVisible();
     expect(sockets.filter((url) => url.includes("/terminal")).length).toBe(terminalSockets);
     expect(errors).toEqual([]);

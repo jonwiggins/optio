@@ -33,7 +33,6 @@ struct LocalTerminalScreen: View {
     @State private var renameText = ""
     /// The terminal a Resume opened (or the unfinished resume it found): pushed.
     @State private var resumedId: String?
-    @State private var pollTask: Task<Void, Never>?
     @State private var stream: LocalTerminalStream?
     @State private var transcript: LocalTranscriptModel?
     /// An explicit Chat ⇄ Terminal choice; remembered for this screen's lifetime.
@@ -56,17 +55,15 @@ struct LocalTerminalScreen: View {
         .subagentInspector(isPresented: $showSubagents) { SubagentInspector(sessionPath: "/api/local/terminals/\(terminalId)/subagents") }
         .task {
             await load()
-            pollTask?.cancel()
-            pollTask = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(10))
-                    if Task.isCancelled { return }
-                    await load(quiet: true)
-                }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                await load(quiet: true)
             }
         }
-        .onChange(of: terminal?.id) { _, id in
-            guard id != nil else { return }
+        // Returning from a pushed screen keeps the terminal ID but needs fresh
+        // connections after onDisappear tore them down.
+        .task(id: terminal?.id) {
+            guard terminal != nil, !Task.isCancelled else { return }
             startStream()
             startTranscript()
         }
@@ -79,7 +76,6 @@ struct LocalTerminalScreen: View {
             if let dead { transcript?.setLive(!dead) }
         }
         .onDisappear {
-            pollTask?.cancel(); pollTask = nil
             stream?.disconnect(); stream = nil
             transcript?.stop(); transcript = nil
         }
@@ -320,9 +316,12 @@ struct LocalTerminalScreen: View {
 
     private func load(quiet: Bool = false) async {
         do {
-            terminal = try await api.getLocalTerminal(terminalId)
+            let result = try await api.getLocalTerminal(terminalId)
+            guard !Task.isCancelled else { return }
+            terminal = result
             loadError = nil
         } catch {
+            guard !Task.isCancelled else { return }
             if !quiet || terminal == nil { loadError = error }
         }
     }
