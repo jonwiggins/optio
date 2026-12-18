@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-18
+
+### Security
+
+- Updated Node.js to 26.15.1 across service images, agent images, development, CI and the offline kit. Rebuild or upgrade images and replace running pods to pick up the patched runtime.
+- Updated the GitLab CLI bundled in agent images from 1.91.0 to 1.140.0.
+
 ## [0.29.2] - 2026-12-18
 
 ### Changed

@@ -1,5 +1,5 @@
 # Optional offline inputs; defaults retain the upstream base images.
-ARG NODE_SLIM_IMAGE=node:26.13.1-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1
+ARG NODE_SLIM_IMAGE=node:26.15.1-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
 
 # Replaced with a directory or image containing store/ and pnpm.tgz.
@@ -62,11 +62,11 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o 
     && rm -rf /var/lib/apt/lists/*
 
 # GitLab CLI. SHA-256s from the release's checksums.txt; a new version needs both.
-ARG GLAB_VERSION=1.91.0
+ARG GLAB_VERSION=1.140.0
 RUN ARCH=$(dpkg --print-architecture) \
     && case "$ARCH" in \
-        amd64) glab_sha256=8b02efce7e5ac77c371a5dd81cc577f209610ec92149de0f691f2daa774fb3a4 ;; \
-        arm64) glab_sha256=22ab99ced64c83dcceef9c18bf31c7f11f90500178c1969df4456c7132ea8b29 ;; \
+        amd64) glab_sha256=ae615c2ab15169ab257f757732c52bf41ec884214d50281e03200bd70f2e0ede ;; \
+        arm64) glab_sha256=4c9e0359204ad51558b5c4fc8540b5b6c85681c2eec1da54585f23e815f16a0a ;; \
         *) echo "Unsupported glab architecture: $ARCH" >&2; exit 1 ;; \
     esac \
     && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${ARCH}.deb" -o /tmp/glab.deb \
