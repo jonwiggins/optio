@@ -1058,6 +1058,13 @@
       "when": 1797219217000,
       "tag": "1797219217_repo_pod_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1795992100000,
+      "tag": "1795992100_boxd_remote_workspaces",
+      "breakpoints": true
     }
   ]
 }
