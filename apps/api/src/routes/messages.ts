@@ -134,6 +134,16 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
       }
 
+      if (!isRunning && task.runTarget === "local" && task.localTerminalId) {
+        const { getTerminal } = await import("../services/local-terminal-service.js");
+        const terminal = await getTerminal(task.localTerminalId);
+        if (terminal && ["pending", "launching", "running"].includes(terminal.state)) {
+          return reply
+            .status(409)
+            .send({ error: "Wait for the current Local terminal to finish." });
+        }
+      }
+
       // Mid-turn messaging (running) requires the claude-code stream-json
       // stdin bridge. Resume-from-chat re-enqueues the task and doesn't care
       // about the agent type — any agent can receive the message as a resume
@@ -159,25 +169,31 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         }
       }
 
-      const message = await messageService.sendMessage({
-        taskId: id,
+      const input = {
         content,
         mode,
         userId: req.user?.id,
         workspaceId: task.workspaceId ?? undefined,
-      });
-
-      // Record the message arrival itself (non-transitioning event) so the
-      // task timeline shows user input even for the running-delivery path.
-      // The interrupt subtype is preserved when applicable.
-      const messageTrigger = mode === "interrupt" ? "user_interrupt" : "user_message";
-      await taskService.recordTaskEvent(
-        id,
-        task.state,
-        messageTrigger,
-        content.slice(0, 200),
-        req.user?.id,
-      );
+      };
+      const localResume = !isRunning && task.runTarget === "local";
+      const message = localResume
+        ? await taskService.queueLocalChat(task, input)
+        : await messageService.sendMessage({ taskId: id, ...input });
+      if (!message) {
+        return reply
+          .status(409)
+          .send({ error: "Local task changed before the message was queued." });
+      }
+      if (!localResume) {
+        const trigger = mode === "interrupt" ? "user_interrupt" : "user_message";
+        await taskService.recordTaskEvent(
+          id,
+          task.state,
+          trigger,
+          content.slice(0, 200),
+          req.user?.id,
+        );
+      }
 
       const userDisplayName = req.user?.displayName ?? null;
       await publishEvent({
@@ -200,18 +216,21 @@ export async function messageRoutes(rawApp: FastifyInstance) {
         // Stopped + resumable: transition to queued and enqueue a resume run
         // with the user's message as the new prompt. The agent picks up from
         // the stored session id (if any) so context is preserved.
-        await taskService.transitionTask(
-          id,
-          TaskState.QUEUED,
-          "user_message_resume",
-          content.slice(0, 200),
-        );
+        if (!localResume) {
+          await taskService.transitionTask(
+            id,
+            TaskState.QUEUED,
+            "user_message_resume",
+            content.slice(0, 200),
+          );
+        }
         await taskQueue.add(
           "process-task",
           {
             taskId: id,
             resumeSessionId: task.sessionId ?? undefined,
             resumePrompt: content,
+            localMessageId: localResume ? message.id : undefined,
           },
           {
             jobId: `${id}-chat-${Date.now()}`,
