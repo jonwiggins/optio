@@ -30,6 +30,8 @@ const cluster = vi.hoisted(() => ({
   apiDown: false,
   /** Every ensureStatefulSet call that reached the cluster. */
   ensured: [] as string[],
+  /** StatefulSet name → the agent_pods row id its pod template was asked for. */
+  rowIds: new Map<string, string>(),
   /** ensureStatefulSet fails: the Kubernetes API refuses the write. */
   ensureFails: false,
   /** Replaces the creator's wait for the pod. */
@@ -39,9 +41,17 @@ const cluster = vi.hoisted(() => ({
 vi.mock("../services/k8s-workload-service.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../services/k8s-workload-service.js")>();
   const manager = {
-    ensureStatefulSet: async ({ name }: { name: string }) => {
+    ensureStatefulSet: async ({
+      name,
+      spec,
+    }: {
+      name: string;
+      spec?: { annotations?: Record<string, string> };
+    }) => {
       if (cluster.ensureFails) throw Object.assign(new Error("Forbidden"), { code: 403 });
       cluster.ensured.push(name);
+      const rowId = spec?.annotations?.["optio.row-id"];
+      if (typeof rowId === "string") cluster.rowIds.set(name, rowId);
       return { name, replicas: 1 };
     },
     scale: async () => {},
@@ -49,6 +59,8 @@ vi.mock("../services/k8s-workload-service.js", async (importOriginal) => {
       if (cluster.podWait) return cluster.podWait(podName);
       cluster.pods.set(podName, "running");
     },
+    statefulSetRowId: async (name: string) => cluster.rowIds.get(name) ?? null,
+    statefulSetGone: async (name: string) => !cluster.rowIds.has(name),
     deleteStatefulSet: async () => {},
   };
   return { ...original, isStatefulSetEnabled: () => true, getWorkloadManager: () => manager };
@@ -136,6 +148,7 @@ beforeEach(() => {
   cluster.pods.clear();
   cluster.apiDown = false;
   cluster.ensured.length = 0;
+  cluster.rowIds.clear();
   cluster.ensureFails = false;
   cluster.podWait = null;
   delete process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS;
@@ -155,8 +168,6 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
 
     // The quota is raised; the StatefulSet's controller starts the pod.
     cluster.pods.set(podName, "running");
-    // Still refused: a dispatch never looks at the pod of an `error` row.
-    await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
 
     await sweepPods();
 

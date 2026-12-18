@@ -289,6 +289,34 @@ describe("reconcileStandalone — QUEUED", () => {
       expect(action.reason).toContain("workflow_capacity_saturated");
     }
   });
+
+  it("a provisioning retry not due yet waits until retry_after", () => {
+    const s = snapshot(
+      {},
+      {
+        provisioningRetryCount: 1,
+        provisioningRetryAfter: new Date(NOW.getTime() + 30_000),
+      },
+      { capacity: { global: { running: 5, max: 5 } } },
+    );
+    const action = reconcileStandalone(s);
+    expect(action).toMatchObject({
+      kind: "requeueSoon",
+      delayMs: 30_000,
+      reason: "provisioning_retry_wait",
+    });
+  });
+
+  it("a provisioning retry that is due enqueues the run", () => {
+    const s = snapshot(
+      {},
+      {
+        provisioningRetryCount: 1,
+        provisioningRetryAfter: new Date(NOW.getTime() - 1_000),
+      },
+    );
+    expect(reconcileStandalone(s).kind).toBe("enqueueAgent");
+  });
 });
 
 // ── RUNNING ─────────────────────────────────────────────────────────────────

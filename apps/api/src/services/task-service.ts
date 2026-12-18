@@ -508,6 +508,17 @@ async function writeTransition(
     updateFields.completedAt = null;
     updateFields.startedAt = null;
     updateFields.containerId = null;
+    // A user/force requeue starts a new retry budget; the provisioning
+    // retry itself keeps its count and deadline for the reconciler.
+    if (trigger !== "provisioning_retry") {
+      updateFields.provisioningRetryCount = 0;
+      updateFields.provisioningRetryAfter = null;
+    }
+  }
+  // A run that actually started starts a new provisioning retry budget too.
+  if (toState === TaskState.RUNNING) {
+    updateFields.provisioningRetryCount = 0;
+    updateFields.provisioningRetryAfter = null;
   }
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it

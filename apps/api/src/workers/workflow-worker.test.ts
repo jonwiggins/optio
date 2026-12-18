@@ -28,6 +28,7 @@ vi.mock("../db/client.js", () => {
 });
 
 vi.mock("../db/schema.js", () => ({
+  tasks: { id: "id", state: "state" },
   workflowRuns: { id: "id", workflowId: "workflow_id", state: "state" },
   workDefinitions: { id: "id", runTarget: "run_target" },
   workflowPods: { id: "id" },

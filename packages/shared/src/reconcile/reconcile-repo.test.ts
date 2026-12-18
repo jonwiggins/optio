@@ -389,6 +389,42 @@ describe("reconcileRepo — QUEUED", () => {
     expect(action.reason).toBe("off_peak_blocked");
   });
 
+  it("a provisioning retry not due yet → requeueSoon until retry_after", () => {
+    const retryAfter = new Date(NOW.getTime() + 30_000);
+    const s = snapshot({}, { state: TaskState.QUEUED, provisioningRetryAfter: retryAfter });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({ kind: "requeueSoon", delayMs: 30_000 });
+  });
+
+  it("a provisioning retry that is due → requeueForAgent", () => {
+    const s = snapshot(
+      {},
+      {
+        state: TaskState.QUEUED,
+        provisioningRetryCount: 1,
+        provisioningRetryAfter: new Date(NOW.getTime() - 1_000),
+      },
+    );
+    expect(reconcileRepo(s).kind).toBe("requeueForAgent");
+  });
+
+  it("provisioning retry wait beats capacity: a due retry is not requeued early", () => {
+    const s = snapshot(
+      {},
+      {
+        state: TaskState.QUEUED,
+        provisioningRetryAfter: new Date(NOW.getTime() + 20_000),
+      },
+      {
+        capacity: {
+          global: { running: 0, max: 5 },
+          repo: { running: 0, max: 2 },
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({ kind: "requeueSoon", delayMs: 20_000 });
+  });
+
   it("off-peak with ignoreOffPeak → proceeds", () => {
     const s = snapshot(
       { ignoreOffPeak: true },

@@ -683,6 +683,11 @@ async function createRepoPodViaStatefulSet(
         "optio.secret-proxy": secretProxy ? "true" : "false",
         "managed-by": "optio",
       },
+      // Names the row this create asked the StatefulSet for. A row whose
+      // create failed before its pod name was recorded is only put in
+      // service by the sweep / pick when the StatefulSet carries its id —
+      // never because an older pod from a previous row runs at the ordinal.
+      annotations: { "optio.row-id": record.id },
       // dockerd via the dind entrypoint, stopped by a preStop hook; the
       // privileged spec only when the deployment allows it (dind-pod.ts).
       ...(dockerInDocker

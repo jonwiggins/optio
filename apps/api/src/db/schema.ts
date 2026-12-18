@@ -214,6 +214,11 @@ function runColumns() {
     // Control plane: durable reconcile backoff for transient world-read failures.
     reconcileBackoffUntil: timestamp("reconcile_backoff_until", { withTimezone: true }),
     reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
+    // Provisioning retry policy: count of retries already spent and when the
+    // reconciler may enqueue the task again (the worker only records the
+    // failure; the reconciler is the one scheduler).
+    provisioningRetryCount: integer("provisioning_retry_count").notNull().default(0),
+    provisioningRetryAfter: timestamp("provisioning_retry_after", { withTimezone: true }),
     // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
     // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
     // set) | "exited". consumed_bytes: how much of the pod-side output file
@@ -1047,6 +1052,8 @@ export const workflowRuns = pgTable("workflow_runs", {
   // Control plane: durable reconcile backoff.
   reconcileBackoffUntil: timestamp("reconcile_backoff_until", { withTimezone: true }),
   reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
+  provisioningRetryCount: integer("provisioning_retry_count").notNull().default(0),
+  provisioningRetryAfter: timestamp("provisioning_retry_after", { withTimezone: true }),
   // Scoping and identity, from the Job when the run is made.
   workspaceId: uuid("workspace_id"),
   ownerUserId: uuid("owner_user_id"),

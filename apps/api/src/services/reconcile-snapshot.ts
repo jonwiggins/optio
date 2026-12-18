@@ -285,6 +285,8 @@ function loadRepoRun(row: typeof tasks.$inferSelect, ref: RunRef): Run {
         : null,
     reconcileBackoffUntil: row.reconcileBackoffUntil ?? null,
     reconcileAttempts: row.reconcileAttempts ?? 0,
+    provisioningRetryCount: row.provisioningRetryCount ?? 0,
+    provisioningRetryAfter: row.provisioningRetryAfter ?? null,
     updatedAt: row.updatedAt,
   };
   return { kind: "repo", ref, spec, status };
@@ -653,6 +655,8 @@ function loadStandaloneRun(
         : null,
     reconcileBackoffUntil: row.reconcileBackoffUntil ?? null,
     reconcileAttempts: row.reconcileAttempts ?? 0,
+    provisioningRetryCount: row.provisioningRetryCount ?? 0,
+    provisioningRetryAfter: row.provisioningRetryAfter ?? null,
     updatedAt: row.updatedAt,
   };
   return { kind: "standalone", ref, spec, status };

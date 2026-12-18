@@ -1,4 +1,7 @@
 import { afterAll, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { db } from "../db/client.js";
+import { workflowRuns } from "../db/schema.js";
 import { reconcileStandalone } from "@optio/shared";
 import {
   insertWorkflow,
@@ -120,9 +123,78 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   expect(await retryWorkflowRun(run.id)).toMatchObject({ state: "queued", errorMessage: null });
   await processOnce(run.id);
 
-  // A transient provisioning error still uses the normal delayed retry.
+  // A transient provisioning error records a durable retry deadline on the
+  // run and waits for the reconciler; the worker enqueues no job itself.
   expect(getOrCreateWorkflowPod).toHaveBeenCalledOnce();
-  expect(await workflowRunQueue.getDelayed()).toMatchObject([
-    { data: { workflowRunId: run.id, provisioningRetryCount: 1 } },
-  ]);
+  const after = await getWorkflowRun(run.id);
+  expect(after).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 1,
+  });
+  expect(after?.provisioningRetryAfter).toBeInstanceOf(Date);
+  const retryDelayMs = after.provisioningRetryAfter!.getTime() - Date.now();
+  expect(retryDelayMs).toBeGreaterThan(25_000);
+  expect(retryDelayMs).toBeLessThanOrEqual(40_000);
+  expect(await workflowRunQueue.getDelayed()).toEqual([]);
+  const waiting = (await workflowRunQueue.getJobs(["waiting", "prioritized", "delayed"])).filter(
+    (j) => (j.data as { workflowRunId?: string }).workflowRunId === run.id,
+  );
+  expect(waiting).toEqual([]);
+
+  // The reconciler sees the deadline and schedules itself for when it passes.
+  const waitingSnapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+  const waitingAction = reconcileStandalone(waitingSnapshot!);
+  expect(waitingAction).toMatchObject({
+    kind: "requeueSoon",
+    reason: "provisioning_retry_wait",
+  });
+  if (waitingAction.kind === "requeueSoon") {
+    expect(waitingAction.delayMs).toBe(
+      after.provisioningRetryAfter!.getTime() - waitingSnapshot!.now.getTime(),
+    );
+  }
+
+  // Once the deadline has passed the reconciler enqueues the next attempt.
+  await db
+    .update(workflowRuns)
+    .set({ provisioningRetryAfter: new Date(Date.now() - 1000) })
+    .where(eq(workflowRuns.id, run.id));
+  const dueSnapshot = await buildWorldSnapshot({ kind: "standalone", id: run.id });
+  expect(reconcileStandalone(dueSnapshot!)).toMatchObject({ kind: "enqueueAgent" });
+});
+
+it("resets the provisioning retry budget on a user retry and stops at the cap", async () => {
+  const ws = await insertWorkspace();
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  await seedBuiltInProviders();
+  const job = await insertWorkflow({ workspaceId: ws.id, maxRetries: 5 });
+  const run = await insertWorkflowRun(job.id);
+
+  await processOnce(run.id);
+  let row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({ state: "queued", provisioningRetryCount: 1 });
+
+  // A user retry is a fresh attempt: the retry budget and deadline reset.
+  await db.update(workflowRuns).set({ state: "failed" }).where(eq(workflowRuns.id, run.id));
+  await retryWorkflowRun(run.id);
+  row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "queued",
+    provisioningRetryCount: 0,
+    provisioningRetryAfter: null,
+  });
+
+  // Exhausted budget: the next provisioning failure is terminal.
+  await db
+    .update(workflowRuns)
+    .set({ provisioningRetryCount: 3, provisioningRetryAfter: null })
+    .where(eq(workflowRuns.id, run.id));
+  await processOnce(run.id);
+  row = await getWorkflowRun(run.id);
+  expect(row).toMatchObject({
+    state: "failed",
+    provisioningRetryCount: 3,
+  });
+  expect(row?.finishedAt).toBeInstanceOf(Date);
+  expect(await workflowRunQueue.getDelayed()).toEqual([]);
 });

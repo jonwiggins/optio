@@ -644,12 +644,25 @@ async function writeWorkflowRunCas(
     logger.warn({ runId, from, to }, "Invalid workflow run state transition");
     return null;
   }
+  // A provisioning retry carries its own durable retry budget into the next
+  // queued attempt. Every other way into queued (a user retry, the
+  // reconciler's auto-retry) starts a fresh budget. A Job run has no
+  // separate provisioning state — its attempt claims it straight into
+  // running — so running must not clear the budget before provisioning has
+  // even been tried.
+  const keepProvisioningRetry =
+    to === WorkflowRunState.QUEUED && "provisioningRetryAfter" in fields;
+  const retryReset =
+    to === WorkflowRunState.QUEUED && !keepProvisioningRetry
+      ? { provisioningRetryCount: 0, provisioningRetryAfter: null }
+      : {};
   const [row] = await exec
     .update(workflowRuns)
     .set({
       // Back to queued, `fields` carries the new attempt's reset
       // (runLogs.resetRunAttempt, in `transitionWorkflowRunCas`).
       ...fields,
+      ...retryReset,
       state: to,
       updatedAt: new Date(),
     })

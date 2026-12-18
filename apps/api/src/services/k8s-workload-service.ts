@@ -171,9 +171,14 @@ export class K8sWorkloadManager {
       // the deployment gate is off (or the other way round).
       const securityChanged =
         podSecurityShape(existingSts.spec?.template) !== podSecurityShape(desiredPodTemplate);
+      // The pod template names the row it was asked for; a reused
+      // StatefulSet must move to the new row as well.
+      const rowIdOf = (template?: V1PodTemplateSpec | null) =>
+        template?.metadata?.annotations?.["optio.row-id"];
+      const rowIdChanged = rowIdOf(existingSts.spec?.template) !== rowIdOf(desiredPodTemplate);
 
       let stored: V1StatefulSet = existingSts;
-      if (envChanged || serviceAccountChanged || securityChanged) {
+      if (envChanged || serviceAccountChanged || securityChanged || rowIdChanged) {
         logger.info(
           { name, envChanged, serviceAccountChanged, securityChanged },
           "StatefulSet pod template needs update",
@@ -317,6 +322,24 @@ export class K8sWorkloadManager {
       replicas: sts.spec?.replicas ?? 0,
       ready: sts.status?.readyReplicas ?? 0,
     };
+  }
+
+  /**
+   * The `agent_pods` row id recorded on the StatefulSet's pod template, or
+   * null when the StatefulSet does not exist / predates the annotation.
+   * Other cluster failures throw: they say nothing about ownership.
+   */
+  async statefulSetRowId(name: string): Promise<string | null> {
+    try {
+      const sts = await this.appsApi.readNamespacedStatefulSet({
+        name,
+        namespace: this.namespace,
+      });
+      return sts.spec?.template?.metadata?.annotations?.["optio.row-id"] ?? null;
+    } catch (err: unknown) {
+      if (this.isNotFoundError(err)) return null;
+      throw err;
+    }
   }
 
   /**

@@ -185,6 +185,15 @@ function decideQueued(snapshot: WorldSnapshot): StandaloneAction {
     };
   }
 
+  const retryAfter = snapshot.run.status.provisioningRetryAfter;
+  if (retryAfter && retryAfter.getTime() > snapshot.now.getTime()) {
+    return {
+      kind: "requeueSoon",
+      delayMs: retryAfter.getTime() - snapshot.now.getTime(),
+      reason: "provisioning_retry_wait",
+    };
+  }
+
   // Local runs execute on the owner's machine: they consume no pod capacity,
   // so cluster saturation must never hold them back. The worker dispatches
   // them to the Optio Local daemon (parking while the host is offline).

@@ -87,6 +87,9 @@ export interface RepoRunStatus {
   controlIntent: ControlIntent | null;
   reconcileBackoffUntil: Date | null;
   reconcileAttempts: number;
+  /** Provisioning retries already spent and the earliest requeue time. */
+  provisioningRetryCount?: number;
+  provisioningRetryAfter?: Date | null;
   updatedAt: Date;
 }
 
@@ -117,6 +120,9 @@ export interface StandaloneRunStatus {
   controlIntent: ControlIntent | null;
   reconcileBackoffUntil: Date | null;
   reconcileAttempts: number;
+  /** Provisioning retries already spent and the earliest requeue time. */
+  provisioningRetryCount?: number;
+  provisioningRetryAfter?: Date | null;
   updatedAt: Date;
 }
 

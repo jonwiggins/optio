@@ -22,6 +22,10 @@ import {
   transitionWorkflowRunCas,
   type Workflow,
 } from "../services/workflow-service.js";
+import {
+  MAX_PROVISIONING_RETRIES,
+  nextProvisioningRetry,
+} from "../services/provisioning-retry-service.js";
 import { COMMAND_SCRIPT, commandResult, parseCommandLine } from "../services/command-run.js";
 import { renderCommandTemplate } from "../services/prompt-template-service.js";
 import * as workflowPool from "../services/workflow-pool-service.js";
@@ -70,6 +74,22 @@ import { logger } from "../logger.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
 import { getBullMQOptions } from "../services/redis-config.js";
+
+/**
+ * A Job run still provisioning (running, before its agent execution started)
+ * may retry. MCP conflicts and broken Codex defaults require a configuration
+ * change, so they leave the normal retry budget intact for a manual retry.
+ */
+export function shouldRetryWorkflowProvisioning(
+  err: unknown,
+  executionAttempted: boolean,
+  state: string,
+): boolean {
+  if (state !== "running") return false;
+  if (executionAttempted) return false;
+  const message = describeError(err);
+  return !isDuplicateMcpNameError(message) && !isCodexSignInError(message);
+}
 
 const bullmqOpts = getBullMQOptions();
 
@@ -147,9 +167,8 @@ export function startWorkflowWorker() {
         await attachWorkflowRun(job);
         return;
       }
-      const { workflowRunId, provisioningRetryCount = 0 } = job.data as {
+      const { workflowRunId } = job.data as {
         workflowRunId: string;
-        provisioningRetryCount?: number;
       };
       const log = logger.child({ workflowRunId, jobId: job.id });
       let workflowPodId: string | null = null;
@@ -447,19 +466,14 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // MCP conflicts and broken Codex defaults require a configuration
-            // change. Leave the normal retry budget intact for a manual retry.
             const message = describeError(err);
-            if (
-              fromState === WorkflowRunState.RUNNING &&
-              !executionAttempted &&
-              !isDuplicateMcpNameError(message) &&
-              !isCodexSignInError(message)
-            ) {
-              const MAX_PROVISIONING_RETRIES = 3;
-              if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
+            // Provisioning retry for recoverable errors
+            if (shouldRetryWorkflowProvisioning(err, executionAttempted, fromState)) {
+              const retryCount = currentRun.provisioningRetryCount ?? 0;
+              if (retryCount < MAX_PROVISIONING_RETRIES) {
+                const next = nextProvisioningRetry(retryCount);
                 log.warn(
-                  { provisioningRetryCount: provisioningRetryCount + 1 },
+                  { provisioningRetryCount: next.retryCount, retryAfter: next.retryAfter },
                   "Provisioning error, re-queuing",
                 );
                 // Only while this attempt still owns the run: a cancel or the
@@ -468,7 +482,11 @@ export function startWorkflowWorker() {
                   workflowRunId,
                   fromState,
                   WorkflowRunState.FAILED,
-                  { errorMessage: message },
+                  {
+                    errorMessage: message,
+                    provisioningRetryCount: next.retryCount,
+                    provisioningRetryAfter: next.retryAfter,
+                  },
                   { startedAt: attemptStartedAt },
                 );
                 if (!failed) throw err;
@@ -476,17 +494,9 @@ export function startWorkflowWorker() {
                   workflowRunId,
                   WorkflowRunState.FAILED,
                   WorkflowRunState.QUEUED,
-                );
-                const jitter = Math.floor(Math.random() * 5000);
-                await workflowRunQueue.add(
-                  "process-workflow-run",
                   {
-                    workflowRunId,
-                    provisioningRetryCount: provisioningRetryCount + 1,
-                  },
-                  {
-                    jobId: `${workflowRunId}-provretry-${Date.now()}`,
-                    delay: 30_000 + jitter,
+                    provisioningRetryCount: next.retryCount,
+                    provisioningRetryAfter: next.retryAfter,
                   },
                 );
                 return;

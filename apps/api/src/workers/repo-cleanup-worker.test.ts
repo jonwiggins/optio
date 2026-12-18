@@ -43,8 +43,23 @@ function resetDbState() {
   // insert().values()
   mockInsert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
 
-  // update().set().where()
-  const updateWhere = vi.fn().mockResolvedValue(undefined);
+  // update().set().where() and update().set().where().returning()
+  const updateReturning = vi.fn().mockResolvedValue([
+    {
+      id: "pod-1",
+      workspaceId: null,
+      pool: "repo",
+      poolKey: "https://github.com/test/repo",
+      podName: "optio-test-repo-0",
+      state: "ready",
+      errorMessage: null,
+    },
+  ]);
+  const updateWhere = vi
+    .fn()
+    .mockImplementation(() =>
+      Object.assign(Promise.resolve(undefined), { returning: updateReturning }),
+    );
   const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
   mockUpdate.mockReturnValue({ set: updateSet });
 
@@ -144,6 +159,16 @@ const mockDeletePod = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("../services/agent-pod-pool.js", () => ({
   deletePod: (...args: unknown[]) => mockDeletePod(...args),
+  podNameOf: (pod: {
+    podName?: string | null;
+    managedBy?: string | null;
+    statefulSetName?: string | null;
+    instanceIndex?: number | null;
+  }) =>
+    pod.podName ??
+    (pod.managedBy === "statefulset" && pod.statefulSetName
+      ? `${pod.statefulSetName}-${pod.instanceIndex ?? 0}`
+      : null),
 }));
 
 const mockRtStatus = vi.fn();
@@ -212,6 +237,9 @@ vi.mock("../services/k8s-workload-service.js", () => ({
 
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((_col, _val) => ({ type: "eq" })),
+  and: vi.fn((..._args: unknown[]) => ({})),
+  inArray: vi.fn((..._args: unknown[]) => ({})),
+  ne: vi.fn((..._args: unknown[]) => ({})),
   sql: new Proxy((..._args: unknown[]) => ({}), {
     // Support tagged template usage: sql`...`
     apply: (_target, _thisArg, args) => args,
