@@ -1142,7 +1142,10 @@ before.
   and folds the transcript's assistant turns incrementally (`cli/src/local/usage-tracker.ts`,
   deduped by message id since Claude Code writes one line per content block), prices them
   with the public list prices in `packages/shared/src/utils/agent-usage.ts`, and sends a
-  `usage` frame; stored on `local_terminals.usage`. Works for agent spawns _and_ for a
+  `usage` frame stored on `local_terminals.usage`. The API adds each recorded subagent’s
+  latest usage once, including nested agents, when displaying the session. If any
+  recorded usage has no known price, the total price is unavailable. The inspector
+  still shows each agent’s own usage. This works for agent spawns _and_ for a
   `claude` you start by hand in an Optio shell: the daemon prepends a `claude` shim
   (`<config>/bin/claude`, written by `writeClaudeShim`) to every spawn's PATH that adds
   `--settings <hook file>` unless you passed your own. For **zsh** the daemon also routes
