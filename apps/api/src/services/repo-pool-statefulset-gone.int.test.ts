@@ -1009,13 +1009,16 @@ describe("a row whose creator went away before naming it", () => {
     };
 
     await expect(pick(repo)).rejects.toThrow("Service Unavailable");
-    expect(await onlyRow(repo)).toMatchObject({ id: row.id, state: "error", podName: null });
+    // The row is as the takeover found it: abandoned, to be taken over again.
+    const abandoned = { id: row.id, state: "provisioning", podName: null };
+    expect(await onlyRow(repo)).toMatchObject(abandoned);
+    expect(podPool.statefulSetCreationAbandoned(await onlyRow(repo))).toBe(true);
     // The StatefulSet and its pod are untouched by the failed takeover.
     expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
 
-    // Still down: the row stays as it is, to be tried again.
+    // Still down: the next pick tries, fails the same way and leaves it so.
     await expect(pick(repo)).rejects.toThrow("Service Unavailable");
-    expect(await onlyRow(repo)).toMatchObject({ id: row.id, state: "error", podName: null });
+    expect(await onlyRow(repo)).toMatchObject(abandoned);
     expect(cluster.ensured).toEqual([]);
 
     cluster.beforeEnsure = null;
@@ -1065,15 +1068,5 @@ describe("a row whose creator went away before naming it", () => {
     expect(podPool.statefulSetCreationAbandoned({ ...row, state: "error" })).toBe(false);
     // A bare pod's row has its own rule (provisioningAbandoned): removed, not remade.
     expect(podPool.statefulSetCreationAbandoned({ ...row, managedBy: "bare-pod" })).toBe(false);
-  });
-
-  it("only a never-named failed StatefulSet row counts as a failed create", () => {
-    const row = { state: "error", managedBy: "statefulset", podName: null } as const;
-    expect(podPool.statefulSetCreationFailed(row)).toBe(true);
-    // A named row's pod was waited for: the health sweep's to put back in service.
-    expect(podPool.statefulSetCreationFailed({ ...row, podName: "optio-repo-x-0" })).toBe(false);
-    expect(podPool.statefulSetCreationFailed({ ...row, state: "provisioning" })).toBe(false);
-    // A bare pod's failed row is removed, not remade.
-    expect(podPool.statefulSetCreationFailed({ ...row, managedBy: "bare-pod" })).toBe(false);
   });
 });
