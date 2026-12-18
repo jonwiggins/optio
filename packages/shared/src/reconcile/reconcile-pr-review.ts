@@ -284,6 +284,19 @@ function decideStale(snapshot: WorldSnapshot): PrReviewAction {
 function decideSubmitted(snapshot: WorldSnapshot): PrReviewAction {
   if (snapshot.run.kind !== "pr-review") return { kind: "noop", reason: "wrong_kind" };
   const spec = snapshot.run.spec;
+  const status = snapshot.run.status;
+  if (
+    status.submitClaimToken &&
+    (!status.submitClaimExpiresAt || status.submitClaimExpiresAt.getTime() <= snapshot.now.getTime())
+  ) {
+    return {
+      kind: "transition",
+      to: PrReviewState.STALE,
+      statusPatch: { errorMessage: "Submit claim expired before GitHub confirmed" },
+      trigger: "submit_claim_expired",
+      reason: "submit_claim_expired",
+    };
+  }
   const pr = snapshot.pr;
   if (!pr) return { kind: "noop", reason: "pr_info_not_yet_available" };
 

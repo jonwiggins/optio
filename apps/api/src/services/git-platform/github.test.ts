@@ -429,6 +429,31 @@ describe("GitHubPlatform", () => {
       expect(payload.comments[0].path).toBe("src/index.ts");
       expect(result.url).toContain("pullrequestreview");
     });
+
+    it("aborts a hung submit request after the configured timeout", async () => {
+      process.env.OPTIO_PR_REVIEW_SUBMIT_TIMEOUT_MS = "30";
+      mockFetch.mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            const fallback = setTimeout(() => reject(new Error("fetch was not aborted")), 250);
+            init?.signal?.addEventListener("abort", () => {
+              clearTimeout(fallback);
+              reject(init.signal?.reason);
+            });
+          }),
+      );
+      try {
+        const started = Date.now();
+        const err = await platform
+          .submitReview(ri, 42, { event: "COMMENT", body: "Hi" })
+          .catch((e: unknown) => e);
+        expect(Date.now() - started).toBeLessThan(200);
+        expect((err as Error).name).toBe("TimeoutError");
+        expect((err as Error).message).toMatch(/timeout/i);
+      } finally {
+        delete process.env.OPTIO_PR_REVIEW_SUBMIT_TIMEOUT_MS;
+      }
+    });
   });
 
   describe("listIssues", () => {

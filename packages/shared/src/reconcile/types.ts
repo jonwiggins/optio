@@ -186,6 +186,8 @@ export interface PrReviewRunStatus {
   summary: string | null;
   fileComments: PrReviewFileComment[] | null;
   submittedAt: Date | null;
+  submitClaimToken?: string | null;
+  submitClaimExpiresAt?: Date | null;
   errorMessage: string | null;
   controlIntent: PrReviewControlIntent | null;
   /** Latest active/completed run's kind, for decision context. */
