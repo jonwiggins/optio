@@ -50,15 +50,7 @@ struct SubagentInspector: View {
         NavigationStack {
             VStack(alignment: .leading) {
                 if let agent {
-                    HStack {
-                        GlyphView(glyph: .agent(agent.runtime == .claude ? "claude-code" : "codex"), size: 24)
-                        Picker("Agent", selection: Binding(get: { agent.id }, set: { selected = $0 })) {
-                            ForEach(agents, id: \.id) { Text($0.name).tag($0.id) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    Text("\(agent.runtime.rawValue.capitalized) · \(agent.status.rawValue) · \(Int(agent.toolCalls)) tool calls")
-                    if let parent = agent.parentId { Text("Parent: \(agents.first { $0.id == parent }?.name ?? parent)") }
+                    SubagentPicker(agents: agents, current: agent, selection: $selected)
                     if let u = agent.usage {
                         DisclosureGroup("Usage details", isExpanded: $showUsage) {
                             VStack(alignment: .leading) {
