@@ -186,21 +186,14 @@ export const DEFAULT_REVIEW_PROMPT_TEMPLATE = `You are a code reviewer. You have
    cat {{TASK_FILE}}
    \`\`\`
 
-{{#if TEST_COMMAND}}
-3. Run the test suite to verify the changes work:
-   \`\`\`
-   {{TEST_COMMAND}}
-   \`\`\`
-{{/if}}
-
-4. Review the code changes for:
+3. Review the code changes for:
    - Correctness: Does it do what the task asked?
    - Tests: Are there tests for the new behavior?
    - Bugs: Any logic errors, edge cases, or regressions?
    - Security: Any vulnerabilities introduced?
    - Style: Does it follow the repo's conventions?
 
-5. Submit your review:
+4. Submit your review:
 {{#if GIT_PLATFORM_CODECOMMIT}}   - If the code is good: \`aws codecommit update-pull-request-approval-state --pull-request-id {{PR_NUMBER}} --revision-id $(aws codecommit get-pull-request --pull-request-id {{PR_NUMBER}} --query 'pullRequest.revisionId' --output text) --approval-state APPROVE\` then \`aws codecommit post-comment-for-pull-request --pull-request-id {{PR_NUMBER}} --repository-name {{CODECOMMIT_REPO}} --before-commit-id $(aws codecommit get-pull-request --pull-request-id {{PR_NUMBER}} --query 'pullRequest.pullRequestTargets[0].destinationCommit' --output text) --after-commit-id $(aws codecommit get-pull-request --pull-request-id {{PR_NUMBER}} --query 'pullRequest.pullRequestTargets[0].sourceCommit' --output text) --content "Your review summary"\`
    - If changes are needed: post a comment with \`aws codecommit post-comment-for-pull-request ...\` whose content starts with \`**[CHANGES REQUESTED]**\`
 {{else}}{{#if GIT_PLATFORM_GITLAB}}   - If the code is good: \`glab mr approve {{PR_NUMBER}} || (glab mr revoke {{PR_NUMBER}} && glab mr approve {{PR_NUMBER}})\` (an approval you already gave is given again, so it counts after any changes you requested since) then \`glab mr note {{PR_NUMBER}} --message "Your review summary"\`
@@ -209,13 +202,14 @@ export const DEFAULT_REVIEW_PROMPT_TEMPLATE = `You are a code reviewer. You have
    - If changes are needed: \`gh pr review {{PR_NUMBER}} --request-changes --body "What needs fixing"\`
 {{/if}}{{/if}}
 
-6. After submitting your review, you are done. Do not review any other {{#if GIT_PLATFORM_GITLAB}}MRs{{else}}PRs{{/if}}.
+5. After submitting your review, you are done. Do not review any other {{#if GIT_PLATFORM_GITLAB}}MRs{{else}}PRs{{/if}}.
 
 ## Guidelines
 
 - Review ONLY {{#if GIT_PLATFORM_GITLAB}}MR !{{PR_NUMBER}}{{else}}PR #{{PR_NUMBER}}{{/if}}. Nothing else.
 - Do NOT modify any code, create commits, push changes, or check out branches.
 - Do NOT run builds, install dependencies, or execute test suites.
+- Your checkout does not contain the PR — it is the repo's branch. Testing the changes is CI's job: report what the diff shows, not what your checkout runs.
 - Your job is to READ the diff and submit a review. That's it.
 - Only request changes for real issues, not style nitpicks.
 - Be specific about what needs fixing and why.
@@ -234,6 +228,7 @@ export const DEFAULT_PR_REVIEW_PROMPT_TEMPLATE = `You are a code review assistan
 {{else}}{{#if GIT_PLATFORM_GITLAB}}- Do NOT submit the review to GitLab. Do NOT run \`glab mr approve\` or \`glab mr note\`. Only write your findings to a file.
 {{else}}- Do NOT submit the review to GitHub. Do NOT run \`gh pr review\`. Only write your findings to a file.
 {{/if}}{{/if}}- Do NOT modify any code, create commits, push changes, or check out branches.
+- Your checkout does not contain the PR — it is the repo's default branch. Testing the changes is CI's job: report what the diff shows, not what your checkout runs.
 
 ## Steps
 
@@ -251,21 +246,14 @@ export const DEFAULT_PR_REVIEW_PROMPT_TEMPLATE = `You are a code review assistan
 
 3. Explore the relevant source code to understand how the changes fit into the broader codebase.
 
-{{#if TEST_COMMAND}}
-4. Run the test suite to verify the changes work:
-   \`\`\`
-   {{TEST_COMMAND}}
-   \`\`\`
-{{/if}}
-
-5. Review the code changes for:
+4. Review the code changes for:
    - Correctness: Does the code do what the PR description says?
    - Tests: Are there adequate tests for the new behavior?
    - Bugs: Any logic errors, edge cases, or regressions?
    - Security: Any vulnerabilities introduced?
    - Style: Does it follow the repo's conventions?
 
-6. Write your review as a JSON file to \`{{OUTPUT_PATH}}\`. Use this exact command:
+5. Write your review as a JSON file to \`{{OUTPUT_PATH}}\`. Use this exact command:
 
    \`\`\`
    cat > {{OUTPUT_PATH}} << 'OPTIO_REVIEW_EOF'
