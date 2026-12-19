@@ -16,7 +16,7 @@
  * attached a listener. Before the fix (listeners attached after the awaits)
  * each of these frames was silently dropped.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { PassThrough, Writable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { eq } from "drizzle-orm";
@@ -33,6 +33,7 @@ import {
   prReviews,
   agentPods,
   sessionChatEvents,
+  sessionChatTurns,
   taskEvents,
   taskLogs,
   users,
@@ -74,7 +75,13 @@ const hoisted = vi.hoisted(() => {
     images: [] as string[],
     branches: [] as (string | undefined)[],
     agents: [] as Array<{ pod: string; script: string }>,
-    shells: [] as Array<{ pod: string; events: string[]; closed: boolean; command: string[] }>,
+    shells: [] as Array<{
+      pod: string;
+      events: string[];
+      closed: boolean;
+      command: string[];
+      stdout: PassThrough;
+    }>,
   };
 });
 
@@ -128,9 +135,15 @@ vi.mock("../services/container-service.js", async (importOriginal) => {
         return { stdout, stdin, stderr: new PassThrough(), resize() {}, close() {} };
       }
       if (!args[2]?.tty) return fake.exec(...args);
-      const shell = { pod: args[0].id, events: [] as string[], closed: false, command: args[1] };
-      hoisted.shells.push(shell);
       const stdout = new PassThrough();
+      const shell = {
+        pod: args[0].id,
+        events: [] as string[],
+        closed: false,
+        command: args[1],
+        stdout,
+      };
+      hoisted.shells.push(shell);
       const stderr = new PassThrough();
       return {
         stdin: new Writable({
@@ -417,6 +430,108 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     }
   });
 
+  it("stops the exact orphaned turn even without a Redis terminal hint", async () => {
+    const { createSession, endSession } =
+      await import("../services/interactive-session-service.js");
+    const { recoverSessionTurns } = await import("../services/session-turn-service.js");
+    const { sessionPod } = await import("../services/session-pod.js");
+    const { getRuntime } = await import("../services/container-service.js");
+    const session = await createSession({
+      userId,
+      workspaceId,
+      agentRuntime: "codex",
+      repoUrl: "https://github.com/it-org/orphan",
+    });
+    await sessionPod(session, undefined, "turn");
+    const [turn] = await db
+      .insert(sessionChatTurns)
+      .values({ sessionId: session.id, requestId: randomUUID(), promptHash: "x", state: "running" })
+      .returning();
+    const kill = vi.spyOn(getRuntime(), "killRun").mockResolvedValueOnce(true);
+    try {
+      await recoverSessionTurns();
+      expect(kill).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          runId: turn.id,
+          signal: "TERM",
+          runDir: expect.stringContaining(turn.id),
+        }),
+      );
+    } finally {
+      kill.mockRestore();
+      await endSession(session.id);
+    }
+  });
+  it("recovers native attention on reconnect and records only sanitized output after verified completion", async () => {
+    const { createSession, endSession, listSessionChatEvents } =
+      await import("../services/interactive-session-service.js");
+    const { runHarnessSession } = await import("../services/session-harness-service.js");
+    const { latestSessionTurn } = await import("../services/session-turn-service.js");
+    const { getRuntime } = await import("../services/container-service.js");
+    vi.stubEnv("OPTIO_AGENT_TERMINAL", "true");
+    const session = await createSession({
+      userId,
+      workspaceId,
+      agentRuntime: "claude-code",
+      repoUrl: "https://github.com/it-org/pty",
+    });
+    const rt = getRuntime();
+    const start = vi.spyOn(rt, "startRun").mockResolvedValueOnce({ pid: 123, output: "" });
+    const output = new PassThrough();
+    const attach = vi.spyOn(rt, "attachRun").mockResolvedValueOnce({
+      output,
+      exit: Promise.resolve({ kind: "exited", code: 0 }),
+      close() {},
+    });
+    const path = "/ws/sessions/" + session.id + "/chat";
+    const chat = new Client(path);
+    let again: InstanceType<typeof Client> | undefined;
+    let running: Promise<unknown> | undefined;
+    try {
+      await chat.next((f) => f.type === "status");
+      running = runHarnessSession(session.id, "check the project");
+      output.write('{"type":"working"}\n{"type":"needs_input"}\n');
+      const blocked = await chat.next(
+        (f) => f.type === "agent_terminal" && f.state === "needs_input",
+      );
+      expect(start.mock.calls[0][1].script).toContain(
+        'terminal.mjs" claude-code ' + blocked.turnId,
+      );
+      await chat.close();
+      again = new Client(path);
+      await again.next(
+        (f) =>
+          f.type === "agent_terminal" && f.turnId === blocked.turnId && f.state === "needs_input",
+      );
+      output.end(
+        '{"type":"working"}\n{"type":"tool_use","text":"private-tool"}\n{"type":"tool_result","text":"private-tool"}\n{"type":"text","text":"Verified reply"}\n{"type":"done","inputTokens":12,"outputTokens":3,"model":"gpt-6.3-astra"}\n',
+      );
+      await running;
+      await again.next((f) => f.type === "agent_terminal" && f.state === "ended");
+      const saved = await listSessionChatEvents(session.id);
+      expect(saved.map((e) => e.content)).toEqual([
+        "check the project",
+        "Running a tool",
+        "Tool returned a result",
+        "Verified reply\n",
+      ]);
+      expect(JSON.stringify([saved, again.frames])).not.toContain("private-tool");
+      expect(await latestSessionTurn(session.id)).toMatchObject({
+        state: "completed",
+        usage: { inputTokens: 12, outputTokens: 3, costBasis: "estimated" },
+      });
+    } finally {
+      output.end();
+      await running;
+      await again?.close();
+      await chat.close();
+      start.mockRestore();
+      attach.mockRestore();
+      vi.unstubAllEnvs();
+      await endSession(session.id);
+    }
+  });
   it("shows safe tool activity without tool input, output or credentials in live or saved chat", async () => {
     const { createSession, endSession, listSessionChatEvents } =
       await import("../services/interactive-session-service.js");
@@ -618,6 +733,89 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     }
   });
 
+  it.each([true, false])(
+    "agent terminal attaches to exactly one live turn and never scans its output (auth disabled=%s)",
+    async (disabled) => {
+      const { createSession, endSession, getSession } =
+        await import("../services/interactive-session-service.js");
+      const { sessionPod } = await import("../services/session-pod.js");
+      const { claimSessionTurn, finishSessionTurn, requestTurnInterrupt, broadcastSessionChat } =
+        await import("../services/session-turn-service.js");
+      vi.stubEnv("OPTIO_AUTH_DISABLED", String(disabled));
+      vi.stubEnv("OPTIO_AGENT_TERMINAL", "true");
+      const session = await createSession({
+        userId: disabled ? undefined : userId,
+        workspaceId: disabled ? null : workspaceId,
+        repoUrl: "https://github.com/it-org/tty",
+        agentRuntime: "codex",
+      });
+      const claim = await claimSessionTurn(session.id, randomUUID(), "inspect the checkout");
+      if (!claim.accepted) throw new Error(claim.reason);
+      const turnId = claim.turn.id;
+      const path = `/ws/sessions/${session.id}/terminal?terminal=agent`;
+      const open = () => new Client(`${path}&turnId=${turnId}`);
+      const before = hoisted.shells.length;
+      const checkouts = hoisted.branches.length;
+      try {
+        expect((await new Client(path).closed).code).toBe(4400);
+        expect((await new Client(path + "&turnId=other").closed).code).toBe(4400);
+        await open().closed;
+        expect((await getSession(session.id))?.podId).toBeNull();
+        const pod = await sessionPod(session, undefined, "turn");
+        await new Client(path + "&turnId=" + randomUUID()).closed;
+        vi.stubEnv("OPTIO_AGENT_TERMINAL", "false");
+        await open().closed;
+        expect(hoisted.shells.length).toBe(before);
+        vi.stubEnv("OPTIO_AGENT_TERMINAL", "true");
+        const first = open();
+        await first.next((f) => f.type === "terminal_ready");
+        const tty = hoisted.shells[before];
+        expect(tty.command.join(" ")).toContain(`tmux -L optio-agent-${turnId} -N`);
+        expect(tty.command.join(" ")).toContain("unbind-key -a ; attach-session -E -t =agent");
+        expect(tty.command.join(" ")).not.toMatch(/new-session|checkout|bash/);
+        expect(hoisted.branches.length).toBe(checkouts);
+        first.send({ type: "resize", cols: 120, rows: 40 });
+        first.ws.send("yes");
+        await waitFor(() => tty.events.length === 2, "interactive input");
+        expect(tty.events).toEqual(["resize:120x40", "stdin:yes"]);
+        const raw = "https://github.com/it-org/tty/pull/1234";
+        const redraw = new Promise<string>((resolve) => {
+          first.ws.onmessage = (e) => resolve(Buffer.from(e.data).toString());
+        });
+        tty.stdout.write(raw + "\n");
+        expect(await redraw).toContain(raw);
+        broadcastSessionChat(session.id, { type: "agent_terminal", turnId, state: "ended" });
+        await first.closed;
+        await waitFor(() => tty.closed, "client detached at turn end");
+        const again = open();
+        await again.next((f) => f.type === "terminal_ready");
+        expect(hoisted.shells[before + 1].pod).toBe(tty.pod);
+        expect((await getSession(session.id))?.links).toEqual([]);
+        if (disabled) {
+          await requestTurnInterrupt(session.id, turnId);
+        } else {
+          const { createRepo, updateRepo } = await import("../services/repo-service.js");
+          const repo = await createRepo({
+            fullName: "it-org/tty",
+            repoUrl: session.repoUrl,
+            workspaceId,
+          });
+          await updateRepo(repo.id, { networkPolicy: "restricted" });
+        }
+        again.ws.send("must not reach terminal");
+        expect((await again.closed).code).toBe(4403);
+        expect(hoisted.shells[before + 1].events).toEqual([]);
+        await open().closed;
+        expect(hoisted.shells.length).toBe(before + 2);
+        expect((await getSession(session.id))?.podId).toBe(pod.id);
+      } finally {
+        await finishSessionTurn(turnId, false);
+        await endSession(session.id);
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("denies viewer, cross-workspace, non-owner, assistant and repo-less shells before provisioning", async () => {
     const { createSession, getSession } =
       await import("../services/interactive-session-service.js");
@@ -645,6 +843,10 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
       token: viewerToken,
     });
     expect((await viewer.closed).code).toBe(4403);
+    const agentPath = (id: string) =>
+      `/ws/sessions/${id}/terminal?terminal=agent&turnId=${randomUUID()}`;
+    const viewerAgent = new WsTestClient(wsBase + agentPath(owner.id), { token: viewerToken });
+    expect((await viewerAgent.closed).code).toBe(4403);
     for (const session of [
       owner,
       await createSession({ ...opts, workspaceId: (await insertWorkspace()).id }),
@@ -653,6 +855,7 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     ]) {
       const client = new Client(`/ws/sessions/${session.id}/terminal?terminal=1`);
       expect((await client.closed).code).toBe(4403);
+      expect((await new Client(agentPath(session.id)).closed).code).toBe(4403);
       expect((await getSession(session.id))!.podId).toBeNull();
     }
     expect(hoisted.shells.length).toBe(before);

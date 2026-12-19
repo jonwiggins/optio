@@ -1,59 +1,35 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LocalTranscriptEntry } from "@optio/shared";
 import { codexQuestions, codexReplyDisplayText } from "@optio/shared";
 import {
-  AlertCircle,
-  ArrowDown,
   Bell,
   Bot,
   Brain,
   ChevronDown,
   ChevronRight,
   CircleSlash,
-  FileText,
   FoldVertical,
-  Globe,
   Info,
-  ListChecks,
-  Pencil,
   ScrollText,
-  Search,
-  GitFork,
-  SlidersHorizontal,
-  Terminal,
   Undo2,
-  User,
   Wrench,
   MessagesSquare,
 } from "lucide-react";
-import { AgentIcon } from "@/components/brand-icon";
+import { ToolRow } from "../work-detail/tool-row";
+import {
+  ConversationColumn,
+  ConversationToolbar,
+  LatestButton,
+  MessageRow,
+  formatChatTime as formatTime,
+} from "../work-detail/conversation";
 import { cn } from "@/lib/utils";
 import { LogMarkdown } from "@/components/log-markdown";
 import { SessionExport } from "../work-detail/session-export";
 import { SearchField } from "../ui/search-field";
-import { ChatDisplayControls, useChatDisplay } from "./chat-display-controls";
-
-const TOOL_ICONS: Record<string, typeof Wrench> = {
-  Bash: Terminal,
-  Read: FileText,
-  Write: FileText,
-  Edit: Pencil,
-  NotebookEdit: Pencil,
-  Grep: Search,
-  Glob: Search,
-  WebFetch: Globe,
-  WebSearch: Globe,
-  Agent: GitFork,
-  Task: GitFork,
-  // Codex (codex-transcript.ts names its calls these)
-  Shell: Terminal,
-  exec: Terminal,
-  Patch: Pencil,
-  Plan: ListChecks,
-  ViewImage: FileText,
-};
+import { useChatDisplay } from "./chat-display-controls";
 
 /** How a `system` entry reads: what put it there, and its icon. */
 const SYSTEM_TURNS: Record<string, { label: string; icon: typeof Info; collapse?: boolean }> = {
@@ -200,13 +176,6 @@ export function stepsSummary(items: TranscriptItem[]): string {
     .join(" · ");
 }
 
-function formatTime(at: string | null): string {
-  if (!at) return "";
-  const d = new Date(at);
-  if (isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
 /**
  * The conversation of an agent session, as a reading column: prompts,
  * replies (markdown), tool calls with their results folded underneath,
@@ -220,7 +189,15 @@ export function TranscriptView({
   runtime,
   className,
   compact = false,
+  progress,
+  tools,
+  empty,
+  working = live,
 }: {
+  progress?: ReactNode;
+  tools?: ReactNode;
+  empty?: ReactNode;
+  working?: boolean;
   entries: LocalTranscriptEntry[];
   live: boolean;
   runtime: string | null | undefined;
@@ -250,7 +227,7 @@ export function TranscriptView({
   useEffect(() => {
     const el = scrollRef.current;
     const column = columnRef.current;
-    if (!el || !column) return;
+    if (!el || !column || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => {
       if (stickToBottom.current) el.scrollTop = el.scrollHeight;
       setShowLatest(el.scrollHeight - el.scrollTop - el.clientHeight >= 48);
@@ -288,7 +265,12 @@ export function TranscriptView({
   }
   const stepsCount = blocks.reduce((n, b) => n + (b.kind === "steps" ? 1 : 0), 0);
   const displayControls = (
-    <>
+    <ConversationToolbar
+      compact={compact}
+      search={search}
+      onSearch={() => (search ? closeSearch() : setSearch(true))}
+    >
+      {tools}
       {stepsCount > 0 && (
         <button
           type="button"
@@ -298,19 +280,6 @@ export function TranscriptView({
           {allSteps ? "Collapse" : "Expand"} all steps
         </button>
       )}
-      <button
-        title="Search conversation"
-        aria-label="Search conversation"
-        aria-expanded={search}
-        className="rounded p-1 text-text-muted hover:bg-bg-hover"
-        onClick={(e) => {
-          if (compact) e.currentTarget.closest("details")?.removeAttribute("open");
-          if (search) closeSearch();
-          else setSearch(true);
-        }}
-      >
-        <Search className="h-3.5 w-3.5" />
-      </button>
       <SessionExport
         entries={() =>
           entries.map((entry) => ({
@@ -320,8 +289,7 @@ export function TranscriptView({
           }))
         }
       />
-      <ChatDisplayControls className="ml-auto" />
-    </>
+    </ConversationToolbar>
   );
 
   if (entries.length === 0) {
@@ -332,17 +300,22 @@ export function TranscriptView({
           className,
         )}
       >
-        <span className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/15 bg-primary/10 text-primary">
-          <MessagesSquare className="w-5 h-5" />
-        </span>
-        <p className="font-medium text-text-heading">
-          {live ? "Your conversation starts here" : "No conversation recorded"}
-        </p>
-        <p className="max-w-xs text-xs leading-relaxed">
-          {live
-            ? "Messages and activity appear as the agent works. You can switch to Terminal at any time."
-            : "Switch to Terminal to view this session’s output."}
-        </p>
+        {tools}
+        {empty ?? (
+          <>
+            <span className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/15 bg-primary/10 text-primary">
+              <MessagesSquare className="w-5 h-5" />
+            </span>
+            <p className="font-medium text-text-heading">
+              {live ? "Your conversation starts here" : "No conversation recorded"}
+            </p>
+            <p className="max-w-xs text-xs leading-relaxed">
+              {live
+                ? "Messages and activity appear as the agent works."
+                : "Switch to Terminal to view this session’s output."}
+            </p>
+          </>
+        )}
       </div>
     );
   }
@@ -358,35 +331,7 @@ export function TranscriptView({
       }}
       className={cn("relative h-full min-h-0 flex flex-col bg-bg", className)}
     >
-      {compact ? (
-        <details
-          className="absolute right-3 top-2 z-20"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.currentTarget.open = false;
-              e.currentTarget.querySelector("summary")?.focus();
-            }
-          }}
-        >
-          <summary
-            aria-label="Chat display settings"
-            title="Chat display settings"
-            className="ml-auto flex h-6 w-6 cursor-pointer list-none items-center justify-center rounded-md border border-border/70 bg-bg-card text-text-muted hover:text-text [&::-webkit-details-marker]:hidden"
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-          </summary>
-          <div className="mt-1 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2 rounded-lg border border-border bg-bg-card p-2 shadow-lg">
-            {displayControls}
-          </div>
-        </details>
-      ) : (
-        <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 @xl:px-5 py-1.5 border-b border-border/40 bg-bg-card/15">
-          <span className="hidden @md:inline text-[11px] font-medium text-text-muted">
-            Conversation
-          </span>
-          {displayControls}
-        </div>
-      )}
+      {displayControls}
       {search && (
         <div className="flex items-center gap-2 px-3 py-2">
           <SearchField
@@ -430,11 +375,11 @@ export function TranscriptView({
         className="flex-1 min-h-0 overflow-y-auto overscroll-contain outline-none"
         data-testid="local-transcript"
       >
-        <div
-          ref={columnRef}
-          className={cn("mx-auto px-4 @xl:px-6 flex flex-col gap-5", compact ? "py-3" : "py-6")}
+        <ConversationColumn
+          columnRef={columnRef}
+          compact={compact}
           style={display.style}
-          data-testid="local-transcript-column"
+          testId="local-transcript-column"
         >
           {blocks.map((block) =>
             block.kind === "steps" ? (
@@ -444,7 +389,7 @@ export function TranscriptView({
                 key={`steps-${itemSeq(block.items[0]!)}-${allSteps}`}
                 items={block.items}
                 defaultOpen={allSteps}
-                working={live && block === blocks[blocks.length - 1]}
+                working={working && block === blocks[blocks.length - 1]}
               />
             ) : (
               <TranscriptItemRow key={itemSeq(block.item)} item={block.item} runtime={runtime} />
@@ -453,15 +398,13 @@ export function TranscriptView({
           {live && !compact && (
             <div className="flex items-center gap-2 text-[0.85em] text-text-muted py-2 pl-10">
               <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-              Session in progress
+              {progress ?? "Session in progress"}
             </div>
           )}
-        </div>
+        </ConversationColumn>
       </div>
       {showLatest && !needle && (
-        <button
-          type="button"
-          aria-label="Scroll to latest message"
+        <LatestButton
           onClick={() => {
             const el = scrollRef.current;
             if (!el) return;
@@ -469,11 +412,7 @@ export function TranscriptView({
             el.scrollTop = el.scrollHeight;
             setShowLatest(false);
           }}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-bg-card px-3 py-2 text-xs font-medium text-primary shadow-lg hover:bg-bg-hover"
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          Latest
-        </button>
+        />
       )}
     </div>
   );
@@ -495,6 +434,15 @@ function TranscriptItemRow({
   if (item.kind === "tool") return <ToolCallRow use={item.use} result={item.result} />;
   const entry = item.entry;
   if (entry.kind === "thinking") return <ThinkingRow entry={entry} />;
+  if (entry.role === "system" && entry.isError)
+    return (
+      <div
+        role="alert"
+        className="ml-10 whitespace-pre-wrap break-words rounded-lg border border-error/30 bg-error/5 px-3 py-2 text-sm text-error"
+      >
+        {entry.text}
+      </div>
+    );
   if (entry.role === "system") return <SystemRow entry={entry} />;
   if (entry.role === "user") {
     return entry.source === "prompt" ? <PromptRow entry={entry} /> : <UserRow entry={entry} />;
@@ -560,20 +508,9 @@ function StepsRow({
 
 const UserRow = memo(function UserRow({ entry }: { entry: LocalTranscriptEntry }) {
   return (
-    <div className="flex gap-3" data-role="user">
-      <span className="mt-1 shrink-0 w-7 h-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-        <User className="w-3.5 h-3.5" />
-      </span>
-      <div className="min-w-0 flex-1 rounded-2xl rounded-tl-md bg-primary/5 border border-primary/15 px-4 py-3">
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <span className="text-[0.85em] font-medium text-primary">You</span>
-          <span className="text-[0.77em] text-text-muted tabular-nums">{formatTime(entry.at)}</span>
-        </div>
-        <div className="text-[1em] leading-relaxed whitespace-pre-wrap break-words text-text">
-          {codexReplyDisplayText(entry.text)}
-        </div>
-      </div>
-    </div>
+    <MessageRow user at={entry.at}>
+      {codexReplyDisplayText(entry.text)}
+    </MessageRow>
   );
 });
 
@@ -669,23 +606,9 @@ const AssistantRow = memo(function AssistantRow({
   nested: boolean;
 }) {
   return (
-    <div className="flex gap-3" data-role="assistant">
-      {!nested && (
-        <span
-          aria-hidden="true"
-          className="mt-1 shrink-0 w-7 h-7 rounded-lg border border-border/70 bg-bg-card flex items-center justify-center"
-        >
-          <AgentIcon runtime={runtime} colored className="size-4" />
-        </span>
-      )}
-      <div className="min-w-0 flex-1 py-1">
-        <div className="mb-2 flex items-center gap-2 text-[0.85em]">
-          <span className="font-medium text-text-heading">Agent</span>
-          <span className="text-[0.9em] text-text-muted tabular-nums">{formatTime(entry.at)}</span>
-        </div>
-        <LogMarkdown content={entry.text} className="chat-md text-text/90" breaks />
-      </div>
-    </div>
+    <MessageRow runtime={runtime} nested={nested} at={entry.at}>
+      <LogMarkdown content={entry.text} className="chat-md text-text/90" breaks />
+    </MessageRow>
   );
 });
 
@@ -722,68 +645,15 @@ const ToolCallRow = memo(function ToolCallRow({
 }) {
   const [open, setOpen] = useState(false);
   const toolName = use?.toolName ?? "Tool result";
-  const Icon = (use && TOOL_ICONS[use.toolName ?? ""]) ?? Wrench;
-  const isError = result?.isError === true;
-  const hasBody = !!(use?.detail || result);
   return (
-    <div
-      className={cn(
-        "ml-10 rounded-lg border overflow-hidden",
-        isError ? "border-error/40" : "border-border/60",
-      )}
-      data-role="tool"
-    >
-      <button
-        type="button"
-        onClick={() => hasBody && setOpen((v) => !v)}
-        className="flex items-center gap-2 w-full px-3 py-1.5 text-left bg-bg-card/60 hover:bg-bg-card-hover transition-colors"
-        aria-expanded={open}
-      >
-        {hasBody ? (
-          open ? (
-            <ChevronDown className="w-3 h-3 text-text-muted/50 shrink-0" />
-          ) : (
-            <ChevronRight className="w-3 h-3 text-text-muted/50 shrink-0" />
-          )
-        ) : (
-          <span className="w-3 h-3 shrink-0" />
-        )}
-        {isError ? (
-          <AlertCircle className="w-3 h-3 text-error shrink-0" />
-        ) : (
-          <Icon className="w-3 h-3 text-primary shrink-0" />
-        )}
-        <span
-          className={cn(
-            "text-[0.85em] font-medium shrink-0",
-            isError ? "text-error" : "text-primary",
-          )}
-        >
-          {toolName}
-        </span>
-        <span className="text-[0.85em] font-mono text-text-muted truncate flex-1 min-w-0">
-          {use?.text}
-        </span>
-      </button>
-      {open && (
-        <div className="border-t border-border/40 bg-bg divide-y divide-border/40">
-          {use?.detail && (
-            <pre className="px-3 py-2 text-[0.85em] leading-relaxed font-mono text-text-muted/80 whitespace-pre-wrap break-all max-h-72 overflow-auto">
-              {use.detail}
-            </pre>
-          )}
-          {result && (
-            <pre
-              className={cn(
-                "px-3 py-2 text-[0.85em] leading-relaxed font-mono whitespace-pre-wrap break-all max-h-96 overflow-auto",
-                isError ? "text-error/80" : "text-text-muted/70",
-              )}
-            >
-              {result.text || "(no output)"}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
+    <ToolRow
+      toolName={toolName}
+      summary={use?.text}
+      detail={use?.detail}
+      result={result ? result.text || "(no output)" : null}
+      isError={result?.isError === true}
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+    />
   );
 });

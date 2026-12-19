@@ -1358,6 +1358,19 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("configures the credential helper before the run's first git network operation", () => {
+    // On a freshly cloned pod the checkout carries no [credential] section
+    // and root's global config has no helper (repo init registers it for
+    // the agent user only), so a fetch before the helper is configured has
+    // no credentials at all — and the run dies before the agent starts.
+    const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });
+    const helperAt = script.indexOf(
+      "git config --local credential.helper '/usr/local/bin/optio-git-credential'",
+    );
+    expect(helperAt).toBeGreaterThan(-1);
+    expect(helperAt).toBeLessThan(script.indexOf("git fetch origin"));
+  });
+
   it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {
     const script = buildTaskStartScript(
       taskId,

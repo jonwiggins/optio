@@ -28,7 +28,15 @@ Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled 
 
 ## Working in a session on the web
 
-**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The session sidebar still has the controls for the current machine or pod sessions.
+Local and pod agent chats share the same conversation view. Expand steps to see intermediate messages and tool calls, or search the conversation to find text inside collapsed steps. Repository pods record generic tool notices to keep commands and their output private.
+
+**Live pod terminals (opt-in).** Set `OPTIO_AGENT_TERMINAL=true` on every API replica and use an agent image with Node, tmux and the selected CLI. Open repository work with **Codex** or **Claude Code** and **Waits for me**. Choose **Start** or send a message, then use the **Chat / Terminal** switch. Terminal connects to the running CLI. **Open terminal here** still opens a separate shell in the same checkout. Ask Optio, scheduled jobs, automated tasks and other runtimes keep their existing runners.
+
+Only a session owner with write access can control the agent terminal. Its screen can contain sensitive output. Optio keeps it out of the chat log and link scanner. Return to Chat for queued messages and controller approvals. Open Terminal for native questions, setup, sign-in and folder trust. Each turn gets a fresh CLI home, so the CLI can ask again. Switching views or reconnecting during a turn preserves the process. Closing the tab does not stop it.
+
+Each message starts a supervised turn in the session checkout with a fresh permission and budget check. The session keeps chat history between turns. The CLI process ends with its turn. Codex reports a turn completion in its transcript. Claude Code supplies a Stop hook matched to the root transcript. Optio requires that signal and a successful supervisor exit, and estimates cost when the model has known token rates. Silence can trigger a warning after 90 seconds. It cannot complete a turn. After 20 minutes the supervisor stops the process. A lost pod or expired API lease interrupts the turn without automatically repeating the prompt. Review the checkout before retrying. A finished turn says nothing about whether a PR has passed CI or merged.
+
+**Switch work** opens a searchable list from a session, review, or recurring definition. Search by name, runtime, location, status, ticket, or exit condition. For example, search for `until merged` to find work that follows a pull request. The Sessions sidebar gathers Local terminals, pod sessions, Tasks, Job runs and persistent agents. An open PR review appears alongside them. Find other reviews under Pull requests and recurring definitions under Work. Search and keyboard navigation stay available as you move between session types.
 
 | Work                                    | Where to look                              | What stays specific to this work                                                  |
 | --------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------- |
@@ -40,7 +48,7 @@ Presets seed common shapes — **Open a PR**, **Interactive chat**, **Scheduled 
 | Persistent agent                        | Inbox and Live activity under Chat         | Messages wake the agent. Turns and Config retain history and settings             |
 | Recurring Task, Job or Local automation | Open a prior run from its definition       | Triggers, scheduling and edits belong to the definition                           |
 
-Drag the divider or use its arrow keys to adjust the panes. On narrow screens the pane labels become buttons. Switching panes keeps the session mounted. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
+Use the buttons beside the session title to switch views. A run opens with the session at full width. On wider screens, choose **Split** to see both views together and drag the divider or use its arrow keys to adjust their widths. Switching views keeps the session mounted, including its draft and any open terminal. In message fields, Enter sends and Shift + Enter adds a line. A shell still receives terminal input directly.
 
 Task and Job links follow the latest Local attempt by default. Use the session picker to inspect an earlier attempt. Its URL includes `?session=<terminal-id>`. The terminal controls act on that attempt, while the run header still refers to the run. **Open current session** returns to following retries.
 
