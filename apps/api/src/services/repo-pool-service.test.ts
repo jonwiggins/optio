@@ -169,7 +169,7 @@ import {
   type RepoPod,
 } from "./repo-pool-service.js";
 import { repoPodEnv, buildTaskStartScript } from "./repo-pool-service.js";
-import { superviseAgent } from "../utils/pod-env.js";
+import { REPO_READY_MARKER_SETUP, superviseAgent } from "../utils/pod-env.js";
 
 const REPO_URL = "https://github.com/org/repo";
 
@@ -1341,15 +1341,14 @@ describe("the task start script (the run protocol)", () => {
   const env = { OPTIO_REPO_URL: "https://github.com/o/r", OPTIO_REPO_BRANCH: "main" };
   const agent = ["export X='1'", "claude -p --output-format stream-json"];
 
-  it("gates on the pod-scoped marker and keeps the flat marker for pods from previous versions", () => {
+  it("gates on the marker protocol the pod's init script speaks", () => {
     const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });
+    expect(script).toContain(REPO_READY_MARKER_SETUP[0]);
+    expect(script).toContain(REPO_READY_MARKER_SETUP[1]);
     expect(script).toContain(
-      'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then OPTIO_READY_MARKER_FILE="/workspace/.ready-$(hostname)"; else OPTIO_READY_MARKER_FILE="/workspace/.ready"; fi',
+      "for i in $(seq 1 ${REPO_INIT_TIMEOUT_SECS}); do optio_ready_marker_ready && break; sleep 1; done",
     );
-    expect(script).toContain(
-      'for i in $(seq 1 ${REPO_INIT_TIMEOUT_SECS}); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
-    );
-    expect(script).toContain('[ -f "$OPTIO_READY_MARKER_FILE" ] ||');
+    expect(script).toContain("optio_ready_marker_ready ||");
     expect(script).not.toContain("[ -f /workspace/.ready ]");
     expect(script).not.toContain('[ -f "/workspace/.ready-$(hostname)" ]');
     // The marker mode is chosen before run env exports, so a run env cannot

@@ -28,9 +28,9 @@ import {
   superviseAgent,
 } from "@optio/container-runtime";
 import { runHome } from "./harness-config.js";
-import { READY_MARKER_SETUP } from "./ready-marker.js";
+import { READY_MARKER_SETUP, REPO_READY_MARKER_SETUP } from "./ready-marker.js";
 
-export { READY_MARKER_SETUP };
+export { READY_MARKER_SETUP, REPO_READY_MARKER_SETUP };
 
 // The run protocol's script fragments (docs/plans/scale-out.md §1) live with
 // the runtimes that run them (packages/container-runtime/src/run-protocol.ts)

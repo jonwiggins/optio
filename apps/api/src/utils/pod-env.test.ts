@@ -25,6 +25,7 @@ import {
   killRunScript,
   POOLED_CHECKOUT_DIR,
   READY_MARKER_SETUP,
+  REPO_READY_MARKER_SETUP,
   RUN_FILES,
   RUN_STARTED_MARKER,
   RUN_WORK_SETUP_COMMANDS,
@@ -602,6 +603,49 @@ describe("the pod readiness marker across versions", () => {
 
   it("a pod from the previous version (no marker env) keeps its flat marker", () => {
     expect(markerPath({})).toBe("/workspace/.ready");
+  });
+
+  const repoMarker = (env: Record<string, string>, initScript: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-repo-marker-"));
+    try {
+      const path = join(dir, "repo-init.sh");
+      writeFileSync(path, initScript);
+      const setup = REPO_READY_MARKER_SETUP.map((line) =>
+        line.replaceAll("/opt/optio/repo-init.sh", path),
+      );
+      return execFileSync(
+        "bash",
+        [
+          "-c",
+          [
+            ...setup,
+            'printf "%s:%s" "$OPTIO_READY_MARKER_FILE" "${OPTIO_READY_MARKER_SAME_POD:-}"',
+          ].join("\n"),
+        ],
+        { env: { PATH: process.env.PATH ?? "", ...env } },
+      ).toString();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("a repo pod whose image init predates pod-scoped markers gates on the flat marker for its own init", () => {
+    expect(
+      repoMarker({ OPTIO_READY_MARKER: "pod-scoped" }, "#!/bin/bash\ntouch /workspace/.ready\n"),
+    ).toBe("/workspace/.ready:1");
+  });
+
+  it("a repo pod whose image init supports pod-scoped markers gates on its hostname marker", () => {
+    expect(
+      repoMarker(
+        { OPTIO_READY_MARKER: "pod-scoped" },
+        '#!/bin/bash\nif [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; fi\n',
+      ),
+    ).toBe(`/workspace/.ready-${hostname()}:0`);
+  });
+
+  it("a running repo pod from the previous version keeps its unguarded flat marker", () => {
+    expect(repoMarker({}, "#!/bin/bash\ntouch /workspace/.ready\n")).toBe("/workspace/.ready:0");
   });
 });
 

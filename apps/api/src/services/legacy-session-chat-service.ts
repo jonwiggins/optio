@@ -20,7 +20,7 @@ import { getPod } from "./agent-pod-pool.js";
 import { eq, and, isNull, sql } from "drizzle-orm";
 import { logger } from "../logger.js";
 import { parseClaudeEvent } from "./agent-event-parser.js";
-import { READY_MARKER_SETUP } from "../utils/pod-env.js";
+import { REPO_READY_MARKER_SETUP } from "../utils/pod-env.js";
 import {
   buildClaudeChatCommand,
   inspectClaudeLine,
@@ -42,9 +42,9 @@ export function buildLegacySessionChatTurnScript(input: {
   return [
     "set -e",
     // Wait for repo to be ready
-    ...READY_MARKER_SETUP,
-    'for i in $(seq 1 30); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
-    '[ -f "$OPTIO_READY_MARKER_FILE" ] || { echo "Repo not ready"; exit 1; }',
+    ...REPO_READY_MARKER_SETUP,
+    "for i in $(seq 1 30); do optio_ready_marker_ready && break; sleep 1; done",
+    'optio_ready_marker_ready || { echo "Repo not ready"; exit 1; }',
     `cd ${shellQuote(worktreePath)}`,
     // Set auth env vars for the Claude process
     ...Object.entries(authEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),

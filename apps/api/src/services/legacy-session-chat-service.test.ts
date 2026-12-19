@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../db/client.js", () => ({ db: {} }));
 
-import { READY_MARKER_SETUP } from "../utils/pod-env.js";
+import { REPO_READY_MARKER_SETUP } from "../utils/pod-env.js";
 import { buildLegacySessionChatTurnScript } from "./legacy-session-chat-service.js";
 
 describe("legacy session chat turn script readiness gate", () => {
@@ -17,15 +17,14 @@ describe("legacy session chat turn script readiness gate", () => {
       resumeSessionId: null,
     });
 
-  it("selects the pod-scoped marker and keeps the flat marker for pods from previous versions", () => {
+  it("gates on the marker protocol the pod's init script speaks", () => {
     const script = build();
-    expect(script).toContain(READY_MARKER_SETUP[0]);
+    expect(script).toContain(REPO_READY_MARKER_SETUP[0]);
+    expect(script).toContain(REPO_READY_MARKER_SETUP[1]);
     expect(script).toContain(
-      'for i in $(seq 1 30); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
+      "for i in $(seq 1 30); do optio_ready_marker_ready && break; sleep 1; done",
     );
-    expect(script).toContain(
-      '[ -f "$OPTIO_READY_MARKER_FILE" ] || { echo "Repo not ready"; exit 1; }',
-    );
+    expect(script).toContain('optio_ready_marker_ready || { echo "Repo not ready"; exit 1; }');
     expect(script).not.toContain("[ -f /workspace/.ready ]");
     expect(script).not.toContain('[ -f "/workspace/.ready-$(hostname)" ]');
   });

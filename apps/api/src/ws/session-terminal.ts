@@ -8,7 +8,7 @@ import {
   addSessionLinks,
 } from "../services/interactive-session-service.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
-import { POOLED_CHECKOUT_DIR, READY_MARKER_SETUP } from "../utils/pod-env.js";
+import { POOLED_CHECKOUT_DIR, REPO_READY_MARKER_SETUP } from "../utils/pod-env.js";
 import { getPod, podHandle } from "../services/agent-pod-pool.js";
 import { logger } from "../logger.js";
 import { shellQuote, createPodLinkScanner } from "@optio/shared";
@@ -66,9 +66,9 @@ export function buildSessionTerminalSetupScript(input: {
       : [
           "set -e",
           // Wait for repo to be ready
-          ...READY_MARKER_SETUP,
-          'for i in $(seq 1 60); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done',
-          '[ -f "$OPTIO_READY_MARKER_FILE" ] || { echo "Repo not ready"; exit 1; }',
+          ...REPO_READY_MARKER_SETUP,
+          "for i in $(seq 1 60); do optio_ready_marker_ready && break; sleep 1; done",
+          'optio_ready_marker_ready || { echo "Repo not ready"; exit 1; }',
           // Acquire repo lock for worktree setup
           "exec 9>/workspace/.repo-lock",
           "flock 9",
