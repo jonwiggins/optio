@@ -7,6 +7,7 @@ vi.mock("../db/client.js", () => ({
     insert: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
+    transaction: (run: (tx: typeof db) => Promise<unknown>) => run(db),
   },
 }));
 
@@ -437,9 +438,10 @@ describe("connection-service", () => {
             }),
           };
         }
-        // assignment inserts (no returning needed)
         return {
-          values: vi.fn().mockResolvedValue(undefined),
+          values: vi
+            .fn()
+            .mockReturnValue({ returning: vi.fn().mockResolvedValue([makeAssignmentRow()]) }),
         };
       });
 
@@ -599,7 +601,7 @@ describe("connection-service", () => {
       const result = await updateAssignment("assign-1", { permission: "write" });
 
       expect(capturedSet.permission).toBe("write");
-      expect(result.permission).toBe("write");
+      expect(result?.permission).toBe("write");
     });
   });
 
