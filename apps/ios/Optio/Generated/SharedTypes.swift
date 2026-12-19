@@ -3787,6 +3787,7 @@ public enum PresetImageId: String, Codable, Hashable, Sendable, CaseIterable {
     case base = "base"
     case dart = "dart"
     case dind = "dind"
+    case dotnet = "dotnet"
     case full = "full"
     case go = "go"
     case node = "node"
@@ -3796,7 +3797,7 @@ public enum PresetImageId: String, Codable, Hashable, Sendable, CaseIterable {
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [PresetImageId] = [.base, .dart, .dind, .full, .go, .node, .python, .ruby, .rust]
+    public static let allCases: [PresetImageId] = [.base, .dart, .dind, .dotnet, .full, .go, .node, .python, .ruby, .rust]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)

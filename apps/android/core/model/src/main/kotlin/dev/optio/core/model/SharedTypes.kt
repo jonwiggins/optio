@@ -1794,6 +1794,7 @@ enum class PresetImageId(override val raw: String) : RawEnum {
     BASE("base"),
     DART("dart"),
     DIND("dind"),
+    DOTNET("dotnet"),
     FULL("full"),
     GO("go"),
     NODE("node"),
