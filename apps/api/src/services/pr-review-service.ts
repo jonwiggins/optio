@@ -55,6 +55,13 @@ import { determineCheckStatus } from "../workers/pr-watcher-worker.js";
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
 
+export class ReviewLaunchConflictError extends Error {
+  constructor(message = "PR review changed before launch") {
+    super(message);
+    this.name = "ReviewLaunchConflictError";
+  }
+}
+
 // ── Transition helper ───────────────────────────────────────────────────────
 
 export async function transitionPrReview(
@@ -575,7 +582,11 @@ export async function enqueueReviewRun(
     prContext?: Awaited<ReturnType<typeof fetchPrContext>>;
     repoConfig?: RepoConfigLike;
     createdBy?: string;
+    /** Event trigger for the parent transition; defaults to launch_<kind>. */
+    trigger?: string;
     controllerGrant?: ReviewControllerGrant;
+    expectedVersion?: Date;
+    expectedState?: PrReviewState;
   },
 ): Promise<PrReviewRun> {
   if (opts.id) {
@@ -584,9 +595,14 @@ export async function enqueueReviewRun(
       if (existing.state === PrReviewRunState.QUEUED) {
         const parent = await getPrReview(prReviewId);
         if (parent && parent.state !== PrReviewState.REVIEWING)
-          await transitionPrReview(prReviewId, PrReviewState.REVIEWING, `launch_${kind}`, {
-            runId: existing.id,
-          });
+          await transitionPrReview(
+            prReviewId,
+            PrReviewState.REVIEWING,
+            opts.trigger ?? `launch_${kind}`,
+            {
+              runId: existing.id,
+            },
+          );
         const { prReviewRunQueue } = await import("../workers/pr-review-worker.js");
         await prReviewRunQueue.add(
           "process-pr-review-run",
@@ -734,12 +750,56 @@ export async function enqueueReviewRun(
       trigger: "launch_chat",
       timestamp: new Date().toISOString(),
     }).catch(() => {});
+  } else if (opts.expectedState && opts.expectedVersion) {
+    const expectedState = opts.expectedState;
+    const expectedVersion = opts.expectedVersion;
+    const trigger = opts.trigger ?? `launch_${kind}`;
+    run = await db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(prReviews)
+        .set({ state: PrReviewState.REVIEWING, updatedAt: new Date() })
+        .where(
+          and(
+            eq(prReviews.id, review.id),
+            eq(prReviews.state, expectedState),
+            updatedAtMatches(prReviews.updatedAt, expectedVersion),
+          ),
+        )
+        .returning({ id: prReviews.id });
+      if (!claimed) throw new ReviewLaunchConflictError();
+      const [inserted] = await tx.insert(prReviewRuns).values(values).returning();
+      await tx.insert(prReviewEvents).values({
+        prReviewId,
+        runId: inserted.id,
+        fromState: expectedState,
+        toState: PrReviewState.REVIEWING,
+        trigger,
+        message: null,
+        userId: null,
+      });
+      return inserted;
+    });
+    await publishEvent({
+      type: "pr_review:state_changed" as never,
+      prReviewId,
+      fromState: expectedState,
+      toState: PrReviewState.REVIEWING,
+      trigger,
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
+    await enqueueReconcile(
+      { kind: "pr-review", id: prReviewId },
+      { reason: `transition:${PrReviewState.REVIEWING}` },
+    ).catch(() => {});
   } else {
     [run] = await db.insert(prReviewRuns).values(values).returning();
     if (review.state !== PrReviewState.REVIEWING) {
-      await transitionPrReview(prReviewId, PrReviewState.REVIEWING, `launch_${kind}`, {
-        runId: run.id,
-      });
+      await transitionPrReview(
+        prReviewId,
+        PrReviewState.REVIEWING,
+        opts.trigger ?? `launch_${kind}`,
+        { runId: run.id },
+      );
     }
   }
   // Pin the fresh head_sha if it drifted.

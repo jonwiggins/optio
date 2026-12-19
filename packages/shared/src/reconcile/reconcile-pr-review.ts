@@ -106,7 +106,7 @@ export function reconcilePrReview(snapshot: WorldSnapshot): PrReviewAction {
     case PrReviewState.SUBMITTED:
       return decideSubmitted(snapshot);
     case PrReviewState.FAILED:
-      return { kind: "noop", reason: "failed_awaiting_retry" };
+      return decideFailed(snapshot);
     case PrReviewState.CANCELLED:
       return { kind: "noop", reason: "terminal_cancelled" };
     default:
@@ -311,6 +311,28 @@ function decideSubmitted(snapshot: WorldSnapshot): PrReviewAction {
     };
   }
   return { kind: "noop", reason: "submitted_stable" };
+}
+
+function decideFailed(snapshot: WorldSnapshot): PrReviewAction {
+  if (snapshot.run.kind !== "pr-review") return { kind: "noop", reason: "wrong_kind" };
+  if (!snapshot.settings.reviewEnabled) return { kind: "noop", reason: "auto_review_disabled" };
+  const spec = snapshot.run.spec;
+  const status = snapshot.run.status;
+  const transient = status.errorMessage?.startsWith("RunStartError") ?? false;
+  if (
+    transient &&
+    spec.origin === "auto" &&
+    !spec.userEngaged &&
+    status.recentAutoRereviewCount < spec.maxAutoRereviews
+  ) {
+    return {
+      kind: "launchReviewRun",
+      runKind: "rereview",
+      trigger: "auto_relaunch_transient_start_failure",
+      reason: "failed_transient_start_relaunch",
+    };
+  }
+  return { kind: "noop", reason: "failed_awaiting_retry" };
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
