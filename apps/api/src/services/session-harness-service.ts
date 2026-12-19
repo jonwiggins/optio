@@ -213,6 +213,7 @@ export async function runHarnessSession(
       fullPrompt,
       session.workspaceId,
       session.userId,
+      session.assistant ? undefined : { sessionId },
     );
     if (runtime === "gemini") env.OPTIO_GEMINI_APPROVAL_MODE ||= "yolo";
     Object.assign(

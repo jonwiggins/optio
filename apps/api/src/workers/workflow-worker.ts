@@ -323,7 +323,7 @@ export function startWorkflowWorker() {
           ...picked.env,
           ...(command
             ? { OPTIO_COMMAND: rendered }
-            : await pooledAgentEnv(workflow, rendered, workspaceId, workflowUserId)),
+            : await pooledAgentEnv(workflow, rendered, workspaceId, workflowUserId, "job")),
         };
 
         // The agent's environment: the workspace's MCP servers, connections,

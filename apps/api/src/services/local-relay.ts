@@ -79,6 +79,7 @@ const WS_CLOSED = 3;
 export interface HostCapabilities {
   /** It can supply a Claude OAuth token on request. */
   claudeCredentials: boolean;
+  codexCredentials?: boolean;
   /** It answers `transcript-request`. */
   transcriptBackfill: boolean;
   subagentBackfill: boolean;
@@ -96,6 +97,7 @@ export interface HostCapabilities {
 
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "claudeCredentials",
+  "codexCredentials",
   "transcriptBackfill",
   "subagentBackfill",
   "manageDirs",
@@ -157,6 +159,7 @@ export function isLocalClusterEnabled(): boolean {
 // ── Owner side: daemons, viewers, grids ──────────────────────────────────────
 
 interface DaemonConn {
+  verifiedWorkspaceId?: string | null;
   hostId: string;
   userId: string | null;
   socket: RelaySocket;
@@ -280,6 +283,7 @@ export function registerDaemon(
   userId: string | null,
   socket: RelaySocket,
   capabilities: Partial<HostCapabilities> = {},
+  verifiedWorkspaceId?: string | null,
 ): void {
   const existing = daemonsByHost.get(hostId);
   if (existing && existing.socket !== socket) {
@@ -295,6 +299,7 @@ export function registerDaemon(
     userId,
     socket,
     caps: toCapabilities(capabilities),
+    verifiedWorkspaceId,
     holder: `${INSTANCE_ID}#${randomUUID().slice(0, 8)}`,
     claimed: false,
     dropped: false,
@@ -509,6 +514,20 @@ export const hostCanBackfillTranscripts = can("transcriptBackfill");
 export const hostCanUseModelProviders = can("modelProviders");
 /** Whether the host's connected daemon answers its terminals' queries itself (false when offline). */
 export const hostAnswersQueries = can("answersQueries");
+
+/** The exact verified connection, even if the host row was later re-registered elsewhere. */
+export function pairedCodexConnection(
+  hostId: string,
+  userId: string | null,
+  workspaceId: string | null,
+) {
+  const conn = localConn(hostId);
+  return conn?.caps.codexCredentials &&
+    conn.userId === userId &&
+    conn.verifiedWorkspaceId === workspaceId
+    ? conn.holder
+    : null;
+}
 
 /** Online hosts whose daemon advertised Claude credentials, on any instance. */
 export async function hostsWithClaudeCredentials(): Promise<
