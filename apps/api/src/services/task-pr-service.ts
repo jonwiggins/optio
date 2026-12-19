@@ -330,7 +330,11 @@ export async function adoptTaskPrs(
       .set({
         prUrl: primaryUrl,
         prNumber: adopted[0].number,
-        metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text`,
+        // Attached before the agent starts: belongs to this run's inheritance, not a new detection.
+        metadata: sql`CASE WHEN ${tasks.state} IN ('pending', 'waiting_on_deps', 'queued', 'provisioning')
+          THEN COALESCE(${tasks.metadata}, '{}'::jsonb) || ${JSON.stringify({ [PR_INHERITED_METADATA_KEY]: true })}::jsonb
+          ELSE COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text
+        END`,
         updatedAt: new Date(),
       })
       .where(eq(tasks.id, taskId));

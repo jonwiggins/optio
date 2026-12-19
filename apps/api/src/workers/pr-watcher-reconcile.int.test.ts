@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq } from "drizzle-orm";
 import type { Worker } from "bullmq";
-import { parseRepoUrl, TaskState } from "@optio/shared";
+import { isPrInherited, parseRepoUrl, TaskState } from "@optio/shared";
 import type { CICheck, PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskEvents, tasks } from "../db/schema.js";
@@ -25,6 +25,7 @@ import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
 import { getRedisClient } from "../services/event-bus.js";
 import { reconcileQueue } from "../services/reconcile-queue.js";
 import * as taskService from "../services/task-service.js";
+import { attachTaskPr } from "../services/task-pr-service.js";
 import { pollPrs, prWatcherQueue } from "./pr-watcher-worker.js";
 import { startReconcileWorker } from "./reconcile-worker.js";
 import { taskQueue } from "./task-worker.js";
@@ -302,6 +303,28 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     expect(await rowOf(task.id)).toMatchObject({ state: "failed", prChecksStatus: "failing" });
     expect(await triggersOf(task.id)).toEqual([]);
     expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+});
+
+describe("a manually attached PR before the agent starts", () => {
+  it("stays inherited through agent startup and is not promoted by the reconciler", async () => {
+    const repo = await insertRepo({ autoMerge: false, reviewEnabled: false });
+    pr.url = `${repo.repoUrl}/pull/42`;
+    const task = await insertTask({ repoUrl: repo.repoUrl, state: "failed" });
+
+    await taskService.transitionTask(task.id, TaskState.QUEUED, "user_retry");
+    await settled();
+    await attachTaskPr(task, pr.url);
+
+    expect(isPrInherited((await rowOf(task.id)).metadata)).toBe(true);
+
+    await workerStartsAgent(task.id);
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: TaskState.RUNNING,
+      prUrl: pr.url,
+    });
+    expect(await triggersOf(task.id)).toEqual(["user_retry", "worker_pickup", "agent_started"]);
   });
 });
 
