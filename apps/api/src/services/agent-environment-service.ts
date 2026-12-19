@@ -91,7 +91,9 @@ export interface AgentEnvironmentInput {
   controllerRunKind?: "work-run" | "turn" | "session-turn";
 }
 
-type McpEntry = { command: string; args: string[]; env?: Record<string, string> };
+type McpEntry =
+  | { command: string; args: string[]; env?: Record<string, string> }
+  | { type: "http"; url: string; headers?: Record<string, string> };
 type Log = Pick<typeof logger, "info" | "warn">;
 
 /** The scope MCP servers and skills match: no repo matches only the global ones. */
@@ -492,8 +494,7 @@ export async function buildAgentEnvironment(
     };
   }
   if (Object.keys(mcp).length > 0) {
-    // The file can carry credentials (a server's env): readable by the agent only.
-    const sensitive = Object.values(mcp).some((s) => s.env && Object.keys(s.env).length > 0);
+    const sensitive = carriesEnv(mcp);
     setupFiles.push({
       path: ".mcp.json",
       content: JSON.stringify({ mcpServers: mcp }, null, 2),
@@ -711,7 +712,10 @@ export async function environmentOptions(
     .map((s) => ({
       id: s.id,
       name: s.name,
-      detail: [s.command, ...s.args].join(" "),
+      detail:
+        s.transport === "http" || (s.url && !s.command)
+          ? (s.url ?? "")
+          : [s.command ?? "", ...s.args].join(" "),
       scope: scopeLabel(s.scope),
       default: on.has(s.id),
       ...(s.ownerUserId ? { private: true } : {}),

@@ -999,6 +999,7 @@
     {
       "idx": 142,
       "version": "7",
+<<<<<<< HEAD
       "when": 1797010000000,
       "tag": "1797010000_local_subagents",
       "breakpoints": true
@@ -1057,6 +1058,13 @@
       "version": "7",
       "when": 1797219217000,
       "tag": "1797219217_repo_pod_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797219218000,
+      "tag": "1797219218_mcp_server_http_transport",
       "breakpoints": true
     }
   ]

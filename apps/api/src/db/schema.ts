@@ -1390,10 +1390,13 @@ export const mcpServers = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
-    command: text("command").notNull(),
+    command: text("command"),
     args: jsonb("args").$type<string[]>().notNull().default([]),
     env: jsonb("env").$type<Record<string, string>>(),
     installCommand: text("install_command"),
+    transport: text("transport"),
+    url: text("url"),
+    headers: jsonb("headers_json").$type<Record<string, string>>(),
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"), // null = global, set = repo-scoped
     workspaceId: uuid("workspace_id"),

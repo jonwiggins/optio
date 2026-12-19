@@ -30,10 +30,13 @@ import type { Identified, KindHandler } from "./index.js";
 
 interface DesiredMcpServer {
   name: string;
-  command: string;
+  command: string | null;
   args: string[];
   env: Record<string, string> | null;
   installCommand: string | null;
+  transport: "stdio" | "http" | null;
+  url: string | null;
+  headers: Record<string, string> | null;
   repoUrl: string | null;
   enabled: boolean;
 }
@@ -45,13 +48,17 @@ async function desire(m: McpServerManifest, ctx: ResolveContext): Promise<Desire
   const s = m.spec;
   requireSecretReferences(ctx, s.env, "env");
   requireSecretReferences(ctx, s.args, "args");
+  requireSecretReferences(ctx, s.headers, "headers");
   const repo = repoFor(ctx, s.repo, "repo");
   return {
     name: m.metadata.name,
-    command: s.command,
+    command: s.command ?? null,
     args: s.args ?? [],
     env: envOf(s.env),
     installCommand: s.installCommand ?? null,
+    transport: s.transport ?? null,
+    url: s.url ?? null,
+    headers: envOf(s.headers),
     repoUrl: repo ? normalizeRepoUrl(repo.repoUrl) : null,
     enabled: s.enabled ?? true,
   };
@@ -88,13 +95,16 @@ function replaceReason(row: McpServerConfig, d: DesiredMcpServer): string | null
 
 async function diff(row: McpServerConfig, d: DesiredMcpServer): Promise<string[]> {
   const changes = fieldChanges(
-    { ...row, env: envOf(row.env) },
+    { ...row, env: envOf(row.env), headers: envOf(row.headers) },
     {
       name: d.name,
       command: d.command,
       args: d.args,
       env: d.env,
       installCommand: d.installCommand,
+      transport: d.transport,
+      url: d.url,
+      headers: d.headers,
       enabled: d.enabled,
     },
   );
@@ -110,6 +120,9 @@ async function create(d: DesiredMcpServer, ctx: ResolveContext): Promise<McpServ
       args: d.args,
       env: d.env ?? undefined,
       installCommand: d.installCommand ?? undefined,
+      transport: d.transport ?? undefined,
+      url: d.url ?? undefined,
+      headers: d.headers ?? undefined,
       repoUrl: d.repoUrl ?? undefined,
       enabled: d.enabled,
       ownerUserId: null,
@@ -126,6 +139,9 @@ async function update(row: McpServerConfig, d: DesiredMcpServer): Promise<McpSer
       args: d.args,
       env: d.env,
       installCommand: d.installCommand,
+      transport: d.transport,
+      url: d.url,
+      headers: d.headers,
       enabled: d.enabled,
     })) ?? row
   );
@@ -147,10 +163,13 @@ async function exportServer(row: McpServerConfig): Promise<McpServerManifest> {
     kind: "McpServer",
     metadata: { name: row.name },
     spec: compact({
-      command: row.command,
+      transport: row.transport ?? undefined,
+      command: row.command ?? undefined,
       args: row.args.length ? row.args : undefined,
       env: envOf(row.env) ?? undefined,
       installCommand: row.installCommand ?? undefined,
+      url: row.url ?? undefined,
+      headers: envOf(row.headers) ?? undefined,
       repo: row.repoUrl ?? undefined,
       enabled: row.enabled ? undefined : false,
     }) as McpServerManifest["spec"],

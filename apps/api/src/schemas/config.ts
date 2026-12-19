@@ -300,14 +300,63 @@ const RepoManifestSchema = z.object({ ...base("Repo"), spec: RepoSpecSchema }).s
 
 const McpServerSpecSchema = z
   .object({
-    command: z.string().min(1),
+    transport: z.enum(["stdio", "http"]).optional(),
+    command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).optional().describe("Values may be `${{SECRET_NAME}}` references"),
     installCommand: z.string().nullable().optional(),
+    url: z.string().min(1).optional(),
+    headers: z
+      .record(z.string())
+      .optional()
+      .describe("Values may be `${{SECRET_NAME}}` references"),
     repo: repoUrl.nullable().optional().describe("Scope it to one repo; absent = the workspace"),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const hasHttp =
+      value.url !== undefined || value.headers !== undefined || value.transport === "http";
+    const hasStdio = ["command", "args", "installCommand"].some(
+      (f) => value[f as keyof typeof value] !== undefined,
+    );
+    if (hasHttp && hasStdio) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "an http MCP server (url, headers) cannot also have stdio fields (command, args, installCommand)",
+        path: ["command"],
+      });
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "a stdio MCP server (command, args, installCommand) cannot also have http fields (url, headers)",
+        path: ["url"],
+      });
+    }
+    if (value.transport === "http" && value.url === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "an http MCP server needs a url",
+        path: ["url"],
+      });
+    }
+    if (value.transport === "stdio" && value.url !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "a stdio MCP server (command, args, installCommand) cannot also have http fields (url, headers)",
+        path: ["url"],
+      });
+    }
+    if (!hasHttp && !hasStdio) {
+      ctx.addIssue({
+        code: "custom",
+        message: "an MCP server needs either a command (stdio) or a url (http)",
+        path: ["command"],
+      });
+    }
+  });
 
 const McpServerManifestSchema = z
   .object({ ...base("McpServer"), spec: McpServerSpecSchema })

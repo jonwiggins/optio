@@ -52,6 +52,16 @@ describe("codexMcpConfigToml", () => {
   it("is empty with no servers", () => {
     expect(codexMcpConfigToml({})).toBe("");
   });
+
+  it("leaves an http server out: Codex reads stdio TOML tables only", () => {
+    const toml = codexMcpConfigToml({
+      docs: { command: "docs-mcp", args: [] },
+      wiki: { type: "http", url: "https://wiki.example.com/mcp" },
+    } as never);
+    expect(toml).toContain("[mcp_servers.docs]");
+    expect(toml).not.toContain("wiki");
+    expect(toml).not.toContain("https://wiki.example.com/mcp");
+  });
 });
 
 describe("EXPORT_CODEX_HOME", () => {
