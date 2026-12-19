@@ -20,12 +20,45 @@ import { getPod } from "./agent-pod-pool.js";
 import { eq, and, isNull, sql } from "drizzle-orm";
 import { logger } from "../logger.js";
 import { parseClaudeEvent } from "./agent-event-parser.js";
+import { REPO_READY_MARKER_SETUP } from "../utils/pod-env.js";
 import {
   buildClaudeChatCommand,
   inspectClaudeLine,
   parseExitSentinel,
   shouldFallbackToFreshSession,
 } from "../ws/session-chat-resume.js";
+
+export function buildLegacySessionChatTurnScript(input: {
+  worktreePath: string;
+  authEnv: Record<string, string>;
+  passthroughEnv: Record<string, string>;
+  sessionId: string;
+  fullPrompt: string;
+  model: string;
+  resumeSessionId: string | null;
+}): string {
+  const { worktreePath, authEnv, passthroughEnv, sessionId, fullPrompt, model, resumeSessionId } =
+    input;
+  return [
+    "set -e",
+    // Wait for repo to be ready
+    ...REPO_READY_MARKER_SETUP,
+    "for i in $(seq 1 30); do optio_ready_marker_ready && break; sleep 1; done",
+    'optio_ready_marker_ready || { echo "Repo not ready"; exit 1; }',
+    `cd ${shellQuote(worktreePath)}`,
+    // Set auth env vars for the Claude process
+    ...Object.entries(authEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
+    // The API's address (no credential, see above)
+    ...Object.entries(passthroughEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
+    // This lock outlives an API process: an orphaned turn cannot overlap
+    // a new one after worker loss. Never replay an uncertain prompt.
+    `exec 8>${shellQuote(`/home/agent/.optio-chat-${sessionId}.lock`)}`,
+    "flock -n 8 || { echo 'Previous turn is still running in the pod; inspect it before continuing.' >&2; exit 75; }",
+    // Run claude in one-shot prompt mode with streaming JSON output,
+    // resuming the stored conversation when we have one.
+    buildClaudeChatCommand({ prompt: fullPrompt, model, resumeSessionId }),
+  ].join("\n");
+}
 
 /** Shared legacy pod chat runner: the session UI and controller use the same claims, resume and stream. */
 export async function createLegacySessionChat(
@@ -155,24 +188,15 @@ export async function createLegacySessionChat(
       passthroughEnv.OPTIO_API_URL = apiUrl;
     }
 
-    const script = [
-      "set -e",
-      // Wait for repo to be ready
-      "for i in $(seq 1 30); do [ -f /workspace/.ready ] && break; sleep 1; done",
-      '[ -f /workspace/.ready ] || { echo "Repo not ready"; exit 1; }',
-      `cd ${shellQuote(worktreePath)}`,
-      // Set auth env vars for the Claude process
-      ...Object.entries(authEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
-      // The API's address (no credential, see above)
-      ...Object.entries(passthroughEnv).map(([k, v]) => `export ${k}=${shellQuote(v)}`),
-      // This lock outlives an API process: an orphaned turn cannot overlap
-      // a new one after worker loss. Never replay an uncertain prompt.
-      `exec 8>${shellQuote(`/home/agent/.optio-chat-${sessionId}.lock`)}`,
-      "flock -n 8 || { echo 'Previous turn is still running in the pod; inspect it before continuing.' >&2; exit 75; }",
-      // Run claude in one-shot prompt mode with streaming JSON output,
-      // resuming the stored conversation when we have one.
-      buildClaudeChatCommand({ prompt: fullPrompt, model: currentModel, resumeSessionId }),
-    ].join("\n");
+    const script = buildLegacySessionChatTurnScript({
+      worktreePath,
+      authEnv,
+      passthroughEnv,
+      sessionId,
+      fullPrompt,
+      model: currentModel,
+      resumeSessionId,
+    });
 
     const resumed = resumeSessionId !== null;
     let sawInit = false;

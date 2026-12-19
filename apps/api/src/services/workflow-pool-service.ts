@@ -67,7 +67,7 @@ function buildInitScript(): string {
   return [
     "set -e",
     "mkdir -p /workspace/runs",
-    "touch /workspace/.ready",
+    'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; else touch /workspace/.ready; fi',
     "echo '[optio] Workflow pod ready'",
     KEEP_POD_ALIVE,
   ].join("\n");
@@ -86,6 +86,7 @@ function podSpec(
     env: withAgentOfflineEnv({
       OPTIO_WORKFLOW_ID: workflowId,
       OPTIO_POD_INSTANCE_INDEX: String(instanceIndex),
+      OPTIO_READY_MARKER: "pod-scoped",
     }),
     workDir: "/workspace",
     serviceAccountName: process.env.OPTIO_AGENT_SERVICE_ACCOUNT_NAME,

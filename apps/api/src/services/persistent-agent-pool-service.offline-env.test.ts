@@ -68,6 +68,7 @@ describe("persistent agent pod: offline baseline (OPTIO_AGENT_OFFLINE)", () => {
       OPTIO_PERSISTENT_AGENT_ID: "agent-1",
       OPTIO_PERSISTENT_AGENT_SLUG: "agent",
       OPTIO_AGENT_RUNTIME: "claude-code",
+      OPTIO_READY_MARKER: "pod-scoped",
     });
   });
 });

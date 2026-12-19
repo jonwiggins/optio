@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DockerContainerRuntime } from "@optio/container-runtime";
 import {
@@ -24,6 +24,8 @@ import {
   deliverStdinScript,
   killRunScript,
   POOLED_CHECKOUT_DIR,
+  READY_MARKER_SETUP,
+  REPO_READY_MARKER_SETUP,
   RUN_FILES,
   RUN_STARTED_MARKER,
   RUN_WORK_SETUP_COMMANDS,
@@ -574,6 +576,76 @@ describe("buildPooledStartScript (the run protocol)", () => {
     expect(attachRunScript("/home/agent/optio/runs/x", 0)).toContain("tail -c +1 ");
     expect(deliverStdinScript("/home/agent/optio/runs/x", 3)).toContain("head -c 3 >>");
     expect(killRunScript("/home/agent/optio/runs/x", "TERM")).toContain("kill -TERM");
+  });
+});
+
+describe("the pod readiness marker across versions", () => {
+  const markerPath = (env: Record<string, string>) =>
+    execFileSync(
+      "bash",
+      ["-c", [...READY_MARKER_SETUP, 'printf "%s" "$OPTIO_READY_MARKER_FILE"'].join("\n")],
+      { env: { PATH: process.env.PATH ?? "", ...env } },
+    ).toString();
+
+  it("a pod created by this version gates on its own hostname marker", () => {
+    expect(markerPath({ OPTIO_READY_MARKER: "pod-scoped" })).toBe(
+      `/workspace/.ready-${hostname()}`,
+    );
+    const script = buildPooledStartScript({
+      env: { A: "1" },
+      runId: "0f2e1c1a-1111-4222-8333-444444444444",
+      workDir: "/workspace/turns/t1",
+      agentCommand: ["run-agent"],
+    });
+    expect(script).toContain('OPTIO_READY_MARKER_FILE="/workspace/.ready-$(hostname)"');
+    expect(script).toContain('[ -f "$OPTIO_READY_MARKER_FILE" ]');
+  });
+
+  it("a pod from the previous version (no marker env) keeps its flat marker", () => {
+    expect(markerPath({})).toBe("/workspace/.ready");
+  });
+
+  const repoMarker = (env: Record<string, string>, initScript: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "optio-repo-marker-"));
+    try {
+      const path = join(dir, "repo-init.sh");
+      writeFileSync(path, initScript);
+      const setup = REPO_READY_MARKER_SETUP.map((line) =>
+        line.replaceAll("/opt/optio/repo-init.sh", path),
+      );
+      return execFileSync(
+        "bash",
+        [
+          "-c",
+          [
+            ...setup,
+            'printf "%s:%s" "$OPTIO_READY_MARKER_FILE" "${OPTIO_READY_MARKER_SAME_POD:-}"',
+          ].join("\n"),
+        ],
+        { env: { PATH: process.env.PATH ?? "", ...env } },
+      ).toString();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("a repo pod whose image init predates pod-scoped markers gates on the flat marker for its own init", () => {
+    expect(
+      repoMarker({ OPTIO_READY_MARKER: "pod-scoped" }, "#!/bin/bash\ntouch /workspace/.ready\n"),
+    ).toBe("/workspace/.ready:1");
+  });
+
+  it("a repo pod whose image init supports pod-scoped markers gates on its hostname marker", () => {
+    expect(
+      repoMarker(
+        { OPTIO_READY_MARKER: "pod-scoped" },
+        '#!/bin/bash\nif [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; fi\n',
+      ),
+    ).toBe(`/workspace/.ready-${hostname()}:0`);
+  });
+
+  it("a running repo pod from the previous version keeps its unguarded flat marker", () => {
+    expect(repoMarker({}, "#!/bin/bash\ntouch /workspace/.ready\n")).toBe("/workspace/.ready:0");
   });
 });
 

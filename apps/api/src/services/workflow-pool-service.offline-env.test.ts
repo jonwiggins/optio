@@ -175,6 +175,7 @@ describe("getOrCreateWorkflowPod — offline baseline (OPTIO_AGENT_OFFLINE)", ()
       ...AGENT_OFFLINE_ENV,
       OPTIO_WORKFLOW_ID: "wf-1",
       OPTIO_POD_INSTANCE_INDEX: "0",
+      OPTIO_READY_MARKER: "pod-scoped",
     });
   });
 });

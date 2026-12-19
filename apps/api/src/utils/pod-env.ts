@@ -28,6 +28,9 @@ import {
   superviseAgent,
 } from "@optio/container-runtime";
 import { runHome } from "./harness-config.js";
+import { READY_MARKER_SETUP, REPO_READY_MARKER_SETUP } from "./ready-marker.js";
+
+export { READY_MARKER_SETUP, REPO_READY_MARKER_SETUP };
 
 // The run protocol's script fragments (docs/plans/scale-out.md §1) live with
 // the runtimes that run them (packages/container-runtime/src/run-protocol.ts)
@@ -319,10 +322,11 @@ export function buildPooledStartScript(input: {
   const home = runHome(input.runId);
   return [
     "set -e",
+    ...READY_MARKER_SETUP,
     ...buildEnvExports(input.env),
     ...(input.label ? [`echo "[optio] Waiting for ${what} to be ready..."`] : []),
-    `for i in $(seq 1 120); do [ -f /workspace/.ready ] && break; sleep 1; done`,
-    `[ -f /workspace/.ready ] || { echo "[optio] ERROR: ${what} not ready after 120s"; exit 1; }`,
+    `for i in $(seq 1 120); do [ -f "$OPTIO_READY_MARKER_FILE" ] && break; sleep 1; done`,
+    `[ -f "$OPTIO_READY_MARKER_FILE" ] || { echo "[optio] ERROR: ${what} not ready after 120s"; exit 1; }`,
     ...(input.label ? [`echo "[optio] ${what[0].toUpperCase()}${what.slice(1)} ready"`] : []),
     // The lock is held by the start exec only while it sets up: the
     // supervisor's pid file is what says a run is live, and only when its
