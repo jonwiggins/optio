@@ -9,7 +9,9 @@ private struct SubagentPresentation: ViewModifier {
     let inspector: () -> SubagentInspector
 
     func body(content: Content) -> some View {
-        if sizeClass == .regular {
+        // On a Duo the hidden inspector can take over the session's side
+        // toolbar when a pane expands. Keep phone presentations in a sheet.
+        if sizeClass == .regular && UIDevice.current.userInterfaceIdiom != .phone {
             content.inspector(isPresented: $presented, content: inspector)
         } else {
             content.sheet(isPresented: $presented, content: inspector)
@@ -48,15 +50,7 @@ struct SubagentInspector: View {
         NavigationStack {
             VStack(alignment: .leading) {
                 if let agent {
-                    HStack {
-                        GlyphView(glyph: .agent(agent.runtime == .claude ? "claude-code" : "codex"), size: 24)
-                        Picker("Agent", selection: Binding(get: { agent.id }, set: { selected = $0 })) {
-                            ForEach(agents, id: \.id) { Text($0.name).tag($0.id) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    Text("\(agent.runtime.rawValue.capitalized) · \(agent.status.rawValue) · \(Int(agent.toolCalls)) tool calls")
-                    if let parent = agent.parentId { Text("Parent: \(agents.first { $0.id == parent }?.name ?? parent)") }
+                    SubagentPicker(agents: agents, current: agent, selection: $selected)
                     if let u = agent.usage {
                         DisclosureGroup("Usage details", isExpanded: $showUsage) {
                             VStack(alignment: .leading) {
