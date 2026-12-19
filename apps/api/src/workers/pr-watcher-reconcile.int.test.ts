@@ -498,6 +498,41 @@ describe("what the row shows after a watcher tick", () => {
     expect(await reviewSubtasksOf(task.id)).toHaveLength(1);
   });
 
+  it("keeps an unhandled change request when CI passing launches the review in the same tick", async () => {
+    const task = await taskWithOpenPr({
+      reviewEnabled: true,
+      reviewTrigger: "on_ci_pass",
+      autoResume: true,
+    });
+    await watcherTick();
+    expect(await reviewSubtasksOf(task.id)).toHaveLength(0);
+
+    checks = PASSING;
+    git.getReviews.mockResolvedValue(CHANGES_REQUESTED);
+    await watcherTick();
+    expect(await reviewSubtasksOf(task.id)).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prChecksStatus: "passing",
+      prReviewStatus: "changes_requested",
+    });
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await reviewSubtasksOf(task.id)).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+    expect(
+      (await triggersOf(task.id)).filter((t) => t === "review_changes_requested"),
+    ).toHaveLength(1);
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+  });
+
   it("keeps the checks an auto-merge went through on", async () => {
     const task = await taskWithOpenPr({ autoMerge: true });
     await watcherTick();

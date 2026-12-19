@@ -502,7 +502,9 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   try {
     await launchReview(taskId);
     // The checks this pass read go on the row now that it has acted on them.
-    await recordObservedPrStatus(snapshot);
+    // An unhandled change request stays unrecorded so the next pass still
+    // sees its edge and resumes the agent.
+    await recordObservedPrStatus(snapshot, { preserveUnhandledChangeRequest: true });
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -888,14 +890,21 @@ const CONSUMED_RESUME_PATCH: Partial<
  * version and without moving it (the pass's later writes still match).
  * False when the row moved on meanwhile.
  */
-async function recordObservedPrStatus(snapshot: WorldSnapshot): Promise<boolean> {
+async function recordObservedPrStatus(
+  snapshot: WorldSnapshot,
+  opts: { preserveUnhandledChangeRequest?: boolean } = {},
+): Promise<boolean> {
   const run = snapshot.run;
   if (run.kind !== "repo" || !snapshot.pr) return true;
   const patch: { prChecksStatus?: string | null; prReviewStatus?: string | null } = {};
   if (run.status.prChecksStatus !== snapshot.pr.checksStatus) {
     patch.prChecksStatus = snapshot.pr.checksStatus;
   }
-  if (run.status.prReviewStatus !== snapshot.pr.reviewStatus) {
+  const preserveReview =
+    opts.preserveUnhandledChangeRequest === true &&
+    snapshot.pr.reviewStatus === "changes_requested" &&
+    run.status.prReviewStatus !== "changes_requested";
+  if (!preserveReview && run.status.prReviewStatus !== snapshot.pr.reviewStatus) {
     patch.prReviewStatus = snapshot.pr.reviewStatus;
   }
   if (Object.keys(patch).length === 0) return true;
