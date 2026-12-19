@@ -4,12 +4,12 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   destroy: vi.fn(),
   status: vi.fn(),
+  pickPod: vi.fn(),
+  listPods: vi.fn(),
   insertPod: vi.fn(),
   markPodReady: vi.fn(),
   markPodError: vi.fn(),
   deletePod: vi.fn(),
-  provisioningAbandoned: vi.fn(),
-  waitForProvisioning: vi.fn(),
   podHandle: (pod: { podId: string | null; podName: string }) => ({
     id: pod.podId ?? pod.podName,
     name: pod.podName,
@@ -44,6 +44,10 @@ describe("persistent agent pod: offline baseline (OPTIO_AGENT_OFFLINE)", () => {
     mocks.where.mockResolvedValue([
       { id: "agent-1", slug: "agent", podLifecycle: "on-demand", agentRuntime: "claude-code" },
     ]);
+    mocks.listPods.mockResolvedValue([]);
+    mocks.pickPod.mockImplementation(
+      (_pool: string, _key: string, opts: { create: () => Promise<unknown> }) => opts.create(),
+    );
     mocks.insertPod.mockResolvedValue({ id: "pod-1" });
     mocks.create.mockResolvedValue({ id: "runtime-id", name: "agent-pod" });
     mocks.markPodReady.mockResolvedValue({

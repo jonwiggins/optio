@@ -20,15 +20,13 @@ import { db } from "../db/client.js";
 import { agentPods, persistentAgents } from "../db/schema.js";
 import { getRuntime } from "./container-service.js";
 import type { ContainerSpec } from "@optio/shared";
-import { PersistentAgentPodLifecycle, parseIntEnv, type RepoImageConfig } from "@optio/shared";
+import { PersistentAgentPodLifecycle, type RepoImageConfig } from "@optio/shared";
 import { logger } from "../logger.js";
 import { resolveImage } from "./repo-pool-service.js";
 import * as podPool from "./agent-pod-pool.js";
 import { buildPooledStartScript, KEEP_POD_ALIVE } from "../utils/pod-env.js";
 import { runHome } from "../utils/harness-config.js";
 import type { RunStartResult } from "@optio/container-runtime";
-
-const POD_PROVISION_TIMEOUT_MS = parseIntEnv("OPTIO_PERSISTENT_AGENT_POD_PROVISION_MS", 120_000);
 
 export interface PersistentAgentPodHandle {
   id: string;
@@ -90,59 +88,33 @@ export async function acquirePodForAgent(
   if (!agent) throw new Error(`Persistent agent ${agentId} not found`);
 
   const lifecycle = agent.podLifecycle as PersistentAgentPodLifecycle;
-  const rt = getRuntime();
+  const isolationKey = podIsolationKey({
+    ...agent,
+    credentialProfile: workCredentialProfile(agent),
+  });
 
-  // Try to reuse an existing pod (sticky / always-on)
   if (
-    lifecycle === PersistentAgentPodLifecycle.STICKY ||
-    lifecycle === PersistentAgentPodLifecycle.ALWAYS_ON
+    lifecycle !== PersistentAgentPodLifecycle.STICKY &&
+    lifecycle !== PersistentAgentPodLifecycle.ALWAYS_ON
   ) {
-    const existing = await currentPod(
-      agentId,
-      podIsolationKey({ ...agent, credentialProfile: workCredentialProfile(agent) }),
-    );
-    if (existing && existing.state === "ready" && existing.podName) {
-      try {
-        const status = await rt.status(podPool.podHandle(existing));
-        if (status.state === "running") {
-          await db
-            .update(agentPods)
-            .set({ updatedAt: new Date() })
-            .where(eq(agentPods.id, existing.id));
-          return toHandle(existing);
-        }
-      } catch {
-        // Pod gone — fall through to create a new one.
-      }
-      // Pod row exists but the K8s pod isn't healthy — clean up the row.
-      await podPool.deletePod(existing.id);
-    } else if (existing && existing.state === "provisioning") {
-      // Another job is creating the pod — unless its creator went away
-      // mid-creation: then the row is abandoned, and this job makes the pod.
-      const ready = podPool.provisioningAbandoned(existing)
-        ? null
-        : await podPool.waitForProvisioning(existing, POD_PROVISION_TIMEOUT_MS);
-      if (ready) return toHandle(ready);
-      logger.warn({ agentId, podId: existing.id }, "Removing an agent pod stuck provisioning");
-      await podPool.deletePod(existing.id);
-    } else if (existing) {
-      // error or terminating — wipe and recreate.
+    for (const existing of await podPool.listPods("persistent-agent", agentId)) {
       await podPool.deletePod(existing.id);
     }
-  } else {
-    // on-demand: always start fresh; remove any leftover row.
-    await db
-      .delete(agentPods)
-      .where(and(eq(agentPods.pool, "persistent-agent"), eq(agentPods.poolKey, agentId)));
   }
 
-  return createPod(agent, opts);
+  const pod = await podPool.pickPod("persistent-agent", agentId, {
+    isolationKey,
+    maxAgentsPerPod: 1,
+    maxPodInstances: 1,
+    create: () => createPod(agent, opts),
+  });
+  return toHandle(pod);
 }
 
 async function createPod(
   agent: typeof persistentAgents.$inferSelect,
   opts: AcquirePodOpts,
-): Promise<PersistentAgentPodHandle> {
+): Promise<podPool.AgentPod> {
   const record = await podPool.insertPod({
     pool: "persistent-agent",
     poolKey: agent.id,
@@ -195,7 +167,7 @@ async function createPod(
       { agentId: agent.id, slug: agent.slug, podName: handle.name },
       "Persistent agent pod created",
     );
-    return toHandle(ready);
+    return ready;
   } catch (err) {
     await podPool.markPodError(record.id, err);
     try {
@@ -267,7 +239,7 @@ export async function markPodIdle(agentId: string): Promise<void> {
     await db
       .update(agentPods)
       .set({ keepWarmUntil: null, lastUsedAt: new Date(), updatedAt: new Date() })
-      .where(eq(agentPods.id, pod.id));
+      .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "ready")));
     return;
   }
 
@@ -282,7 +254,7 @@ export async function markPodIdle(agentId: string): Promise<void> {
   await db
     .update(agentPods)
     .set({ keepWarmUntil, lastUsedAt: new Date(), updatedAt: new Date() })
-    .where(eq(agentPods.id, pod.id));
+    .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "ready")));
 }
 
 async function reapPod(podId: string): Promise<void> {

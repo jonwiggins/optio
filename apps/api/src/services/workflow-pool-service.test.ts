@@ -139,6 +139,7 @@ function workflowPod(overrides: Partial<WorkflowPod> = {}): WorkflowPod {
     errorMessage: null,
     managedBy: "bare-pod",
     statefulSetName: null,
+    workloadEnsured: false,
     jobName: null,
     cachePvcName: null,
     cachePvcState: null,

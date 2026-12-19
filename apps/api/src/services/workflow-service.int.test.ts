@@ -24,6 +24,8 @@ import * as workflowService from "./workflow-service.js";
 import * as taskConfigService from "./task-config-service.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
 import { getBullMQConnectionOptions } from "./redis-config.js";
+import { createSubscriber } from "./event-bus.js";
+import { createWebhook } from "./webhook-service.js";
 import {
   insertWorkflow,
   insertWorkflowRun,
@@ -35,10 +37,12 @@ import {
 // started in this file, so enqueued jobs stay waiting and are inspectable.
 const workflowRunsQueue = new Queue("workflow-runs", { connection: getBullMQConnectionOptions() });
 const reconcileJobs = new Queue("reconcile", { connection: getBullMQConnectionOptions() });
+const webhooksQueue = new Queue("webhooks", { connection: getBullMQConnectionOptions() });
 
 afterAll(async () => {
   await workflowRunsQueue.close();
   await reconcileJobs.close();
+  await webhooksQueue.close();
   const { reconcileQueue } = await import("./reconcile-queue.js");
   await reconcileQueue.close();
   // createWorkflowRun dynamically imports the worker module (for its queue
@@ -302,6 +306,28 @@ describe("transitionWorkflowRunCas", () => {
     ).toMatchObject({ state: "queued" });
   });
 
+  it("an ordinary transition to queued resets the provisioning budget even when the patch carries a deadline", async () => {
+    const wf = await insertWorkflow();
+    const run = await insertWorkflowRun(wf.id, {
+      state: "failed",
+      provisioningRetryCount: 2,
+      provisioningRetryAfter: new Date(Date.now() + 60_000),
+    });
+
+    const queued = await workflowService.transitionWorkflowRunCas(
+      run.id,
+      WorkflowRunState.FAILED,
+      WorkflowRunState.QUEUED,
+      { provisioningRetryAfter: new Date(Date.now() + 30_000) },
+      { wakeReconciler: false },
+    );
+    expect(queued).toMatchObject({
+      state: "queued",
+      provisioningRetryCount: 0,
+      provisioningRetryAfter: null,
+    });
+  });
+
   it("rejects nothing for an unknown run id — there is just nothing to move", async () => {
     expect(
       await workflowService.transitionWorkflowRunCas(
@@ -375,6 +401,63 @@ describe("a worker's attempt", () => {
     await releaseRun(first.id, pod.id, run.startedAt!);
     const [done] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, first.id));
     expect(done).toMatchObject({ state: "completed", podId: null });
+  });
+});
+
+describe("provisioning requeue announcements", () => {
+  it("publishes only the queued state and no failed webhook for an intermediate failed state", async () => {
+    const wf = await insertWorkflow();
+    const run = await insertWorkflowRun(wf.id, {
+      state: "running",
+      startedAt: new Date(Date.now() - 60_000),
+    });
+    const subscriber = createSubscriber();
+    const channel = `optio:workflow-run:${run.id}`;
+    const events: Array<Record<string, unknown>> = [];
+    subscriber.on("message", (ch: string, message: string) => {
+      if (ch === channel) events.push(JSON.parse(message));
+    });
+    await subscriber.subscribe(channel);
+    const hook = await createWebhook({
+      url: "https://example.invalid/provisioning-retry",
+      events: ["workflow_run.failed"],
+    });
+
+    try {
+      const requeued = await workflowService.requeueWorkflowRunAfterProvisioningFailure(
+        run.id,
+        WorkflowRunState.RUNNING,
+        {
+          errorMessage: "Temporary pod timeout",
+          provisioningRetryCount: 1,
+          provisioningRetryAfter: new Date(Date.now() + 30_000),
+        },
+        { startedAt: run.startedAt! },
+      );
+      expect(requeued).toMatchObject({ state: "queued", provisioningRetryCount: 1 });
+
+      await waitFor(
+        async () => events.some((event) => event.type === "workflow_run:state_changed"),
+        { timeoutMs: 2_000, label: "requeued state change event" },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const stateEvents = events.filter((event) => event.type === "workflow_run:state_changed");
+      expect(stateEvents).toEqual([
+        expect.objectContaining({ fromState: "running", toState: "queued" }),
+      ]);
+
+      let matchingJob = null;
+      for (let attempt = 0; attempt < 10 && !matchingJob; attempt++) {
+        const jobs = await webhooksQueue.getJobs(["waiting", "prioritized", "delayed", "active"]);
+        matchingJob = jobs.find(
+          (job) => (job.data as { webhookId?: string }).webhookId === hook.id,
+        );
+        if (!matchingJob) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(matchingJob).toBeUndefined();
+    } finally {
+      await subscriber.quit();
+    }
   });
 });
 

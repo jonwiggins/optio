@@ -4,12 +4,12 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   destroy: vi.fn(),
   status: vi.fn(),
+  pickPod: vi.fn(),
+  listPods: vi.fn(),
   insertPod: vi.fn(),
   markPodReady: vi.fn(),
   markPodError: vi.fn(),
   deletePod: vi.fn(),
-  provisioningAbandoned: vi.fn(),
-  waitForProvisioning: vi.fn(),
   podHandle: (pod: { podId: string | null; podName: string }) => ({
     id: pod.podId ?? pod.podName,
     name: pod.podName,
@@ -43,6 +43,10 @@ describe("persistent agent node placement", () => {
     mocks.where.mockResolvedValue([
       { id: "agent-1", slug: "agent", podLifecycle: "on-demand", agentRuntime: "claude-code" },
     ]);
+    mocks.listPods.mockResolvedValue([]);
+    mocks.pickPod.mockImplementation(
+      (_pool: string, _key: string, opts: { create: () => Promise<unknown> }) => opts.create(),
+    );
     mocks.insertPod.mockResolvedValue({ id: "pod-1" });
     mocks.create.mockResolvedValue({ id: "runtime-id", name: "agent-pod" });
     mocks.markPodReady.mockResolvedValue({
@@ -88,68 +92,64 @@ describe("persistent agent node placement", () => {
   );
 });
 
-describe("an agent pod its creator abandoned mid-creation", () => {
+describe("persistent agent pod selection goes through pickPod", () => {
   const agent = {
     id: "agent-1",
     slug: "agent",
     podLifecycle: "sticky",
     agentRuntime: "claude-code",
   };
-  const provisioning = {
-    id: "stuck-pod",
-    state: "provisioning",
-    podName: null,
-    podId: null,
-    createdAt: new Date(),
-  };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    // The agent, then its current pod (`currentPod`'s select … orderBy … limit).
-    mocks.where
-      .mockResolvedValueOnce([agent])
-      .mockReturnValueOnce({ orderBy: () => ({ limit: async () => [provisioning] }) });
-    mocks.insertPod.mockResolvedValue({ id: "pod-2" });
-    mocks.create.mockResolvedValue({ id: "runtime-id", name: "agent-pod" });
-    mocks.markPodReady.mockResolvedValue({
-      id: "pod-2",
+    mocks.where.mockResolvedValue([agent]);
+    mocks.listPods.mockResolvedValue([]);
+  });
+
+  it("hands sticky agents to the shared pool and returns its pod", async () => {
+    mocks.pickPod.mockResolvedValueOnce({
+      id: "pod-1",
       poolKey: "agent-1",
       podName: "agent-pod",
-      podId: "runtime-id",
-      state: "ready",
-    });
-  });
-
-  it("is not waited on once abandoned: the row goes and a new pod is made", async () => {
-    mocks.provisioningAbandoned.mockReturnValue(true);
-    const handle = await acquirePodForAgent("agent-1");
-    expect(mocks.waitForProvisioning).not.toHaveBeenCalled();
-    expect(mocks.deletePod).toHaveBeenCalledWith("stuck-pod");
-    expect(mocks.create).toHaveBeenCalledTimes(1);
-    expect(handle.podName).toBe("agent-pod");
-  });
-
-  it("is waited on while its creator may be alive, then taken over once abandoned", async () => {
-    mocks.provisioningAbandoned.mockReturnValue(false);
-    mocks.waitForProvisioning.mockResolvedValueOnce(null);
-    await acquirePodForAgent("agent-1");
-    expect(mocks.waitForProvisioning).toHaveBeenCalledWith(provisioning, 120_000);
-    expect(mocks.deletePod).toHaveBeenCalledWith("stuck-pod");
-    expect(mocks.create).toHaveBeenCalledTimes(1);
-  });
-
-  it("a creator that finishes in time hands its pod over", async () => {
-    mocks.provisioningAbandoned.mockReturnValue(false);
-    mocks.waitForProvisioning.mockResolvedValueOnce({
-      id: "stuck-pod",
-      state: "ready",
-      podName: "finished",
       podId: "rt",
-      poolKey: "agent-1",
+      state: "ready",
     });
+
     const handle = await acquirePodForAgent("agent-1");
-    expect(handle.podName).toBe("finished");
-    expect(mocks.create).not.toHaveBeenCalled();
+
+    expect(mocks.pickPod).toHaveBeenCalledWith("persistent-agent", "agent-1", {
+      isolationKey: "boundary",
+      maxAgentsPerPod: 1,
+      maxPodInstances: 1,
+      create: expect.any(Function),
+    });
+    expect(handle).toMatchObject({ id: "pod-1", podName: "agent-pod", state: "ready" });
     expect(mocks.deletePod).not.toHaveBeenCalled();
+  });
+
+  it("removes leftover rows for on-demand agents before picking", async () => {
+    mocks.where.mockResolvedValue([{ ...agent, podLifecycle: "on-demand" }]);
+    mocks.listPods.mockResolvedValueOnce([{ id: "old-pod" }]);
+    mocks.pickPod.mockImplementationOnce(
+      (_pool: string, _key: string, opts: { create: () => Promise<unknown> }) => opts.create(),
+    );
+    mocks.insertPod.mockResolvedValue({ id: "pod-1" });
+    mocks.create.mockResolvedValue({ id: "rt", name: "agent-pod" });
+    mocks.markPodReady.mockResolvedValue({
+      id: "pod-1",
+      poolKey: "agent-1",
+      podName: "agent-pod",
+      podId: "rt",
+      state: "ready",
+    });
+
+    await acquirePodForAgent("agent-1");
+
+    expect(mocks.deletePod).toHaveBeenCalledWith("old-pod");
+    expect(mocks.pickPod).toHaveBeenCalledWith(
+      "persistent-agent",
+      "agent-1",
+      expect.objectContaining({ create: expect.any(Function) }),
+    );
   });
 });

@@ -219,6 +219,18 @@ function decideQueued(snapshot: WorldSnapshot): RepoAction {
   if (snapshot.run.kind !== "repo") return { kind: "noop", reason: "wrong_kind" };
   const { spec } = snapshot.run;
 
+  // A provisioning failure that is being retried waits for its durable
+  // deadline before any agent job is enqueued. The reconciler is the one
+  // scheduler, so the retry count and deadline cannot be lost by a job.
+  const retryAfter = snapshot.run.status.provisioningRetryAfter;
+  if (retryAfter && retryAfter.getTime() > snapshot.now.getTime()) {
+    return {
+      kind: "requeueSoon",
+      delayMs: retryAfter.getTime() - snapshot.now.getTime(),
+      reason: "provisioning_retry_wait",
+    };
+  }
+
   // Local tasks run on the owner's machine: no pod capacity to wait for and
   // no off-peak window to respect (off-peak exists to spare cluster load).
   // The worker hands them to the Optio Local daemon.

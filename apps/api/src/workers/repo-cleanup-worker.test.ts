@@ -29,6 +29,7 @@ vi.mock("../services/repeat-jobs.js", () => ({
 
 let selectResults: unknown[][] = [];
 let selectCallIndex = 0;
+let updateReturningRows: unknown[] | null = null;
 const mockInsert = vi.fn();
 const mockUpdate = vi.fn();
 const mockDelete = vi.fn();
@@ -39,12 +40,31 @@ function resetDbState() {
   mockInsert.mockReset();
   mockUpdate.mockReset();
   mockDelete.mockReset();
+  updateReturningRows = null;
 
   // insert().values()
   mockInsert.mockReturnValue({ values: vi.fn().mockResolvedValue(undefined) });
 
-  // update().set().where()
-  const updateWhere = vi.fn().mockResolvedValue(undefined);
+  // update().set().where() and update().set().where().returning()
+  const updateReturning = vi.fn().mockImplementation(
+    async () =>
+      updateReturningRows ?? [
+        {
+          id: "pod-1",
+          workspaceId: null,
+          pool: "repo",
+          poolKey: "https://github.com/test/repo",
+          podName: "optio-test-repo-0",
+          state: "ready",
+          errorMessage: null,
+        },
+      ],
+  );
+  const updateWhere = vi
+    .fn()
+    .mockImplementation(() =>
+      Object.assign(Promise.resolve(undefined), { returning: updateReturning }),
+    );
   const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
   mockUpdate.mockReturnValue({ set: updateSet });
 
@@ -144,6 +164,16 @@ const mockDeletePod = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("../services/agent-pod-pool.js", () => ({
   deletePod: (...args: unknown[]) => mockDeletePod(...args),
+  podNameOf: (pod: {
+    podName?: string | null;
+    managedBy?: string | null;
+    statefulSetName?: string | null;
+    instanceIndex?: number | null;
+  }) =>
+    pod.podName ??
+    (pod.managedBy === "statefulset" && pod.statefulSetName
+      ? `${pod.statefulSetName}-${pod.instanceIndex ?? 0}`
+      : null),
 }));
 
 const mockRtStatus = vi.fn();
@@ -212,6 +242,9 @@ vi.mock("../services/k8s-workload-service.js", () => ({
 
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((_col, _val) => ({ type: "eq" })),
+  and: vi.fn((..._args: unknown[]) => ({})),
+  inArray: vi.fn((..._args: unknown[]) => ({})),
+  ne: vi.fn((..._args: unknown[]) => ({})),
   sql: new Proxy((..._args: unknown[]) => ({}), {
     // Support tagged template usage: sql`...`
     apply: (_target, _thisArg, args) => args,
@@ -498,30 +531,78 @@ describe("repo-cleanup-worker", () => {
     });
   });
 
-  // ── Worktree cleanup ──────────────────────────────────────────────────
-
-  describe("worktree cleanup", () => {
-    it("skips non-ready pods for worktree cleanup", async () => {
-      const pod = makePod({ state: "error" });
-      mockListRepoPods.mockResolvedValue([pod]);
-      selectResults = [
-        [], // soft stall detection: running tasks
-        [], // stale tasks
+  describe("sweep isolation and same-sweep recovery (#5)", () => {
+    it("keeps processing later pods when one pod's health write fails", async () => {
+      const first = makePod({ id: "pod-1", podName: "optio-test-repo-0", state: "error" });
+      const second = makePod({ id: "pod-2", podName: "optio-test-repo-1", state: "error" });
+      mockListRepoPods.mockResolvedValue([first, second]);
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockRtExec.mockResolvedValue(makeExecSession(""));
+      // The first pod's state write fails; the sweep must continue.
+      mockUpdate.mockImplementationOnce(() => {
+        throw new Error("db down");
+      });
+      updateReturningRows = [
+        { ...second, podName: "optio-test-repo-1", state: "ready", errorMessage: null },
       ];
 
-      // The pod is in "error" state, so status will show running but the
-      // cleanup loop checks pod.state === "ready" before listing worktrees.
-      // However, status check happens first. For an error pod with running status,
-      // it gets recovered to ready in the first pass, but the second loop
-      // re-reads the in-memory pods array which still has state="error".
+      await expect(processorFn()).resolves.toBeUndefined();
+
+      expect(mockRtStatus).toHaveBeenCalledTimes(2);
+      expect(mockUpdate.mock.calls.length).toBeGreaterThanOrEqual(2);
+      // The second pod is still healed and gets its healthy event.
+      expect(mockInsert).toHaveBeenCalledTimes(1);
+      expect(mockInsert.mock.results[0].value.values).toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: "healthy", repoPodId: "pod-2" }),
+      );
+      expect(mockCleanupIdle).toHaveBeenCalled();
+    });
+
+    it("processes worktrees on a StatefulSet row healed in the same sweep even when its snapshot had no podName", async () => {
+      const pod = makePod({
+        id: "pod-sts",
+        podName: null,
+        state: "error",
+        managedBy: "statefulset",
+        statefulSetName: "optio-test",
+        instanceIndex: 1,
+        workloadEnsured: true,
+      });
+      mockListRepoPods.mockResolvedValue([pod]);
       mockRtStatus.mockResolvedValue({ state: "running" });
+      updateReturningRows = [
+        {
+          ...makePod({
+            id: "pod-sts",
+            podName: "optio-test-1",
+            podId: "optio-test-1",
+            state: "ready",
+            managedBy: "statefulset",
+            statefulSetName: "optio-test",
+            instanceIndex: 1,
+          }),
+          errorMessage: null,
+        },
+      ];
+      mockRtExec.mockResolvedValue(makeExecSession(""));
 
       await processorFn();
 
-      // exec should not be called for worktree listing since pod.state !== "ready"
-      // in the in-memory pods array (it was "error" when read from DB)
-      // Actually: the recovery sets it to ready in DB but the in-memory `pod`
-      // object still has state="error", so the worktree loop skips it.
+      expect(mockRtExec).toHaveBeenCalled();
+    });
+  });
+
+  // ── Worktree cleanup ──────────────────────────────────────────────────
+
+  describe("worktree cleanup", () => {
+    it("skips pods that are still provisioning for worktree cleanup", async () => {
+      const pod = makePod({ state: "provisioning", managedBy: "bare-pod" });
+      mockListRepoPods.mockResolvedValue([pod]);
+      selectResults = [[], []];
+
+      await processorFn();
+
+      expect(mockRtStatus).not.toHaveBeenCalled();
       expect(mockRtExec).not.toHaveBeenCalled();
     });
 

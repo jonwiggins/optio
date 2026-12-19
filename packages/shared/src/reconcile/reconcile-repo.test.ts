@@ -389,6 +389,42 @@ describe("reconcileRepo — QUEUED", () => {
     expect(action.reason).toBe("off_peak_blocked");
   });
 
+  it("a provisioning retry not due yet → requeueSoon until retry_after", () => {
+    const retryAfter = new Date(NOW.getTime() + 30_000);
+    const s = snapshot({}, { state: TaskState.QUEUED, provisioningRetryAfter: retryAfter });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({ kind: "requeueSoon", delayMs: 30_000 });
+  });
+
+  it("a provisioning retry that is due → requeueForAgent", () => {
+    const s = snapshot(
+      {},
+      {
+        state: TaskState.QUEUED,
+        provisioningRetryCount: 1,
+        provisioningRetryAfter: new Date(NOW.getTime() - 1_000),
+      },
+    );
+    expect(reconcileRepo(s).kind).toBe("requeueForAgent");
+  });
+
+  it("provisioning retry wait beats capacity: a due retry is not requeued early", () => {
+    const s = snapshot(
+      {},
+      {
+        state: TaskState.QUEUED,
+        provisioningRetryAfter: new Date(NOW.getTime() + 20_000),
+      },
+      {
+        capacity: {
+          global: { running: 0, max: 5 },
+          repo: { running: 0, max: 2 },
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({ kind: "requeueSoon", delayMs: 20_000 });
+  });
+
   it("off-peak with ignoreOffPeak → proceeds", () => {
     const s = snapshot(
       { ignoreOffPeak: true },
@@ -1144,5 +1180,43 @@ describe("review precedence over auto-merge", () => {
   );
   it("still merges an eligible passing PR", () => {
     expect(ready()).toMatchObject({ kind: "autoMergePr" });
+  });
+});
+
+// ── Provisioning retry boundaries (#9) ─────────────────────────────────────
+
+describe("reconcileRepo — provisioning retry boundaries", () => {
+  it("treats retryAfter == now as due", () => {
+    const s = snapshot({}, { provisioningRetryAfter: new Date(NOW.getTime()) });
+    expect(reconcileRepo(s)).toMatchObject({ kind: "requeueForAgent" });
+  });
+
+  it("waits for the retry deadline before local, off-peak and capacity branches", () => {
+    const retryAfter = new Date(NOW.getTime() + 7_500);
+    const s = snapshot(
+      { runTarget: "local" },
+      { provisioningRetryAfter: retryAfter },
+      {
+        capacity: { global: { running: 5, max: 5 }, repo: { running: 2, max: 2 } },
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: false,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: true,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toEqual({
+      kind: "requeueSoon",
+      delayMs: 7_500,
+      reason: "provisioning_retry_wait",
+    });
   });
 });

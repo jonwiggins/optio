@@ -1,9 +1,15 @@
-import { isPodNotFound } from "../utils/pod-status.js";
 import { Queue, Worker } from "bullmq";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods, podHealthEvents, prReviewRuns, tasks, repos } from "../db/schema.js";
-import { deletePod } from "../services/agent-pod-pool.js";
+import { podHealthEvents, prReviewRuns, tasks, repos } from "../db/schema.js";
+import { deletePod, podNameOf } from "../services/agent-pod-pool.js";
+import {
+  markBarePodFailed,
+  markPodAwaitingRestart,
+  markPodRecovered,
+  observePod,
+  statefulSetOwnsRow,
+} from "../services/pod-state-writer.js";
 import {
   cleanupIdleRepoPods,
   claimWorktreeRemoval,
@@ -107,18 +113,54 @@ export async function sweepPods(): Promise<void> {
   const rt = getRuntime();
   const pods = (await listRepoPods()).map((p) => ({ ...p, repoUrl: p.poolKey }));
 
-  for (const pod of pods) {
-    // Skip pods without a K8s name. For bare pods, also skip "provisioning"
-    // (still being created). For StatefulSet pods, "provisioning" means
-    // recovering from a crash — we need to check if they've come back.
-    if (!pod.podName || pod.state === "terminating") continue;
-    if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
-
+  const latestRows = new Map<string, (typeof pods)[number]>();
+  for (const snapshot of pods) {
     try {
-      const status = await rt.status({
-        id: pod.podId ?? pod.podName,
-        name: pod.podName,
-      });
+      const podName = podNameOf(snapshot);
+      const pod = { ...snapshot, podName };
+      // Skip pods without a K8s name. For bare pods, also skip "provisioning"
+      // (still being created). For StatefulSet pods, "provisioning" means
+      // recovering from a crash — we need to check if they've come back.
+      if (!podName || pod.state === "terminating") continue;
+      if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
+      // A StatefulSet row without a recorded pod name is the creator's while it
+      // is still provisioning; once failed, it is only ours again when its
+      // revision was applied to the StatefulSet.
+      if (!snapshot.podName && pod.managedBy === "statefulset") {
+        if (pod.state === "provisioning") continue;
+        if (!(await statefulSetOwnsRow(snapshot))) continue;
+      }
+
+      const observation = await observePod(pod);
+      if (observation.kind === "unreachable") {
+        logger.warn(
+          { err: observation.error, podId: pod.id },
+          "Pod status unavailable; retaining workload",
+        );
+        continue;
+      }
+      if (observation.kind === "not_found") {
+        if (pod.managedBy === "statefulset") {
+          // StatefulSet pod not found — it may be restarting.
+          await markPodAwaitingRestart(
+            pod.id,
+            podName,
+            `Pod not found, may be restarting: ${describeError(observation.error)}`,
+            { fromStates: [pod.state] },
+          );
+        } else {
+          // Bare pod not found — clean up the record
+          await deleteNetworkPolicy(podName).catch(() => {});
+          await deletePod(pod.id);
+          await recordHealthEvent(
+            pod,
+            "crashed",
+            `Pod not found in cluster: ${describeError(observation.error)}`,
+          );
+        }
+        continue;
+      }
+      const status = { state: observation.state, reason: observation.reason };
 
       if (status.state === "failed" || status.state === "unknown") {
         const isOom = status.reason?.includes("OOMKilled") ?? false;
@@ -150,15 +192,7 @@ export async function sweepPods(): Promise<void> {
         if (pod.managedBy === "statefulset") {
           // StatefulSet pods auto-restart (restartPolicy: Always).
           // Mark as provisioning and wait for recovery rather than deleting.
-          await db
-            .update(agentPods)
-            .set({
-              state: "provisioning",
-              activeCount: 0,
-              errorMessage: message,
-              updatedAt: new Date(),
-            })
-            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
+          await markPodAwaitingRestart(pod.id, podName, message, { fromStates: [pod.state] });
 
           logger.warn(
             { repoUrl: pod.repoUrl, podName: pod.podName, eventType },
@@ -166,18 +200,11 @@ export async function sweepPods(): Promise<void> {
           );
         } else {
           // Bare pod: delete and clear record for auto-recreation
-          await db
-            .update(agentPods)
-            .set({
-              state: "error",
-              errorMessage: message,
-              updatedAt: new Date(),
-            })
-            .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
+          await markBarePodFailed(pod.id, message, { fromStates: [pod.state] });
 
           try {
-            await deleteNetworkPolicy(pod.podName).catch(() => {});
-            await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
+            await deleteNetworkPolicy(podName).catch(() => {});
+            await rt.destroy({ id: pod.podId ?? podName, name: podName });
           } catch {}
           await deletePod(pod.id);
           await recordHealthEvent(pod, "restarted", "Pod record cleared for auto-recreation");
@@ -192,42 +219,23 @@ export async function sweepPods(): Promise<void> {
         (pod.state === "error" || pod.state === "provisioning")
       ) {
         // Pod recovered (StatefulSet auto-restart, or unexpected recovery)
-        await db
-          .update(agentPods)
-          .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
-          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
-        await recordHealthEvent(pod, "healthy", "Pod recovered");
+        const recovered = await markPodRecovered(pod.id, {
+          podName,
+          fromStates: [pod.state],
+        });
+        if (recovered) latestRows.set(pod.id, { ...snapshot, ...recovered, repoUrl: pod.repoUrl });
       }
     } catch (err) {
-      if (!isPodNotFound(err)) {
-        logger.warn({ err, podId: pod.id }, "Pod status unavailable; retaining workload");
-        continue;
-      }
-      if (pod.managedBy === "statefulset") {
-        // StatefulSet pod not found — it may be restarting. Mark as provisioning.
-        await db
-          .update(agentPods)
-          .set({
-            state: "provisioning",
-            activeCount: 0,
-            errorMessage: `Pod not found, may be restarting: ${describeError(err)}`,
-            updatedAt: new Date(),
-          })
-          .where(sql`${agentPods.id} = ${pod.id} AND ${agentPods.state} <> 'terminating'`);
-      } else {
-        // Bare pod not found — clean up the record
-        if (pod.podName) {
-          await deleteNetworkPolicy(pod.podName).catch(() => {});
-        }
-        await deletePod(pod.id);
-        await recordHealthEvent(pod, "crashed", `Pod not found in cluster: ${describeError(err)}`);
-      }
+      logger.warn({ err, podId: snapshot.id }, "Pod health check failed; retaining row");
     }
   }
 
   // Clean up orphaned worktrees inside running pods
-  for (const pod of pods) {
-    if (!pod.podName || pod.state !== "ready") continue;
+  for (const snapshot of pods) {
+    const latest = latestRows.get(snapshot.id) ?? snapshot;
+    const podName = podNameOf(latest);
+    if (!podName || latest.state !== "ready") continue;
+    const pod = { ...snapshot, ...latest, repoUrl: snapshot.repoUrl, podName };
 
     try {
       // List worktrees in the pod

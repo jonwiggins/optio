@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
+  classifyError,
   isDuplicateMcpNameError,
   isCodexSignInError,
   stripNul,
@@ -22,6 +23,11 @@ import {
   transitionWorkflowRunCas,
   type Workflow,
 } from "../services/workflow-service.js";
+import {
+  MAX_PROVISIONING_RETRIES,
+  provisioningRetryDelayMs,
+  nextProvisioningRetry,
+} from "../services/provisioning-retry-service.js";
 import { COMMAND_SCRIPT, commandResult, parseCommandLine } from "../services/command-run.js";
 import { renderCommandTemplate } from "../services/prompt-template-service.js";
 import * as workflowPool from "../services/workflow-pool-service.js";
@@ -70,6 +76,26 @@ import { logger } from "../logger.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
 import { getBullMQOptions } from "../services/redis-config.js";
+
+/**
+ * A Job run still provisioning (running, before its agent execution started)
+ * may retry. MCP conflicts and broken Codex defaults require a configuration
+ * change, so they leave the normal retry budget intact for a manual retry.
+ */
+export function shouldRetryWorkflowProvisioning(
+  err: unknown,
+  executionAttempted: boolean,
+  state: string,
+): boolean {
+  if (state !== "running") return false;
+  if (executionAttempted) return false;
+  const message = describeError(err);
+  return (
+    !isDuplicateMcpNameError(message) &&
+    !isCodexSignInError(message) &&
+    classifyError(message).retryable
+  );
+}
 
 const bullmqOpts = getBullMQOptions();
 
@@ -147,9 +173,8 @@ export function startWorkflowWorker() {
         await attachWorkflowRun(job);
         return;
       }
-      const { workflowRunId, provisioningRetryCount = 0 } = job.data as {
+      const { workflowRunId } = job.data as {
         workflowRunId: string;
-        provisioningRetryCount?: number;
       };
       const log = logger.child({ workflowRunId, jobId: job.id });
       let workflowPodId: string | null = null;
@@ -166,6 +191,13 @@ export function startWorkflowWorker() {
         const run = await workflowService.getWorkflowRun(workflowRunId);
         if (!run || run.state !== WorkflowRunState.QUEUED) {
           log.info({ state: run?.state }, "Skipping — run is not in queued state");
+          return;
+        }
+        if (run.provisioningRetryAfter && run.provisioningRetryAfter.getTime() > Date.now()) {
+          log.info(
+            { retryAfter: run.provisioningRetryAfter },
+            "Skipping — provisioning retry deadline has not passed",
+          );
           return;
         }
 
@@ -272,15 +304,22 @@ export function startWorkflowWorker() {
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
             { startedAt: now, lastActivityAt: now },
+            { requireProvisioningRetryDue: true },
           );
         });
 
         if (!claimed) {
+          const latest = await workflowService.getWorkflowRun(workflowRunId);
+          if (!latest || latest.state !== WorkflowRunState.QUEUED) {
+            log.info({ state: latest?.state }, "Claim skipped — run moved on");
+            return;
+          }
           // Re-queue with delay
           const jitter = Math.floor(Math.random() * 5000);
+          const delay = provisioningRetryDelayMs(latest.provisioningRetryAfter) + jitter;
           await workflowRunQueue.add("process-workflow-run", job.data, {
             jobId: `${workflowRunId}-delayed-${Date.now()}`,
-            delay: 10_000 + jitter,
+            delay,
           });
           return;
         }
@@ -368,15 +407,22 @@ export function startWorkflowWorker() {
 
         // Record the assigned pod on the run so reconcile/zombie code can find
         // it, and remember it as lastPodId for retry affinity.
-        await db
+        const [recordedPod] = await db
           .update(workflowRuns)
           .set({
             podName: pod.podName,
             podId: pod.id,
             lastPodId: pod.id,
+            provisioningRetryCount: 0,
+            provisioningRetryAfter: null,
             updatedAt: new Date(),
           })
-          .where(eq(workflowRuns.id, workflowRunId));
+          .where(thisAttempt())
+          .returning({ id: workflowRuns.id });
+        if (!recordedPod) {
+          log.info("Run moved on before its pod could be recorded; stopping");
+          return;
+        }
 
         log.info({ podName: pod.podName }, "Workflow pod ready, executing agent");
 
@@ -444,51 +490,39 @@ export function startWorkflowWorker() {
         log.error({ err }, "Workflow worker error");
         try {
           const currentRun = await workflowService.getWorkflowRun(workflowRunId);
-          if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
+          const ownsRun =
+            attemptStartedAt === undefined
+              ? currentRun?.state === WorkflowRunState.QUEUED
+              : currentRun?.state === WorkflowRunState.RUNNING &&
+                currentRun.startedAt?.getTime() === attemptStartedAt.getTime();
+          if (currentRun && ownsRun) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // MCP conflicts and broken Codex defaults require a configuration
-            // change. Leave the normal retry budget intact for a manual retry.
             const message = describeError(err);
-            if (
-              fromState === WorkflowRunState.RUNNING &&
-              !executionAttempted &&
-              !isDuplicateMcpNameError(message) &&
-              !isCodexSignInError(message)
-            ) {
-              const MAX_PROVISIONING_RETRIES = 3;
-              if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
+            // Provisioning retry for recoverable errors
+            if (shouldRetryWorkflowProvisioning(err, executionAttempted, fromState)) {
+              const retryCount = currentRun.provisioningRetryCount ?? 0;
+              if (retryCount < MAX_PROVISIONING_RETRIES) {
+                const next = nextProvisioningRetry(retryCount);
                 log.warn(
-                  { provisioningRetryCount: provisioningRetryCount + 1 },
+                  { provisioningRetryCount: next.retryCount, retryAfter: next.retryAfter },
                   "Provisioning error, re-queuing",
                 );
                 // Only while this attempt still owns the run: a cancel or the
                 // reconciler may have failed it meanwhile, and that stands.
-                const failed = await transitionWorkflowRunCas(
+                const requeued = await workflowService.requeueWorkflowRunAfterProvisioningFailure(
                   workflowRunId,
                   fromState,
-                  WorkflowRunState.FAILED,
-                  { errorMessage: message },
+                  {
+                    errorMessage: message,
+                    provisioningRetryCount: next.retryCount,
+                    provisioningRetryAfter: next.retryAfter,
+                  },
                   { startedAt: attemptStartedAt },
                 );
-                if (!failed) throw err;
-                await transitionWorkflowRunCas(
-                  workflowRunId,
-                  WorkflowRunState.FAILED,
-                  WorkflowRunState.QUEUED,
-                );
-                const jitter = Math.floor(Math.random() * 5000);
-                await workflowRunQueue.add(
-                  "process-workflow-run",
-                  {
-                    workflowRunId,
-                    provisioningRetryCount: provisioningRetryCount + 1,
-                  },
-                  {
-                    jobId: `${workflowRunId}-provretry-${Date.now()}`,
-                    delay: 30_000 + jitter,
-                  },
-                );
+                if (!requeued) {
+                  log.info("Run moved on; provisioning requeue skipped");
+                }
                 return;
               }
             }
@@ -505,13 +539,17 @@ export function startWorkflowWorker() {
                     : message,
                   recoveryRequired: executionAttempted,
                   finishedAt: new Date(),
+                  provisioningRetryAfter: null,
                 },
                 { startedAt: attemptStartedAt },
               );
             }
           }
-        } catch {
-          // May fail if already terminal
+        } catch (recordErr) {
+          log.error(
+            { err: recordErr, workflowRunId },
+            "Failed to record workflow run provisioning failure",
+          );
         }
         throw err;
       } finally {
