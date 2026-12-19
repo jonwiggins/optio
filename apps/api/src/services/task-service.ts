@@ -12,6 +12,7 @@ import {
   parseIntEnv,
   toLocalAgentKind,
   stripNul,
+  PR_INHERITED_METADATA_KEY,
   type CreateTaskInput,
   type WorkSettings,
 } from "@optio/shared";
@@ -508,6 +509,17 @@ async function writeTransition(
     updateFields.completedAt = null;
     updateFields.startedAt = null;
     updateFields.containerId = null;
+    // Keep the primary PR on the row (an attached PR may live on any branch
+    // and can't be re-found by branch detection), but mark it as this run's
+    // inheritance so reconcile doesn't promote on it before a new detection.
+    // Written in this transaction so the returned row and storage agree, and
+    // derived from the row at update time: an attachment that commits after
+    // our unlocked read still gets its marker, and other metadata keys
+    // written concurrently are kept.
+    updateFields.metadata = sql`CASE WHEN ${tasks.prUrl} IS NOT NULL
+      THEN COALESCE(${tasks.metadata}, '{}'::jsonb) || ${JSON.stringify({ [PR_INHERITED_METADATA_KEY]: true })}::jsonb
+      ELSE COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text
+    END`;
   }
 
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
@@ -792,7 +804,14 @@ export async function updateTaskPr(
   const prNumber = prNumberFromUrl(prUrl) ?? undefined;
   await db
     .update(tasks)
-    .set({ prUrl, ...(prNumber != null && { prNumber }), updatedAt: new Date() })
+    .set({
+      prUrl,
+      ...(prNumber != null && { prNumber }),
+      // This write is a detection in the current run: the old primary is no
+      // longer merely inherited, so reconcile may promote on the new one.
+      metadata: sql`COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text`,
+      updatedAt: new Date(),
+    })
     .where(eq(tasks.id, id));
   // Every PR of a task has a task_prs row, the primary included.
   if (current) await ensurePrimaryPrRow(id, current.repoUrl, prUrl, source);

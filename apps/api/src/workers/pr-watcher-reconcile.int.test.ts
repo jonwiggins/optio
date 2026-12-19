@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, asc, eq } from "drizzle-orm";
 import type { Worker } from "bullmq";
-import { parseRepoUrl, TaskState } from "@optio/shared";
+import { isPrInherited, parseRepoUrl, TaskState } from "@optio/shared";
 import type { CICheck, PullRequest } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskEvents, tasks } from "../db/schema.js";
@@ -25,6 +25,7 @@ import { insertRepo, insertTask } from "../test-utils/integration/fixtures.js";
 import { getRedisClient } from "../services/event-bus.js";
 import { reconcileQueue } from "../services/reconcile-queue.js";
 import * as taskService from "../services/task-service.js";
+import { attachTaskPr } from "../services/task-pr-service.js";
 import { pollPrs, prWatcherQueue } from "./pr-watcher-worker.js";
 import { startReconcileWorker } from "./reconcile-worker.js";
 import { taskQueue } from "./task-worker.js";
@@ -146,12 +147,18 @@ async function triggersOf(taskId: string) {
  */
 /**
  * What the task worker does with a resume job before the agent has done
- * anything: claims the task and starts the agent. Each transition wakes the
- * reconciler, which moves a running task that has a PR back to pr_opened.
+ * anything: claims the task and starts the agent. The kept PR is marked
+ * inherited, so the reconciler leaves the task running.
  */
 async function workerStartsAgent(taskId: string) {
   await taskService.transitionTask(taskId, TaskState.PROVISIONING, "worker_pickup");
   await taskService.transitionTask(taskId, TaskState.RUNNING, "agent_started");
+  await settled();
+}
+
+/** What the task worker does when the agent ends a run that has its PR. */
+async function workerFinishesWithPr(taskId: string) {
+  await taskService.transitionTask(taskId, TaskState.PR_OPENED, "pr_detected");
   await settled();
 }
 
@@ -217,19 +224,20 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     await workerStartsAgent(task.id);
     await watcherTick();
     await watcherTick();
-    expect(await rowOf(task.id)).toMatchObject({ state: "pr_opened", prChecksStatus: "failing" });
+    expect(await rowOf(task.id)).toMatchObject({ state: "running", prChecksStatus: "failing" });
     expect(await triggersOf(task.id)).toEqual([
       "ci_failing",
       "auto_resume_ci-fix",
       "worker_pickup",
       "agent_started",
-      "pr_detected",
     ]);
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
 
-    // The agent pushes: a new head, whose CI runs and fails too.
+    // The agent pushes and finishes its run: the worker moves the task to
+    // pr_opened. The new head's CI runs and fails too.
     pr.headSha = "head-b";
     checks = PENDING;
+    await workerFinishesWithPr(task.id);
     await watcherTick();
     expect(await rowOf(task.id)).toMatchObject({ state: "pr_opened", prChecksStatus: "pending" });
     checks = FAILING;
@@ -245,7 +253,10 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     checks = FAILING;
     await watcherTick();
     for (let i = 0; i < 4; i++) {
-      if ((await rowOf(task.id)).state === "queued") await workerStartsAgent(task.id);
+      if ((await rowOf(task.id)).state === "queued") {
+        await workerStartsAgent(task.id);
+        await workerFinishesWithPr(task.id);
+      }
       await watcherTick();
     }
     expect((await rowOf(task.id)).state).toBe("pr_opened");
@@ -292,6 +303,28 @@ describe("a PR whose CI fails, seen by the watcher first", () => {
     expect(await rowOf(task.id)).toMatchObject({ state: "failed", prChecksStatus: "failing" });
     expect(await triggersOf(task.id)).toEqual([]);
     expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+});
+
+describe("a manually attached PR before the agent starts", () => {
+  it("stays inherited through agent startup and is not promoted by the reconciler", async () => {
+    const repo = await insertRepo({ autoMerge: false, reviewEnabled: false });
+    pr.url = `${repo.repoUrl}/pull/42`;
+    const task = await insertTask({ repoUrl: repo.repoUrl, state: "failed" });
+
+    await taskService.transitionTask(task.id, TaskState.QUEUED, "user_retry");
+    await settled();
+    await attachTaskPr(task, pr.url);
+
+    expect(isPrInherited((await rowOf(task.id)).metadata)).toBe(true);
+
+    await workerStartsAgent(task.id);
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: TaskState.RUNNING,
+      prUrl: pr.url,
+    });
+    expect(await triggersOf(task.id)).toEqual(["user_retry", "worker_pickup", "agent_started"]);
   });
 });
 

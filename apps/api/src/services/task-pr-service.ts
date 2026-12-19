@@ -13,7 +13,7 @@
  * lifecycle (reconciler, watcher, review, auto-merge) is unchanged. Every PR,
  * the primary included, has a `task_prs` row.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   TASK_BRANCH_PREFIX,
   TaskState,
@@ -26,6 +26,7 @@ import {
   type RepoIdentifier,
   type TaskPr,
   type TaskPrSource,
+  PR_INHERITED_METADATA_KEY,
 } from "@optio/shared";
 import { db } from "../db/client.js";
 import { taskPrs, tasks } from "../db/schema.js";
@@ -326,7 +327,16 @@ export async function adoptTaskPrs(
     primaryUrl = adopted[0].url;
     await db
       .update(tasks)
-      .set({ prUrl: primaryUrl, prNumber: adopted[0].number, updatedAt: new Date() })
+      .set({
+        prUrl: primaryUrl,
+        prNumber: adopted[0].number,
+        // Attached before the agent starts: belongs to this run's inheritance, not a new detection.
+        metadata: sql`CASE WHEN ${tasks.state} IN ('pending', 'waiting_on_deps', 'queued', 'provisioning')
+          THEN COALESCE(${tasks.metadata}, '{}'::jsonb) || ${JSON.stringify({ [PR_INHERITED_METADATA_KEY]: true })}::jsonb
+          ELSE COALESCE(${tasks.metadata}, '{}'::jsonb) - ${PR_INHERITED_METADATA_KEY}::text
+        END`,
+        updatedAt: new Date(),
+      })
       .where(eq(tasks.id, taskId));
   }
   if (adopted.length) {

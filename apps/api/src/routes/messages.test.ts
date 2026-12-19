@@ -273,6 +273,11 @@ describe("POST /api/tasks/:id/message", () => {
       expect(mockDeliverTaskMessage).not.toHaveBeenCalled();
       // deliveredAt is stamped immediately for the resume path.
       expect(res.json().message.deliveredAt).not.toBeNull();
+
+      // Regression (resume with a stale prUrl): the queued transition above
+      // marks the existing PR as inherited in the same write, so reconcile's
+      // RUNNING promotion cannot mistake it for a just-detected PR. The marker
+      // and the stored row are asserted in task-control-service.int.test.ts.
     },
   );
 

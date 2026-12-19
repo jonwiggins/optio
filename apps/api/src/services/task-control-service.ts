@@ -64,8 +64,12 @@ export async function controlTask(
     );
     if (task.prUrl) data = { ...data, restartFromBranch: true };
     else if (task.lastPodId) data = { ...data, reuseWorktree: true };
+    // The queued transition marks the kept primary as inherited in the same
+    // write, so the returned row and the stored row cannot disagree.
   } else if (action === "resume") {
     await taskService.transitionTask(id, TaskState.QUEUED, "user_resume", opts.prompt);
+    // The primary stays on the row (also for PRs attached on any branch);
+    // transitionTask marks it inherited so reconcile won't promote on it.
     data = {
       ...data,
       resumeSessionId: task.sessionId,
