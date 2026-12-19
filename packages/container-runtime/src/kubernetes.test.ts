@@ -653,6 +653,56 @@ describe("KubernetesContainerRuntime", () => {
       expect(s.state).toBe("running");
     });
 
+    it("does not map a Running phase to running while the main container waits in CrashLoopBackOff", async () => {
+      mockCoreApi.readNamespacedPodStatus.mockResolvedValue({
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            {
+              name: "main",
+              state: {
+                waiting: {
+                  reason: "CrashLoopBackOff",
+                  message: "back-off 10s restarting failed container=main",
+                },
+              },
+            },
+          ],
+        },
+      });
+      const s = await runtime.status(handle);
+      expect(s.state).toBe("pending");
+      expect(s.reason).toBe("CrashLoopBackOff");
+    });
+
+    it("finds the main container status by name, not by position", async () => {
+      mockCoreApi.readNamespacedPodStatus.mockResolvedValue({
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            { name: "sidecar", state: { running: { startedAt: "2026-02-01T12:00:00Z" } } },
+            { name: "main", state: { waiting: { reason: "CrashLoopBackOff" } } },
+          ],
+        },
+      });
+      const s = await runtime.status(handle);
+      expect(s.state).toBe("pending");
+    });
+
+    it("maps a Running phase to running again once the main container starts", async () => {
+      mockCoreApi.readNamespacedPodStatus.mockResolvedValue({
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            { name: "main", state: { running: { startedAt: "2026-02-01T12:00:00Z" } } },
+          ],
+        },
+      });
+      const s = await runtime.status(handle);
+      expect(s.state).toBe("running");
+      expect(s.startedAt).toEqual(new Date("2026-02-01T12:00:00Z"));
+    });
+
     it("maps Succeeded phase", async () => {
       mockCoreApi.readNamespacedPodStatus.mockResolvedValue({ status: { phase: "Succeeded" } });
       const s = await runtime.status(handle);

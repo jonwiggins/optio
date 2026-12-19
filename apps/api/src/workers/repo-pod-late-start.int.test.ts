@@ -150,13 +150,12 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
     const repoUrl = nextRepo();
     const { row, podName } = await creatorTimesOut(repoUrl);
 
-    // Every dispatch is refused while the row says `error`.
+    // The row sits in `error` and its pod is not running yet: dispatches
+    // refuse it so it can be recovered.
     await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
 
     // The quota is raised; the StatefulSet's controller starts the pod.
     cluster.pods.set(podName, "running");
-    // Still refused: a dispatch never looks at the pod of an `error` row.
-    await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
 
     await sweepPods();
 

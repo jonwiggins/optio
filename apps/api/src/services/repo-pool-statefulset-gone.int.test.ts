@@ -52,6 +52,8 @@ const cluster = vi.hoisted(() => ({
   atCreate: null as null | (() => Promise<void>),
   /** The stand-in API has no pod for any StatefulSet yet (the controller is slow). */
   podsHeld: false,
+  /** Holds one pod status read and answers it with a stale "running". */
+  statusPause: null as null | { name: string; entered: () => void; release: Promise<void> },
 }));
 
 vi.mock("./k8s-workload-service.js", async (importOriginal) => {
@@ -158,6 +160,13 @@ vi.mock("node:child_process", async (importOriginal) => ({
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
     status: async (h: { name: string }) => {
+      if (cluster.statusPause?.name === h.name) {
+        const pause = cluster.statusPause;
+        cluster.statusPause = null;
+        pause.entered();
+        await pause.release;
+        return { state: "running" };
+      }
       if (!cluster.running.has(h.name)) {
         throw Object.assign(new Error("pods not found"), { code: 404 });
       }
@@ -291,6 +300,25 @@ async function until(done: () => boolean, what: string, timeoutMs = 20_000) {
   }
 }
 
+/** Holds the pod status read `name` and lets it answer with a stale "running". */
+function pauseStatus(name: string) {
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => (entered = resolve));
+  let release!: () => void;
+  const releasePromise = new Promise<void>((resolve) => (release = resolve));
+  cluster.statusPause = { name, entered, release: releasePromise };
+  return { entered: enteredPromise, release };
+}
+
+async function waitFor(promise: Promise<void>, what: string) {
+  await Promise.race([
+    promise,
+    sleep(3_000).then(() => {
+      throw new Error(`timed out waiting for ${what}`);
+    }),
+  ]);
+}
+
 /**
  * Runs `between` after pickPod has read the pool's rows for its loop and
  * before it reads them again for the instance limit — the moment the health
@@ -333,6 +361,7 @@ beforeEach(() => {
   cluster.creates = 0;
   cluster.atCreate = null;
   cluster.podsHeld = false;
+  cluster.statusPause = null;
 });
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
@@ -721,6 +750,50 @@ describe("a repo pod whose StatefulSet no longer exists is provisioned again und
     expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "ready", errorMessage: null });
     expect((await pick(repo)).id).toBe(first.id);
     expect(cluster.ensured).toEqual([first.statefulSetName]);
+  }, 20_000);
+
+  it("a paused status read does not revive the row across a real failed same-name recreate", async () => {
+    const repo = nextRepo();
+    const first = await pick(repo);
+    // The row is in error while its pod still runs; then the StatefulSet and
+    // its pod disappear behind Optio's back.
+    await podPool.markPodError(first.id, new Error("Pod crashed: container died"));
+    deleteStatefulSet(first.statefulSetName!);
+
+    // The stale healing pick starts its status read while the pod was running.
+    const gate = pauseStatus(first.podName!);
+    const staleHeal = pick(repo);
+    try {
+      await waitFor(gate.entered, "the paused pod status read");
+      await sleep(5);
+
+      // Another pick recreates the StatefulSet under the same row and the
+      // real create path fails: error -> provisioning -> error, same name/ID.
+      cluster.beforeEnsure = async () => {
+        throw new Error("ensureStatefulSet failed");
+      };
+      await expect(pick(repo)).rejects.toThrow("ensureStatefulSet failed");
+      expect(await onlyRow(repo)).toMatchObject({
+        id: first.id,
+        state: "error",
+        podName: first.podName,
+        podId: first.podId,
+      });
+
+      gate.release();
+      await expect(staleHeal).rejects.toThrow("ensureStatefulSet failed");
+      expect(await onlyRow(repo)).toMatchObject({
+        id: first.id,
+        state: "error",
+        podName: first.podName,
+        podId: first.podId,
+      });
+      expect(cluster.running.has(first.podName!)).toBe(false);
+    } finally {
+      gate.release();
+      cluster.beforeEnsure = null;
+      await staleHeal.catch(() => {});
+    }
   }, 20_000);
 
   it("the idle cleanup removing the row mid-recreate: the pick fails cleanly and no StatefulSet is left without a row", async () => {
