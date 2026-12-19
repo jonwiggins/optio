@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-18
+
+### Security
+
+- Updated Node.js to 26.15.1 across service images, agent images, development, CI and the offline kit. Rebuild or upgrade images and replace running pods to pick up the patched runtime.
+- Updated the GitLab CLI bundled in agent images from 1.91.0 to 1.140.0.
+
+## [0.29.2] - 2026-12-18
+
+### Changed
+
+- The web and iOS subagent pickers show each agent’s status, model, tool calls, token counts, activity span and estimated cost when available. Parent links make it easier to follow nested work, and the web sidebar uses a more compact layout (#1048).
+
+### Fixed
+
+- On iOS, tapping anywhere on a session row in Work, including the timestamp, opens the session. Closing one pane in Duo keeps navigation controls available in the remaining session (#1041).
+
+### Security
+
+- Updated the workspace Vite override to 7.3.8 to address GHSA-p4f5-76q4-ffq7 (#1041).
+
 ## [0.29.1] - 2026-12-16
 
 ### Added

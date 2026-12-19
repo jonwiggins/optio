@@ -6,6 +6,8 @@ import { ChevronDown, ChevronRight, GitFork } from "lucide-react";
 import { create } from "zustand";
 import type { SessionSubagent } from "@optio/shared";
 import { cn } from "@/lib/utils";
+import { SubagentStatus, subagentCost } from "./subagent-picker";
+import { AgentAvatar } from "./agent-avatar";
 import { api } from "@/lib/api-client";
 
 const event = "optio:subagent-pane";
@@ -128,27 +130,33 @@ export function SubagentRailGroup({
               ownsSelection && (selection.id === a.id || (selection.id === "1" && i === 0));
             const row = (
               <>
-                <GitFork className="size-3 shrink-0" />
-                <span className="truncate">{a.name}</span>
-                <span
-                  aria-label={a.status}
-                  title={a.status}
-                  className={cn(
-                    "ml-auto size-1.5 shrink-0 rounded-full",
-                    a.status === "running"
-                      ? "bg-primary"
-                      : a.status === "failed"
-                        ? "bg-error"
-                        : "bg-text-muted/45",
-                  )}
+                <AgentAvatar
+                  runtime={a.runtime === "claude" ? "claude-code" : "codex"}
+                  className="mt-0.5 h-4 w-4 self-start"
                 />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-text-heading" title={a.name}>
+                    {a.name}
+                  </span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] tabular-nums text-text-muted">
+                    <SubagentStatus status={a.status} />
+                    <span>
+                      {a.toolCalls} {a.toolCalls === 1 ? "tool call" : "tool calls"}
+                    </span>
+                    {a.usage?.costUsd != null && (
+                      <span title="Estimated cost" className="ml-auto">
+                        {subagentCost(a.usage.costUsd)}
+                      </span>
+                    )}
+                  </span>
+                </span>
               </>
             );
             const style = cn(
-              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs",
+              "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs",
               a.parentId && "pl-4",
               selected
-                ? "bg-primary/10 text-primary"
+                ? "bg-primary/10 ring-1 ring-inset ring-primary/35"
                 : "text-text-muted hover:bg-bg-hover hover:text-text",
             );
             return active ? (
