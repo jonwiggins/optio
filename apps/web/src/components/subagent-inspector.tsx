@@ -65,6 +65,7 @@ export function SubagentInspector({
     agent?.startedAt && agent.lastActivityAt
       ? Math.max(0, (Date.parse(agent.lastActivityAt) - Date.parse(agent.startedAt)) / 1000)
       : null;
+  const running = agents.filter((a) => a.status === "running").length;
   const parent = agents.find((a) => a.id === agent?.parentId);
   function resize(next: number) {
     if (!slot?.parentElement) return;
@@ -127,6 +128,7 @@ export function SubagentInspector({
                   <GitFork className="size-3.5 shrink-0" />
                   <span className="truncate" title={parent?.name}>
                     Subagents · {agents.length}
+                    {running > 0 && ` · ${running} running`}
                     {parent && ` · ${parent.name}`}
                   </span>
                 </span>

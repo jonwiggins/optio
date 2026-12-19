@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { SessionSubagent } from "@optio/shared";
 import { SubagentPicker } from "./subagent-picker";
+import { SubagentRailGroup, useSubagentDirectory } from "./subagent-navigation";
 
 afterEach(cleanup);
 
@@ -84,4 +85,38 @@ it("supports typeahead and outside dismissal without changing the transcript", (
   refresh([first]);
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByRole("heading").textContent).toContain(first.name);
+});
+
+it("updates the recorded span and estimate without inventing missing prices", () => {
+  const { trigger, refresh } = mount();
+  fireEvent.click(trigger);
+  expect(screen.queryByTitle("Estimated cost")).toBeNull();
+  const timed = {
+    ...second,
+    startedAt: "2026-12-13T15:58:30Z",
+    lastActivityAt: "2026-12-13T16:00:00Z",
+  };
+  refresh([first, { ...timed, usage: { ...second.usage!, costUsd: 0.48 } }]);
+  expect(screen.getByRole("option", { name: /Review docs/ }).textContent).toContain("1m 30s");
+  expect(screen.getByTitle("Estimated cost").textContent).toBe("~$0.48");
+  refresh([first, { ...timed, usage: { ...second.usage!, costUsd: 0.002 } }]);
+  expect(screen.getByTitle("Estimated cost").textContent).toBe("<$0.01");
+});
+
+it("shows status, calls and per-agent cost in the expanded sidebar", () => {
+  useSubagentDirectory.setState({
+    sources: { demo: [first, { ...second, usage: { ...second.usage!, costUsd: 0.73 } }] },
+  });
+  try {
+    render(<SubagentRailGroup owner="demo" href="/work/demo" active={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Subagents 2" }));
+    const child = screen.getByRole("link", { name: /Review docs/ });
+    expect(child.textContent).toContain("Running");
+    expect(child.textContent).toContain("2 tool calls");
+    expect(child.textContent).toContain("~$0.73");
+    expect(child.getAttribute("href")).toBe("/work/demo?subagents=reviewer&childOf=demo");
+  } finally {
+    cleanup();
+    useSubagentDirectory.setState({ sources: {} });
+  }
 });
