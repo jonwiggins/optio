@@ -1173,12 +1173,7 @@ async function applyLaunchReviewRun(
     return { status: "error", reason: "wrong_kind", error: new Error("not pr-review") };
   }
   const prReviewId = snapshot.run.ref.id;
-  // Claim this snapshot's version before launching: two concurrent passes over
-  // the same review (e.g. the failure transition's enqueue and a resync) must
-  // not both insert a run and spend the same retry budget.
-  const casResult = await casUpdate("pr_reviews", prReviewId, snapshot.run.status.updatedAt, {});
-  if (casResult === "stale") return { status: "stale", reason: "cas_failed_launch" };
-  const { enqueueReviewRun } = await import("./pr-review-service.js");
+  const { enqueueReviewRun, ReviewLaunchConflictError } = await import("./pr-review-service.js");
   try {
     await enqueueReviewRun(prReviewId, action.runKind, {
       prompt: action.prompt,
@@ -1186,9 +1181,14 @@ async function applyLaunchReviewRun(
       // Persist why the run was launched: the snapshot's retry budget counts
       // auto relaunch events, and must not count user-initiated ones.
       trigger: action.trigger,
+      expectedVersion: snapshot.run.status.updatedAt,
+      expectedState: snapshot.run.status.state,
     });
     return { status: "applied", reason: `launch_${action.runKind}` };
   } catch (err) {
+    if (err instanceof ReviewLaunchConflictError) {
+      return { status: "stale", reason: "cas_failed_launch" };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return { status: "error", reason: msg, error: err };
   }

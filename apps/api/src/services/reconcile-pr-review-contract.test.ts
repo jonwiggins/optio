@@ -58,7 +58,7 @@ function snapshotWithError(errorMessage: string): WorldSnapshot {
       autoMerge: false,
       cautiousMode: false,
       autoResume: false,
-      reviewEnabled: false,
+      reviewEnabled: true,
       reviewTrigger: null,
       offPeakOnly: false,
       offPeakActive: false,

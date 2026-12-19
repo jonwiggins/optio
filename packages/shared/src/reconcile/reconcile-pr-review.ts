@@ -315,6 +315,7 @@ function decideSubmitted(snapshot: WorldSnapshot): PrReviewAction {
 
 function decideFailed(snapshot: WorldSnapshot): PrReviewAction {
   if (snapshot.run.kind !== "pr-review") return { kind: "noop", reason: "wrong_kind" };
+  if (!snapshot.settings.reviewEnabled) return { kind: "noop", reason: "auto_review_disabled" };
   const spec = snapshot.run.spec;
   const status = snapshot.run.status;
   const transient = status.errorMessage?.startsWith("RunStartError") ?? false;

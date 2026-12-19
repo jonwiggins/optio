@@ -8,7 +8,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { PrReviewState, reconcilePrReview } from "@optio/shared";
 import { db } from "../db/client.js";
-import { prReviewEvents, prReviewRuns, prReviews } from "../db/schema.js";
+import { prReviewEvents, prReviewRuns, prReviews, repos } from "../db/schema.js";
 import { insertRepo } from "../test-utils/integration/fixtures.js";
 import { getRedisClient } from "./event-bus.js";
 import { executeAction } from "./reconcile-executor.js";
@@ -107,7 +107,7 @@ async function seedFailedReview(errorMessage = TRANSIENT, maxAutoResumes = 1) {
     trigger: "worker_exception",
     message: errorMessage,
   });
-  return run;
+  return { run, repo };
 }
 
 async function sweep() {
@@ -160,6 +160,95 @@ describe("failed auto review retries through the real snapshot", () => {
     expect(second.snapshot.run.status.recentAutoRereviewCount).toBe(1);
     expect(second.action.kind).toBe("noop");
     expect(await reviewRuns()).toHaveLength(2);
+  });
+
+  it.each(["off", "on_request"] as const)(
+    "does not retry a failed auto review after the repo mode switches to %s",
+    async (mode) => {
+      const { repo } = await seedFailedReview(TRANSIENT, 1);
+      await db.update(repos).set({ externalReviewMode: mode }).where(eq(repos.id, repo.id));
+
+      const { snapshot, action } = await sweep();
+      if (snapshot.run.kind !== "pr-review") throw new Error("wrong run kind");
+      expect(snapshot.settings.reviewEnabled).toBe(false);
+      expect(action.kind).toBe("noop");
+      expect(await reviewRuns()).toHaveLength(1);
+      const events = await db
+        .select()
+        .from(prReviewEvents)
+        .where(eq(prReviewEvents.prReviewId, reviewId));
+      expect(
+        events.filter((event) => event.trigger === "auto_relaunch_transient_start_failure"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("queues one retry and records one event when a resync races a paused launch", async () => {
+    await seedFailedReview(TRANSIENT, 1);
+    const first = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+    if (!first || first.run.kind !== "pr-review") throw new Error("missing snapshot");
+    const action = reconcilePrReview(first);
+    expect(action.kind).toBe("launchReviewRun");
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let hold = true;
+    git.getPullRequest.mockImplementation(async () => {
+      if (hold) {
+        hold = false;
+        entered();
+        await gate;
+      }
+      return {
+        number: 7,
+        title: "review me",
+        body: "",
+        state: "open",
+        merged: false,
+        mergeable: true,
+        draft: false,
+        headSha: HEAD,
+        baseBranch: "main",
+        url: "",
+        author: "it",
+        assignees: [],
+        labels: [],
+        createdAt: "",
+        updatedAt: "",
+      };
+    });
+
+    const pending = executeAction(action, first);
+    await paused;
+
+    const second = await buildWorldSnapshot({ kind: "pr-review", id: reviewId });
+    if (!second || second.run.kind !== "pr-review") throw new Error("missing snapshot");
+    const secondAction = reconcilePrReview(second);
+    expect(secondAction.kind).toBe("launchReviewRun");
+    const raced = await executeAction(secondAction, second);
+    release();
+    const pausedOutcome = await pending;
+
+    expect([pausedOutcome.status, raced.status].sort()).toEqual(["applied", "stale"]);
+    const runs = await reviewRuns();
+    expect(runs).toHaveLength(2);
+    const runIds = new Set(runs.map((run) => run.id));
+    const jobs = await prReviewRunQueue.getJobs(["waiting", "prioritized", "delayed"]);
+    const queued = jobs.filter((job) => runIds.has((job.data as { runId?: string }).runId ?? ""));
+    expect(queued).toHaveLength(1);
+    const events = await db
+      .select()
+      .from(prReviewEvents)
+      .where(eq(prReviewEvents.prReviewId, reviewId));
+    expect(
+      events.filter((event) => event.trigger === "auto_relaunch_transient_start_failure"),
+    ).toHaveLength(1);
   });
 
   it("leaves a permanent failure alone", async () => {

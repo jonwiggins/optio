@@ -74,7 +74,7 @@ function world(run: Run, extras: Partial<WorldSnapshot> = {}): WorldSnapshot {
       autoMerge: false,
       cautiousMode: false,
       autoResume: false,
-      reviewEnabled: false,
+      reviewEnabled: true,
       reviewTrigger: null,
       offPeakOnly: false,
       offPeakActive: false,
@@ -99,6 +99,12 @@ describe("reconcilePrReview — FAILED relaunch", () => {
 
   it("manual-origin failed review is not relaunched", () => {
     expect(reconcilePrReview(world(reviewRun({}, { origin: "manual" }))).kind).toBe("noop");
+  });
+
+  it("failed auto review is not relaunched when automatic reviews are disabled", () => {
+    const base = world(reviewRun());
+    const disabled = { ...base, settings: { ...base.settings, reviewEnabled: false } };
+    expect(reconcilePrReview(disabled).kind).toBe("noop");
   });
 
   it("user-engaged failed review is not relaunched", () => {

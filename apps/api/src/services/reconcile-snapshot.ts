@@ -505,6 +505,7 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
       cautiousMode: repos.cautiousMode,
       autoResume: repos.autoResume,
       reviewEnabled: repos.reviewEnabled,
+      externalReviewMode: repos.externalReviewMode,
       reviewTrigger: repos.reviewTrigger,
       offPeakOnly: repos.offPeakOnly,
       maxConcurrentTasks: repos.maxConcurrentTasks,
@@ -527,6 +528,7 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
     cautiousMode: registrations.some((r) => r.cautiousMode),
     autoResume: row?.autoResume ?? false,
     reviewEnabled: registrations.some((r) => r.reviewEnabled),
+    externalReviewMode: row?.externalReviewMode ?? null,
     reviewTrigger: row?.reviewTrigger ?? null,
     offPeakOnly: row?.offPeakOnly ?? false,
     maxConcurrentTasks: row?.maxConcurrentTasks ?? 2,
@@ -745,7 +747,10 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
       autoMerge: false,
       cautiousMode: false,
       autoResume: false,
-      reviewEnabled: true,
+      reviewEnabled:
+        repoConfig?.reviewEnabled === true &&
+        (repoConfig.externalReviewMode === "on_pr_hold" ||
+          repoConfig.externalReviewMode === "on_pr_post"),
       reviewTrigger: null,
       offPeakOnly: false,
       offPeakActive: false,
