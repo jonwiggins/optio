@@ -116,7 +116,7 @@ export const BUILT_IN_PROVIDERS: BuiltInProvider[] = [
   {
     slug: "linear",
     name: "Linear",
-    description: "Read and manage Linear issues, projects, and cycles",
+    description: "Read and manage Linear issues, labels, comments, projects, and cycles",
     icon: "linear",
     category: "productivity",
     type: "mcp",
@@ -130,10 +130,19 @@ export const BUILT_IN_PROVIDERS: BuiltInProvider[] = [
     requiredSecrets: ["LINEAR_API_KEY"],
     mcpConfig: {
       command: "npx",
-      args: ["-y", "mcp-linear"],
+      args: ["-y", "@tacticlaunch/mcp-linear"],
       envMapping: { LINEAR_API_KEY: "LINEAR_API_KEY" },
     },
-    capabilities: ["list_issues", "read_issue", "create_issue", "update_issue", "list_projects"],
+    capabilities: [
+      "list_issues",
+      "read_issue",
+      "create_issue",
+      "update_issue",
+      "manage_labels",
+      "comment",
+      "list_projects",
+      "list_cycles",
+    ],
   },
   {
     slug: "postgres",
