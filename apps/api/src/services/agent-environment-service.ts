@@ -33,6 +33,7 @@ import {
   type TaskConnection,
 } from "./connection-service.js";
 import {
+  hasTemplate,
   parseArgLines,
   parseEnvLines,
   renderEnvTemplates,
@@ -288,20 +289,84 @@ async function templateLookup(
 }
 
 /**
+ * The only literal `shellEnv` names an untrusted pod (a PR review, which reads
+ * the PR's diff) may receive: endpoint base URLs that point a CLI at a proxy
+ * and the non-secret config those CLIs read (OpenCode's model key, Gemini CLI's
+ * workspace trust). `shellEnv` is a free-form map, so any other name could
+ * carry a credential (an API key, a token) and must stay out of a pod that
+ * reads untrusted input.
+ */
+const UNTRUSTED_SHELL_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ANTHROPIC_BASE_URL",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GEMINI_CLI_TRUST_WORKSPACE",
+  "OPENCODE_BASE_URL",
+  "OPENCODE_MODEL",
+  "OPENAI_BASE_URL",
+]);
+
+/**
+ * Whether an untrusted pod may take a base URL literally: an http(s) URL with
+ * no username, password, or query string (a query could carry a credential in
+ * a literal); a fragment is harmless. Anything else is skipped, fail-safe.
+ */
+function isUntrustedBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+    if (url.username || url.password || url.search !== "") return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The safe model-key charset for `OPENCODE_MODEL`: no whitespace, quotes, `=`, `$`. */
+const UNTRUSTED_MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:\/-]*$/;
+
+/**
+ * Whether an untrusted pod may take a literal value under an allowlisted name:
+ * base URLs are validated as URLs, workspace trust is only `true`/`false`,
+ * and the OpenCode model key must use its safe charset. Anything else is
+ * skipped, fail-safe.
+ */
+function isUntrustedShellEnvValue(name: string, value: string): boolean {
+  if (name.endsWith("_BASE_URL")) return isUntrustedBaseUrl(value);
+  if (name === "GEMINI_CLI_TRUST_WORKSPACE") return value === "true" || value === "false";
+  if (name === "OPENCODE_MODEL") return UNTRUSTED_MODEL_KEY.test(value);
+  return false;
+}
+
+/**
  * The vars a work's connections export into the agent's own shell (the
  * provider's `shellEnv`, for connections that export it): rendered from the
- * connection's values, a var left out when nothing fills it. None for a pod
- * reading untrusted input. Workers spread this last, so a connection's
- * `AWS_*` beats the deployment's.
+ * connection's values, a var left out when nothing fills it. A pod reading
+ * untrusted input gets only literal, non-blank values under
+ * `UNTRUSTED_SHELL_ENV_NAMES` (no templates, no credentials in base URLs, no
+ * other names). Workers spread this last, so a connection's `AWS_*` beats the
+ * deployment's.
  */
 export async function connectionShellEnv(
   input: AgentEnvironmentInput,
 ): Promise<Record<string, string>> {
-  if (!input.agentType || input.connectionSecrets === false) return {};
+  if (!input.agentType) return {};
+  const untrusted = input.connectionSecrets === false;
   const conns = await connectionsFor({ ...input, agentType: input.agentType });
   const env: Record<string, string> = {};
   for (const conn of conns) {
     if (!conn.shellEnv || !conn.exportShellEnv) continue;
+    if (untrusted) {
+      for (const [name, value] of Object.entries(conn.shellEnv)) {
+        if (!UNTRUSTED_SHELL_ENV_NAMES.has(name)) continue;
+        if (hasTemplate(value)) continue;
+        if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;
+        const trimmed = value.trim();
+        if (trimmed === "") continue;
+        if (!isUntrustedShellEnvValue(name, trimmed)) continue;
+        env[name] = trimmed;
+      }
+      continue;
+    }
     const lookup = await templateLookup(conn, Object.values(conn.shellEnv), input);
     for (const [name, value] of Object.entries(renderEnvTemplates(conn.shellEnv, lookup))) {
       if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;

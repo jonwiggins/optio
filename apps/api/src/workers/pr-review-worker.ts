@@ -78,7 +78,10 @@ import * as prReviewService from "../services/pr-review-service.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { resolveReviewConfig } from "../services/review-config.js";
 import * as optioSettingsService from "../services/optio-settings-service.js";
-import { buildAgentEnvironment } from "../services/agent-environment-service.js";
+import {
+  buildAgentEnvironment,
+  connectionShellEnv,
+} from "../services/agent-environment-service.js";
 import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
 import { buildInitialClaudeStreamMessage } from "../services/pooled-agent-command.js";
 import { buildAgentCommand } from "./task-worker.js";
@@ -477,7 +480,19 @@ export function startPrReviewWorker() {
             ),
           );
 
-        const allEnv: Record<string, string> = { ...agentConfig.env, ...resolvedSecrets };
+        const allEnv: Record<string, string> = {
+          ...agentConfig.env,
+          ...resolvedSecrets,
+          // Literal connection shell env only (a gateway base URL, say): the
+          // pod reads the PR's diff, so templated values stay out.
+          ...(await connectionShellEnv({
+            repoUrl: review.repoUrl,
+            agentType,
+            workspaceId,
+            ownerUserId: null,
+            connectionSecrets: false,
+          })),
+        };
 
         await applyGitAccess(allEnv, { workspaceId, repoUrl: review.repoUrl, runId: run.id });
 
