@@ -12,12 +12,12 @@ export interface PolicyRule {
   opencode: boolean;
 }
 
-export interface StoredPolicy {
+interface StoredPolicy {
   builtInRules?: boolean;
   denyRules?: string[];
 }
 
-export interface EgressView {
+interface EgressView {
   mode: "allowlist" | "default" | "not-set" | "invalid";
   entries: Array<{ name: string; to: string[]; ports: number[] }>;
   error?: string;

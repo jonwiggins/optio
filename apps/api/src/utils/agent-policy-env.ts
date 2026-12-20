@@ -29,7 +29,7 @@ export function deploymentRuntimeClass(env: NodeJS.ProcessEnv = process.env): st
 }
 
 /** One allowlist entry as the chart's `networkPolicy.agentEgress` holds it. */
-export interface AgentEgressEntry {
+interface AgentEgressEntry {
   name?: string;
   cidr?: string;
   cidrs?: string[];

@@ -31,8 +31,7 @@ import { logger } from "../logger.js";
  * A failed insert is logged and never fails the run.
  */
 
-export const RUN_KINDS = ["task", "job-run", "review", "agent-turn", "session"] as const;
-export type RunKind = (typeof RUN_KINDS)[number];
+type RunKind = "task" | "job-run" | "review" | "agent-turn" | "session";
 export const CREDENTIAL_KINDS = [
   "git-token",
   "model-key",
@@ -40,7 +39,7 @@ export const CREDENTIAL_KINDS = [
   "github-app",
   "model-provider",
 ] as const;
-export type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
+type CredentialKind = (typeof CREDENTIAL_KINDS)[number];
 export const CREDENTIAL_SCOPES = [
   "personal",
   "workspace",
@@ -71,7 +70,7 @@ export interface CredentialUse {
 
 type Noted = Omit<CredentialUse, "value"> & { fingerprint: string | null };
 
-export function runCredentialRecordingEnabled(): boolean {
+function runCredentialRecordingEnabled(): boolean {
   return process.env.OPTIO_RECORD_RUN_CREDENTIALS?.trim().toLowerCase() === "true";
 }
 

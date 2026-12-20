@@ -40,7 +40,7 @@ export const SHARED_GIT_TOKEN_SWITCH: DeploymentSwitch = {
 export const SHARED_GIT_TOKEN_REPOS_KEY = "git.sharedTokenRepos";
 
 /** One allowlist entry: `pattern` may use the deployment's git token in `workspaceId`. */
-export interface SharedGitTokenRule {
+interface SharedGitTokenRule {
   workspaceId: string;
   pattern: string;
 }
@@ -59,7 +59,7 @@ export function sharedGitTokenPolicy(): Promise<SwitchPolicy> {
 }
 
 /** Whether the switch is on now (remembered for a few seconds, as every switch). */
-export function sharedGitTokenRestricted(): Promise<boolean> {
+function sharedGitTokenRestricted(): Promise<boolean> {
   return switchEnabled(SHARED_GIT_TOKEN_SWITCH);
 }
 
@@ -69,7 +69,7 @@ function isRule(v: unknown): v is SharedGitTokenRule {
 }
 
 /** The stored allowlist (empty when none is stored). */
-export async function sharedGitTokenRules(): Promise<SharedGitTokenRule[]> {
+async function sharedGitTokenRules(): Promise<SharedGitTokenRule[]> {
   const stored = await getDeploymentSetting(SHARED_GIT_TOKEN_REPOS_KEY);
   return Array.isArray(stored) ? stored.filter(isRule) : [];
 }

@@ -94,7 +94,7 @@ export async function getInstallationToken(repo?: InstallationRepo): Promise<str
 }
 
 /** How run records name the GitHub App installation. */
-export function githubAppCredentialName(): string {
+function githubAppCredentialName(): string {
   return `GitHub App installation ${process.env.GITHUB_APP_INSTALLATION_ID ?? ""}`.trim();
 }
 

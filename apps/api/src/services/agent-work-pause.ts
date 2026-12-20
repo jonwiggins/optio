@@ -117,7 +117,7 @@ export async function resumeAgentWork(userId: string | null): Promise<boolean> {
  * occurrences that waited. Work still over a usage budget is simply held
  * again. Best effort: anything missed starts at its next check anyway.
  */
-export async function releaseHeldWork(): Promise<number> {
+async function releaseHeldWork(): Promise<number> {
   let woken = 0;
   const queues = await Promise.all([
     import("../workers/task-worker.js").then((m) => m.taskQueue),

@@ -503,7 +503,7 @@ describe("settings", () => {
     expect(created.trigger?.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const [trigger] = await triggersOf(created.id);
     expect(trigger.id).toBe(created.trigger!.id);
-    expect(await verifyTriggerSecret(created.trigger!.secret, trigger.config?.secret)).toBe(true);
+    expect(await verifyTriggerSecret(created.trigger?.secret, trigger.config?.secret)).toBe(true);
     expect(trigger.config).toEqual({
       events: ["issue.created"],
       secret: expect.objectContaining({ algorithm: "scrypt-v1" }),
@@ -543,7 +543,7 @@ describe("settings", () => {
     expect(movedTrigger.config).toEqual({
       secret: expect.objectContaining({ algorithm: "scrypt-v1" }),
     });
-    expect(await verifyTriggerSecret(moved.trigger!.secret, movedTrigger.config?.secret)).toBe(
+    expect(await verifyTriggerSecret(moved.trigger?.secret, movedTrigger.config?.secret)).toBe(
       true,
     );
   });

@@ -145,7 +145,7 @@ function defined(input: AgentPolicy): AgentPolicy {
 
 // ── Resolution for a run ────────────────────────────────────────────────────
 
-export interface PolicyForRun extends EffectiveAgentPolicy {
+interface PolicyForRun extends EffectiveAgentPolicy {
   /**
    * Whether anything was ever set for this run (the deployment's switch, a
    * workspace or repo row). False: the run gets nothing, exactly as without
@@ -158,7 +158,7 @@ export interface PolicyForRun extends EffectiveAgentPolicy {
  * The policy for work in `repoUrl` in `workspaceId`. A failed read throws,
  * so a run never starts without rules it should have.
  */
-export async function resolvePolicyFor(input: {
+async function resolvePolicyFor(input: {
   workspaceId: string | null;
   repoUrl?: string | null;
 }): Promise<PolicyForRun> {

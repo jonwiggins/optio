@@ -25,7 +25,7 @@ import { MONO_AREA } from "@/components/settings/settings-ui";
 type Choice = "on" | "off" | "deployment";
 
 /** The allowlist as text: one `workspace-slug pattern` per line. */
-export function rulesToText(rules: SharedGitTokenRule[]): string {
+function rulesToText(rules: SharedGitTokenRule[]): string {
   return rules.map((r) => `${r.workspace} ${r.pattern}`).join("\n");
 }
 
