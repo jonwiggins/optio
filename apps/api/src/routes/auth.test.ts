@@ -20,6 +20,7 @@ const mockCompleteSignIn = vi.fn(async (..._args: unknown[]) => ({
 }));
 
 vi.mock("../services/session-service.js", () => ({
+  findAccountByIdentity: vi.fn().mockResolvedValue({ id: "user-1", disabledAt: null }),
   validateSession: (...args: unknown[]) => mockValidateSession(...args),
   createSession: (...args: unknown[]) => mockCreateSession(...args),
   linkAccountsByEmailEnabled: () => false,
@@ -141,6 +142,17 @@ vi.mock("../services/local-auth-refresh-service.js", () => ({
 }));
 vi.mock("../services/auth-failure-detector.js", () => ({
   getRecentAuthFailures: async () => ({ claude: false, github: false }),
+}));
+
+// Audit delivery has its own route tests. Keep these requests off the database.
+vi.mock("../services/audit.js", () => ({
+  auditEvent: vi.fn().mockResolvedValue(undefined),
+  auditPersonEvent: vi.fn().mockResolvedValue(undefined),
+  auditSignIn: vi.fn().mockResolvedValue(undefined),
+  auditSignInFailure: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../services/credential-lifetimes.js", () => ({
+  cliKeyExpiry: vi.fn().mockResolvedValue(null),
 }));
 
 const mockCreateApiKey = vi.fn();
