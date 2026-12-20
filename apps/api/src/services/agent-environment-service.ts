@@ -307,18 +307,34 @@ const UNTRUSTED_SHELL_ENV_NAMES: ReadonlySet<string> = new Set([
 
 /**
  * Whether an untrusted pod may take a base URL literally: an http(s) URL with
- * no username or password, the shape `normalizeBaseUrl` in
- * `agent-options-service.ts` accepts (query and hash are allowed here and
- * passed through). Anything else is skipped, fail-safe.
+ * no username, password, or query string (a query could carry a credential in
+ * a literal); a fragment is harmless. Anything else is skipped, fail-safe.
  */
 function isUntrustedBaseUrl(value: string): boolean {
   try {
-    const url = new URL(value.trim());
+    const url = new URL(value);
     if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-    return !url.username && !url.password;
+    if (url.username || url.password || url.search !== "") return false;
+    return true;
   } catch {
     return false;
   }
+}
+
+/** The safe model-key charset for `OPENCODE_MODEL`: no whitespace, quotes, `=`, `$`. */
+const UNTRUSTED_MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._:\/-]*$/;
+
+/**
+ * Whether an untrusted pod may take a literal value under an allowlisted name:
+ * base URLs are validated as URLs, workspace trust is only `true`/`false`,
+ * and the OpenCode model key must use its safe charset. Anything else is
+ * skipped, fail-safe.
+ */
+function isUntrustedShellEnvValue(name: string, value: string): boolean {
+  if (name.endsWith("_BASE_URL")) return isUntrustedBaseUrl(value);
+  if (name === "GEMINI_CLI_TRUST_WORKSPACE") return value === "true" || value === "false";
+  if (name === "OPENCODE_MODEL") return UNTRUSTED_MODEL_KEY.test(value);
+  return false;
 }
 
 /**
@@ -344,9 +360,10 @@ export async function connectionShellEnv(
         if (!UNTRUSTED_SHELL_ENV_NAMES.has(name)) continue;
         if (hasTemplate(value)) continue;
         if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;
-        if (value.trim() === "") continue;
-        if (name.endsWith("_BASE_URL") && !isUntrustedBaseUrl(value)) continue;
-        env[name] = value;
+        const trimmed = value.trim();
+        if (trimmed === "") continue;
+        if (!isUntrustedShellEnvValue(name, trimmed)) continue;
+        env[name] = trimmed;
       }
       continue;
     }

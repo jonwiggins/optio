@@ -996,7 +996,7 @@ describe("connectionShellEnv", () => {
     expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
   });
 
-  it("withholds untrusted base URLs with credentials or a non-http scheme", async () => {
+  it("withholds untrusted base URLs with credentials, a query string, or a non-http scheme", async () => {
     const w = await world();
     const gateway = await createProvider({
       slug: `base-urls-${uniq()}`,
@@ -1032,11 +1032,168 @@ describe("connectionShellEnv", () => {
       GEMINI_CLI_TRUST_WORKSPACE: "true",
     });
     expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
-      OPENAI_BASE_URL: "https://litellm:4000/v1?team=a#top",
       OPENCODE_BASE_URL: "http://litellm:4000/v1",
       OPENCODE_MODEL: "coding-router",
       GEMINI_CLI_TRUST_WORKSPACE: "true",
     });
+  });
+
+  it("withholds an untrusted base URL carrying a query secret but keeps a fragment", async () => {
+    const w = await insertWorkspace();
+    const gateway = await createProvider({
+      slug: `query-${uniq()}`,
+      name: "Query gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "https://gw:4000/v1?api_key=secret",
+        GOOGLE_GEMINI_BASE_URL: "https://gw:4000/v1#frag",
+        OPENCODE_MODEL: "coding-router",
+      },
+    });
+    await createConnection(
+      {
+        name: "Query gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.id,
+    );
+    const input = base(w.id);
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "https://gw:4000/v1?api_key=secret",
+      GOOGLE_GEMINI_BASE_URL: "https://gw:4000/v1#frag",
+      OPENCODE_MODEL: "coding-router",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      GOOGLE_GEMINI_BASE_URL: "https://gw:4000/v1#frag",
+      OPENCODE_MODEL: "coding-router",
+    });
+  });
+
+  it("trims untrusted literal values before exporting them", async () => {
+    const w = await insertWorkspace();
+    const gateway = await createProvider({
+      slug: `trim-${uniq()}`,
+      name: "Trim gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "  https://gw:4000/v1  ",
+        OPENCODE_MODEL: "  coding-router  ",
+        GEMINI_CLI_TRUST_WORKSPACE: " true ",
+      },
+    });
+    await createConnection(
+      {
+        name: "Trim gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.id,
+    );
+    expect(await connectionShellEnv({ ...base(w.id), connectionSecrets: false })).toEqual({
+      ANTHROPIC_BASE_URL: "https://gw:4000/v1",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
+    });
+  });
+
+  it("allows only valid GEMINI_CLI_TRUST_WORKSPACE and OPENCODE_MODEL literals untrusted", async () => {
+    for (const [trust, model] of [
+      ["true", "coding-router"],
+      ["false", "litellm/coding-router_v2:free"],
+    ] as const) {
+      const ws = await insertWorkspace();
+      const gateway = await createProvider({
+        slug: `names-ok-${uniq()}`,
+        name: "Names gateway",
+        type: "http",
+        requiredSecrets: [],
+        shellEnv: {
+          GEMINI_CLI_TRUST_WORKSPACE: trust,
+          OPENCODE_MODEL: model,
+        },
+      });
+      await createConnection(
+        {
+          name: "Names gateway",
+          providerSlug: gateway.slug,
+          config: {},
+          assignments: [{ repoId: null }],
+        },
+        ws.id,
+      );
+      expect(await connectionShellEnv({ ...base(ws.id), connectionSecrets: false })).toEqual({
+        GEMINI_CLI_TRUST_WORKSPACE: trust,
+        OPENCODE_MODEL: model,
+      });
+    }
+
+    for (const trust of ["TRUE", "yes", "1", '"true"', "tr ue", "$(id)", "ghp_abcdef123456"]) {
+      const ws = await insertWorkspace();
+      const gateway = await createProvider({
+        slug: `trust-bad-${uniq()}`,
+        name: "Trust gateway",
+        type: "http",
+        requiredSecrets: [],
+        shellEnv: {
+          GEMINI_CLI_TRUST_WORKSPACE: trust,
+          OPENCODE_MODEL: "coding-router",
+        },
+      });
+      await createConnection(
+        {
+          name: "Trust gateway",
+          providerSlug: gateway.slug,
+          config: {},
+          assignments: [{ repoId: null }],
+        },
+        ws.id,
+      );
+      expect(await connectionShellEnv({ ...base(ws.id), connectionSecrets: false })).toEqual({
+        OPENCODE_MODEL: "coding-router",
+      });
+    }
+
+    for (const model of [
+      "coding router",
+      '"coding-router"',
+      "'coding-router'",
+      "model=evil",
+      "$(id)",
+      "Bearer sk-live-token",
+      "sk-live-token=",
+      "model$var",
+      "-leading",
+      "",
+    ]) {
+      const ws = await insertWorkspace();
+      const gateway = await createProvider({
+        slug: `model-bad-${uniq()}`,
+        name: "Model gateway",
+        type: "http",
+        requiredSecrets: [],
+        shellEnv: {
+          GEMINI_CLI_TRUST_WORKSPACE: "true",
+          OPENCODE_MODEL: model,
+        },
+      });
+      await createConnection(
+        {
+          name: "Model gateway",
+          providerSlug: gateway.slug,
+          config: {},
+          assignments: [{ repoId: null }],
+        },
+        ws.id,
+      );
+      expect(await connectionShellEnv({ ...base(ws.id), connectionSecrets: false })).toEqual({
+        GEMINI_CLI_TRUST_WORKSPACE: "true",
+      });
+    }
   });
 
   it("withholds untrusted base URLs that do not parse as URLs", async () => {
