@@ -1103,6 +1103,46 @@ describe("reconcile-executor", () => {
       expect(outcome.status).toBe("stale");
       expect(mockTransitionTask).not.toHaveBeenCalled();
     });
+
+    it("restores the previous review fields when the transition fails after the patch", async () => {
+      const patched = chainable([{ id: "task-1" }]);
+      const rolledBack = chainable([{ id: "task-1" }]);
+      mockDbUpdate.mockReturnValueOnce(patched).mockReturnValueOnce(rolledBack);
+      mockTransitionTask.mockRejectedValue(
+        new Error("Invalid state transition: queued -> needs_attention"),
+      );
+      const snap = repoSnapshot();
+      if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
+      snap.run.status.state = TaskState.PR_OPENED;
+      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
+      snap.run.status.prReviewStatus = "none";
+      snap.run.status.prReviewHeadSha = null;
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: {
+          prReviewStatus: "changes_requested",
+          prReviewHeadSha: "review-commit-1",
+        },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("stale");
+      expect(patched.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prReviewStatus: "changes_requested",
+          prReviewHeadSha: "review-commit-1",
+        }),
+      );
+      expect(rolledBack.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prReviewStatus: "none",
+          prReviewHeadSha: null,
+        }),
+      );
+      expect(mockTaskQueueAdd).not.toHaveBeenCalled();
+    });
   });
 
   describe("error paths", () => {

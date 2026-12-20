@@ -442,3 +442,67 @@ describe("a review on a new commit, seen by the watcher first", () => {
     expect(await resumeJobsFor(task.id)).toHaveLength(0);
   });
 });
+
+describe("a review that requests changes, seen by the watcher first", () => {
+  const CHANGE_REQUEST = [
+    {
+      author: "reviewer",
+      state: "CHANGES_REQUESTED",
+      body: "Fix the tests",
+      commitId: "review-commit-1",
+    },
+  ];
+
+  it("resumes once for the same change request across repeated watcher polls", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+
+    await reconciler.pause();
+    await pollPrs();
+    await pollPrs();
+    // The watcher leaves the review status to the reconciler's edge trigger.
+    expect(await rowOf(task.id)).toMatchObject({
+      prReviewStatus: null,
+      prReviewHeadSha: null,
+    });
+    reconciler.resume();
+    await settled();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewHeadSha: "review-commit-1",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain("Fix the tests");
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "changes_requested",
+      prReviewHeadSha: "review-commit-1",
+    });
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+  });
+
+  it("asks for a person once when the repo does not auto-resume", async () => {
+    const task = await taskWithOpenPr({ autoResume: false });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "needs_attention",
+      prReviewStatus: "changes_requested",
+      prReviewHeadSha: "review-commit-1",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested"]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+});

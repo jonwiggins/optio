@@ -435,10 +435,12 @@ async function applyResumeAgent(
   // They take seconds to read: a task that moved on meanwhile (another pass
   // already resumed it) is stale, not resumed twice.
   const facts = await loadResumeFacts(snapshot, action.resumeReason);
-  // A CI resume records the failure it acts on in that same check, so one
-  // failure is resumed once: the resumed task is back in pr_opened as soon
-  // as its agent starts, the PR still failing until the agent pushes, and a
-  // row that still said "pending" would resume it again on every pass.
+  // A CI resume records the failure it acts on, and a review resume its
+  // change request (action.statusPatch), in that same check, so one failure
+  // or change request is resumed once: the resumed task is back in pr_opened
+  // as soon as its agent starts, the PR still failing or requesting changes
+  // until the agent pushes, and a row that still said "pending" or "none"
+  // would resume it again on every pass.
   const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
   const patch: Record<string, unknown> = { ...(consumed ?? {}), ...(action.statusPatch ?? {}) };
   const stillCurrent =
@@ -470,10 +472,14 @@ async function applyResumeAgent(
     // Nothing was resumed. If the row is still as this pass left it, the
     // failure goes back to unseen so the next pass acts on it; if a
     // transition did land (needs_attention), the row keeps saying why.
-    if (consumed) {
-      await versionStillMatches("tasks", taskId, status.updatedAt, {
-        prChecksStatus: status.prChecksStatus,
-      }).catch(() => false);
+    if (Object.keys(patch).length > 0) {
+      const rollback: Record<string, unknown> = {};
+      if ("prChecksStatus" in patch) rollback.prChecksStatus = status.prChecksStatus;
+      if ("prReviewStatus" in patch) rollback.prReviewStatus = status.prReviewStatus;
+      if ("prReviewHeadSha" in patch) rollback.prReviewHeadSha = status.prReviewHeadSha;
+      if (Object.keys(rollback).length > 0) {
+        await patchTaskIfVersionMatches(taskId, status.updatedAt, rollback).catch(() => false);
+      }
     }
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("Invalid state transition") || msg.includes("StateRace")) {
