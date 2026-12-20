@@ -428,6 +428,38 @@ export async function transitionTask(
 }
 
 /**
+ * NEEDS_ATTENTION then QUEUED in one transaction, so a failed or interrupted
+ * second step cannot leave the task stuck between them. The announcements run
+ * only after commit, in transition order.
+ */
+export async function transitionTaskThroughNeedsAttention(
+  id: string,
+  attention: { trigger: string; message?: string },
+  queuedTrigger: string,
+  extraFields?: Record<string, unknown>,
+  expectedVersion?: Date,
+) {
+  const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
+  const [first, second] = await db.transaction(async (tx) => {
+    const needsAttention = await writeTransition(
+      tx,
+      id,
+      TaskState.NEEDS_ATTENTION,
+      attention.trigger,
+      attention.message,
+      undefined,
+      hasExtra ? extraFields : undefined,
+      expectedVersion,
+    );
+    const queued = await writeTransition(tx, id, TaskState.QUEUED, queuedTrigger);
+    return [needsAttention, queued] as const;
+  });
+  await announceTransition(first);
+  await announceTransition(second);
+  return second.updatedTask;
+}
+
+/**
  * `transitionTask` inside a claim (`withClaimLock`): the CAS and its event
  * row on the claim's transaction, so they commit with it, and the
  * announcement — events, webhooks, the reconciler — registered to run once

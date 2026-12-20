@@ -455,18 +455,16 @@ async function applyResumeAgent(
 
   // Two-step transition matches the existing pr-watcher behavior so the UI
   // briefly sees NEEDS_ATTENTION (signaling the auto-resume) before QUEUED.
+  // Both steps commit together so a failed queue step cannot eat the resume.
   try {
     if (status.state !== TaskState.NEEDS_ATTENTION) {
-      await taskService.transitionTask(
+      await taskService.transitionTaskThroughNeedsAttention(
         taskId,
-        TaskState.NEEDS_ATTENTION,
-        trigger,
-        prompt.slice(0, 200),
-        undefined,
+        { trigger, message: prompt.slice(0, 200) },
+        `auto_resume_${jobSuffix}`,
         extraFields,
         status.updatedAt,
       );
-      await taskService.transitionTask(taskId, TaskState.QUEUED, `auto_resume_${jobSuffix}`);
     } else {
       await taskService.transitionTask(
         taskId,
@@ -643,7 +641,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     return { status: "applied", reason: "auto_merged" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Invalid state transition") || msg.includes("StateRace")) {
+    if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
     return { status: "error", reason: msg, error: err };

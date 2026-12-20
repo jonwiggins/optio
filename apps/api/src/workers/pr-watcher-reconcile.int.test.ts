@@ -554,6 +554,26 @@ describe("a review that requests changes, seen by the watcher first", () => {
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
   });
 
+  it("rolls back the review resume when the prompt was pruned before queueing", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await db
+      .update(tasks)
+      .set({ metadata: { retention: { prunedAt: new Date().toISOString() } } })
+      .where(eq(tasks.id, task.id));
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+
+    await watcherTick({ retries: "pending" });
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: null,
+      prReviewSeenId: null,
+      prReviewComments: null,
+    });
+    expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+
   it("includes recent inline comments in the stored comments and resume prompt", async () => {
     const task = await taskWithOpenPr({ autoResume: true });
     git.getReviews.mockResolvedValue(CHANGE_REQUEST);

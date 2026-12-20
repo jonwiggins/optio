@@ -918,6 +918,43 @@ describe("GitLabPlatform", () => {
       expect(determineReviewStatus([review]).changesRequestedReviewId).toBe("101");
     });
 
+    it("keeps the note id and body on a GitLab 17+ reviewer's requested_changes state", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([
+        note("optio-bot", "Changes requested: fix it", "2026-01-02T00:00:00Z", { id: 101 }),
+      ]);
+      mockJsonResponse([{ user: { id: 202, username: "optio-bot" }, state: "requested_changes" }]);
+
+      const reviews = await platform.getReviews(ri, 7);
+
+      expect(reviews.at(-1)).toMatchObject({
+        author: "optio-bot",
+        id: "101",
+        state: "CHANGES_REQUESTED",
+        body: "Changes requested: fix it",
+      });
+      expect(determineReviewStatus(reviews)).toEqual({
+        status: "changes_requested",
+        comments: "Changes requested: fix it",
+        changesRequestedReviewId: "101",
+      });
+    });
+
+    it("a reviewer's requested_changes without a note has no review identity", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([]);
+      mockJsonResponse([{ user: { id: 202, username: "optio-bot" }, state: "requested_changes" }]);
+
+      const reviews = await platform.getReviews(ri, 7);
+
+      expect(reviews).toEqual([{ author: "optio-bot", state: "CHANGES_REQUESTED", body: "" }]);
+      expect(determineReviewStatus(reviews)).toEqual({
+        status: "changes_requested",
+        comments: "",
+        changesRequestedReviewId: null,
+      });
+    });
+
     it("also reads the bold form submitReview and the review prompts post", async () => {
       mockJsonResponse({ approved_by: [] });
       mockJsonResponse([note("carol", "**Changes Requested:**\n\nFix it", "2026-01-01T00:00:00Z")]);

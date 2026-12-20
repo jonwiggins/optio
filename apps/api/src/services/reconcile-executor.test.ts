@@ -9,6 +9,7 @@ vi.mock("./reconcile-snapshot.js", () => ({
 
 const mockDbUpdate = vi.fn();
 const mockTransitionTask = vi.fn();
+const mockTransitionTaskThroughNeedsAttention = vi.fn();
 const mockTaskQueueAdd = vi.fn();
 const mockWorkflowQueueAdd = vi.fn();
 const mockLaunchReview = vi.fn();
@@ -59,6 +60,8 @@ vi.mock("../db/schema.js", () => ({
 
 vi.mock("./task-service.js", () => ({
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),
+  transitionTaskThroughNeedsAttention: (...args: unknown[]) =>
+    mockTransitionTaskThroughNeedsAttention(...args),
 }));
 
 vi.mock("../workers/task-worker.js", () => ({
@@ -695,6 +698,34 @@ describe("reconcile-executor", () => {
       );
     });
 
+    it("maps the real StateRaceError shape from the completion transition to stale", async () => {
+      mockGetPlatform.mockResolvedValue({
+        platform: {
+          type: "github",
+          mergePullRequest: mockMergePR,
+          getPullRequest: mockReadPR,
+          getReviews: mockReadReviews,
+          getCIChecks: mockReadChecks,
+        },
+        ri: { platform: "github", host: "github.com", owner: "acme", repo: "repo" },
+      });
+      mockMergePR.mockResolvedValue(undefined);
+      mockDbUpdate.mockReturnValue(chainable([{ id: "task-1" }]));
+      mockTransitionTask.mockRejectedValue(
+        Object.assign(
+          new Error("State race: expected pr_opened → completed, but state is now queued"),
+          { name: "StateRaceError" },
+        ),
+      );
+
+      const snap = mergeSnapshot();
+      const outcome = await executeAction(
+        { kind: "autoMergePr", reason: "auto_merge_ready" },
+        snap,
+      );
+      expect(outcome.status).toBe("stale");
+    });
+
     it("returns error when merge throws", async () => {
       mockGetPlatform.mockResolvedValue({
         platform: {
@@ -1021,7 +1052,7 @@ describe("reconcile-executor", () => {
     }
 
     it("transitions through NEEDS_ATTENTION → QUEUED and enqueues with prompt", async () => {
-      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      mockTransitionTaskThroughNeedsAttention.mockResolvedValue({ id: "task-1" });
       const snap = snapshotWithPr();
 
       const action: RepoAction = {
@@ -1031,21 +1062,17 @@ describe("reconcile-executor", () => {
       };
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("applied");
-      expect(mockTransitionTask).toHaveBeenNthCalledWith(
-        1,
+      expect(mockTransitionTask).not.toHaveBeenCalled();
+      expect(mockTransitionTaskThroughNeedsAttention).toHaveBeenCalledOnce();
+      expect(mockTransitionTaskThroughNeedsAttention).toHaveBeenCalledWith(
         "task-1",
-        TaskState.NEEDS_ATTENTION,
-        "ci_failing",
-        expect.stringContaining("CI checks are failing"),
-        undefined,
+        {
+          trigger: "ci_failing",
+          message: expect.stringContaining("CI checks are failing"),
+        },
+        "auto_resume_ci-fix",
         { prChecksStatus: "failing" },
         BASE_VERSION,
-      );
-      expect(mockTransitionTask).toHaveBeenNthCalledWith(
-        2,
-        "task-1",
-        TaskState.QUEUED,
-        "auto_resume_ci-fix",
       );
       expect(mockTaskQueueAdd).toHaveBeenCalledWith(
         "process-task",
@@ -1059,7 +1086,7 @@ describe("reconcile-executor", () => {
     });
 
     it("uses fresh session for conflicts (no resumeSessionId)", async () => {
-      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      mockTransitionTaskThroughNeedsAttention.mockResolvedValue({ id: "task-1" });
       const snap = snapshotWithPr();
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
       snap.run.status.sessionId = "sess-99";
@@ -1071,13 +1098,10 @@ describe("reconcile-executor", () => {
       };
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("applied");
-      expect(mockTransitionTask).toHaveBeenNthCalledWith(
-        1,
+      expect(mockTransitionTaskThroughNeedsAttention).toHaveBeenCalledWith(
         "task-1",
-        TaskState.NEEDS_ATTENTION,
-        "merge_conflicts",
-        expect.any(String),
-        undefined,
+        { trigger: "merge_conflicts", message: expect.any(String) },
+        "auto_resume_conflicts",
         undefined,
         BASE_VERSION,
       );
@@ -1089,7 +1113,7 @@ describe("reconcile-executor", () => {
     });
 
     it("attaches the review statusPatch to the transition leaving pr_opened, atomically", async () => {
-      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      mockTransitionTaskThroughNeedsAttention.mockResolvedValue({ id: "task-1" });
       const snap = snapshotWithPr();
 
       const action: RepoAction = {
@@ -1105,25 +1129,17 @@ describe("reconcile-executor", () => {
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("applied");
       expect(mockDbUpdate).not.toHaveBeenCalled();
-      expect(mockTransitionTask).toHaveBeenNthCalledWith(
-        1,
+      expect(mockTransitionTask).not.toHaveBeenCalled();
+      expect(mockTransitionTaskThroughNeedsAttention).toHaveBeenCalledWith(
         "task-1",
-        TaskState.NEEDS_ATTENTION,
-        "review_changes_requested",
-        expect.any(String),
-        undefined,
+        { trigger: "review_changes_requested", message: expect.any(String) },
+        "auto_resume_review",
         {
           prReviewStatus: "changes_requested",
           prReviewSeenId: "101",
           prReviewComments: "fresh review comments",
         },
         BASE_VERSION,
-      );
-      expect(mockTransitionTask).toHaveBeenNthCalledWith(
-        2,
-        "task-1",
-        TaskState.QUEUED,
-        "auto_resume_review",
       );
     });
 
@@ -1153,7 +1169,7 @@ describe("reconcile-executor", () => {
     });
 
     it("uses live review comments rather than stale stored ones in the resume prompt", async () => {
-      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      mockTransitionTaskThroughNeedsAttention.mockResolvedValue({ id: "task-1" });
       const snap = snapshotWithPr();
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
       snap.run.status.prReviewComments = "stale stored comments";
@@ -1182,7 +1198,7 @@ describe("reconcile-executor", () => {
     });
 
     it("returns stale without resuming when the transition CAS fails", async () => {
-      mockTransitionTask.mockRejectedValue(
+      mockTransitionTaskThroughNeedsAttention.mockRejectedValue(
         new Error("StateRaceError: expected pr_opened → needs_attention"),
       );
       const snap = snapshotWithPr();
@@ -1200,7 +1216,7 @@ describe("reconcile-executor", () => {
     });
 
     it("returns stale for the real StateRaceError name and message", async () => {
-      mockTransitionTask.mockRejectedValue(
+      mockTransitionTaskThroughNeedsAttention.mockRejectedValue(
         Object.assign(
           new Error("State race: expected pr_opened → needs_attention, but state is now queued"),
           { name: "StateRaceError" },
@@ -1220,7 +1236,7 @@ describe("reconcile-executor", () => {
     });
 
     it("leaves no consumed marker behind when the transition fails", async () => {
-      mockTransitionTask.mockRejectedValue(
+      mockTransitionTaskThroughNeedsAttention.mockRejectedValue(
         new Error("Invalid state transition: pr_opened -> needs_attention"),
       );
       const snap = snapshotWithPr();
@@ -1234,7 +1250,7 @@ describe("reconcile-executor", () => {
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("stale");
       expect(mockDbUpdate).not.toHaveBeenCalled();
-      expect(mockTransitionTask).toHaveBeenCalledOnce();
+      expect(mockTransitionTaskThroughNeedsAttention).toHaveBeenCalledOnce();
       expect(mockTaskQueueAdd).not.toHaveBeenCalled();
     });
   });
