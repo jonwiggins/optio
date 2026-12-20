@@ -79,7 +79,7 @@ describe("AgentWorkSettings", () => {
     render(<AgentWorkSettings />);
     fireEvent.click(await screen.findByRole("button", { name: "Stop everything…" }));
     expect(
-      screen.getByText(/cancels all queued and running agent work in every workspace/),
+      screen.getByText(/ends interactive sessions.*in every workspace.*Unsaved work may be lost/),
     ).toBeTruthy();
 
     // Cancel backs out without calling anything.
@@ -90,6 +90,10 @@ describe("AgentWorkSettings", () => {
     fireEvent.change(screen.getByLabelText("Why stop everything? Everyone sees this."), {
       target: { value: "A leaked credential" },
     });
+    expect(screen.getByRole("button", { name: "Stop everything" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /I understand/ }));
     api.stopAllAgentWork.mockResolvedValue({
       ...state({ paused: true, stopped: true, reason: "A leaked credential" }),
       cancelled: {
