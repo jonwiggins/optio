@@ -60,6 +60,11 @@ change it is who may change the provider (see above).
 | Move the ticket                          | none              | A status for each of: work started, merge request opened, merged, failed. The pickers list the service's statuses (see the service's section). Empty keeps the ticket where it is.                                                                                             |
 | Follow-ups from the service              | Mentions only     | `Any comment`: a new comment by someone who may change the repository or project resumes the work. `Mentions only`: only a comment that starts with `/optio`, mentions `@optio`, or mentions the provider's own account (see the table above). `Off`: comments are never read. |
 
+When the [GitHub or GitLab bot](gitlab-bot.md) is on, a comment addressed
+to that bot goes to the bot alone, even in **Any comment** mode. To resume
+the existing ticket work, start a comment with `/optio` and leave out the
+bot mention.
+
 **Test** takes a ticket as the service names it (`PLAT-1`, `12` or `#12`,
 `ENG-1`, a Notion page id or link; an issue link works for GitHub, GitLab
 and Linear too), reads its status and where it can go from there, and says

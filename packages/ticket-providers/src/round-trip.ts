@@ -201,7 +201,7 @@ export function markdownCommentBody(parts: CommentPart[]): string {
 export function atMentions(body: string, handle: string | null | undefined): boolean {
   if (!handle) return false;
   const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^\\w@/.])@${escaped}(?![\\w-])`, "i").test(body);
+  return new RegExp(`(^|[^\\w@/.])@${escaped}(?![\\w-]|\\.[\\w-])`, "i").test(body);
 }
 
 /**

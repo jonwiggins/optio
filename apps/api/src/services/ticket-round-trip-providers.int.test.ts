@@ -50,6 +50,7 @@ async function provider(
   config: Record<string, unknown>,
   secret: Record<string, string>,
   transitions: Record<string, string>,
+  followUps: "any" | "mention" = "any",
 ): Promise<Provider> {
   const [row] = await db
     .insert(ticketProviders)
@@ -61,7 +62,7 @@ async function provider(
           enabled: true,
           comments: true,
           remoteLink: true,
-          followUps: "any",
+          followUps,
           transitions: { started: "", mrOpened: "", merged: "", failed: "", ...transitions },
           since: new Date(Date.now() - 3_600_000).toISOString(),
         },
@@ -161,12 +162,13 @@ afterAll(async () => {
 
 describe("GitHub Issues", () => {
   const PR = "https://github.com/acme/app/pull/7";
-  const ghProvider = () =>
+  const ghProvider = (mode: "any" | "mention" = "any") =>
     provider(
       "github",
       { owner: "acme", repo: "app" },
       { token: "ghp-1" },
       { started: "in progress", mrOpened: "in review", merged: "Closed" },
+      mode,
     );
 
   it("start, PR, merge: comments, labels then Closed, one link comment edited in place", async () => {
@@ -227,6 +229,35 @@ describe("GitHub Issues", () => {
     expect(row.lastError).toContain('no transition leads to "no such label"');
     expect(issue.labels).toEqual(["optio"]);
   });
+
+  it.each(["any", "mention"] as const)(
+    "leaves bot commands to the webhook in %s mode",
+    async (mode) => {
+      const p = await ghProvider(mode);
+      const n = mode === "any" ? 81 : 82;
+      gh.addIssue(n);
+      const task = await waiting(p, String(n), PR);
+      const enabled = process.env.OPTIO_GITHUB_BOT_ENABLED;
+      const username = process.env.OPTIO_GITHUB_BOT_USERNAME;
+      try {
+        vi.stubEnv("OPTIO_GITHUB_BOT_ENABLED", "true");
+        vi.stubEnv("OPTIO_GITHUB_BOT_USERNAME", "optio-bot");
+        gh.comment(n, "@Optio-Bot help");
+        expect(await poll(p)).toBe(0);
+        expect(await stateOf(task.id)).toBe(TaskState.PR_OPENED);
+        vi.stubEnv("OPTIO_GITHUB_BOT_ENABLED", "false");
+        expect(await poll(p)).toBe(0);
+        gh.comment(n, "/optio please update tests");
+        expect(await poll(p)).toBe(1);
+        const [job] = await jobsOf(task.id);
+        expect(job.data.resumePrompt).toContain("please update tests");
+        expect(job.data.resumePrompt).not.toContain("@Optio-Bot help");
+      } finally {
+        vi.stubEnv("OPTIO_GITHUB_BOT_ENABLED", enabled);
+        vi.stubEnv("OPTIO_GITHUB_BOT_USERNAME", username);
+      }
+    },
+  );
 
   it("a person's comment resumes the waiting work; Optio's comments and apps' never do", async () => {
     const p = await ghProvider();
@@ -361,6 +392,34 @@ describe("GitLab Issues", () => {
     );
     expect(job.data.resumePrompt).toContain(`Your merge request ${MR} is still open`);
     expect(job.data.resumePrompt).not.toContain("changed the description");
+  });
+
+  it("reserves a GitLab bot mention while letting a separate ticket instruction through", async () => {
+    const p = await glProvider();
+    gl.addIssue(83);
+    const task = await waiting(p, "83", MR);
+    await db
+      .update(tasks)
+      .set({ repoUrl: `https://${GITLAB_HOST}/acme/app` })
+      .where(eq(tasks.id, task.id));
+    const enabled = process.env.OPTIO_GITLAB_BOT_ENABLED;
+    const username = process.env.OPTIO_GITLAB_BOT_USERNAME;
+    const hosts = process.env.GITLAB_HOSTS;
+    try {
+      vi.stubEnv("GITLAB_HOSTS", GITLAB_HOST);
+      vi.stubEnv("OPTIO_GITLAB_BOT_ENABLED", "true");
+      vi.stubEnv("OPTIO_GITLAB_BOT_USERNAME", "optio");
+      gl.note(83, "@optio help");
+      gl.note(83, "/optio add tests");
+      expect(await poll(p)).toBe(1);
+      const [job] = await jobsOf(task.id);
+      expect(job.data.resumePrompt).toContain("add tests");
+      expect(job.data.resumePrompt).not.toContain("@optio help");
+    } finally {
+      vi.stubEnv("GITLAB_HOSTS", hosts);
+      vi.stubEnv("OPTIO_GITLAB_BOT_ENABLED", enabled);
+      vi.stubEnv("OPTIO_GITLAB_BOT_USERNAME", username);
+    }
   });
 
   it("a note by someone below Developer on the project never steers the work", async () => {
