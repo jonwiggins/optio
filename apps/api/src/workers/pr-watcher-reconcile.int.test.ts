@@ -365,10 +365,51 @@ describe("what the row shows after a watcher tick", () => {
       prChecksStatus: "passing",
     });
   });
+  it("does not touch or re-stamp the row on a steady poll", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+    const first = await rowOf(task.id);
+    expect(first).toMatchObject({
+      prNumber: 42,
+      prState: "open",
+      prChecksStatus: "pending",
+      prReviewStatus: "none",
+    });
+
+    await watcherTick();
+    const second = await rowOf(task.id);
+    expect(second.updatedAt.getTime()).toBe(first.updatedAt.getTime());
+  });
+
+  it("updates and clears review comments through the reconciler", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "First pass", id: "101" },
+    ]);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+      prReviewComments: "First pass",
+    });
+
+    await workerStartsAgent(task.id);
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "", id: "102" },
+    ]);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "102",
+      prReviewComments: null,
+    });
+  });
 });
 
 describe("a review on a new commit, seen by the watcher first", () => {
-  async function taskWithReviewState(prReviewHeadSha: string | null) {
+  async function taskWithReviewState(prReviewSeenId: string | null) {
     const repo = await insertRepo({ autoResume: true, autoMerge: false, reviewEnabled: false });
     pr.url = `${repo.repoUrl}/pull/42`;
     pr.headSha = "head-2";
@@ -378,17 +419,18 @@ describe("a review on a new commit, seen by the watcher first", () => {
       prUrl: pr.url,
       prChecksStatus: "pending",
       prReviewStatus: "changes_requested",
-      prReviewHeadSha,
+      prReviewSeenId,
     });
   }
 
-  it("leaves the stored review commit to the reconciler, which resumes on a new commit", async () => {
-    const task = await taskWithReviewState("review-commit-1");
+  it("leaves the stored review id to the reconciler, which resumes on a newer review", async () => {
+    const task = await taskWithReviewState("100");
     git.getReviews.mockResolvedValue([
       {
         author: "alice",
         state: "CHANGES_REQUESTED",
         body: "Fix again",
+        id: "101",
         commitId: "review-commit-2",
       },
     ]);
@@ -397,14 +439,15 @@ describe("a review on a new commit, seen by the watcher first", () => {
     await pollPrs();
     expect(await rowOf(task.id)).toMatchObject({
       prReviewStatus: "changes_requested",
-      prReviewHeadSha: "review-commit-1",
+      prReviewSeenId: "100",
     });
     reconciler.resume();
     await settled();
 
     expect(await rowOf(task.id)).toMatchObject({
       state: "queued",
-      prReviewHeadSha: "review-commit-2",
+      prReviewSeenId: "101",
+      prReviewComments: "Fix again",
     });
     expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
     const jobs = await resumeJobsFor(task.id);
@@ -412,34 +455,53 @@ describe("a review on a new commit, seen by the watcher first", () => {
     expect(jobs[0].data.resumePrompt).toContain("Fix again");
   });
 
-  it("does not resume when only the PR head moved and the review commit is unchanged", async () => {
-    const task = await taskWithReviewState("review-commit-1");
+  it("does not resume when only the PR head moved and the review id is unchanged", async () => {
+    const task = await taskWithReviewState("100");
     git.getReviews.mockResolvedValue([
-      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", commitId: "review-commit-1" },
+      {
+        author: "alice",
+        state: "CHANGES_REQUESTED",
+        body: "Fix",
+        id: "100",
+        commitId: "review-commit-1",
+      },
     ]);
     await watcherTick();
 
     expect(await rowOf(task.id)).toMatchObject({
       state: "pr_opened",
-      prReviewHeadSha: "review-commit-1",
+      prReviewSeenId: "100",
     });
     expect(await triggersOf(task.id)).toEqual([]);
     expect(await resumeJobsFor(task.id)).toHaveLength(0);
   });
 
-  it("backfills a legacy NULL stored commit without resuming", async () => {
+  it("resumes once for a legacy NULL stored review id, then records it", async () => {
     const task = await taskWithReviewState(null);
     git.getReviews.mockResolvedValue([
-      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", commitId: "review-commit-2" },
+      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", id: "101" },
     ]);
     await watcherTick();
 
     expect(await rowOf(task.id)).toMatchObject({
-      state: "pr_opened",
-      prReviewHeadSha: "review-commit-2",
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
     });
-    expect(await triggersOf(task.id)).toEqual([]);
-    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
   });
 });
 
@@ -449,6 +511,7 @@ describe("a review that requests changes, seen by the watcher first", () => {
       author: "reviewer",
       state: "CHANGES_REQUESTED",
       body: "Fix the tests",
+      id: "101",
       commitId: "review-commit-1",
     },
   ];
@@ -463,7 +526,7 @@ describe("a review that requests changes, seen by the watcher first", () => {
     // The watcher leaves the review status to the reconciler's edge trigger.
     expect(await rowOf(task.id)).toMatchObject({
       prReviewStatus: null,
-      prReviewHeadSha: null,
+      prReviewSeenId: null,
     });
     reconciler.resume();
     await settled();
@@ -471,7 +534,7 @@ describe("a review that requests changes, seen by the watcher first", () => {
     expect(await rowOf(task.id)).toMatchObject({
       state: "queued",
       prReviewStatus: "changes_requested",
-      prReviewHeadSha: "review-commit-1",
+      prReviewSeenId: "101",
     });
     expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
     const jobs = await resumeJobsFor(task.id);
@@ -485,7 +548,7 @@ describe("a review that requests changes, seen by the watcher first", () => {
     expect(await rowOf(task.id)).toMatchObject({
       state: "pr_opened",
       prReviewStatus: "changes_requested",
-      prReviewHeadSha: "review-commit-1",
+      prReviewSeenId: "101",
     });
     expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
@@ -500,7 +563,7 @@ describe("a review that requests changes, seen by the watcher first", () => {
     expect(await rowOf(task.id)).toMatchObject({
       state: "needs_attention",
       prReviewStatus: "changes_requested",
-      prReviewHeadSha: "review-commit-1",
+      prReviewSeenId: "101",
     });
     expect(await triggersOf(task.id)).toEqual(["review_changes_requested"]);
     expect(await resumeJobsFor(task.id)).toHaveLength(0);

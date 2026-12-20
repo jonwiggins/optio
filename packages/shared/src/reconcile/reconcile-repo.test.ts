@@ -42,7 +42,7 @@ function makeStatus(overrides: Partial<RepoRunStatus> = {}): RepoRunStatus {
     prChecksStatus: null,
     prReviewStatus: null,
     prReviewComments: null,
-    prReviewHeadSha: null,
+    prReviewSeenId: null,
     containerId: null,
     sessionId: null,
     worktreeState: null,
@@ -1148,7 +1148,7 @@ describe("review precedence over auto-merge", () => {
   });
 });
 
-describe("reconcileRepo — review on new commits (reviewed commit change)", () => {
+describe("reconcileRepo — changes-requested review identity", () => {
   const openedStatus = (o: Partial<RepoRunStatus> = {}): Partial<RepoRunStatus> => ({
     state: TaskState.PR_OPENED,
     prUrl: "https://github.com/acme/repo/pull/1",
@@ -1169,74 +1169,19 @@ describe("reconcileRepo — review on new commits (reviewed commit change)", () 
     recentAutoResumeCount: 0,
   };
 
-  it("resumes when a new review requests changes on a different commit than the handled one", () => {
+  it("resumes when a new changes-requested review has a newer id", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
-      {
-        pr: makePr({
-          reviewStatus: "changes_requested",
-          rejectedCommitSha: "review-commit-2",
-          headSha: "head-2",
-        }),
-        settings: autoResumeOn,
-      },
-    );
-    const action = reconcileRepo(s);
-    expect(action).toMatchObject({
-      kind: "resumeAgent",
-      resumeReason: "review",
-      statusPatch: {
+      openedStatus({
         prReviewStatus: "changes_requested",
-        prReviewHeadSha: "review-commit-2",
-      },
-    });
-  });
-
-  it("does not resume when the agent pushes a new head but the review commit is unchanged", () => {
-    const s = snapshot(
-      {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
+        prReviewSeenId: "100",
+        prReviewComments: "Fix",
+      }),
       {
         pr: makePr({
           reviewStatus: "changes_requested",
-          rejectedCommitSha: "review-commit-1",
-          headSha: "head-2",
-        }),
-        settings: autoResumeOn,
-      },
-    );
-    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
-  });
-
-  it("does not resume a legacy row with a NULL stored commit, and backfills it", () => {
-    const s = snapshot(
-      {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: null }),
-      {
-        pr: makePr({
-          reviewStatus: "changes_requested",
-          rejectedCommitSha: "review-commit-2",
-        }),
-        settings: autoResumeOn,
-      },
-    );
-    const action = reconcileRepo(s);
-    expect(action).not.toMatchObject({ kind: "resumeAgent" });
-    expect(action).toMatchObject({
-      kind: "patchStatus",
-      statusPatch: expect.objectContaining({ prReviewHeadSha: "review-commit-2" }),
-    });
-  });
-
-  it("takes the status edge when the previous status was not changes_requested", () => {
-    const s = snapshot(
-      {},
-      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "review-commit-1" }),
-      {
-        pr: makePr({
-          reviewStatus: "changes_requested",
-          rejectedCommitSha: "review-commit-2",
+          changesRequestedReviewId: "101",
+          latestReviewComments: "Fix",
         }),
         settings: autoResumeOn,
       },
@@ -1246,31 +1191,77 @@ describe("reconcileRepo — review on new commits (reviewed commit change)", () 
       resumeReason: "review",
       statusPatch: {
         prReviewStatus: "changes_requested",
-        prReviewHeadSha: "review-commit-2",
+        prReviewSeenId: "101",
       },
     });
   });
 
-  it("does not resume when headSha changes but review status is not changes_requested", () => {
+  it("resumes for a new reviewer's request on the same commit (newer id)", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "review-commit-1" }),
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
       {
-        pr: makePr({ reviewStatus: "approved", headSha: "new-sha" }),
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+          headSha: "head-1",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: { prReviewSeenId: "101" },
+    });
+  });
+
+  it("does not resume when the same review is still open, even if the PR head moved", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "100",
+          headSha: "head-2",
+        }),
         settings: autoResumeOn,
       },
     );
     expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
   });
 
-  it("requests attention and persists the new review commit when autoResume is off", () => {
+  it("fires once for a legacy row with NULL seen id, then persists the live id", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
       {
         pr: makePr({
           reviewStatus: "changes_requested",
-          rejectedCommitSha: "review-commit-2",
+          changesRequestedReviewId: "101",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it("fires once for a legacy NULL seen id when autoResume is off", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
         }),
         settings: { ...autoResumeOn, autoResume: false },
       },
@@ -1280,8 +1271,175 @@ describe("reconcileRepo — review on new commits (reviewed commit change)", () 
       to: TaskState.NEEDS_ATTENTION,
       statusPatch: {
         prReviewStatus: "changes_requested",
-        prReviewHeadSha: "review-commit-2",
+        prReviewSeenId: "101",
       },
+    });
+  });
+
+  it("resumes and persists the id on a status edge", () => {
+    const s = snapshot({}, openedStatus({ prReviewStatus: "approved", prReviewSeenId: "100" }), {
+      pr: makePr({
+        reviewStatus: "changes_requested",
+        changesRequestedReviewId: "101",
+      }),
+      settings: autoResumeOn,
+    });
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it("does not resume when the live review id decreases", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "200" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "150",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("resumeAgent");
+    expect(action).not.toMatchObject({ kind: "transition" });
+    if (action.kind === "patchStatus") {
+      expect(action.statusPatch).not.toHaveProperty("prReviewSeenId");
+    }
+  });
+
+  it("does not resume when the latest change request is dismissed, and keeps the stored id", () => {
+    for (const live of ["approved", "pending", "none"] as const) {
+      const s = snapshot(
+        {},
+        openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "200" }),
+        {
+          pr: makePr({ reviewStatus: live, changesRequestedReviewId: null }),
+          settings: autoResumeOn,
+        },
+      );
+      const action = reconcileRepo(s);
+      expect(action.kind).not.toBe("resumeAgent");
+      expect(action).not.toMatchObject({ kind: "transition" });
+      expect(action).toMatchObject({
+        kind: "patchStatus",
+        statusPatch: expect.objectContaining({ prReviewStatus: live }),
+      });
+      if (action.kind === "patchStatus") {
+        expect(action.statusPatch).not.toHaveProperty("prReviewSeenId");
+      }
+    }
+  });
+
+  it("is conservative for non-numeric review ids: status edge only", () => {
+    const steady = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "review-a" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "review-b",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(steady).kind).not.toBe("resumeAgent");
+
+    const first = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "review-a",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(first)).toMatchObject({
+      kind: "resumeAgent",
+      statusPatch: { prReviewSeenId: "review-a" },
+    });
+  });
+
+  it("does not resume when headSha changes but review status is not changes_requested", () => {
+    const s = snapshot({}, openedStatus({ prReviewStatus: "approved", prReviewSeenId: "100" }), {
+      pr: makePr({ reviewStatus: "approved", headSha: "new-sha" }),
+      settings: autoResumeOn,
+    });
+    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("requests attention and persists the new review id when autoResume is off", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+          latestReviewComments: "Fix again",
+        }),
+        settings: { ...autoResumeOn, autoResume: false },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.NEEDS_ATTENTION,
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+        prReviewComments: "Fix again",
+      },
+    });
+  });
+
+  it("updates or clears stored review comments through the status patch", () => {
+    const updated = snapshot(
+      {},
+      openedStatus({
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "100",
+        prReviewComments: "old",
+      }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "100",
+          latestReviewComments: "new",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(updated)).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: { prReviewComments: "new" },
+    });
+
+    const cleared = snapshot(
+      {},
+      openedStatus({
+        prReviewStatus: "approved",
+        prReviewSeenId: "100",
+        prReviewComments: "old",
+      }),
+      {
+        pr: makePr({
+          reviewStatus: "approved",
+          latestReviewComments: null,
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(cleared)).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: expect.objectContaining({ prReviewComments: null }),
     });
   });
 });

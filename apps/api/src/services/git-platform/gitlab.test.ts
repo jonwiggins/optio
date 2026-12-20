@@ -893,11 +893,29 @@ describe("GitLabPlatform", () => {
       expect(determineReviewStatus(reviews)).toEqual({
         status: "changes_requested",
         comments: "Changes requested: the retry loop never ends",
-        rejectedCommitSha: null,
+        changesRequestedReviewId: null,
       });
       expect(String(mockFetch.mock.calls[1][0])).toBe(
         `https://gitlab.com/api/v4/projects/${projectId}/merge_requests/7/notes?sort=desc&order_by=created_at&per_page=100&page=1`,
       );
+    });
+
+    it("carries the note id as the review's identity", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([
+        note("optio-bot", "Changes requested: fix it", "2026-01-02T00:00:00Z", { id: 101 }),
+      ]);
+      mockJsonResponse({ message: "404" }, false, 404);
+      mockJsonResponse({ id: 202, username: "optio-bot" });
+
+      const [review] = await platform.getReviews(ri, 7);
+
+      expect(review).toMatchObject({
+        id: "101",
+        author: "optio-bot",
+        state: "CHANGES_REQUESTED",
+      });
+      expect(determineReviewStatus([review]).changesRequestedReviewId).toBe("101");
     });
 
     it("also reads the bold form submitReview and the review prompts post", async () => {

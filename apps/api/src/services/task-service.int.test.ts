@@ -22,6 +22,7 @@ import { db } from "../db/client.js";
 import { taskEvents, tasks, users } from "../db/schema.js";
 import { insertTask } from "../test-utils/integration/fixtures.js";
 import {
+  StateRaceError,
   TaskInputError,
   getTask,
   getTaskEvents,
@@ -189,6 +190,54 @@ describe("transitionTask legal chain", () => {
     expect(requeued.completedAt).toBeNull();
     expect(requeued.startedAt).toBeNull();
     expect(requeued.containerId).toBeNull();
+  });
+});
+
+describe("transitionTask with extra fields", () => {
+  it("applies the extra fields in the same transition and event row", async () => {
+    const task = await insertTask({ state: "pr_opened" });
+    const updated = await transitionTask(
+      task.id,
+      TaskState.NEEDS_ATTENTION,
+      "review_changes_requested",
+      "review_changes_needs_attention",
+      undefined,
+      { prReviewStatus: "changes_requested", prReviewSeenId: "101", prReviewComments: "Fix" },
+    );
+    expect(updated).toMatchObject({
+      state: TaskState.NEEDS_ATTENTION,
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+      prReviewComments: "Fix",
+    });
+    expect(await getTask(task.id)).toMatchObject({
+      state: TaskState.NEEDS_ATTENTION,
+      prReviewSeenId: "101",
+    });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events).toHaveLength(1);
+  });
+
+  it("writes neither fields nor event when the version CAS fails", async () => {
+    const task = await insertTask({ state: "pr_opened" });
+    await expect(
+      transitionTask(
+        task.id,
+        TaskState.NEEDS_ATTENTION,
+        "review_changes_requested",
+        "reason",
+        undefined,
+        { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
+        new Date(task.updatedAt.getTime() - 1000),
+      ),
+    ).rejects.toBeInstanceOf(StateRaceError);
+    expect(await getTask(task.id)).toMatchObject({
+      state: TaskState.PR_OPENED,
+      prReviewStatus: null,
+      prReviewSeenId: null,
+    });
+    const events = await db.select().from(taskEvents).where(eq(taskEvents.taskId, task.id));
+    expect(events).toHaveLength(0);
   });
 });
 

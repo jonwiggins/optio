@@ -266,7 +266,7 @@ function loadRepoRun(row: typeof tasks.$inferSelect, ref: RunRef): Run {
     prChecksStatus: (row.prChecksStatus as RepoRunStatus["prChecksStatus"]) ?? null,
     prReviewStatus: (row.prReviewStatus as RepoRunStatus["prReviewStatus"]) ?? null,
     prReviewComments: row.prReviewComments ?? null,
-    prReviewHeadSha: row.prReviewHeadSha ?? null,
+    prReviewSeenId: row.prReviewSeenId ?? null,
     containerId: row.containerId ?? null,
     sessionId: row.sessionId ?? null,
     worktreeState: row.worktreeState ?? null,
@@ -415,7 +415,7 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
     headApproved: await hasHeadApproval(platform, ri, reviews, prData.headSha),
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
-    rejectedCommitSha: reviewResult.rejectedCommitSha,
+    changesRequestedReviewId: reviewResult.changesRequestedReviewId,
     headSha: prData.headSha ?? null,
   };
 }
@@ -848,7 +848,7 @@ async function loadPrStatusForReview(row: typeof prReviews.$inferSelect): Promis
     checksStatus,
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
-    rejectedCommitSha: reviewResult.rejectedCommitSha,
+    changesRequestedReviewId: reviewResult.changesRequestedReviewId,
     headSha: prData.headSha ?? null,
   };
 }

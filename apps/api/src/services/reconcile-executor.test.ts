@@ -149,7 +149,7 @@ function repoSnapshot(overrides: Partial<WorldSnapshot> = {}): WorldSnapshot {
       prChecksStatus: null,
       prReviewStatus: null,
       prReviewComments: null,
-      prReviewHeadSha: null,
+      prReviewSeenId: null,
       containerId: null,
       sessionId: null,
       worktreeState: null,
@@ -309,9 +309,7 @@ describe("reconcile-executor", () => {
   });
 
   describe("repo transition", () => {
-    it("applies patch + transitionTask on success", async () => {
-      const chain = chainable([{ id: "task-1" }]);
-      mockDbUpdate.mockReturnValue(chain);
+    it("folds the status patch, backoff reset and intent clear into the transition", async () => {
       mockTransitionTask.mockResolvedValue({ id: "task-1", state: "cancelled" });
 
       const action: RepoAction = {
@@ -324,16 +322,26 @@ describe("reconcile-executor", () => {
       };
       const outcome = await executeAction(action, repoSnapshot());
       expect(outcome.status).toBe("applied");
+      expect(mockDbUpdate).not.toHaveBeenCalled();
       expect(mockTransitionTask).toHaveBeenCalledWith(
         "task-1",
         TaskState.CANCELLED,
         "user_cancel",
-        expect.any(String),
+        "control_intent=cancel",
+        undefined,
+        expect.objectContaining({
+          errorMessage: "Cancelled by user",
+          reconcileBackoffUntil: null,
+          reconcileAttempts: 0,
+          controlIntent: null,
+        }),
+        BASE_VERSION,
       );
     });
 
-    it("bails before transitionTask when pre-patch CAS fails", async () => {
-      mockDbUpdate.mockReturnValue(chainable([]));
+    it("leaves no status patch behind when the transition fails its CAS", async () => {
+      mockTransitionTask.mockRejectedValue(new Error("StateRaceError: queued -> running"));
+
       const action: RepoAction = {
         kind: "transition",
         to: TaskState.FAILED,
@@ -343,11 +351,11 @@ describe("reconcile-executor", () => {
       };
       const outcome = await executeAction(action, repoSnapshot());
       expect(outcome.status).toBe("stale");
-      expect(mockTransitionTask).not.toHaveBeenCalled();
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockTransitionTask).toHaveBeenCalledOnce();
     });
 
     it("maps StateRaceError from transitionTask to stale", async () => {
-      mockDbUpdate.mockReturnValue(chainable([{ id: "task-1" }]));
       mockTransitionTask.mockRejectedValue(new Error("StateRaceError: queued -> running"));
 
       const action: RepoAction = {
@@ -992,13 +1000,29 @@ describe("reconcile-executor", () => {
   });
 
   describe("resumeAgent", () => {
-    it("transitions through NEEDS_ATTENTION → QUEUED and enqueues with prompt", async () => {
-      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+    function snapshotWithPr(state = TaskState.PR_OPENED) {
       const snap = repoSnapshot();
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
-      snap.run.status.state = TaskState.PR_OPENED;
+      snap.run.status.state = state;
       snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
       snap.run.status.sessionId = "sess-99";
+      snap.pr = {
+        url: "https://github.com/acme/repo/pull/42",
+        number: 42,
+        state: "open",
+        merged: false,
+        mergeable: true,
+        checksStatus: "failing",
+        reviewStatus: "changes_requested",
+        latestReviewComments: "fresh review comments",
+        headSha: "head-1",
+      };
+      return snap;
+    }
+
+    it("transitions through NEEDS_ATTENTION → QUEUED and enqueues with prompt", async () => {
+      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      const snap = snapshotWithPr();
 
       const action: RepoAction = {
         kind: "resumeAgent",
@@ -1013,6 +1037,9 @@ describe("reconcile-executor", () => {
         TaskState.NEEDS_ATTENTION,
         "ci_failing",
         expect.stringContaining("CI checks are failing"),
+        undefined,
+        { prChecksStatus: "failing" },
+        BASE_VERSION,
       );
       expect(mockTransitionTask).toHaveBeenNthCalledWith(
         2,
@@ -1033,10 +1060,8 @@ describe("reconcile-executor", () => {
 
     it("uses fresh session for conflicts (no resumeSessionId)", async () => {
       mockTransitionTask.mockResolvedValue({ id: "task-1" });
-      const snap = repoSnapshot();
+      const snap = snapshotWithPr();
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
-      snap.run.status.state = TaskState.PR_OPENED;
-      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
       snap.run.status.sessionId = "sess-99";
 
       const action: RepoAction = {
@@ -1046,6 +1071,16 @@ describe("reconcile-executor", () => {
       };
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("applied");
+      expect(mockTransitionTask).toHaveBeenNthCalledWith(
+        1,
+        "task-1",
+        TaskState.NEEDS_ATTENTION,
+        "merge_conflicts",
+        expect.any(String),
+        undefined,
+        undefined,
+        BASE_VERSION,
+      );
       expect(mockTaskQueueAdd).toHaveBeenCalledWith(
         "process-task",
         expect.objectContaining({ resumeSessionId: undefined }),
@@ -1053,14 +1088,9 @@ describe("reconcile-executor", () => {
       );
     });
 
-    it("persists the action's statusPatch before transitioning", async () => {
-      const chain = chainable([{ id: "task-1" }]);
-      mockDbUpdate.mockReturnValue(chain);
+    it("attaches the review statusPatch to the transition leaving pr_opened, atomically", async () => {
       mockTransitionTask.mockResolvedValue({ id: "task-1" });
-      const snap = repoSnapshot();
-      if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
-      snap.run.status.state = TaskState.PR_OPENED;
-      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
+      const snap = snapshotWithPr();
 
       const action: RepoAction = {
         kind: "resumeAgent",
@@ -1068,79 +1098,143 @@ describe("reconcile-executor", () => {
         reason: "review_changes_auto_resume",
         statusPatch: {
           prReviewStatus: "changes_requested",
-          prReviewHeadSha: "review-commit-2",
+          prReviewSeenId: "101",
+          prReviewComments: "fresh review comments",
         },
       };
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("applied");
-      expect(chain.set).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockTransitionTask).toHaveBeenNthCalledWith(
+        1,
+        "task-1",
+        TaskState.NEEDS_ATTENTION,
+        "review_changes_requested",
+        expect.any(String),
+        undefined,
+        {
           prReviewStatus: "changes_requested",
-          prReviewHeadSha: "review-commit-2",
-        }),
+          prReviewSeenId: "101",
+          prReviewComments: "fresh review comments",
+        },
+        BASE_VERSION,
       );
-      expect(mockTransitionTask).toHaveBeenCalledWith(
+      expect(mockTransitionTask).toHaveBeenNthCalledWith(
+        2,
         "task-1",
         TaskState.QUEUED,
         "auto_resume_review",
       );
     });
 
-    it("returns stale without resuming when the statusPatch CAS fails", async () => {
-      mockDbUpdate.mockReturnValue(chainable([]));
-      const snap = repoSnapshot();
-      if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
-      snap.run.status.state = TaskState.PR_OPENED;
-      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
+    it("attaches the patch to the QUEUED transition when already in needs_attention", async () => {
+      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      const snap = snapshotWithPr(TaskState.NEEDS_ATTENTION);
 
       const action: RepoAction = {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
-        statusPatch: { prReviewHeadSha: "review-commit-2" },
+        statusPatch: { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
       };
       const outcome = await executeAction(action, snap);
-      expect(outcome.status).toBe("stale");
-      expect(mockTransitionTask).not.toHaveBeenCalled();
+      expect(outcome.status).toBe("applied");
+      expect(mockTransitionTask).toHaveBeenCalledOnce();
+      expect(mockTransitionTask).toHaveBeenCalledWith(
+        "task-1",
+        TaskState.QUEUED,
+        "auto_resume_review",
+        undefined,
+        undefined,
+        { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
+        BASE_VERSION,
+      );
+      expect(mockDbUpdate).not.toHaveBeenCalled();
     });
 
-    it("restores the previous review fields when the transition fails after the patch", async () => {
-      const patched = chainable([{ id: "task-1" }]);
-      const rolledBack = chainable([{ id: "task-1" }]);
-      mockDbUpdate.mockReturnValueOnce(patched).mockReturnValueOnce(rolledBack);
-      mockTransitionTask.mockRejectedValue(
-        new Error("Invalid state transition: queued -> needs_attention"),
-      );
-      const snap = repoSnapshot();
+    it("uses live review comments rather than stale stored ones in the resume prompt", async () => {
+      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      const snap = snapshotWithPr();
       if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
-      snap.run.status.state = TaskState.PR_OPENED;
-      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
-      snap.run.status.prReviewStatus = "none";
-      snap.run.status.prReviewHeadSha = null;
+      snap.run.status.prReviewComments = "stale stored comments";
 
       const action: RepoAction = {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
-        statusPatch: {
-          prReviewStatus: "changes_requested",
-          prReviewHeadSha: "review-commit-1",
-        },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("applied");
+      expect(mockTaskQueueAdd).toHaveBeenCalledWith(
+        "process-task",
+        expect.objectContaining({
+          resumePrompt: expect.stringContaining("fresh review comments"),
+        }),
+        expect.any(Object),
+      );
+      expect(mockTaskQueueAdd).not.toHaveBeenCalledWith(
+        "process-task",
+        expect.objectContaining({
+          resumePrompt: expect.stringContaining("stale stored comments"),
+        }),
+        expect.any(Object),
+      );
+    });
+
+    it("returns stale without resuming when the transition CAS fails", async () => {
+      mockTransitionTask.mockRejectedValue(
+        new Error("StateRaceError: expected pr_opened → needs_attention"),
+      );
+      const snap = snapshotWithPr();
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
       };
       const outcome = await executeAction(action, snap);
       expect(outcome.status).toBe("stale");
-      expect(patched.set).toHaveBeenCalledWith(
-        expect.objectContaining({
-          prReviewStatus: "changes_requested",
-          prReviewHeadSha: "review-commit-1",
-        }),
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockTaskQueueAdd).not.toHaveBeenCalled();
+    });
+
+    it("returns stale for the real StateRaceError name and message", async () => {
+      mockTransitionTask.mockRejectedValue(
+        Object.assign(
+          new Error("State race: expected pr_opened → needs_attention, but state is now queued"),
+          { name: "StateRaceError" },
+        ),
       );
-      expect(rolledBack.set).toHaveBeenCalledWith(
-        expect.objectContaining({
-          prReviewStatus: "none",
-          prReviewHeadSha: null,
-        }),
+      const snap = snapshotWithPr();
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("stale");
+      expect(mockTaskQueueAdd).not.toHaveBeenCalled();
+    });
+
+    it("leaves no consumed marker behind when the transition fails", async () => {
+      mockTransitionTask.mockRejectedValue(
+        new Error("Invalid state transition: pr_opened -> needs_attention"),
       );
+      const snap = snapshotWithPr();
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: { prReviewStatus: "changes_requested", prReviewSeenId: "101" },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("stale");
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockTransitionTask).toHaveBeenCalledOnce();
       expect(mockTaskQueueAdd).not.toHaveBeenCalled();
     });
   });
@@ -1222,7 +1316,6 @@ describe("reconcile-executor — reattach and requeueRun", () => {
   });
 
   it("requeueRun puts a provisioning task back in the queue (the worker's provisioning retry)", async () => {
-    mockDbUpdate.mockReturnValueOnce(chainable([{ id: "task-1" }]));
     mockTransitionTask.mockResolvedValueOnce({});
     const snap = repoSnapshot();
     snap.run.status.state = TaskState.PROVISIONING;
@@ -1243,6 +1336,14 @@ describe("reconcile-executor — reattach and requeueRun", () => {
       TaskState.QUEUED,
       "provisioning_interrupted",
       "provisioning_unattached_never_started",
+      undefined,
+      expect.objectContaining({
+        errorMessage:
+          "The instance starting the run went away before its agent started; queued again.",
+        reconcileAttempts: 0,
+        reconcileBackoffUntil: null,
+      }),
+      BASE_VERSION,
     );
   });
 

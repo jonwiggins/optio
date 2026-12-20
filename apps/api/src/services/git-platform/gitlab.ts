@@ -510,6 +510,7 @@ export class GitLabPlatform implements GitPlatform {
         at: Date.parse(note.created_at ?? "") || 0,
         review: {
           author: note.author?.username ?? "unknown",
+          ...(note.id != null ? { id: String(note.id) } : {}),
           state: requestsChanges ? "CHANGES_REQUESTED" : "COMMENTED",
           body: note.body ?? "",
         },
@@ -520,6 +521,8 @@ export class GitLabPlatform implements GitPlatform {
     reviews.push(...dated.map((d) => d.review));
 
     // GitLab 17+ reviewer state is authoritative and supersedes older notes.
+    // The reviewer entry carries only the user id, not a review-event id, so
+    // these fall back to a status-only edge in the reconciler.
     for (const r of reviewers ?? []) {
       if (r?.state !== "requested_changes") continue;
       reviews.push({

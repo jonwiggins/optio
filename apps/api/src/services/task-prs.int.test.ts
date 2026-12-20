@@ -122,12 +122,26 @@ describe("task_prs", () => {
     expect(err.status).toBe(409);
 
     await adoptTaskPrs(task.id, [confirmed(11)]);
+    await db
+      .update(tasks)
+      .set({
+        prChecksStatus: "failing",
+        prReviewStatus: "changes_requested",
+        prReviewComments: "old review",
+        prReviewSeenId: "101",
+      })
+      .where(eq(tasks.id, task.id));
     prs = await listTaskPrs(await reload(task.id));
     const { primaryUrl } = await removeTaskPr(await reload(task.id), prs[0].id);
     expect(primaryUrl).toBe(`${REPO}/pull/11`);
     const after = await reload(task.id);
     expect(after.prUrl).toBe(`${REPO}/pull/11`);
     expect(after.prNumber).toBe(11);
+    expect(after).toMatchObject({
+      prChecksStatus: null,
+      prReviewStatus: null,
+      prReviewSeenId: null,
+    });
     expect((await listTaskPrs(after)).map((p) => [p.number, p.primary])).toEqual([[11, true]]);
 
     await expect(removeTaskPr(after, "00000000-0000-4000-8000-000000000000")).rejects.toMatchObject(

@@ -501,6 +501,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         reason: "pr_conflicts_auto_resume",
       };
     }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "pr_conflicts_failed_task",
+      };
+    }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
@@ -517,6 +524,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         kind: "resumeAgent",
         resumeReason: "ci_failure",
         reason: "ci_failing_auto_resume",
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "ci_failing_failed_task",
       };
     }
     return {
@@ -568,23 +582,36 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "autoMergePr", reason: "auto_merge_ready" };
   }
 
-  // Review requested changes (edge-triggered on status or reviewed commit).
-  // A new change request on a different commit is a new edge even if the
-  // aggregate status was already "changes_requested".
-  const rejectedSha = pr.rejectedCommitSha ?? null;
-  const reviewChanged =
+  // Review requested changes (edge-triggered on status or review identity).
+  // The newest open change request gets its own monotonic provider id, so a
+  // newer one is a new edge even when the aggregate status and commit did not
+  // change; a dismissal that exposes an older review never fires.
+  const liveReviewId = pr.changesRequestedReviewId ?? null;
+  const reviewStatusEdge =
+    pr.reviewStatus === "changes_requested" && prev.review !== "changes_requested";
+  const reviewIdEdge =
     pr.reviewStatus === "changes_requested" &&
-    (prev.review !== "changes_requested" ||
-      (!!rejectedSha && status.prReviewHeadSha !== null && rejectedSha !== status.prReviewHeadSha));
-  if (reviewChanged) {
+    liveReviewId !== null &&
+    (status.prReviewSeenId === null || isNewerReviewId(liveReviewId, status.prReviewSeenId));
+  if (reviewStatusEdge || reviewIdEdge) {
     const statusPatch: Partial<RepoRunStatus> = { prReviewStatus: "changes_requested" };
-    if (rejectedSha) statusPatch.prReviewHeadSha = rejectedSha;
+    if (liveReviewId !== null) statusPatch.prReviewSeenId = liveReviewId;
+    if (status.prReviewComments !== pr.latestReviewComments) {
+      statusPatch.prReviewComments = pr.latestReviewComments;
+    }
     if (autoResumeAllowed) {
       return {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
         statusPatch,
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch,
+        reason: "review_changes_failed_task",
       };
     }
     return {
@@ -602,8 +629,9 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   if (prev.checks !== effectiveChecks) patch.prChecksStatus = effectiveChecks;
   if (prev.review !== pr.reviewStatus) patch.prReviewStatus = pr.reviewStatus;
   if (status.prState !== pr.state) patch.prState = pr.state;
-  if (rejectedSha && rejectedSha !== status.prReviewHeadSha) {
-    patch.prReviewHeadSha = rejectedSha;
+  if (status.prNumber !== pr.number) patch.prNumber = pr.number;
+  if (status.prReviewComments !== pr.latestReviewComments) {
+    patch.prReviewComments = pr.latestReviewComments;
   }
   if (Object.keys(patch).length > 0) {
     return {
@@ -617,6 +645,12 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Strictly newer provider review id; nonnumeric ids cannot be ordered, so no id edge. */
+function isNewerReviewId(live: string, stored: string): boolean {
+  if (!/^\d+$/.test(live) || !/^\d+$/.test(stored)) return false;
+  return BigInt(live) > BigInt(stored);
+}
 
 function blockingSubtasksComplete(subs: DependencyObservation[]): boolean {
   if (subs.length === 0) return true;

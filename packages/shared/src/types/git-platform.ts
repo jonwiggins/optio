@@ -63,7 +63,8 @@ export interface PrCheckDetails {
 
 export interface Review {
   author: string;
-  /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+  /** Provider identifiers for the review itself, the reviewer and the commit they actually reviewed. */
+  id?: string;
   authorId?: string;
   commitId?: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
