@@ -140,6 +140,7 @@ describe("task_prs", () => {
     expect(after).toMatchObject({
       prChecksStatus: null,
       prReviewStatus: null,
+      prReviewComments: null,
       prReviewSeenId: null,
     });
     expect((await listTaskPrs(after)).map((p) => [p.number, p.primary])).toEqual([[11, true]]);

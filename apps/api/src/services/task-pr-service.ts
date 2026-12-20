@@ -497,6 +497,7 @@ export async function removeTaskPr(
         prState: next.state,
         prChecksStatus: null,
         prReviewStatus: null,
+        prReviewComments: null,
         prReviewSeenId: null,
         updatedAt: new Date(),
       })
