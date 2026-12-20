@@ -89,9 +89,6 @@ private data class BlueprintIdEnvelope(val blueprint: IdRow)
 private data class TerminalIdEnvelope(val terminal: IdRow)
 
 @Serializable
-private data class SessionIdEnvelope(val session: IdRow)
-
-@Serializable
 private data class AgentIdEnvelope(val agent: IdRow)
 
 @Serializable
@@ -160,8 +157,8 @@ suspend fun ApiClient.deleteLocalBlueprint(id: String) {
 suspend fun ApiClient.createLocalTerminal(body: JsonObject): String =
     post<TerminalIdEnvelope>("/api/local/terminals", body).terminal.id
 
-/** `POST /api/sessions`: an interactive pod session. Returns its id. */
-suspend fun ApiClient.createPodSession(body: JsonObject): String = post<SessionIdEnvelope>("/api/sessions", body).session.id
+/** `POST /api/work`: an interactive pod session. Returns its id. */
+suspend fun ApiClient.createPodSession(body: JsonObject): String = post<IdRow>("/api/work", body).id
 
 /** `POST /api/persistent-agents`. Returns the agent's id. */
 suspend fun ApiClient.createPersistentAgent(body: JsonObject): String =

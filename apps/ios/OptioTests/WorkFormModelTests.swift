@@ -113,13 +113,18 @@ final class WorkFormModelTests: XCTestCase {
         XCTAssertFalse(F.asksForPrompt(shell))
     }
 
-    func testPodSessionChatsWithClaudeCode() {
+    func testManualPodAgentSessions() {
         XCTAssertTrue(enabled(F.thenOptions(empty)).contains(.waitsForMe))
         XCTAssertTrue(enabled(F.thenOptions(with(empty) { $0.runtime = F.terminal })).contains(.waitsForMe))
-        XCTAssertFalse(enabled(F.thenOptions(with(empty) { $0.runtime = "codex" })).contains(.waitsForMe))
+        XCTAssertTrue(enabled(F.thenOptions(with(empty) { $0.runtime = "codex" })).contains(.waitsForMe))
         // On your machine any daemon CLI can wait for you.
         XCTAssertTrue(enabled(F.thenOptions(local(with(empty) { $0.runtime = "codex" }))).contains(.waitsForMe))
-        XCTAssertFalse(F.asksForPrompt(with(empty) { $0.then = .waitsForMe }))
+        let chat = with(empty) { $0.then = .waitsForMe; $0.withRepo = false; $0.runtime = "codex" }
+        XCTAssertFalse(F.asksForPrompt(chat))
+        XCTAssertEqual(F.missingFields(F.normalize(chat)), [])
+        XCTAssertTrue(enabled(F.thenOptions(chat)).contains(.waitsForMe))
+        XCTAssertFalse(enabled(F.thenOptions(with(chat) { $0.when = .github })).contains(.waitsForMe))
+        XCTAssertFalse(enabled(F.thenOptions(with(chat) { $0.runtime = F.terminal })).contains(.waitsForMe))
     }
 
     func testPersistentAgentLivesInAPodWithOrWithoutARepo() {

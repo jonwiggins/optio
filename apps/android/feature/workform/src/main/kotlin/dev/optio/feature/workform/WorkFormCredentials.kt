@@ -17,10 +17,10 @@ import dev.optio.core.ui.agent.TERMINAL
 
 /**
  * The Signed-in-with control shows: pod work with an agent. A machine uses its own CLI login (it
- * keeps the Provider control); a pod session has no parameters.
+ * keeps the Provider control).
  */
 fun showsCredentials(d: WorkDraft): Boolean =
-    !isLocal(d) && d.runtime != TERMINAL && deriveKind(d) != WorkKind.POD_SESSION
+    !isLocal(d) && d.runtime != TERMINAL
 
 /** The credential id the draft picks: `secret:<id>` from `agentOptions.credential`, else the provider pick as `provider:<id>`. */
 fun pickedCredentialId(d: WorkDraft): String? =
