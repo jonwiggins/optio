@@ -364,7 +364,7 @@ internal fun WhoSection(state: WorkFormState, modifier: Modifier = Modifier) {
             onPick = state::setRuntime,
             modifier = Modifier.testTag("work-form-runtime"),
         )
-        if (!state.isTerminal && state.kind != WorkKind.POD_SESSION) {
+        if (!state.isTerminal) {
             RowDivider()
             SignedInRows(state)
             AgentOptionsPicker(
@@ -414,8 +414,7 @@ private fun whoFooter(state: WorkFormState, runtimes: List<Choice<String>>): Str
     val lines = mutableListOf<String>()
     lines += when {
         state.isTerminal -> "Just you at a shell prompt — no agent, no prompt."
-        state.kind == WorkKind.POD_SESSION ->
-            "A pod session opens a terminal and a Claude Code chat side by side — you type the first message there."
+        state.kind == WorkKind.POD_SESSION -> "Send your first message after the session opens."
         state.isLocal -> "Uses the CLI and login already on the machine; anything left at Default comes from its own config."
         state.draft.withRepo -> "${signedInSentence(state)} Parameters start from the repo's defaults and apply to this run only."
         else -> "${signedInSentence(state)} Blank means the runtime's default."
@@ -425,7 +424,7 @@ private fun whoFooter(state: WorkFormState, runtimes: List<Choice<String>>): Str
     runtimes.filter { !it.isEnabled }.groupBy { it.disabled.orEmpty() }.forEach { (reason, off) ->
         lines += "${off.joinToString(", ") { runtimeName(it.value) }} — ${reason.removeSuffix(".")}."
     }
-    if (!state.isTerminal && state.kind != WorkKind.POD_SESSION) catalogFootnote(state.catalogState)?.let { lines += it }
+    if (!state.isTerminal) catalogFootnote(state.catalogState)?.let { lines += it }
     return lines.joinToString(" ")
 }
 

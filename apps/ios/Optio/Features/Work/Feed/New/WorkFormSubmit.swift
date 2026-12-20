@@ -89,8 +89,7 @@ extension WorkForm {
             "when": trigger.map { .object(["type": .string($0.type), "config": .object($0.config)]) } ?? .object(["type": .string("manual")]),
             "where": .object([
                 "runTarget": .string(d.location.runTarget.rawValue),
-                // A pod session is always in a repo pod; otherwise the repo is "with repo".
-                "repoUrl": (d.withRepo || kind == .podSession) && !repoUrl.isEmpty ? .string(repoUrl) : .null,
+                "repoUrl": d.withRepo && !repoUrl.isEmpty ? .string(repoUrl) : .null,
                 // Blank on a pod = the repo's default branch (the server resolves it,
                 // #643). On a machine, a base branch is also what says "on a new branch".
                 "repoBranch": !d.withRepo ? .null : !branch.isEmpty ? .string(branch) : local ? .string("main") : .null,
