@@ -21,7 +21,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { podHealthEvents } from "../db/schema.js";
+import { agentPods, podHealthEvents } from "../db/schema.js";
 
 const cluster = vi.hoisted(() => ({
   /** Pod name → what the runtime reports for it. Absent: the pod does not exist (404). */
@@ -30,8 +30,14 @@ const cluster = vi.hoisted(() => ({
   apiDown: false,
   /** Every ensureStatefulSet call that reached the cluster. */
   ensured: [] as string[],
+  /** StatefulSet names that exist in the cluster. */
+  sets: new Set<string>(),
   /** ensureStatefulSet fails: the Kubernetes API refuses the write. */
   ensureFails: false,
+  /** scale fails after ensureStatefulSet succeeded. */
+  scaleFails: false,
+  /** Runs just before a pod status read is answered. */
+  beforeStatus: null as null | ((name: string) => Promise<void>),
   /** Replaces the creator's wait for the pod. */
   podWait: null as null | ((podName: string) => Promise<void>),
 }));
@@ -39,23 +45,39 @@ const cluster = vi.hoisted(() => ({
 vi.mock("../services/k8s-workload-service.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../services/k8s-workload-service.js")>();
   const manager = {
-    ensureStatefulSet: async ({ name }: { name: string }) => {
+    ensureStatefulSet: async ({
+      name,
+    }: {
+      name: string;
+      spec?: { annotations?: Record<string, string> };
+    }) => {
       if (cluster.ensureFails) throw Object.assign(new Error("Forbidden"), { code: 403 });
       cluster.ensured.push(name);
+      cluster.sets.add(name);
       return { name, replicas: 1 };
     },
-    scale: async () => {},
+    scale: async () => {
+      if (cluster.scaleFails) throw new Error("scale failed");
+    },
     waitForPodRunning: async (podName: string) => {
       if (cluster.podWait) return cluster.podWait(podName);
       cluster.pods.set(podName, "running");
     },
-    deleteStatefulSet: async () => {},
+    statefulSetGone: async (name: string) => !cluster.sets.has(name),
+    deleteStatefulSet: async (name: string) => {
+      cluster.sets.delete(name);
+    },
   };
   return { ...original, isStatefulSetEnabled: () => true, getWorkloadManager: () => manager };
 });
 vi.mock("../services/container-service.js", () => ({
   getRuntime: () => ({
     status: async (h: { name: string }) => {
+      if (cluster.beforeStatus) {
+        const hook = cluster.beforeStatus;
+        cluster.beforeStatus = null;
+        await hook(h.name);
+      }
       if (cluster.apiDown) throw Object.assign(new Error("Service Unavailable"), { code: 503 });
       const state = cluster.pods.get(h.name);
       if (!state) throw Object.assign(new Error("pods not found"), { code: 404 });
@@ -136,7 +158,10 @@ beforeEach(() => {
   cluster.pods.clear();
   cluster.apiDown = false;
   cluster.ensured.length = 0;
+  cluster.sets.clear();
   cluster.ensureFails = false;
+  cluster.scaleFails = false;
+  cluster.beforeStatus = null;
   cluster.podWait = null;
   delete process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS;
 });
@@ -155,8 +180,6 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
 
     // The quota is raised; the StatefulSet's controller starts the pod.
     cluster.pods.set(podName, "running");
-    // Still refused: a dispatch never looks at the pod of an `error` row.
-    await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
 
     await sweepPods();
 
@@ -262,6 +285,62 @@ describe("a StatefulSet repo pod that starts after its creator gave up (issue #8
 
     expect(await onlyRow(repoUrl)).toMatchObject({ state: "error", podName: null });
     await expect(pick(repoUrl)).rejects.toThrow(NEEDS_RECOVERY);
+  });
+
+  it("recovers a late-start row even after another row ensured the same StatefulSet", async () => {
+    const repoUrl = nextRepo();
+    const first = await pick(repoUrl, {
+      maxAgentsPerPod: 1,
+      maxPodInstances: 2,
+      reserveSlot: true,
+    });
+    expect(first).toMatchObject({ state: "ready", instanceIndex: 0 });
+
+    // The second row's StatefulSet write succeeds, then the scale call fails
+    // before its pod name is recorded: a row with no podName that owns the
+    // StatefulSet it asked for.
+    cluster.scaleFails = true;
+    await expect(
+      pick(repoUrl, { maxAgentsPerPod: 1, maxPodInstances: 2, reserveSlot: true }),
+    ).rejects.toThrow("scale failed");
+    cluster.scaleFails = false;
+    const rows = await listRepoPodsForRepo(repoUrl);
+    const second = rows.find((r) => r.instanceIndex === 1)!;
+    expect(second).toMatchObject({
+      state: "error",
+      podName: null,
+      managedBy: "statefulset",
+    });
+    const secondPodName = `${second.statefulSetName}-1`;
+    cluster.pods.set(secondPodName, "running");
+
+    await sweepPods();
+
+    expect((await listRepoPodsForRepo(repoUrl)).find((r) => r.id === second.id)).toMatchObject({
+      state: "ready",
+      podName: secondPodName,
+      errorMessage: null,
+    });
+  });
+
+  it("does not stomp a row another writer moved to provisioning during the sweep", async () => {
+    const repoUrl = nextRepo();
+    const { row, podName } = await creatorTimesOut(repoUrl);
+    cluster.pods.set(podName, "running");
+    cluster.beforeStatus = async () => {
+      await db
+        .update(agentPods)
+        .set({ state: "provisioning", errorMessage: "another writer is provisioning" })
+        .where(eq(agentPods.id, row.id));
+    };
+
+    await sweepPods();
+
+    expect(await onlyRow(repoUrl)).toMatchObject({
+      id: row.id,
+      state: "provisioning",
+      errorMessage: "another writer is provisioning",
+    });
   });
 
   it("leaves a row whose creator is still waiting for the pod alone", async () => {

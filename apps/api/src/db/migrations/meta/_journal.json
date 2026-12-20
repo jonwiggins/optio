@@ -1058,6 +1058,27 @@
       "when": 1797219217000,
       "tag": "1797219217_repo_pod_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797219300000,
+      "tag": "1797219300_provisioning_retry",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1797260000000,
+      "tag": "1797260000_agent_pods_workload_ensured",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797260100000,
+      "tag": "1797260100_task_attempt_token",
+      "breakpoints": true
     }
   ]
 }

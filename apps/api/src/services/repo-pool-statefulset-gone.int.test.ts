@@ -19,6 +19,8 @@ import { agentPods, tasks } from "../db/schema.js";
 const cluster = vi.hoisted(() => ({
   /** StatefulSet name → replicas. */
   sets: new Map<string, number>(),
+  /** StatefulSet name → the object the stand-in API stored (for the real manager). */
+  stsBodies: new Map<string, Record<string, any>>(),
   /** Names of the pods that are running. */
   running: new Set<string>(),
   /** Run-only PVC retention policies reaching the API server. */
@@ -34,6 +36,8 @@ const cluster = vi.hoisted(() => ({
   apiDown: false,
   /** Runs before ensureStatefulSet reaches the cluster (a creator that hangs or dies). */
   beforeEnsure: null as null | (() => Promise<void>),
+  /** The StatefulSet is created, then the API call fails before returning. */
+  failEnsureAfterCreate: false,
   /** Replaces the wait for the pod (a creator still waiting, or timing out). */
   podWait: null as null | ((podName: string) => Promise<void>),
   /**
@@ -67,14 +71,32 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       },
       readNamespacedStatefulSet: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
-        return { spec: { replicas: cluster.sets.get(name), template: undefined } };
+        const stored = cluster.stsBodies.get(name);
+        if (stored) {
+          return structuredClone({
+            ...stored,
+            metadata: { ...(stored.metadata ?? {}), name, resourceVersion: "1" },
+            spec: { ...(stored.spec ?? {}), replicas: cluster.sets.get(name) },
+          });
+        }
+        return {
+          metadata: { name, resourceVersion: "1" },
+          spec: {
+            replicas: cluster.sets.get(name),
+            template: undefined,
+          },
+        };
       },
       createNamespacedStatefulSet: async ({
         body,
       }: {
         body: {
-          metadata: { name: string };
-          spec: { replicas: number; persistentVolumeClaimRetentionPolicy?: unknown };
+          metadata: { name: string; resourceVersion?: string };
+          spec: {
+            replicas: number;
+            persistentVolumeClaimRetentionPolicy?: unknown;
+            template?: { metadata?: { annotations?: Record<string, string> } };
+          };
         };
       }) => {
         if (cluster.atCreate) await cluster.atCreate();
@@ -87,9 +109,28 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         cluster.sets.set(body.metadata.name, body.spec.replicas);
         if (cluster.dropPolicy) delete body.spec.persistentVolumeClaimRetentionPolicy;
         cluster.policies.set(body.metadata.name, body.spec.persistentVolumeClaimRetentionPolicy);
+        cluster.stsBodies.set(body.metadata.name, structuredClone(body));
         return body;
       },
-      replaceNamespacedStatefulSet: async () => {},
+      replaceNamespacedStatefulSet: async ({
+        body,
+      }: {
+        body: {
+          metadata: { name: string; resourceVersion?: string };
+          spec?: {
+            replicas?: number;
+            template?: { metadata?: { annotations?: Record<string, string> } };
+          };
+        };
+      }) => {
+        cluster.stsBodies.set(body.metadata.name, structuredClone(body));
+        if (typeof body.spec?.replicas === "number") {
+          cluster.sets.set(body.metadata.name, body.spec.replicas);
+        }
+        const stored = structuredClone(body);
+        stored.metadata = { ...(stored.metadata ?? {}), resourceVersion: "2" };
+        return stored;
+      },
       readNamespacedStatefulSetScale: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
         return { spec: { replicas: cluster.sets.get(name) } };
@@ -124,6 +165,11 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       if (cluster.beforeEnsure) await cluster.beforeEnsure();
       cluster.ensured.push(name);
       if (!cluster.sets.has(name)) cluster.sets.set(name, 1);
+      if (cluster.failEnsureAfterCreate) {
+        throw Object.assign(new Error("transient Kubernetes API error after StatefulSet create"), {
+          workloadEnsured: true,
+        });
+      }
       return { name, replicas: cluster.sets.get(name)! };
     },
     scale: async (name: string, replicas: number) => {
@@ -325,8 +371,10 @@ beforeEach(() => {
   cluster.beforeDelete = null;
   cluster.holdDelete = false;
   cluster.asked = 0;
+  cluster.stsBodies.clear();
   cluster.apiDown = false;
   cluster.beforeEnsure = null;
+  cluster.failEnsureAfterCreate = false;
   cluster.podWait = null;
   cluster.realManager = false;
   cluster.conflicts = 0;
@@ -440,7 +488,7 @@ describe("run-scoped StatefulSets", () => {
     expect(during).toBeInstanceOf(Error);
     expect(await podPool.getPod(first.id)).toMatchObject({ state: "terminating", activeCount: 0 });
     expect(await podPool.acquireSlot(first.id)).toBeNull();
-    expect(await podPool.markPodProvisioning(first.id)).toBeNull();
+    expect(await podPool.markPodProvisioning(first.id, first.updatedAt)).toBeNull();
     await expect(retry()).rejects.toThrow(/retired/);
     expect(cluster.creates).toBe(1);
     cluster.beforeDelete = null;
@@ -723,6 +771,37 @@ describe("a repo pod whose StatefulSet no longer exists is provisioned again und
     expect(cluster.ensured).toEqual([first.statefulSetName]);
   }, 20_000);
 
+  it("a failed wait does not write a pod name onto a row that left provisioning", async () => {
+    const repo = nextRepo();
+    const first = await pick(repo);
+    deleteStatefulSet(first.statefulSetName!);
+    await db
+      .update(agentPods)
+      .set({
+        state: "error",
+        podName: null,
+        podId: null,
+        errorMessage: "old failure",
+      })
+      .where(eq(agentPods.id, first.id));
+    cluster.podWait = async (podName) => {
+      await db
+        .update(agentPods)
+        .set({ state: "terminating", workloadEnsured: false })
+        .where(eq(agentPods.id, first.id));
+      throw new Error(`Timed out waiting for pod "${podName}" to reach Running state after 300s`);
+    };
+
+    await expect(pick(repo)).rejects.toThrow("Timed out waiting for pod");
+    expect(await podPool.getPod(first.id)).toMatchObject({
+      state: "terminating",
+      podName: null,
+      podId: null,
+      workloadEnsured: false,
+    });
+    cluster.podWait = null;
+  }, 20_000);
+
   it("the idle cleanup removing the row mid-recreate: the pick fails cleanly and no StatefulSet is left without a row", async () => {
     const repo = nextRepo();
     const first = await pick(repo);
@@ -870,6 +949,50 @@ describe("a StatefulSet that still exists is left to recover, as before", () => 
     expect((await second).id).toBe(row.id);
     expect(cluster.ensured).toEqual([row.statefulSetName]);
   }, 30_000);
+});
+
+describe("an error row with no pod name after a create that failed before the pod wait", () => {
+  async function failAfterStatefulSetCreate(repo: string) {
+    cluster.failEnsureAfterCreate = true;
+    await expect(pick(repo)).rejects.toThrow("transient Kubernetes API error");
+    const row = await onlyRow(repo);
+    expect(row).toMatchObject({ state: "error", podName: null });
+    const sts = row.statefulSetName!;
+    expect(cluster.sets.has(sts)).toBe(true);
+    cluster.failEnsureAfterCreate = false;
+    controllerStartsReplicas(sts);
+    expect(cluster.running.has(`${sts}-0`)).toBe(true);
+    return { row, sts };
+  }
+
+  it("records the row as error with no pod name and the StatefulSet exists", async () => {
+    const repo = nextRepo();
+    await failAfterStatefulSetCreate(repo);
+  });
+
+  it("the sweep recovers the running pod instead of skipping the row forever", async () => {
+    const repo = nextRepo();
+    const { row, sts } = await failAfterStatefulSetCreate(repo);
+
+    await sweepPods();
+
+    expect(await onlyRow(repo)).toMatchObject({
+      id: row.id,
+      state: "ready",
+      podName: `${sts}-0`,
+      errorMessage: null,
+    });
+  });
+
+  it("the next dispatch uses the running pod instead of needing recovery", async () => {
+    const repo = nextRepo();
+    const { row, sts } = await failAfterStatefulSetCreate(repo);
+    await sweepPods();
+
+    const picked = await pick(repo);
+
+    expect(picked).toMatchObject({ id: row.id, state: "ready", podName: `${sts}-0` });
+  });
 });
 
 describe("when the cluster can't say whether the StatefulSet exists, the row is left alone", () => {

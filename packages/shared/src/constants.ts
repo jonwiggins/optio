@@ -154,3 +154,11 @@ export function generateWorkflowJobName(workflowId: string, instanceIndex = 0): 
 
   return `${prefix}${sanitized}${idxSuffix}`;
 }
+
+/**
+ * How many times a failed pod provisioning is retried before it is terminal.
+ * Shared by the API's provisioning-retry service and the standalone
+ * reconciler so a terminal FAILED run is never auto-retried back into a fresh
+ * provisioning budget.
+ */
+export const MAX_PROVISIONING_RETRIES = 3;

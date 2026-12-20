@@ -89,7 +89,7 @@ describe("pickPod", () => {
   it("takes the least-loaded live pod, removing rows whose pod is gone or errored", async () => {
     const k = nextKey();
     const gone = await pod(k, { activeCount: 0, instanceIndex: 0, up: false });
-    const errored = await pod(k, { state: "error", instanceIndex: 1 });
+    const errored = await pod(k, { state: "error", instanceIndex: 1, up: false });
     const busy = await pod(k, { activeCount: 1, instanceIndex: 2 });
     const { create, created } = creator(k);
 
@@ -463,6 +463,50 @@ describe("slots and count repair", () => {
     await podPool.releaseSlot(p.id);
     const after = await podPool.releaseSlot(p.id);
     expect(after!.activeCount).toBe(0);
+  });
+
+  it("does not release a slot on a row that already left ready", async () => {
+    const terminating = await pod(nextKey(), { state: "terminating", activeCount: 2 });
+    const errored = await pod(nextKey(), { state: "error", activeCount: 1 });
+
+    expect(await podPool.releaseSlot(terminating.id)).toBeNull();
+    expect(await podPool.releaseSlot(errored.id)).toBeNull();
+    expect(await podPool.getPod(terminating.id)).toMatchObject({
+      state: "terminating",
+      activeCount: 2,
+    });
+    expect(await podPool.getPod(errored.id)).toMatchObject({ state: "error", activeCount: 1 });
+  });
+
+  it("does not let a stale restore move a row that already became ready back to provisioning", async () => {
+    const old = new Date(Date.now() - 60_000);
+    const row = await pod(nextKey(), {
+      pool: "repo",
+      state: "provisioning",
+      updatedAt: old,
+      workloadEnsured: true,
+    });
+    await podPool.markPodReady(row.id, { podName: "fresh-name", podId: null });
+
+    expect(await podPool.markPodProvisioning(row.id, old)).toBeNull();
+    expect(await podPool.getPod(row.id)).toMatchObject({
+      state: "ready",
+      podName: "fresh-name",
+      workloadEnsured: true,
+    });
+
+    const errored = await pod(nextKey(), {
+      pool: "repo",
+      state: "error",
+      updatedAt: old,
+      workloadEnsured: true,
+      errorMessage: "old error",
+    });
+    expect(await podPool.markPodProvisioning(errored.id, errored.updatedAt)).toMatchObject({
+      state: "provisioning",
+      workloadEnsured: false,
+      errorMessage: null,
+    });
   });
 
   it("repairs drifted counts in one pool from the runs actually holding each pod", async () => {

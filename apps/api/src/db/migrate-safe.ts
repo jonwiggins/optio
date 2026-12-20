@@ -31,7 +31,29 @@ interface MigrationEntry {
   hash: string;
 }
 
+export interface MigrateTiming {
+  lockTimeoutMs?: number;
+  statementTimeoutMs?: number;
+}
+
 const ADVISORY_LOCK_ID = 8_675_309; // arbitrary, unique to optio migrations
+const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+const DEFAULT_STATEMENT_TIMEOUT_MS = 300_000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function positiveMs(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
+async function setLocalTimeouts(
+  tx: { execute: Database["execute"] },
+  timing: { lockTimeoutMs: number; statementTimeoutMs: number },
+): Promise<void> {
+  await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${timing.lockTimeoutMs}ms'`));
+  await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timing.statementTimeoutMs}ms'`));
+}
 
 /** The items of a view statement's select list, trimmed. */
 function selectList(stmt: string): { list: string[]; from: string } | null {
@@ -122,21 +144,49 @@ function readMigrations(migrationsFolder: string): MigrationEntry[] {
   return migrations;
 }
 
-export async function migrateSafe(db: Database, migrationsFolder: string): Promise<number> {
+export async function migrateSafe(
+  db: Database,
+  migrationsFolder: string,
+  timingOptions: MigrateTiming = {},
+): Promise<number> {
   const migrations = readMigrations(migrationsFolder);
+  const timing = {
+    lockTimeoutMs: positiveMs(timingOptions.lockTimeoutMs, DEFAULT_LOCK_TIMEOUT_MS),
+    statementTimeoutMs: positiveMs(timingOptions.statementTimeoutMs, DEFAULT_STATEMENT_TIMEOUT_MS),
+  };
 
   // Ensure schema and table exist (same DDL as Drizzle)
-  await db.execute(sql`CREATE SCHEMA IF NOT EXISTS "drizzle"`);
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations" (
-      id SERIAL PRIMARY KEY,
-      hash text NOT NULL,
-      created_at bigint
-    )
-  `);
+  await db.transaction(async (tx) => {
+    await setLocalTimeouts(tx, timing);
+    await tx.execute(sql`CREATE SCHEMA IF NOT EXISTS "drizzle"`);
+    await tx.execute(sql`
+      CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations" (
+        id SERIAL PRIMARY KEY,
+        hash text NOT NULL,
+        created_at bigint
+      )
+    `);
+  });
 
   // Advisory lock: blocks other pods until we release (session-level, auto-released on disconnect)
-  await db.execute(sql`SELECT pg_advisory_lock(${sql.raw(String(ADVISORY_LOCK_ID))})`);
+  const lockDeadline = Date.now() + timing.lockTimeoutMs;
+  let locked = false;
+  while (!locked) {
+    const rows = await db.execute<{ locked: boolean }>(
+      sql`SELECT pg_try_advisory_lock(${sql.raw(String(ADVISORY_LOCK_ID))}) AS locked`,
+    );
+    locked = Boolean(rows[0]?.locked);
+    if (!locked) {
+      if (Date.now() >= lockDeadline) {
+        const err = new Error(
+          `Timed out waiting for migration advisory lock after ${timing.lockTimeoutMs}ms`,
+        );
+        (err as { code?: string }).code = "55P03";
+        throw err;
+      }
+      await sleep(Math.min(100, Math.max(1, lockDeadline - Date.now())));
+    }
+  }
 
   let applied = 0;
   try {
@@ -151,6 +201,7 @@ export async function migrateSafe(db: Database, migrationsFolder: string): Promi
 
       // Apply each missing migration in its own transaction
       await db.transaction(async (tx) => {
+        await setLocalTimeouts(tx, timing);
         await tx.execute(DROP_RUN_VIEWS);
         for (const stmt of migration.sql) {
           const trimmed = stmt.trim();
@@ -182,6 +233,7 @@ export async function migrateSafe(db: Database, migrationsFolder: string): Promi
       : [{ current: true }];
     if (!current) {
       await db.transaction(async (tx) => {
+        await setLocalTimeouts(tx, timing);
         await tx.execute(DROP_RUN_VIEWS);
         for (const stmt of RUN_VIEWS_SQL) await tx.execute(sql.raw(stmt));
       });
