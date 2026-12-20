@@ -6,11 +6,8 @@
  * - A member reads their workspace's rows, without the admin-only actions
  *   (`ADMIN_ONLY_ACTION_PREFIXES`: sign-ins, keys, tokens, merges, the
  *   audit's own).
- * - A workspace admin reads their workspace's rows and the legacy rows
- *   without a workspace (upstream's rule), except the deployment-wide audit
- *   entries (`DEPLOYMENT_WIDE_ACTION_PREFIXES`: refused sign-ins, sign-in
- *   settings, deployment admins).
- * - A deployment admin reads those too. With auth disabled (local dev) the
+ * - A workspace admin reads their workspace's rows, including admin-only actions.
+ * - A deployment admin can also read deployment entries without a workspace. With auth disabled (local dev) the
  *   caller reads everything.
  *
  * A separate file so audit.ts (imported by the sign-in routes) needn't
@@ -42,21 +39,17 @@ export async function deploymentWideActionFilter(
   return notDeploymentWideAction(cols.workspace, cols.action);
 }
 
-/** The whole rule above as one condition on action rows (undefined = everything). */
+/** Additional audit restrictions. listActions always applies ActionScope first. */
 export async function actionsVisibleTo(
   req: FastifyRequest,
   cols: { workspace: SQL; action: SQL },
 ): Promise<SQL | undefined> {
   if (isAuthDisabled()) return undefined;
   if (!req.user) return sql`false`;
-  const wsId = req.user.workspaceId ?? null;
   if (req.user.workspaceRole !== "admin") {
-    if (!wsId) return sql`false`;
-    return sql`(${cols.workspace} = ${wsId} AND ${notAdminOnlyAction(cols.action)})`;
+    // ActionScope includes deployment rows for a deployment admin even if
+    // they are an ordinary member here. Match the Activity feed's filter.
+    return notAdminOnlyAction(cols.action);
   }
-  const own = wsId
-    ? sql`(${cols.workspace} = ${wsId} OR ${cols.workspace} IS NULL)`
-    : sql`${cols.workspace} IS NULL`;
-  const wide = await deploymentWideActionFilter(req, cols);
-  return wide ? sql`(${own} AND ${wide})` : own;
+  return deploymentWideActionFilter(req, cols);
 }
