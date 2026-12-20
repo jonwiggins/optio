@@ -32,6 +32,8 @@ import {
 import {
   controlControllerSession,
   controllerSessionHistory,
+  controllerSubagents,
+  controllerSubagentHistory,
   sendControllerSessionMessage,
 } from "./controller-sessions.js";
 import { listControllerSessions } from "./controller-service.js";
@@ -125,6 +127,75 @@ async function local(p: ControllerPrincipal, kind = "agent") {
 }
 
 describe("Controller interactive session tools", () => {
+  it("scopes native children and paged transcripts to each owned session", async () => {
+    const s = await setup();
+    try {
+      const terminal = await local(s.p);
+      const { storeSubagent } = await import("./local-subagent-service.js");
+      for (const id of [s.target.id, terminal.id]) {
+        const agent = {
+          id: "child",
+          parentId: "parent",
+          runtime: "codex",
+          name: id,
+          status: "completed",
+          startedAt: null,
+          lastActivityAt: null,
+          entryCount: 2,
+          toolCalls: 0,
+          usage: null,
+        };
+        const entries = [1, 2].map((seq) => ({
+          seq,
+          role: "assistant",
+          kind: "text",
+          text: seq === 1 ? id : "x".repeat(2001),
+          detail: null,
+          toolName: null,
+          toolUseId: null,
+          isError: false,
+          at: null,
+        }));
+        const batch = { agent, entries };
+        if (id === terminal.id) await storeSubagent(terminal.hostId, id, batch);
+        else
+          await appendSessionChatEvent({
+            sessionId: id,
+            content: "Subagent",
+            logType: "info",
+            metadata: { frame: { type: "subagent", batch } },
+          });
+      }
+      for (const id of [s.target.id, terminal.id]) {
+        expect(await controllerSubagents(s.p, id, 0, 10)).toMatchObject({
+          agents: [{ name: id, parentId: "parent" }],
+          total: 1,
+        });
+        expect(await controllerSubagentHistory(s.p, id, "child", 0, 1)).toMatchObject({
+          entries: [{ text: id }],
+          nextAfter: 1,
+        });
+        expect(await controllerSubagentHistory(s.p, id, "child", 1, 1)).toMatchObject({
+          entries: [{ seq: 2, truncated: true }],
+          nextAfter: null,
+        });
+        for (const actor of [
+          { ...s.p.actor, userId: s.other.id },
+          { ...s.p.actor, workspaceId: randomUUID() },
+        ]) {
+          await expect(controllerSubagents({ ...s.p, actor }, id, 0, 10)).rejects.toMatchObject({
+            status: 404,
+          });
+          await expect(
+            controllerSubagentHistory({ ...s.p, actor }, id, "child", 0, 1),
+          ).rejects.toMatchObject({ status: 404 });
+        }
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
   it("queues into a busy harness conversation exactly once and discovers its input capability", async () => {
     const s = await setup();
     const active = await claimSessionTurn(s.target.id, randomUUID(), "Busy");
@@ -363,7 +434,10 @@ describe("Controller interactive session tools", () => {
     const s = await setup();
     try {
       for (const [p, expected] of [
-        [{ ...s.p, access: "read" as const }, ["optio_get_session_history"]],
+        [
+          { ...s.p, access: "read" as const },
+          ["optio_list_subagents", "optio_get_subagent_history", "optio_get_session_history"],
+        ],
         [{ ...s.p, run: undefined }, []],
       ] as const) {
         const server = createControllerMcp(p);
@@ -375,7 +449,10 @@ describe("Controller interactive session tools", () => {
           const names = (await client.listTools()).tools.map((t) => t.name);
           expect(
             names.filter(
-              (n) => n === "optio_get_session_history" || n === "optio_send_session_message",
+              (n) =>
+                n.includes("subagent") ||
+                n === "optio_get_session_history" ||
+                n === "optio_send_session_message",
             ),
           ).toEqual(expected);
         } finally {
