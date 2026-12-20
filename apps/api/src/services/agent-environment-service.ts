@@ -33,6 +33,7 @@ import {
   type TaskConnection,
 } from "./connection-service.js";
 import {
+  hasTemplate,
   parseArgLines,
   parseEnvLines,
   renderEnvTemplates,
@@ -288,11 +289,25 @@ async function templateLookup(
 }
 
 /**
+ * The only literal `shellEnv` names an untrusted pod (a PR review, which reads
+ * the PR's diff) may receive: endpoint base URLs that point a CLI at a proxy.
+ * `shellEnv` is a free-form map, so any other name could carry a credential
+ * (an API key, a token) and must stay out of a pod that reads untrusted input.
+ */
+const UNTRUSTED_SHELL_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ANTHROPIC_BASE_URL",
+  "OPENAI_BASE_URL",
+  "GOOGLE_GEMINI_BASE_URL",
+  "OPENCODE_BASE_URL",
+]);
+
+/**
  * The vars a work's connections export into the agent's own shell (the
  * provider's `shellEnv`, for connections that export it): rendered from the
  * connection's values, a var left out when nothing fills it. A pod reading
- * untrusted input gets only the literal vars (no `{{...}}` templates). Workers
- * spread this last, so a connection's `AWS_*` beats the deployment's.
+ * untrusted input gets only literal values under `UNTRUSTED_SHELL_ENV_NAMES`
+ * (no templates, no other names). Workers spread this last, so a connection's
+ * `AWS_*` beats the deployment's.
  */
 export async function connectionShellEnv(
   input: AgentEnvironmentInput,
@@ -305,7 +320,8 @@ export async function connectionShellEnv(
     if (!conn.shellEnv || !conn.exportShellEnv) continue;
     if (untrusted) {
       for (const [name, value] of Object.entries(conn.shellEnv)) {
-        if (value.includes("{{")) continue;
+        if (!UNTRUSTED_SHELL_ENV_NAMES.has(name)) continue;
+        if (hasTemplate(value)) continue;
         if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;
         env[name] = value;
       }

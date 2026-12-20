@@ -4,7 +4,10 @@ import { CODEX_AUTH_MODE_ERROR } from "@optio/shared";
 import { db } from "../db/client.js";
 import { prReviewRuns, prReviews, secrets, users } from "../db/schema.js";
 import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
-import { buildAgentEnvironment } from "../services/agent-environment-service.js";
+import {
+  buildAgentEnvironment,
+  connectionShellEnv,
+} from "../services/agent-environment-service.js";
 import { storeSecret } from "../services/secret-service.js";
 import { prReviewRunQueue, startPrReviewWorker } from "./pr-review-worker.js";
 import { taskQueue, startTaskWorker } from "./task-worker.js";
@@ -136,5 +139,25 @@ it.each(["oauth-token", "max-subscription", "api-key"])(
     }
     expect(getCachedTokenValidation).not.toHaveBeenCalled();
     expect(getClaudeAuthToken).not.toHaveBeenCalled();
+    expect(connectionShellEnv).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoUrl: repo.repoUrl,
+        agentType: "codex",
+        workspaceId,
+        ownerUserId: null,
+        connectionSecrets: false,
+      }),
+    );
+    expect(buildAgentEnvironment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoUrl: repo.repoUrl,
+        agentType: "codex",
+        workspaceId,
+        ownerUserId: null,
+        connectionSecrets: false,
+      }),
+      expect.anything(),
+      expect.anything(),
+    );
   },
 );

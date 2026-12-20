@@ -10,6 +10,18 @@
 export type TemplateLookup = (key: string) => string | undefined;
 
 const PLACEHOLDER = /\{\{\s*([\w.-]+)\s*\}\}/g;
+/** The placeholder pattern without `g`, for a non-mutating test. */
+const ONE_PLACEHOLDER = new RegExp(PLACEHOLDER.source);
+
+/**
+ * Whether a value is, or may be, a template: it holds a `{{key}}` placeholder
+ * (the syntax `renderTemplate` expands), or a stray `{{` that is not a full
+ * placeholder. A stray `{{` is treated the same, fail-safe: such a value is
+ * never mistaken for a plain literal.
+ */
+export function hasTemplate(value: string): boolean {
+  return ONE_PLACEHOLDER.test(value) || value.includes("{{");
+}
 
 export function renderTemplate(template: string, lookup: TemplateLookup): string {
   return template.replace(PLACEHOLDER, (_m, key: string) => lookup(key) ?? "");

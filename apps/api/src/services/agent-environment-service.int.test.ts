@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { checkPromptKeywords, promptSkills } from "@optio/shared";
 import { db } from "../db/client.js";
-import { users } from "../db/schema.js";
+import { connectionProviders, users } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import {
   buildAgentEnvironment,
@@ -882,6 +882,176 @@ describe("buildAgentEnvironment — commands and untrusted pods", () => {
     const mcp = mcpOf(env);
     expect(mcp.sentry).toBeDefined();
     expect(mcp.sentry).not.toHaveProperty("env");
+  });
+});
+
+describe("connectionShellEnv", () => {
+  const base = (workspaceId: string) => ({
+    agentType: "claude-code",
+    repoUrl: null,
+    workspaceId,
+    ownerUserId: null,
+  });
+
+  it("gives an untrusted pod only literal endpoint base URLs, never other names or credentials", async () => {
+    const w = await world();
+    const gateway = await createProvider({
+      slug: `gateway-${uniq()}`,
+      name: "Gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "http://litellm:4000",
+        OPENAI_BASE_URL: "http://litellm:4000/v1",
+        GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
+        OPENCODE_BASE_URL: "http://litellm:4000/v1",
+        GATEWAY_TOKEN: "literal-token",
+        AWS_SECRET_ACCESS_KEY: "literal-secret",
+        MODEL_NAME: "coding-router",
+      },
+    });
+    const conn = await createConnection(
+      {
+        name: "Gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+      OPENAI_BASE_URL: "http://litellm:4000/v1",
+      GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      GATEWAY_TOKEN: "literal-token",
+      AWS_SECRET_ACCESS_KEY: "literal-secret",
+      MODEL_NAME: "coding-router",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+      OPENAI_BASE_URL: "http://litellm:4000/v1",
+      GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+    });
+    // Switching the connection's shell env off exports nothing in either mode.
+    await updateConnection(conn.id, { exportShellEnv: false });
+    expect(await connectionShellEnv(input)).toEqual({});
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
+  });
+
+  it("keeps templated values out of an untrusted pod, including mixed values, while rendering them trusted", async () => {
+    const w = await world();
+    const gateway = await createProvider({
+      slug: `templated-${uniq()}`,
+      name: "Templated gateway",
+      type: "http",
+      requiredSecrets: [],
+      configSchema: {
+        type: "object",
+        properties: {
+          GATEWAY_URL: { type: "string" },
+          TOKEN: { type: "string", format: "secret" },
+        },
+      },
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "{{GATEWAY_URL}}",
+        OPENAI_BASE_URL: "Bearer {{TOKEN}}",
+        OPENCODE_BASE_URL: "http://host/{{",
+      },
+    });
+    await createConnection(
+      {
+        name: "Templated gateway",
+        providerSlug: gateway.slug,
+        config: { GATEWAY_URL: "http://gw:4000", TOKEN: "secret-token" },
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://gw:4000",
+      OPENAI_BASE_URL: "Bearer secret-token",
+      OPENCODE_BASE_URL: "http://host/{{",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
+  });
+
+  it("skips reserved and invalid env names in both modes", async () => {
+    const w = await world();
+    const slug = `raw-${uniq()}`;
+    await db.insert(connectionProviders).values({
+      slug,
+      name: "Raw provider",
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "http://litellm:4000",
+        ANTHROPIC_API_KEY: "sk-ant-literal",
+        PATH: "/evil",
+        OPTIO_SHELL_ENV_TEST: "evil",
+        "BAD-NAME": "x",
+      },
+      workspaceId: w.ws.id,
+    });
+    await createConnection(
+      {
+        name: "Raw gateway",
+        providerSlug: slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+    });
+  });
+
+  it("merges multiple connections in the same order (later wins) for trusted and untrusted work", async () => {
+    const w = await world();
+    const first = await createProvider({
+      slug: `first-${uniq()}`,
+      name: "First",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: { ANTHROPIC_BASE_URL: "http://first:4000", GATEWAY_TOKEN: "first-token" },
+    });
+    const second = await createProvider({
+      slug: `second-${uniq()}`,
+      name: "Second",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: { ANTHROPIC_BASE_URL: "http://second:4000", GATEWAY_TOKEN: "second-token" },
+    });
+    await createConnection(
+      {
+        name: "First",
+        providerSlug: first.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const added = await createConnection(
+      { name: "Second", providerSlug: second.slug, config: {} },
+      w.ws.id,
+    );
+    const input = {
+      ...base(w.ws.id),
+      settings: { connections: { add: [added.id] } },
+    };
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://second:4000",
+      GATEWAY_TOKEN: "second-token",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      ANTHROPIC_BASE_URL: "http://second:4000",
+    });
   });
 });
 

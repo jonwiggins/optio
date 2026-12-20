@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   connectionSlug,
+  hasTemplate,
   isOnlyPlaceholders,
   parseArgLines,
   parseEnvLines,
@@ -23,6 +24,20 @@ describe("renderTemplate", () => {
     expect(isOnlyPlaceholders("{{A}}")).toBe(true);
     expect(isOnlyPlaceholders(" {{A}} {{B}} ")).toBe(true);
     expect(isOnlyPlaceholders("Bearer {{A}}")).toBe(false);
+  });
+});
+
+describe("hasTemplate", () => {
+  it("detects {{key}} placeholders, alone or inside a mixed value", () => {
+    expect(hasTemplate("{{GATEWAY_TOKEN}}")).toBe(true);
+    expect(hasTemplate("Bearer {{TOKEN}}")).toBe(true);
+    expect(hasTemplate("https://{{ HOST }}/v1")).toBe(true);
+  });
+
+  it("treats a stray {{ conservatively and plain values as literal", () => {
+    expect(hasTemplate("http://litellm:4000")).toBe(false);
+    expect(hasTemplate("")).toBe(false);
+    expect(hasTemplate("http://host/{{")).toBe(true);
   });
 });
 
