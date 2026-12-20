@@ -16,6 +16,7 @@ import { logger } from "../logger.js";
 import { sweepLeases } from "../services/lease-service.js";
 import { underPollerLease } from "../services/poller-lease.js";
 import { pruneRunData } from "../services/run-retention.js";
+import { pruneAuditTrail } from "../services/audit-retention.js";
 import { getBullMQOptions } from "../services/redis-config.js";
 import { scheduleRepeat } from "../services/repeat-jobs.js";
 
@@ -76,6 +77,7 @@ registerSweep("ws-upgrade-tokens", async () => {
 
 registerSweep("leases", () => sweepLeases());
 registerSweep("run-retention", () => pruneRunData());
+registerSweep("audit-retention", () => pruneAuditTrail());
 
 export function startSweepWorker(): Worker {
   const intervalMs = parseIntEnv("OPTIO_HOUSEKEEPING_INTERVAL", 30_000);

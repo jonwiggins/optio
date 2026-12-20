@@ -3,7 +3,7 @@ import { db } from "../db/client.js";
 import { ticketProviders, repos, ticketSyncClaims } from "../db/schema.js";
 import { getTicketProvider } from "@optio/ticket-providers";
 import type { TicketSource } from "@optio/shared";
-import { TaskState, normalizeRepoUrl } from "@optio/shared";
+import { TaskState, normalizeRepoUrl, roundTripActive, roundTripSettings } from "@optio/shared";
 import * as taskService from "./task-service.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { retrieveSecret } from "./secret-service.js";
@@ -85,6 +85,71 @@ export async function releaseTicketClaim(
     .catch((err) => logger.warn({ err, source, externalId }, "Could not release ticket claim"));
 }
 
+type ProviderRow = typeof ticketProviders.$inferSelect;
+
+/**
+ * The ticket round trip's part of a provider's sweep (docs/ticket-round-trip.md):
+ * a skipped ticket hears why, unsent writes are retried, follow-ups are read.
+ * Loaded on demand and never fails the sweep: the tickets came first.
+ */
+const roundTrip = {
+  async skipped(input: Parameters<typeof import("./ticket-writeback.js").noteTicketSkipped>[0]) {
+    try {
+      const { noteTicketSkipped } = await import("./ticket-writeback.js");
+      await noteTicketSkipped(input);
+    } catch (err) {
+      logger.warn({ err, providerId: input.provider.id }, "[ticket-sync] Round trip note failed");
+    }
+  },
+  async sweep(provider: ProviderRow, config: Record<string, unknown>) {
+    try {
+      const { ticketRoundTripSweep } = await import("./ticket-follow-ups.js");
+      await ticketRoundTripSweep(provider, config);
+    } catch (err) {
+      logger.warn({ err, providerId: provider.id }, "[ticket-sync] Round trip sweep failed");
+    }
+  },
+};
+
+/**
+ * The config a provider is called with: the stored row with the credentials
+ * kept in the secret store (`ticket-provider:<id>`) laid over it. A row saved
+ * before its token became a sensitive field still carries it in plaintext
+ * and keeps working: the secret wins when there is one, the row's value
+ * stays otherwise. Shared by the sync, the round trip and the connection test.
+ */
+export async function resolveProviderConfig(
+  providerConfig: Pick<ProviderRow, "id" | "source" | "config"> &
+    Partial<Pick<ProviderRow, "workspaceId">>,
+): Promise<Record<string, unknown>> {
+  let mergedConfig = { ...(providerConfig.config ?? {}) };
+  try {
+    const secretJson = await retrieveSecret(
+      `ticket-provider:${providerConfig.id}`,
+      "ticket-provider",
+    );
+    const credentials = JSON.parse(secretJson);
+    mergedConfig = { ...mergedConfig, ...credentials };
+  } catch {
+    // No secrets stored for this provider — use config as-is
+  }
+
+  // GitHub fallback: if no token was supplied via config or provider secret,
+  // resolve one via the centralized token service (GitHub App installation
+  // token → PAT). Lets users run ticket sync with only a GitHub App configured.
+  if (providerConfig.source === "github" && !(mergedConfig as { token?: string }).token) {
+    try {
+      (mergedConfig as { token?: string }).token = await getGitHubToken({ server: true });
+    } catch (err) {
+      logger.warn(
+        { err, providerId: providerConfig.id },
+        "[ticket-sync] No GitHub token available from app/PAT fallback",
+      );
+    }
+  }
+  return mergedConfig;
+}
+
 export function ticketCallConfig(
   ticket: { source: string; repo?: string },
   mergedConfig: Record<string, unknown>,
@@ -162,33 +227,7 @@ export async function syncAllTickets(): Promise<number> {
     try {
       const configuredRepos = await reposOf(route);
 
-      // Merge encrypted credentials from secrets store into provider config
-      let mergedConfig = { ...(providerConfig.config ?? {}) };
-      try {
-        const secretJson = await retrieveSecret(
-          `ticket-provider:${providerConfig.id}`,
-          "ticket-provider",
-        );
-        const credentials = JSON.parse(secretJson);
-        mergedConfig = { ...mergedConfig, ...credentials };
-      } catch {
-        // No secrets stored for this provider — use config as-is
-      }
-
-      // GitHub fallback: if no token was supplied via config or provider secret,
-      // resolve one via the centralized token service (GitHub App installation
-      // token → PAT). Lets users run ticket sync with only a GitHub App configured.
-      if (providerConfig.source === "github" && !(mergedConfig as { token?: string }).token) {
-        try {
-          (mergedConfig as { token?: string }).token = await getGitHubToken({ server: true });
-        } catch (err) {
-          logger.warn(
-            { err, providerId: providerConfig.id },
-            "[ticket-sync] No GitHub token available from app/PAT fallback",
-          );
-        }
-      }
-
+      const mergedConfig = await resolveProviderConfig(providerConfig);
       const provider = getTicketProvider(providerConfig.source as TicketSource);
       const tickets = await provider.fetchActionableTickets(mergedConfig);
 
@@ -246,9 +285,12 @@ export async function syncAllTickets(): Promise<number> {
 
         if (!repoUrl) {
           logger.warn({ ticketId: ticket.externalId }, "No repo URL found for ticket, skipping");
+          // With the round trip on, the ticket hears why, once (ticket-writeback.ts).
+          await roundTrip.skipped({ provider: providerConfig, ticket, firstSync: isFirstSync });
           continue;
         }
 
+        const claimSource = ticket.source;
         // Check if task already exists for this ticket (scoped by repo + issue number)
         const existingTasks = await taskService.listTasks({ limit: 500 });
         const normalizedRepoUrl = normalizeRepoUrl(repoUrl);
@@ -265,7 +307,7 @@ export async function syncAllTickets(): Promise<number> {
         // sweeps that overlap (two API instances, or a slow sweep and the
         // next tick) both get past the scan above, and only the one whose
         // claim row lands creates the task.
-        if (!(await claimTicketForSync(ticket.source, ticket.externalId, normalizedRepoUrl))) {
+        if (!(await claimTicketForSync(claimSource, ticket.externalId, normalizedRepoUrl))) {
           logger.debug(
             { ticketId: ticket.externalId, repoUrl: normalizedRepoUrl },
             "[ticket-sync] Ticket already claimed by another sweep",
@@ -323,7 +365,7 @@ export async function syncAllTickets(): Promise<number> {
             agentType,
             ticketSource: ticket.source,
             ticketExternalId: ticket.externalId,
-            metadata: { ticketUrl: ticket.url },
+            metadata: { ticketUrl: ticket.url, ticketProviderId: providerConfig.id },
             // The provider's workspace, whether or not it registered the
             // repo, so the task is visible in the (workspace-scoped) UI
             // (issue #544) and nowhere else. Deployment-wide: the repo's.
@@ -332,14 +374,14 @@ export async function syncAllTickets(): Promise<number> {
         } catch (err) {
           // The claim is only good with a task behind it: give it back so
           // the next sweep tries again.
-          await releaseTicketClaim(ticket.source, ticket.externalId, normalizedRepoUrl);
+          await releaseTicketClaim(claimSource, ticket.externalId, normalizedRepoUrl);
           throw err;
         }
         // The task exists: a failure to note it on the claim must not strand
         // it (or stop this provider's sweep). The claim stays task-less and
         // is taken over after a while; the scan above still finds the task.
         await recordTicketClaimTask(
-          ticket.source,
+          claimSource,
           ticket.externalId,
           normalizedRepoUrl,
           task.id,
@@ -372,13 +414,18 @@ export async function syncAllTickets(): Promise<number> {
           },
         );
 
-        // Comment on the ticket
+        // Comment on the ticket. With the round trip on and writing comments,
+        // the ticket hears from ticket-writeback.ts instead, with a link to the run.
         try {
-          await provider.addComment(
-            ticket.externalId,
-            `🤖 **Optio** is working on this issue.\n\nTask ID: \`${task.id}\`\nAgent: ${agentType}`,
-            ticketCallConfig(ticket, mergedConfig),
-          );
+          if (
+            !roundTripActive(providerConfig) ||
+            !roundTripSettings(providerConfig.config).comments
+          )
+            await provider.addComment(
+              ticket.externalId,
+              `🤖 **Optio** is working on this issue.\n\nTask ID: \`${task.id}\`\nAgent: ${agentType}`,
+              ticketCallConfig(ticket, mergedConfig),
+            );
         } catch (commentErr) {
           logger.warn(
             { err: commentErr, ticketId: ticket.externalId },
@@ -413,6 +460,9 @@ export async function syncAllTickets(): Promise<number> {
           );
         }
       }
+
+      // The round trip: retry unsent writes and read follow-ups (ticket-follow-ups.ts).
+      await roundTrip.sweep(providerConfig, mergedConfig);
 
       // The sweep completed: from now on, matching tickets auto-queue.
       if (isFirstSync) {

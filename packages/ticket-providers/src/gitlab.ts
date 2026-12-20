@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@optio/shared";
 import {
   TicketSource,
   DEFAULT_TICKET_LABEL,
@@ -38,10 +39,8 @@ function asGitLabConfig(config: TicketProviderConfig): GitLabProviderConfig {
 /** The host as `host[:port][/prefix]`, whatever scheme or trailing slash it was given with. */
 function gitLabHost(config: GitLabProviderConfig): string {
   return (
-    (config.host ?? "gitlab.com")
-      .trim()
-      .replace(/^https?:\/\//i, "")
-      .replace(/\/+$/, "") || "gitlab.com"
+    stripTrailingSlashes((config.host ?? "gitlab.com").trim().replace(/^https?:\/\//i, "")) ||
+    "gitlab.com"
   );
 }
 

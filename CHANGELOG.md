@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-20
+
+### Added
+
+- Inspect native subagents from Optio Agent, including nested status, reported usage and saved child transcripts.
+- Configure Streamable HTTP MCP servers and use Linear’s official service with existing Linear connections. Update agent images alongside the API.
+- Map sign-in groups to workspace roles and optionally provision people with LDAP directory sync or SCIM. Automatic organization joining and directory sync start off.
+- Choose email or chat webhook notifications with retries. Opt in to ticket updates and GitHub or GitLab bot mentions. Configure comment delivery and a bot account before enabling mentions.
+- Set review depth and optionally require auto-merge confirmation. Filter and export audit events. History pruning requires an explicit retention setting.
+- Pause new work across a deployment or confirm a separate stop that cancels queued work and ends running sessions. Configure pod policies, shared Git credential scope, credential-use recording and log redaction.
+
+### Fixed
+
+- Choose **Wait for me** on iOS and Android for manual pod chats across supported runtimes with or without a repository. Send the first message after opening the session.
+- Skip zero averages when checking analytics for cost anomalies.
+
 ## [0.29.3] - 2026-12-18
 
 ### Security

@@ -38,21 +38,36 @@ export function parseAllLines(
   return parser.finish(exitCode);
 }
 
-/**
- * The first match of `re` in an output read line by line — the same as
- * matching the whole text, for a pattern that never spans a newline.
- */
-export function firstMatch(re: RegExp): {
+/** Keep the first PR link in streamed output. Each pattern starts at an HTTPS scheme. */
+export function firstPrMatch(re: RegExp): {
   push(line: string): void;
   readonly value: RegExpMatchArray | null;
 } {
   let value: RegExpMatchArray | null = null;
   return {
     push(line) {
-      if (value === null) value = line.match(re);
+      if (value !== null) return;
+      // Treat adjacent links as separate candidates. Each matcher anchors at the scheme.
+      if (!line.includes("https://")) return;
+      for (const candidate of line.split(/(?=https:\/\/)/)) {
+        value = candidate.match(re);
+        if (value !== null) return;
+      }
     },
     get value() {
       return value;
     },
   };
+}
+
+/** Match the diagnostic's words in order without rescanning partial matches. */
+export function inOrder(line: string, ...words: string[]): boolean {
+  const text = line.toLowerCase();
+  let start = 0;
+  for (const word of words) {
+    const index = text.indexOf(word, start);
+    if (index < 0) return false;
+    start = index + word.length;
+  }
+  return true;
 }

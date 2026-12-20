@@ -145,8 +145,9 @@ function fixture(t) {
     writeFileSync(dest, content, { mode });
   };
   // No inherited git context from hooks or Actions, CLI auth or user configuration.
-  const run = (cmd, args, env = {}) =>
+  const run = (cmd, args, env = {}, input) =>
     execFileSync(cmd, args, {
+      input,
       cwd: dir,
       stdio: "pipe",
       encoding: "utf8",
@@ -326,7 +327,7 @@ test("the workflow collects immutable Buildx and Helm results only for the exact
       }
     `;
     for (const action of [step("merge-services", "index"), step("publish-chart", "push")]) {
-      run("bash", ["-eo", "pipefail", "-c", script + action], { ...env, ...overrides });
+      run("bash", ["-eo", "pipefail", "-s"], { ...env, ...overrides }, script + action);
     }
     return readFileSync(env.GITHUB_OUTPUT, "utf8");
   };

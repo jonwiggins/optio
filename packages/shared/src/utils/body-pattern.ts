@@ -1,3 +1,5 @@
+import { RE2JS } from "re2js";
+
 /**
  * The `bodyMatches` filter of a GitHub trigger: a comment fires it when its
  * body starts with the text (case-insensitive, leading whitespace ignored) —
@@ -109,24 +111,28 @@ export function unsafeRegexReason(pattern: string): string | null {
  */
 export function parseBodyPattern(
   pattern: string,
-): { prefix: string } | { regex: RegExp } | { error: string } {
+): { prefix: string } | { regex: RE2JS } | { error: string } {
   const p = pattern.trim();
+  if (p.length > BODY_PATTERN_MAX) return { error: "pattern is too long" };
   const m = REGEX_FORM.exec(p);
   if (!m) return { prefix: p };
   const unsafe = unsafeRegexReason(m[1]);
   if (unsafe) return { error: unsafe };
   try {
-    return { regex: new RegExp(m[1], m[2]) };
+    const flags = m[2];
+    if (new Set(flags).size !== flags.length) return { error: "duplicate regex flag" };
+    // RE2 always operates on Unicode code points. Keep accepting the JS u flag.
+    const options =
+      (flags.includes("i") ? RE2JS.CASE_INSENSITIVE : 0) |
+      (flags.includes("m") ? RE2JS.MULTILINE : 0) |
+      (flags.includes("s") ? RE2JS.DOTALL : 0);
+    return { regex: RE2JS.compile(RE2JS.translateRegExp(m[1]), options) };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "invalid regex" };
   }
 }
 
-/**
- * The most of a comment a regex is matched against: slash commands sit at
- * the top, and a short input bounds the polynomial backtracking the shape
- * check above can't rule out (`a*a*a*b`).
- */
+/** Keep the existing limit on the portion of each comment the regex sees. */
 const BODY_MATCH_MAX = 1_000;
 
 /** Whether `body` satisfies `pattern`; no pattern = anything, no body = nothing. */

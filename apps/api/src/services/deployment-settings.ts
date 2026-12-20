@@ -20,6 +20,7 @@ import { deploymentSettings } from "../db/schema.js";
  * | `retention.runLogDays` | 1 to 36500 days | `OPTIO_RUN_LOG_RETENTION_DAYS` (chart `retention.runLogsDays`) pins it when set; otherwise keep forever by default |
  *
  * Sign-in session and CLI key lifetimes are limits (services/credential-lifetimes.ts).
+ * | `merge.confirmation`  | `true`, `false`          | `OPTIO_MERGE_CONFIRMATION` (chart `merge.confirmation`), `false`       |
  *
  * Other deployment-wide settings live here too:
  * `getDeploymentSetting(key)` / `setDeploymentSetting(key, value, userId)`,
@@ -316,3 +317,42 @@ export const DEPLOYMENT_ADMINS_ALL_WORKSPACES: DeploymentSwitch = {
   env: "OPTIO_DEPLOYMENT_ADMINS_ALL_WORKSPACES",
   configWins: true,
 };
+/**
+ * Like `switchEnabled`, but a failed read of the saved value answers
+ * `onError` instead of the environment's default: for a switch whose "on" is
+ * the safe side, so a database hiccup never relaxes it. Only a successful
+ * read is remembered.
+ */
+async function switchEnabledOr(sw: DeploymentSwitch, onError: boolean): Promise<boolean> {
+  const now = Date.now();
+  let hit = switchCache.get(sw.key);
+  if (!hit || hit.until <= now) {
+    try {
+      hit = { stored: await getDeploymentSetting(sw.key), until: now + SWITCH_CACHE_MS };
+    } catch {
+      return onError;
+    }
+    switchCache.set(sw.key, hit);
+  }
+  return typeof hit.stored === "boolean" ? hit.stored : envSwitch(sw);
+}
+
+// ── merge.confirmation ──────────────────────────────────────────────────────
+
+/**
+ * Automatic merging needs the checkbox AND a confirmation dialog, and the
+ * reconciler merges only what a person confirmed (docs/merge-confirmation.md,
+ * shared work/auto-merge.ts). Off by default.
+ */
+export const MERGE_CONFIRMATION: DeploymentSwitch = {
+  key: "merge.confirmation",
+  env: "OPTIO_MERGE_CONFIRMATION",
+};
+
+/**
+ * Whether automatic merging needs the confirmation now. A failed read says
+ * yes: that only holds back merges nobody confirmed, never allows one.
+ */
+export function mergeConfirmationRequired(): Promise<boolean> {
+  return switchEnabledOr(MERGE_CONFIRMATION, true);
+}

@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
-import { runBudgetHold } from "../services/usage-budget-service.js";
+import { runBudgetHold, admissionHoldMessage } from "../services/usage-budget-service.js";
 /**
  * PR Review worker — executes pr_review_runs on repo-pod infrastructure.
  *
@@ -70,6 +70,8 @@ import {
   claudeDefaultAuthMode,
 } from "../services/agent-credential-service.js";
 import { resolveSecretsForTask, retrieveSecretWithFallback } from "../services/secret-service.js";
+import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { attributeRunCredentials } from "../services/run-credentials.js";
 import { publishEvent } from "../services/event-bus.js";
 import { getBullMQOptions } from "../services/redis-config.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
@@ -79,7 +81,11 @@ import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { resolveReviewConfig } from "../services/review-config.js";
 import * as optioSettingsService from "../services/optio-settings-service.js";
 import { buildAgentEnvironment } from "../services/agent-environment-service.js";
-import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
+import {
+  applyGitAccess,
+  requiredGitTokenSecret,
+  resolveGitTokenSecret,
+} from "../services/git-access-env.js";
 import { buildInitialClaudeStreamMessage } from "../services/pooled-agent-command.js";
 import { buildAgentCommand } from "./task-worker.js";
 
@@ -119,12 +125,13 @@ export async function appendRunLog(
     prReviewId: run.prReviewId,
     runId: run.id,
     stream,
-    content,
+    // The stored content: secrets in it are masked (log-redaction.ts).
+    content: row.content,
     // The stored row's timestamp, not this process's clock, so the live
     // frame matches the same row in the catch-up / REST history.
     timestamp: row.timestamp.toISOString(),
     logType,
-    metadata,
+    metadata: row.metadata ?? undefined,
   });
 }
 
@@ -230,12 +237,7 @@ export function startPrReviewWorker() {
       await db
         .update(prReviewRuns)
         .set({ errorMessage: null })
-        .where(
-          and(
-            eq(prReviewRuns.id, runId),
-            sql`${prReviewRuns.errorMessage} LIKE 'Usage budget reached:%'`,
-          ),
-        );
+        .where(and(eq(prReviewRuns.id, runId), admissionHoldMessage(prReviewRuns.errorMessage)));
 
       // Claim: queued → provisioning (idempotent). Use the same CAS idiom
       // as task-worker to guard against duplicate workers grabbing the job.
@@ -277,6 +279,8 @@ export function startPrReviewWorker() {
             taskFilePath?: string;
             // Agent-agnostic model field.
             model?: string;
+            /** A light review's turn budget (review-defaults.ts); wins over the repo's. */
+            maxTurnsReview?: number;
           } | null) ?? {};
 
         const renderedPrompt = run.prompt ?? "";
@@ -300,6 +304,14 @@ export function startPrReviewWorker() {
               ).map((s) => s.name)
             : [],
         );
+        // Record which credentials this run is given (run-credentials.ts).
+        attributeRunCredentials({
+          kind: "review",
+          id: run.id,
+          workspaceId,
+          userId: review.createdBy ?? null,
+          repoUrl: review.repoUrl,
+        });
 
         // Resolve agent + model via the shared resolver so the two review
         // entrypoints stay in sync. Metadata.model wins over repo defaults
@@ -415,7 +427,7 @@ export function startPrReviewWorker() {
           geminiApprovalMode:
             (repoConfig.geminiApprovalMode as "default" | "auto_edit" | "yolo") ?? undefined,
           maxTurnsCoding: repoConfig.maxTurnsCoding ?? undefined,
-          maxTurnsReview: repoConfig.maxTurnsReview ?? undefined,
+          maxTurnsReview: metadata.maxTurnsReview ?? repoConfig.maxTurnsReview ?? undefined,
           googleCloudProject,
           googleCloudLocation,
         });
@@ -461,12 +473,18 @@ export function startPrReviewWorker() {
           throw new Error("Review credentials changed. Start a new review to chat.");
         const resolvedSecrets = await repoRunSecrets({
           agentType,
-          secretNames,
+          secretNames: secretNames.filter((n) => n !== gitToken),
           repoUrl: review.repoUrl,
           workspaceId,
           userId: credentialOwnerId,
           opencodeBaseUrl,
         });
+        if (gitToken) {
+          Object.assign(
+            resolvedSecrets,
+            await resolveGitTokenSecret(gitToken, review.repoUrl, workspaceId, credentialOwnerId),
+          );
+        }
         if (agentType === "pi")
           Object.assign(
             resolvedSecrets,
@@ -571,7 +589,7 @@ export function startPrReviewWorker() {
         const agentCommand = buildAgentCommand(agentType, allEnv, {
           resumeSessionId: context?.sessionId,
           isReview: true,
-          maxTurnsReview: repoConfig.maxTurnsReview ?? undefined,
+          maxTurnsReview: metadata.maxTurnsReview ?? repoConfig.maxTurnsReview ?? undefined,
         });
 
         // What finishing needs that only this job knew: the agent the run
@@ -590,6 +608,8 @@ export function startPrReviewWorker() {
         // once the supervisor runs; any API instance can attach to the
         // run's output from here on, and this one does so right away. The
         // run is `running` once its start is recorded.
+        // Its secrets, masked in its output wherever it is stored or shown.
+        await registerRunSecrets(run.id, runSecretValues(allEnv, [resolvedSecrets]));
         const started = await repoPool.startTaskInRepoPod(pod, run.id, agentCommand, allEnv, {
           worktreeSetup: trustedWorktreeSetup(repoConfig, true),
           // The draft is read back from the worktree (`readReviewDraft`):
