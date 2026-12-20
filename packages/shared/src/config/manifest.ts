@@ -162,11 +162,15 @@ export interface RepoManifestSpec {
 // ── McpServer ───────────────────────────────────────────────────────────────
 
 export interface McpServerManifestSpec {
-  command: string;
+  transport?: "stdio" | "http";
+  command?: string;
   args?: string[];
   /** Values may be `${{SECRET_NAME}}` references. */
   env?: Record<string, string>;
   installCommand?: string | null;
+  url?: string;
+  /** Header values may be `${{SECRET_NAME}}` references. */
+  headers?: Record<string, string>;
   /** A repo URL scopes the server to that repo; absent = the whole workspace. */
   repo?: string | null;
   enabled?: boolean;

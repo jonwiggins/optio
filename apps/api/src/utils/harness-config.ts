@@ -114,7 +114,14 @@ export function copilotMcpConfigFlag(env: Record<string, string>): string {
   return file ? ` --additional-mcp-config ${shellQuote(`@${file}`)}` : "";
 }
 
-type Servers = Record<string, McpStdioServer>;
+type Servers = Record<
+  string,
+  McpStdioServer | { type: "http"; url: string; headers?: Record<string, string> }
+>;
+
+const isStdio = (
+  s: McpStdioServer | { type: "http"; url: string; headers?: Record<string, string> },
+): s is McpStdioServer => "command" in s;
 
 const withEnv = <T extends object>(base: T, env: Record<string, string> | undefined) =>
   env && Object.keys(env).length > 0 ? { ...base, env } : base;
@@ -127,6 +134,7 @@ const withEnv = <T extends object>(base: T, env: Record<string, string> | undefi
 export function geminiSettingsJson(base: Record<string, unknown>, servers: Servers): string {
   const mcpServers: Record<string, unknown> = {};
   for (const [name, s] of Object.entries(servers)) {
+    if (!isStdio(s)) continue;
     mcpServers[name] = withEnv({ command: s.command, args: s.args, trust: true }, s.env);
   }
   return JSON.stringify({ ...base, mcpServers }, null, 2);
@@ -142,6 +150,7 @@ export function geminiSettingsJson(base: Record<string, unknown>, servers: Serve
 export function opencodeConfigJson(servers: Servers): string {
   const mcp: Record<string, unknown> = {};
   for (const [name, s] of Object.entries(servers)) {
+    if (!isStdio(s)) continue;
     mcp[name] = {
       type: "local",
       command: [s.command, ...s.args],
@@ -169,6 +178,7 @@ export function opencodeConfigJson(servers: Servers): string {
 export function cursorMcpJson(servers: Servers): string {
   const mcpServers: Record<string, unknown> = {};
   for (const [name, s] of Object.entries(servers)) {
+    if (!isStdio(s)) continue;
     mcpServers[name] = withEnv({ command: s.command, args: s.args }, s.env);
   }
   return JSON.stringify({ mcpServers }, null, 2);
@@ -181,6 +191,7 @@ export function piMcpJson(servers: Servers): string {
   const bases = Object.keys(servers).map((name) => canonical(name.replace(/[^A-Za-z0-9_-]/g, "_")));
   const seen = new Set<string>();
   for (const [original, server] of Object.entries(servers)) {
+    if (!isStdio(server)) continue;
     let name = original.replace(/[^A-Za-z0-9_-]/g, "_") || "server";
     if (name !== original || bases.filter((base) => base === canonical(name)).length > 1) {
       name += `_${createHash("sha256").update(original).digest("hex").slice(0, 12)}`;
@@ -196,6 +207,7 @@ export function piMcpJson(servers: Servers): string {
 export function copilotMcpConfigJson(servers: Servers): string {
   const mcpServers: Record<string, unknown> = {};
   for (const [name, s] of Object.entries(servers)) {
+    if (!isStdio(s)) continue;
     mcpServers[name] = {
       type: "local",
       command: s.command,
@@ -207,7 +219,11 @@ export function copilotMcpConfigJson(servers: Servers): string {
   return JSON.stringify({ mcpServers }, null, 2);
 }
 
-/** Whether any server carries env (credentials): its file is then owner-only. */
+/** Whether any server carries env or headers (credentials): its file is then owner-only. */
 export function carriesEnv(servers: Servers): boolean {
-  return Object.values(servers).some((s) => s.env && Object.keys(s.env).length > 0);
+  return Object.values(servers).some((s) =>
+    isStdio(s)
+      ? s.env && Object.keys(s.env).length > 0
+      : s.headers && Object.keys(s.headers).length > 0,
+  );
 }

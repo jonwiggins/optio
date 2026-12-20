@@ -91,7 +91,9 @@ export interface AgentEnvironmentInput {
   controllerRunKind?: "work-run" | "turn" | "session-turn";
 }
 
-type McpEntry = { command: string; args: string[]; env?: Record<string, string> };
+type McpEntry =
+  | { command: string; args: string[]; env?: Record<string, string> }
+  | { type: "http"; url: string; headers?: Record<string, string> };
 type Log = Pick<typeof logger, "info" | "warn">;
 
 /** The scope MCP servers and skills match: no repo matches only the global ones. */
@@ -418,6 +420,7 @@ export async function buildAgentEnvironment(
       : [[], [], [], []];
 
   const tools = connections.flatMap((conn) => {
+    if (conn.providerSlug === "linear" && input.connectionSecrets === false) return [];
     const cfg = connectionTools(conn.providerSlug, conn.mcpConfig, conn.config);
     return cfg ? [{ conn, cfg }] : [];
   });
@@ -492,8 +495,7 @@ export async function buildAgentEnvironment(
     };
   }
   if (Object.keys(mcp).length > 0) {
-    // The file can carry credentials (a server's env): readable by the agent only.
-    const sensitive = Object.values(mcp).some((s) => s.env && Object.keys(s.env).length > 0);
+    const sensitive = carriesEnv(mcp);
     setupFiles.push({
       path: ".mcp.json",
       content: JSON.stringify({ mcpServers: mcp }, null, 2),
@@ -582,11 +584,29 @@ export async function buildAgentEnvironment(
  */
 function harnessMcpFiles(
   agentType: string,
-  mcp: Record<string, McpEntry>,
+  entries: Record<string, McpEntry>,
   setupFiles: SetupFile[],
   home: ReturnType<typeof runHome>,
 ): Record<string, string> {
   const env: Record<string, string> = {};
+  // Claude reads the native HTTP entry from .mcp.json. Use our bundled
+  // Streamable HTTP adapter for the other runtimes' stdio renderers.
+  const mcp = Object.fromEntries(
+    Object.entries(entries).map(([name, entry]): [string, McpEntry] => {
+      if ("command" in entry) return [name, entry];
+      return [
+        name,
+        {
+          command: "node",
+          args: ["/opt/optio/controller-mcp.js", "--remote"],
+          env: {
+            OPTIO_REMOTE_MCP_URL: entry.url,
+            OPTIO_REMOTE_MCP_HEADERS: JSON.stringify(entry.headers ?? {}),
+          },
+        },
+      ];
+    }),
+  );
   const sensitive = carriesEnv(mcp);
   const own = (path: string, content: string): SetupFile => ({
     path,
@@ -711,7 +731,10 @@ export async function environmentOptions(
     .map((s) => ({
       id: s.id,
       name: s.name,
-      detail: [s.command, ...s.args].join(" "),
+      detail:
+        s.transport === "http" || (s.url && !s.command)
+          ? (s.url ?? "")
+          : [s.command ?? "", ...s.args].join(" "),
       scope: scopeLabel(s.scope),
       default: on.has(s.id),
       ...(s.ownerUserId ? { private: true } : {}),
