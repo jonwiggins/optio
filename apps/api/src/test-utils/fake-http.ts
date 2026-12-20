@@ -84,8 +84,8 @@ export async function startFakeHttp(
     }
     try {
       await handle(call, reply);
-    } catch (err) {
-      reply(500, { message: err instanceof Error ? err.message : String(err) });
+    } catch {
+      if (!res.headersSent) reply(500, { message: "Fake HTTP handler failed" });
     }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

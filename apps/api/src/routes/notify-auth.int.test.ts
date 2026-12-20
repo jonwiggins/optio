@@ -38,7 +38,7 @@ async function signedIn(role: "viewer" | "member") {
 const SMTP = {
   host: "relay.example.test",
   port: 25,
-  security: "none",
+  security: "starttls-required",
   from: "Optio <optio@example.test>",
 };
 

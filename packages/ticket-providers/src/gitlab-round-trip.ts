@@ -12,7 +12,7 @@
  *                `remove_labels`) — moving to a label takes the other steps' off
  *   who am I     GET /user
  */
-import type { TicketProviderConfig } from "@optio/shared";
+import { stripTrailingSlashes, type TicketProviderConfig } from "@optio/shared";
 import {
   atMentions,
   isNotFound,
@@ -66,14 +66,13 @@ function issuePath(config: TicketProviderConfig, ticketId: string): string {
 }
 
 function gitLabBase(config: { host?: string }): string {
-  const host = (config.host || "gitlab.com")
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/, "");
+  const host = stripTrailingSlashes(
+    (config.host || "gitlab.com").trim().replace(/^https?:\/\//i, ""),
+  );
   const url = new URL(`https://${host}`);
   if (url.username || url.password || url.search || url.hash)
     throw new Error("Invalid GitLab host");
-  return url.href.replace(/\/+$/, "");
+  return stripTrailingSlashes(url.href);
 }
 
 /** A group's ticket names its project in its URL; credentials stay at the configured base. */

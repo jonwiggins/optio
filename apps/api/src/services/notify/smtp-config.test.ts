@@ -14,10 +14,8 @@ describe("parseSmtpUrl", () => {
     });
   });
 
-  it("requires an explicit URL option for opportunistic encryption", () => {
-    expect(parseSmtpUrl("smtp://relay.example.com?starttls=optional")).toMatchObject({
-      security: "starttls",
-    });
+  it("refuses opportunistic encryption", () => {
+    expect(parseSmtpUrl("smtp://relay.example.com?starttls=optional")).toHaveProperty("error");
   });
 
   it("reads smtps:// as TLS from the start, on 465", () => {
@@ -35,10 +33,7 @@ describe("parseSmtpUrl", () => {
       username: "optio@corp",
       password: "p@ss:word",
     });
-    expect(parseSmtpUrl("smtp://relay:25?starttls=never")).toMatchObject({
-      security: "none",
-      port: 25,
-    });
+    expect(parseSmtpUrl("smtp://relay:25?starttls=never")).toHaveProperty("error");
   });
 
   it("explains a wrong URL", () => {
@@ -57,17 +52,18 @@ describe("envSmtpConfig", () => {
     expect(envSmtpConfig()).toBeNull();
   });
 
-  it("takes the From address, the CA and the lab switch from the environment", () => {
+  it("takes the From address and CA but ignores the retired lab switch", () => {
     vi.stubEnv("OPTIO_SMTP_URL", "smtp://relay.example.com:25");
     vi.stubEnv("OPTIO_SMTP_FROM", "Optio <optio@example.com>");
     vi.stubEnv("OPTIO_SMTP_CA_PEM", "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----");
     vi.stubEnv("OPTIO_SMTP_INSECURE_SKIP_VERIFY", "true");
+    expect(envSmtpConfig()).not.toHaveProperty("insecureSkipVerify");
     expect(envSmtpConfig()).toMatchObject({
       host: "relay.example.com",
       port: 25,
       from: { address: "optio@example.com", name: "Optio" },
       caPem: expect.stringContaining("BEGIN CERTIFICATE"),
-      insecureSkipVerify: true,
+
       enabled: true,
       source: "env",
     });

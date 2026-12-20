@@ -31,10 +31,8 @@ import {
  */
 
 const SECURITY: Array<{ value: SmtpSecurity; label: string; port: number }> = [
-  { value: "starttls", label: "STARTTLS when offered (may send unencrypted)", port: 587 },
   { value: "starttls-required", label: "STARTTLS, required", port: 587 },
   { value: "tls", label: "TLS from the start (smtps)", port: 465 },
-  { value: "none", label: "None (no encryption)", port: 25 },
 ];
 
 export interface Draft {
@@ -46,7 +44,6 @@ export interface Draft {
   clearPassword: boolean;
   from: string;
   caPem: string;
-  insecureSkipVerify: boolean;
   enabled: boolean;
 }
 
@@ -60,7 +57,6 @@ function draftOf(s: SmtpSettingsView): Draft {
     clearPassword: false,
     from: s.from,
     caPem: s.caPem ?? "",
-    insecureSkipVerify: s.insecureSkipVerify,
     enabled: s.source ? s.enabled : true,
   };
 }
@@ -81,7 +77,6 @@ export function bodyOf(d: Draft): SaveSmtpSettings | string {
     password: d.clearPassword ? null : d.password,
     from: d.from.trim(),
     caPem: d.caPem.trim() || null,
-    insecureSkipVerify: d.insecureSkipVerify,
     enabled: d.enabled,
   };
 }
@@ -294,21 +289,6 @@ export function EmailSettings() {
         />
       </Field>
       <div className="space-y-2">
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={draft.insecureSkipVerify}
-            onChange={(e) => setDraft({ insecureSkipVerify: e.target.checked })}
-          />
-          Skip TLS verification
-        </label>
-        {draft.insecureSkipVerify && (
-          <p className="flex items-start gap-1.5 text-xs text-warning">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
-            Anyone between Optio and the relay could read the password. For testing only: give the
-            CA above instead.
-          </p>
-        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"

@@ -83,14 +83,18 @@ describe("email notification boundaries and real delivery state", () => {
     await saveSmtpSettings(input, null);
     try {
       expect((await configFromInput({ ...input, password: "" })).password).toBe("DUMMY-PASSWORD");
-      await expect(configFromInput({ ...input, password: "", security: "none" })).rejects.toThrow(
+      await expect(configFromInput({ ...input, password: "", security: "tls" })).rejects.toThrow(
         /Enter the password again/,
       );
       await expect(configFromInput({ ...input, password: "", port: 25 })).rejects.toThrow(
         /Enter the password again/,
       );
       await expect(
-        configFromInput({ ...input, password: "", insecureSkipVerify: true }),
+        configFromInput({
+          ...input,
+          password: "",
+          caPem: "-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----",
+        }),
       ).rejects.toThrow(/Enter the password again/);
     } finally {
       await db.delete(notifySmtpSettings);

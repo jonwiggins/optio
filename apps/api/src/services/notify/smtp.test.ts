@@ -203,9 +203,9 @@ const send = (target: SmtpTarget, to = ["bob@example.test"]) =>
   );
 
 describe("smtpSend", () => {
-  it("delivers over plain SMTP when the relay offers no TLS (security none)", async () => {
-    const relay = await fakeRelay({ greeting: ["welcome", "to the relay"] });
-    const r = await send({ host: "127.0.0.1", port: relay.port, security: "none" });
+  it("delivers over verified TLS with a multiline greeting", async () => {
+    const relay = await fakeRelay({ implicitTls: true, greeting: ["welcome", "to the relay"] });
+    const r = await send({ host: "127.0.0.1", port: relay.port, security: "tls", caPem: CERT });
     expect(r.accepted).toEqual(["bob@example.test"]);
     expect(r.response).toMatch(/^250 2\.0\.0 Ok: queued/);
     expect(relay.received.from).toBe("optio@example.test");
@@ -223,7 +223,7 @@ describe("smtpSend", () => {
     await send({
       host: "127.0.0.1",
       port: relay.port,
-      security: "starttls",
+      security: "starttls-required",
       username: "optio",
       password: "s3cret",
       caPem: CERT,
@@ -239,7 +239,7 @@ describe("smtpSend", () => {
     const r = await send({
       host: "127.0.0.1",
       port: relay.port,
-      security: "starttls",
+      security: "starttls-required",
       caPem: CERT,
     });
     expect(r.accepted).toEqual(["bob@example.test"]);
@@ -276,15 +276,11 @@ describe("smtpSend", () => {
     ).rejects.toThrow(/certificate this Optio doesn't trust.*Settings → Notifications → Email/);
   });
 
-  it("skips verification only when told to (a lab)", async () => {
-    const relay = await fakeRelay({ starttls: true });
-    const r = await send({
-      host: "127.0.0.1",
-      port: relay.port,
-      security: "starttls-required",
-      insecureSkipVerify: true,
-    });
-    expect(r.accepted).toHaveLength(1);
+  it("rejects untrusted certificates for implicit TLS", async () => {
+    const relay = await fakeRelay({ implicitTls: true });
+    await expect(send({ host: "127.0.0.1", port: relay.port, security: "tls" })).rejects.toThrow(
+      /certificate this Optio doesn't trust/,
+    );
   });
 
   it("fails when STARTTLS is required and not offered", async () => {
@@ -294,37 +290,59 @@ describe("smtpSend", () => {
     ).rejects.toThrow(/doesn't offer STARTTLS/);
   });
 
-  it("never sends a password unencrypted unless security is none", async () => {
+  it("never sends a password unencrypted", async () => {
     const relay = await fakeRelay({ auth: ["PLAIN"], user: { name: "u", pass: "p" } });
     await expect(
       send({
         host: "127.0.0.1",
         port: relay.port,
-        security: "starttls",
+        security: "starttls-required",
         username: "u",
         password: "p",
       }),
-    ).rejects.toThrow(/won't send the password unencrypted/);
+    ).rejects.toThrow(/doesn't offer STARTTLS/);
     expect(relay.received.commands.some((c) => c.line.startsWith("AUTH"))).toBe(false);
   });
 
   it("names a wrong password", async () => {
-    const relay = await fakeRelay({ auth: ["PLAIN"], user: { name: "u", pass: "p" } });
+    const relay = await fakeRelay({
+      implicitTls: true,
+      auth: ["PLAIN"],
+      user: { name: "u", pass: "p" },
+    });
     await expect(
-      send({ host: "127.0.0.1", port: relay.port, security: "none", username: "u", password: "x" }),
+      send({
+        host: "127.0.0.1",
+        port: relay.port,
+        security: "tls",
+        caPem: CERT,
+        username: "u",
+        password: "x",
+      }),
     ).rejects.toThrow(/refused the user name or password \(535/);
   });
 
   it("refuses a relay that offers only mechanisms Optio doesn't speak", async () => {
-    const relay = await fakeRelay({ auth: ["CRAM-MD5"], user: { name: "u", pass: "p" } });
+    const relay = await fakeRelay({
+      implicitTls: true,
+      auth: ["CRAM-MD5"],
+      user: { name: "u", pass: "p" },
+    });
     await expect(
-      send({ host: "127.0.0.1", port: relay.port, security: "none", username: "u", password: "p" }),
+      send({
+        host: "127.0.0.1",
+        port: relay.port,
+        security: "tls",
+        caPem: CERT,
+        username: "u",
+        password: "p",
+      }),
     ).rejects.toThrow(/offers no sign-in Optio speaks \(it offers CRAM-MD5/);
   });
 
   it("delivers to the recipients the relay takes and reports the others", async () => {
-    const relay = await fakeRelay({ rejectRcpt: (a) => a.startsWith("gone") });
-    const r = await send({ host: "127.0.0.1", port: relay.port, security: "none" }, [
+    const relay = await fakeRelay({ implicitTls: true, rejectRcpt: (a) => a.startsWith("gone") });
+    const r = await send({ host: "127.0.0.1", port: relay.port, security: "tls", caPem: CERT }, [
       "bob@example.test",
       "gone@example.test",
     ]);
@@ -335,9 +353,11 @@ describe("smtpSend", () => {
   });
 
   it("fails when every recipient is refused", async () => {
-    const relay = await fakeRelay({ rejectRcpt: () => true });
+    const relay = await fakeRelay({ implicitTls: true, rejectRcpt: () => true });
     await expect(
-      send({ host: "127.0.0.1", port: relay.port, security: "none" }, ["gone@example.test"]),
+      send({ host: "127.0.0.1", port: relay.port, security: "tls", caPem: CERT }, [
+        "gone@example.test",
+      ]),
     ).rejects.toThrow(/refused every recipient: gone@example\.test \(550/);
     expect(relay.received.commands.some((c) => c.line === "DATA")).toBe(false);
   });
@@ -347,23 +367,23 @@ describe("smtpSend", () => {
     await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
     const port = (closed.address() as AddressInfo).port;
     await new Promise<void>((resolve) => closed.close(() => resolve()));
-    await expect(send({ host: "127.0.0.1", port, security: "none" })).rejects.toThrow(
+    await expect(send({ host: "127.0.0.1", port, security: "tls", caPem: CERT })).rejects.toThrow(
       /Could not reach the relay 127\.0\.0\.1:\d+ \(ECONNREFUSED\)/,
     );
   });
 
   it("tries the relay's next vetted address when one can't be reached", async () => {
-    const relay = await fakeRelay({});
+    const relay = await fakeRelay({ implicitTls: true });
     // The relay listens on 127.0.0.1 only: 127.0.0.2 refuses the connection.
     vi.mocked(vetOutboundUrl).mockResolvedValueOnce({
-      url: new URL(`https://relay.example.test:${relay.port}/`),
-      hostname: "relay.example.test",
+      url: new URL(`https://localhost:${relay.port}/`),
+      hostname: "localhost",
       addresses: [
         { address: "127.0.0.2", family: 4 },
         { address: "127.0.0.1", family: 4 },
       ],
     });
-    const r = await send({ host: "relay.example.test", port: relay.port, security: "none" });
+    const r = await send({ host: "localhost", port: relay.port, security: "tls", caPem: CERT });
     expect(r.accepted).toEqual(["bob@example.test"]);
   });
 });
@@ -395,7 +415,7 @@ describe("SMTP outbound policy", () => {
       vi.stubEnv("OPTIO_OUTBOUND_ALLOW_PRIVATE", "false");
       await expect(
         smtpSend(
-          { host, port: 25, security: "none" },
+          { host, port: 25, security: "tls", caPem: CERT },
           {
             from: "optio@example.test",
             to: ["person@example.test"],

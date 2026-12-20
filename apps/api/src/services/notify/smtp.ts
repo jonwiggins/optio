@@ -11,28 +11,13 @@ import { vetOutboundUrl } from "@optio/shared/ssrf";
  *
  * TLS trusts Node's roots plus `NODE_EXTRA_CA_CERTS` (the chart mounts its
  * `caBundle` there), or `caPem` when one is given — the same rule as
- * `oidcFetch` and the gateway client. A password never goes over a
- * connection that isn't encrypted unless the admin chose `none`.
+ * `oidcFetch` and the gateway client. All deliveries require verified TLS.
  *
  * Errors are `SmtpError`s whose message says what to fix, never a secret.
  */
 
-export type SmtpSecurity =
-  /** Plain TCP, upgraded with STARTTLS when the relay offers it. */
-  | "starttls"
-  /** Plain TCP, STARTTLS or fail. */
-  | "starttls-required"
-  /** TLS from the first byte (smtps, port 465). */
-  | "tls"
-  /** Never encrypt (a relay on the same host or a lab). */
-  | "none";
-
-export const SMTP_SECURITIES: readonly SmtpSecurity[] = [
-  "starttls",
-  "starttls-required",
-  "tls",
-  "none",
-];
+export const SMTP_SECURITIES = ["starttls-required", "tls"] as const;
+export type SmtpSecurity = (typeof SMTP_SECURITIES)[number];
 
 export interface SmtpTarget {
   host: string;
@@ -42,8 +27,6 @@ export interface SmtpTarget {
   password?: string | null;
   /** A CA (PEM) to trust instead of the default roots. */
   caPem?: string | null;
-  /** Lab only: don't verify the relay's certificate. */
-  insecureSkipVerify?: boolean;
   /** The name Optio gives in EHLO (default: this host's name). */
   clientName?: string;
   /** Per step (connect, each reply). Default 30 s. */
@@ -76,7 +59,7 @@ class SmtpError extends Error {
 
 /** The port a security mode usually means. */
 export function defaultPort(security: SmtpSecurity): number {
-  return security === "tls" ? 465 : security === "none" ? 25 : 587;
+  return security === "tls" ? 465 : 587;
 }
 
 interface Reply {
@@ -229,10 +212,12 @@ function describeSocketError(err: Error & { code?: string }, t: SmtpTarget): Smt
 }
 
 function tlsOptions(t: SmtpTarget): tls.ConnectionOptions {
-  const opts: tls.ConnectionOptions = {};
+  const opts: tls.ConnectionOptions = {
+    rejectUnauthorized: true,
+    checkServerIdentity: (_, cert) => tls.checkServerIdentity(t.host, cert),
+  };
   if (!net.isIP(t.host)) opts.servername = t.host;
   if (t.caPem?.trim()) opts.ca = t.caPem;
-  if (t.insecureSkipVerify) opts.rejectUnauthorized = false;
   return opts;
 }
 
@@ -347,7 +332,6 @@ export async function smtpSend(target: SmtpTarget, envelope: SmtpEnvelope): Prom
   const name = target.clientName ?? (os.hostname() || "optio");
   const conv = new Conversation(target, timeoutMs);
   conv.attach(await connect(target, timeoutMs));
-  let encrypted = target.security === "tls";
   try {
     expect(await conv.read(), (c) => c === 220, `The relay ${where(target)} didn't greet`);
 
@@ -359,27 +343,19 @@ export async function smtpSend(target: SmtpTarget, envelope: SmtpEnvelope): Prom
     };
     let ext = await hello();
 
-    if (!encrypted && target.security !== "none") {
-      if (ext.has("STARTTLS")) {
-        expect(await conv.command("STARTTLS"), (c) => c === 220, "The relay refused STARTTLS");
-        const plain = conv.detach();
-        conv.attach(await upgrade(plain, target, timeoutMs));
-        encrypted = true;
-        ext = await hello();
-      } else if (target.security === "starttls-required") {
+    if (target.security !== "tls") {
+      if (!ext.has("STARTTLS")) {
         throw new SmtpError(
-          `The relay ${where(target)} doesn't offer STARTTLS; choose None if it really can't encrypt`,
+          `The relay ${where(target)} doesn't offer STARTTLS. A secure relay is required.`,
         );
       }
+      expect(await conv.command("STARTTLS"), (c) => c === 220, "The relay refused STARTTLS");
+      const plain = conv.detach();
+      conv.attach(await upgrade(plain, target, timeoutMs));
+      ext = await hello();
     }
 
     if (target.username) {
-      if (!encrypted && target.security !== "none") {
-        throw new SmtpError(
-          `The relay ${where(target)} doesn't offer STARTTLS, so Optio won't send the password ` +
-            "unencrypted (choose None to allow it)",
-        );
-      }
       await authenticate(conv, ext, target.username, target.password ?? "");
     }
 

@@ -38,7 +38,7 @@ import {
 import { Version2Client } from "jira.js";
 
 const SERVER = {
-  baseUrl: "https://jira.example.test/",
+  baseUrl: "https://jira.example.test////",
   deployment: "server",
   authType: "pat",
   apiToken: "pat",
@@ -59,6 +59,10 @@ describe("a comment's body", () => {
         "server",
       ),
     ).toBe("Optio failed: \\[x\\] \\{code\\} \\| [the run  1|https://o/work/1]");
+  });
+
+  it("escapes literal backslashes as well as the wiki delimiters that follow them", () => {
+    expect(jiraCommentBody(["\\[x]\\|"], "server")).toBe("\\\\\\[x\\]\\\\\\|");
   });
 
   it("is ADF on Cloud, with link marks and hard breaks", () => {

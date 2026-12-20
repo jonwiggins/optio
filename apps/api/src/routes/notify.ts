@@ -56,12 +56,12 @@ const smtpBody = z
   .object({
     host: z.string().min(1).max(253),
     port: z.number().int().min(1).max(65535).nullable().optional(),
-    security: z.enum(["starttls", "starttls-required", "tls", "none"]),
+    security: z.enum(["starttls-required", "tls"]),
     username: z.string().max(320).nullable().optional(),
     password: z.string().max(1024).nullable().optional(),
     from: z.string().min(3).max(320),
     caPem: z.string().max(65536).nullable().optional(),
-    insecureSkipVerify: z.boolean().optional(),
+    insecureSkipVerify: z.literal(false).optional(),
     enabled: z.boolean().optional(),
   })
   .describe("The SMTP relay; a blank password keeps the saved one, null clears it");
@@ -199,7 +199,7 @@ export async function notifyRoutes(rawApp: FastifyInstance) {
           userId: req.user?.id,
           action: "notify.smtp.update",
           params: { host: settings.host },
-          result: { enabled: settings.enabled, insecureSkipVerify: settings.insecureSkipVerify },
+          result: { enabled: settings.enabled },
           success: true,
         }).catch(() => {});
         return reply.send({ settings });

@@ -98,12 +98,20 @@ export function auditActionLabel(action: string): string {
   return AUDIT_ACTION_LABELS[action] ?? action;
 }
 
+/** Keep SQL filters and in-memory matches aligned with a single pass over the suffix. */
+export function normalizeAuditActionFilter(filter: string): string {
+  const value = filter.trim();
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ".") end--;
+  return value.slice(0, end);
+}
+
 /**
  * Whether `action` matches `filter`: the same action, or one that starts with
  * the filter's whole segments (`team.join` matches `team.join.approve`).
  */
 export function auditActionMatches(action: string, filter: string): boolean {
-  const f = filter.trim().replace(/\.+$/, "");
+  const f = normalizeAuditActionFilter(filter);
   if (!f) return true;
   return action === f || action.startsWith(`${f}.`);
 }

@@ -14,7 +14,7 @@
  * a prefix of whole segments, several at once), a time range and the outcome.
  */
 import { and, desc, eq, gte, lte, or, sql, type SQL } from "drizzle-orm";
-import { auditActionLabel } from "@optio/shared";
+import { auditActionLabel, normalizeAuditActionFilter } from "@optio/shared";
 import { db } from "../db/client.js";
 import { optioActions, users, workspaces } from "../db/schema.js";
 import { ACTION_PARAM_ALLOWLIST } from "./optio-action-service.js";
@@ -63,7 +63,7 @@ function auditWhere(scope: AuditScope, f: AuditFilters = {}): SQL | undefined {
       )!,
     );
   }
-  const actions = (f.actions ?? []).map((a) => a.trim().replace(/\.+$/, "")).filter(Boolean);
+  const actions = (f.actions ?? []).map(normalizeAuditActionFilter).filter(Boolean);
   if (actions.length > 0) {
     conds.push(or(...actions.map((a) => actionMatchesSql(sql`${optioActions.action}`, a)))!);
   }

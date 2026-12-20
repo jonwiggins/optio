@@ -666,11 +666,16 @@ export class FakeContainerRuntime implements ContainerRuntime {
         return; // stream stays open until close()
       }
       if (plan.sleepMs > 0 && plan.sleepMs <= 600_000) {
-        await new Promise<void>((r) => {
-          sleepTimer = setTimeout(r, plan.sleepMs);
-          sleepTimer.unref?.();
-        });
-        if (closed) return;
+        // Keep each timer independent of the prompt, as in fake-agent.mjs.
+        // The deadline caps the whole wait and close() cancels the pending tick.
+        const until = Date.now() + plan.sleepMs;
+        while (Date.now() < until) {
+          await new Promise<void>((resolve) => {
+            sleepTimer = setTimeout(resolve, 50);
+            sleepTimer.unref?.();
+          });
+          if (closed) return;
+        }
       }
       for (const line of plan.lines) writeLine(line);
       finish(plan.exitCode);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ROUND_TRIP_SOURCES, ROUND_TRIP_SUPPORT } from "@optio/shared";
 import { getTicketRoundTrip } from "./index.js";
+import { gitLabRoundTripConfig } from "./gitlab-round-trip.js";
 import { notionRichText } from "./notion-round-trip.js";
 import {
   atMentions,
@@ -11,6 +12,16 @@ import {
 } from "./round-trip.js";
 
 describe("the round trip's implementations", () => {
+  it("keeps the GitLab base path when trimming trailing slashes", () => {
+    const config = { host: "https://gitlab.example.test/gitlab////", groupPath: "org", token: "t" };
+    expect(
+      gitLabRoundTripConfig(config, "https://gitlab.example.test/gitlab/org/repo/-/issues/3"),
+    ).toEqual({
+      ...config,
+      projectPath: "org/repo",
+    });
+  });
+
   it("one per source the settings offer, saying the same about links and statuses", () => {
     for (const source of ROUND_TRIP_SOURCES) {
       const rt = getTicketRoundTrip(source);

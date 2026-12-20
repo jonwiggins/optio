@@ -29,17 +29,16 @@ outbox payload.
 ## SMTP configuration
 
 `smtp://[user:password@]relay[:port]` defaults to port 587 and **required
-STARTTLS**. `smtps://` uses implicit TLS on port 465. Opportunistic STARTTLS is
-an explicit `?starttls=optional` choice and can send a body in plaintext;
-`?starttls=never` explicitly disables encryption. A password is sent over a
-plaintext connection only when None is explicitly selected.
+STARTTLS**. `smtps://` uses implicit TLS on port 465. Optio verifies
+the relay certificate before authentication or delivery. Existing stored SMTP
+settings use required STARTTLS unless configured for implicit TLS. Remove
+`starttls=optional` and `starttls=never` from relay URLs before upgrading.
 
 Set `OPTIO_SMTP_FROM` (or Helm `notifications.smtp.from`) to the sender address;
 the default is `optio@` the host of `PUBLIC_URL`. `OPTIO_SMTP_CA_PEM` supplies a
-private relay CA. Node's extra CA bundle is also supported. The optional lab
-certificate-verification bypass is recorded on the SMTP settings audit entry.
+private relay CA. Node's extra CA bundle is also supported.
 The SMTP password is encrypted at rest, never returned, and reused only when
-host, port, username, encryption mode, CA and certificate-verification setting
+host, port, username, encryption mode and CA
 all match. Changing any of those requires entering the password again.
 
 Relay DNS answers pass through the deployment's outbound policy before a socket

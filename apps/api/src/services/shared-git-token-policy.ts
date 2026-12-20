@@ -1,7 +1,7 @@
 import { inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { workspaces } from "../db/schema.js";
-import type { GitPlatformType } from "@optio/shared";
+import { stripTrailingSlashes, type GitPlatformType } from "@optio/shared";
 import {
   getDeploymentSetting,
   setDeploymentSetting,
@@ -97,7 +97,7 @@ async function currentRules(): Promise<SharedGitTokenRule[]> {
 export function normalizeRepoPattern(raw: string): string | null {
   let p = raw.trim().toLowerCase();
   if (p === "*") return p;
-  p = p.replace(/^[a-z]+:\/\//, "").replace(/\/+$/, "");
+  p = stripTrailingSlashes(p.replace(/^[a-z]+:\/\//, ""));
   const wildcard = p.endsWith("/*");
   if (wildcard) p = p.slice(0, -2);
   p = p.replace(/\.git$/, "");

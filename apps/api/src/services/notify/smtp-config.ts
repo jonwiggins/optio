@@ -11,12 +11,11 @@ import { defaultPort, SMTP_SECURITIES, type SmtpSecurity, type SmtpTarget } from
  * which wins over the deployment's environment (the chart's
  * `notifications.smtp.*`):
  *
- *   OPTIO_SMTP_URL    smtp://[user:pass@]host[:port][?starttls=required|optional|never]
+ *   OPTIO_SMTP_URL    smtp://[user:pass@]host[:port][?starttls=required]
  *                     smtps://[user:pass@]host[:port]      (TLS from the start)
  *   OPTIO_SMTP_FROM   Optio <optio@example.com>  (default optio@<PUBLIC_URL's host>)
  *   OPTIO_SMTP_CA_PEM a CA (PEM) for the relay alone; the chart's caBundle
  *                     (NODE_EXTRA_CA_CERTS) is trusted without it
- *   OPTIO_SMTP_INSECURE_SKIP_VERIFY=true   a lab only
  *
  * Nothing set means no email: the other channels work as before.
  */
@@ -42,9 +41,7 @@ export class SmtpConfigError extends Error {
 const AAD = Buffer.from("notify_smtp|default");
 
 /** `OPTIO_SMTP_URL` as a target, or an error to show. */
-export function parseSmtpUrl(
-  raw: string,
-): Omit<SmtpTarget, "caPem" | "insecureSkipVerify"> | { error: string } {
+export function parseSmtpUrl(raw: string): Omit<SmtpTarget, "caPem"> | { error: string } {
   let url: URL;
   try {
     url = new URL(raw.trim());
@@ -58,16 +55,10 @@ export function parseSmtpUrl(
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (!host) return { error: "OPTIO_SMTP_URL has no host" };
   const starttls = (url.searchParams.get("starttls") ?? "").toLowerCase();
-  const security: SmtpSecurity =
-    scheme === "smtps"
-      ? "tls"
-      : starttls === "required" || starttls === "require"
-        ? "starttls-required"
-        : starttls === "never" || starttls === "off" || starttls === "false"
-          ? "none"
-          : starttls === "optional"
-            ? "starttls"
-            : "starttls-required";
+  if (scheme === "smtp" && starttls && starttls !== "required" && starttls !== "require") {
+    return { error: "SMTP requires STARTTLS. Use smtp:// with STARTTLS or smtps://." };
+  }
+  const security: SmtpSecurity = scheme === "smtps" ? "tls" : "starttls-required";
   const port = url.port ? Number(url.port) : defaultPort(security);
   return {
     host,
@@ -108,7 +99,6 @@ export function envSmtpConfig(): SmtpConfig | null {
   return {
     ...parsed,
     caPem: process.env.OPTIO_SMTP_CA_PEM?.trim() || null,
-    insecureSkipVerify: process.env.OPTIO_SMTP_INSECURE_SKIP_VERIFY === "true",
     from,
     fromText,
     enabled: true,
@@ -145,11 +135,10 @@ function configOfRow(row: Row): SmtpConfig {
   return {
     host: row.host,
     port: row.port,
-    security: row.security,
+    security: row.security === "tls" ? "tls" : "starttls-required",
     username: row.username,
     password: passwordOf(row),
     caPem: row.caPem,
-    insecureSkipVerify: row.insecureSkipVerify,
     // Validated on save; a hand-edited row that isn't an address sends nothing.
     from: from ?? { address: "", name: null },
     fromText: row.fromAddress,
@@ -178,7 +167,6 @@ export interface SmtpSettingsView {
   hasPassword: boolean;
   from: string;
   caPem: string | null;
-  insecureSkipVerify: boolean;
   /** The environment sets a relay (what deleting the app's settings goes back to). */
   envConfigured: boolean;
   /** Why the environment's relay can't be used. */
@@ -206,7 +194,6 @@ export async function smtpSettingsView(): Promise<SmtpSettingsView> {
     hasPassword: row ? !!row.encryptedPassword : !!env?.password,
     from: c?.fromText ?? defaultFrom() ?? "",
     caPem: c?.caPem ?? null,
-    insecureSkipVerify: c?.insecureSkipVerify ?? false,
     envConfigured: !!env || !!envError,
     envError,
   };
@@ -221,7 +208,6 @@ export interface SaveSmtpSettings {
   password?: string | null;
   from: string;
   caPem?: string | null;
-  insecureSkipVerify?: boolean;
   enabled?: boolean;
 }
 
@@ -267,9 +253,8 @@ export async function configFromInput(input: SaveSmtpSettings): Promise<SmtpConf
       ? {
           host: row.host,
           port: row.port,
-          security: row.security,
+          security: row.security === "tls" ? "tls" : "starttls-required",
           caPem: row.caPem,
-          insecureSkipVerify: row.insecureSkipVerify,
           username: row.username,
           password: passwordOf(row),
         }
@@ -280,8 +265,7 @@ export async function configFromInput(input: SaveSmtpSettings): Promise<SmtpConf
       (stored.username ?? null) === username &&
       stored.port === port &&
       stored.security === input.security &&
-      (stored.caPem ?? null) === caPem &&
-      !!stored.insecureSkipVerify === !!input.insecureSkipVerify;
+      (stored.caPem ?? null) === caPem;
     if (username && stored?.password && !same) {
       throw new SmtpConfigError(
         "Enter the password again: the stored one belongs to another host, user name, or transport security setting",
@@ -296,7 +280,6 @@ export async function configFromInput(input: SaveSmtpSettings): Promise<SmtpConf
     username,
     password: username ? password : null,
     caPem,
-    insecureSkipVerify: !!input.insecureSkipVerify,
     from,
     fromText,
     enabled: input.enabled ?? true,
@@ -330,7 +313,7 @@ export async function saveSmtpSettings(
     passwordAuthTag: sealed?.authTag ?? null,
     fromAddress: c.fromText,
     caPem: c.caPem ?? null,
-    insecureSkipVerify: !!c.insecureSkipVerify,
+    insecureSkipVerify: false,
     enabled: c.enabled,
     updatedBy: userId,
     updatedAt: new Date(),

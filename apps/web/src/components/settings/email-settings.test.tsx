@@ -28,12 +28,11 @@ const empty: SmtpSettingsView = {
   enabled: false,
   host: "",
   port: null,
-  security: "starttls",
+  security: "starttls-required",
   username: null,
   hasPassword: false,
   from: "Optio <optio@optio.example.test>",
   caPem: null,
-  insecureSkipVerify: false,
   envConfigured: false,
   envError: null,
 };
@@ -109,7 +108,10 @@ describe("Settings → Notifications → Email", () => {
     );
     expect(sendTestEmail).toHaveBeenCalledWith({
       to: undefined,
-      settings: expect.objectContaining({ host: "relay.example.test", security: "starttls" }),
+      settings: expect.objectContaining({
+        host: "relay.example.test",
+        security: "starttls-required",
+      }),
     });
   });
 
@@ -135,7 +137,6 @@ describe("bodyOf", () => {
     clearPassword: false,
     from: "optio@example.test",
     caPem: "",
-    insecureSkipVerify: false,
     enabled: true,
   };
 
@@ -148,7 +149,6 @@ describe("bodyOf", () => {
       password: "pw",
       from: "optio@example.test",
       caPem: null,
-      insecureSkipVerify: false,
       enabled: true,
     });
     expect(bodyOf({ ...draft, clearPassword: true })).toMatchObject({ password: null });

@@ -14,6 +14,8 @@ describe("the audit catalog", () => {
     expect(auditActionMatches("team.join", "team.join")).toBe(true);
     expect(auditActionMatches("team.joined", "team.join")).toBe(false);
     expect(auditActionMatches("teams.create", "team")).toBe(false);
+    expect(auditActionMatches("team.join.approve", " team.join... ")).toBe(true);
+    expect(auditActionMatches("anything", "...")).toBe(true);
     expect(auditActionMatches("anything", "")).toBe(true);
   });
 

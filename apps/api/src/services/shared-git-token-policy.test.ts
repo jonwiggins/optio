@@ -8,6 +8,7 @@ import {
 
 describe("normalizeRepoPattern", () => {
   it("keeps host/path, host/path/* and *, lower-cased, without scheme, port or .git", () => {
+    expect(normalizeRepoPattern("host/team/app.git///")).toBe("host/team/app");
     expect(normalizeRepoPattern("*")).toBe("*");
     expect(normalizeRepoPattern(" HTTPS://GitLab.Example.com/Team/App.git/ ")).toBe(
       "gitlab.example.com/team/app",

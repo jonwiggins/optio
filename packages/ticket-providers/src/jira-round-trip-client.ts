@@ -1,5 +1,5 @@
 import { Version2Client, Version3Client } from "jira.js";
-import type { TicketProviderConfig } from "@optio/shared";
+import { stripTrailingSlashes, type TicketProviderConfig } from "@optio/shared";
 export { adfToPlaintext } from "./jira.js";
 import { guardedFetch } from "@optio/shared/outbound-http";
 import axios, { type AxiosAdapter } from "axios";
@@ -176,7 +176,7 @@ export function asJiraConfig(config: TicketProviderConfig): JiraProviderConfig {
   if (problem) throw new Error(problem.message);
   // A trailing slash would double up in `<baseUrl>/browse/<key>`; axios joins
   // the REST paths either way.
-  return { ...c, baseUrl: c.baseUrl.replace(/\/+$/, "") };
+  return { ...c, baseUrl: stripTrailingSlashes(c.baseUrl) };
 }
 
 type JiraClientOptions = ConstructorParameters<typeof Version3Client>[0];

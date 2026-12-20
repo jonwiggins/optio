@@ -132,7 +132,7 @@ async function ready(config: TicketProviderConfig): Promise<{
 
 /** Wiki markup's special characters in plain text, escaped. */
 function wikiText(text: string): string {
-  return text.replace(/([[\]{}|])/g, "\\$1");
+  return text.replace(/([\\[\]{}|])/g, "\\$1");
 }
 
 /** A link's text in wiki markup: no characters that end the link. */

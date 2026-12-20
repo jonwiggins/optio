@@ -85,7 +85,7 @@ export interface OutboxView {
   retry: { attempts: number; baseSeconds: number; deadLetterDays: number };
 }
 
-export type SmtpSecurity = "starttls" | "starttls-required" | "tls" | "none";
+export type SmtpSecurity = "starttls-required" | "tls";
 
 export interface SmtpSettingsView {
   configured: boolean;
@@ -98,7 +98,6 @@ export interface SmtpSettingsView {
   hasPassword: boolean;
   from: string;
   caPem: string | null;
-  insecureSkipVerify: boolean;
   envConfigured: boolean;
   envError: string | null;
 }
@@ -112,7 +111,6 @@ export interface SaveSmtpSettings {
   password?: string | null;
   from: string;
   caPem?: string | null;
-  insecureSkipVerify?: boolean;
   enabled?: boolean;
 }
 
