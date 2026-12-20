@@ -48,6 +48,16 @@ Each search and export is in the action log (`credential_use.search`,
 
 ## Turning it on
 
-Recording is off by default. To turn it on, set
-`OPTIO_RECORD_RUN_CREDENTIALS=true` on the API (Helm: `api.env`). It stores
-identities only and costs one small insert per credential per run.
+Recording is off by default. Set `OPTIO_RECORD_RUN_CREDENTIALS=true` on the
+API to enable it. Recording stores identities only and costs one small
+insert per credential per run.
+
+For Helm, first create or update a Kubernetes Secret in the release namespace.
+In this example, the `optio-runtime` Secret must contain a `record-run-credentials`
+key with the string value `"true"`. Add the reference to your Helm values
+under [`existingSecrets`](production-eks.md) before upgrading the release.
+
+```yaml
+existingSecrets:
+  OPTIO_RECORD_RUN_CREDENTIALS: { name: optio-runtime, key: record-run-credentials }
+```
