@@ -154,6 +154,7 @@ function runColumns() {
     prChecksStatus: text("pr_checks_status"), // "pending" | "passing" | "failing" | "none"
     prReviewStatus: text("pr_review_status"), // "approved" | "changes_requested" | "pending" | "none"
     prReviewComments: text("pr_review_comments"), // latest review comments (for resume)
+    prReviewHeadSha: text("pr_review_head_sha"), // headSha of the PR when the review was last seen
     resultSummary: text("result_summary"),
     costUsd: text("cost_usd"), // stored as string to avoid float precision issues
     inputTokens: integer("input_tokens"), // total input tokens used

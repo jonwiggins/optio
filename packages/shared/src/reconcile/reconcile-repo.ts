@@ -568,8 +568,14 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "autoMergePr", reason: "auto_merge_ready" };
   }
 
-  // Review requested changes (edge-triggered).
-  if (pr.reviewStatus === "changes_requested" && prev.review !== "changes_requested") {
+  // Review requested changes (edge-triggered on status OR headSha change).
+  // A new review on a new commit is a new edge even if the aggregate status
+  // was already "changes_requested" from a prior review on an older commit.
+  const reviewChanged =
+    pr.reviewStatus === "changes_requested" &&
+    (prev.review !== "changes_requested" ||
+      (!!pr.headSha && !!status.prReviewHeadSha && pr.headSha !== status.prReviewHeadSha));
+  if (reviewChanged) {
     if (autoResumeAllowed) {
       return {
         kind: "resumeAgent",
@@ -592,6 +598,7 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   if (prev.checks !== effectiveChecks) patch.prChecksStatus = effectiveChecks;
   if (prev.review !== pr.reviewStatus) patch.prReviewStatus = pr.reviewStatus;
   if (status.prState !== pr.state) patch.prState = pr.state;
+  if (pr.headSha && pr.headSha !== status.prReviewHeadSha) patch.prReviewHeadSha = pr.headSha;
   if (Object.keys(patch).length > 0) {
     return {
       kind: "patchStatus",

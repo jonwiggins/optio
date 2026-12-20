@@ -74,6 +74,7 @@ export interface RepoRunStatus {
   prChecksStatus: "pending" | "passing" | "failing" | "none" | "conflicts" | null;
   prReviewStatus: "approved" | "changes_requested" | "pending" | "none" | null;
   prReviewComments: string | null;
+  prReviewHeadSha: string | null;
   containerId: string | null;
   sessionId: string | null;
   worktreeState: string | null;

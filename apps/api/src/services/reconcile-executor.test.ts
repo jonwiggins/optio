@@ -149,6 +149,7 @@ function repoSnapshot(overrides: Partial<WorldSnapshot> = {}): WorldSnapshot {
       prChecksStatus: null,
       prReviewStatus: null,
       prReviewComments: null,
+      prReviewHeadSha: null,
       containerId: null,
       sessionId: null,
       worktreeState: null,

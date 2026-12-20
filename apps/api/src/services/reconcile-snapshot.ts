@@ -266,6 +266,7 @@ function loadRepoRun(row: typeof tasks.$inferSelect, ref: RunRef): Run {
     prChecksStatus: (row.prChecksStatus as RepoRunStatus["prChecksStatus"]) ?? null,
     prReviewStatus: (row.prReviewStatus as RepoRunStatus["prReviewStatus"]) ?? null,
     prReviewComments: row.prReviewComments ?? null,
+    prReviewHeadSha: row.prReviewHeadSha ?? null,
     containerId: row.containerId ?? null,
     sessionId: row.sessionId ?? null,
     worktreeState: row.worktreeState ?? null,

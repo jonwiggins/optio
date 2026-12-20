@@ -180,6 +180,7 @@ export async function pollPrs(): Promise<void> {
         prNumber,
         prState: prData.merged ? "merged" : prData.state,
         prReviewStatus: reviewStatus,
+        prReviewHeadSha: prData.headSha ?? null,
         updatedAt: new Date(),
       };
       if (reviewComments) {

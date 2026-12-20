@@ -1146,3 +1146,113 @@ describe("review precedence over auto-merge", () => {
     expect(ready()).toMatchObject({ kind: "autoMergePr" });
   });
 });
+
+describe("reconcileRepo — review on new commits (headSha change)", () => {
+  const openedStatus = (o: Partial<RepoRunStatus> = {}): Partial<RepoRunStatus> => ({
+    state: TaskState.PR_OPENED,
+    prUrl: "https://github.com/acme/repo/pull/1",
+    prNumber: 1,
+    ...o,
+  });
+
+  it("resumes when a new review arrives on a new commit even if status was already changes_requested", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "old-sha" }),
+      {
+        pr: makePr({ reviewStatus: "changes_requested", headSha: "new-sha" }),
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: true,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: false,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("resumeAgent");
+    if (action.kind === "resumeAgent") expect(action.resumeReason).toBe("review");
+  });
+
+  it("does not resume when status is changes_requested and headSha unchanged (same review)", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "same-sha" }),
+      {
+        pr: makePr({ reviewStatus: "changes_requested", headSha: "same-sha" }),
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: true,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: false,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("does not resume when headSha changes but review status is not changes_requested", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "old-sha" }),
+      {
+        pr: makePr({ reviewStatus: "approved", headSha: "new-sha" }),
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: true,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: false,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("requests attention when autoResume is off and headSha changed", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "old-sha" }),
+      {
+        pr: makePr({ reviewStatus: "changes_requested", headSha: "new-sha" }),
+        settings: {
+          stallThresholdMs: 300_000,
+          autoMerge: false,
+          cautiousMode: false,
+          autoResume: false,
+          reviewEnabled: false,
+          reviewTrigger: null,
+          offPeakOnly: false,
+          offPeakActive: false,
+          hasReviewSubtask: false,
+          maxAutoResumes: 10,
+          recentAutoResumeCount: 0,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.NEEDS_ATTENTION,
+    });
+  });
+});
