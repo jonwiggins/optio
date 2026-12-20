@@ -554,6 +554,39 @@ describe("a review that requests changes, seen by the watcher first", () => {
     expect(await resumeJobsFor(task.id)).toHaveLength(1);
   });
 
+  it("includes recent inline comments in the stored comments and resume prompt", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+    git.getInlineComments.mockResolvedValue([
+      { author: "reviewer", path: "old.ts", line: 1, body: "too old", createdAt: "" },
+      { author: "reviewer", path: "a.ts", line: 10, body: "Rename this", createdAt: "" },
+      { author: "reviewer", path: "b.ts", line: null, body: "Drop this", createdAt: "" },
+      { author: "reviewer", path: "c.ts", line: 3, body: "Explain", createdAt: "" },
+      { author: "reviewer", path: "d.ts", line: 4, body: "Guard null", createdAt: "" },
+      { author: "reviewer", path: "e.ts", line: 5, body: "Add test", createdAt: "" },
+    ]);
+
+    await watcherTick();
+
+    const expected =
+      "Fix the tests\n\nInline comments:\n" +
+      "a.ts:10 — Rename this\n" +
+      "b.ts: — Drop this\n" +
+      "c.ts:3 — Explain\n" +
+      "d.ts:4 — Guard null\n" +
+      "e.ts:5 — Add test";
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+      prReviewComments: expected,
+    });
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain(expected);
+    expect(jobs[0].data.resumePrompt).not.toContain("too old");
+  });
+
   it("asks for a person once when the repo does not auto-resume", async () => {
     const task = await taskWithOpenPr({ autoResume: false });
     git.getReviews.mockResolvedValue(CHANGE_REQUEST);
