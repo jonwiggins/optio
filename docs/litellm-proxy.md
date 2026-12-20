@@ -102,6 +102,12 @@ real provider endpoint. `OPENCODE_BASE_URL` and `OPENCODE_MODEL` are names this 
 neither Optio nor OpenCode reads them; the repo's `opencode.json` does, through `{env:...}`.
 Optio's own OpenCode endpoint setting is `opencodeBaseUrl` (see the OpenCode pitfalls).
 
+PR-review pods (`connectionSecrets: false`, since the pod reads an untrusted diff) get from
+this connection only the literal values of these six names — never templates, secrets, or
+any other name: `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `GEMINI_CLI_TRUST_WORKSPACE`,
+`OPENCODE_BASE_URL`, `OPENCODE_MODEL`, `OPENAI_BASE_URL`. A `*_BASE_URL` value must be a plain
+`http(s)` URL without a username or password; anything else is skipped.
+
 ### 4. Repo manifest
 
 ```yaml

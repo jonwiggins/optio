@@ -905,6 +905,8 @@ describe("connectionShellEnv", () => {
         OPENAI_BASE_URL: "http://litellm:4000/v1",
         GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
         OPENCODE_BASE_URL: "http://litellm:4000/v1",
+        OPENCODE_MODEL: "coding-router",
+        GEMINI_CLI_TRUST_WORKSPACE: "true",
         GATEWAY_TOKEN: "literal-token",
         AWS_SECRET_ACCESS_KEY: "literal-secret",
         MODEL_NAME: "coding-router",
@@ -925,6 +927,8 @@ describe("connectionShellEnv", () => {
       OPENAI_BASE_URL: "http://litellm:4000/v1",
       GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
       OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
       GATEWAY_TOKEN: "literal-token",
       AWS_SECRET_ACCESS_KEY: "literal-secret",
       MODEL_NAME: "coding-router",
@@ -934,6 +938,8 @@ describe("connectionShellEnv", () => {
       OPENAI_BASE_URL: "http://litellm:4000/v1",
       GOOGLE_GEMINI_BASE_URL: "http://gemini:4000",
       OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
     });
     // Switching the connection's shell env off exports nothing in either mode.
     await updateConnection(conn.id, { exportShellEnv: false });
@@ -953,19 +959,28 @@ describe("connectionShellEnv", () => {
         properties: {
           GATEWAY_URL: { type: "string" },
           TOKEN: { type: "string", format: "secret" },
+          MODEL: { type: "string" },
+          TRUST: { type: "string" },
         },
       },
       shellEnv: {
         ANTHROPIC_BASE_URL: "{{GATEWAY_URL}}",
         OPENAI_BASE_URL: "Bearer {{TOKEN}}",
         OPENCODE_BASE_URL: "http://host/{{",
+        OPENCODE_MODEL: "{{MODEL}}",
+        GEMINI_CLI_TRUST_WORKSPACE: "{{TRUST}}",
       },
     });
     await createConnection(
       {
         name: "Templated gateway",
         providerSlug: gateway.slug,
-        config: { GATEWAY_URL: "http://gw:4000", TOKEN: "secret-token" },
+        config: {
+          GATEWAY_URL: "http://gw:4000",
+          TOKEN: "secret-token",
+          MODEL: "coding-router",
+          TRUST: "true",
+        },
         assignments: [{ repoId: null }],
       },
       w.ws.id,
@@ -975,8 +990,120 @@ describe("connectionShellEnv", () => {
       ANTHROPIC_BASE_URL: "http://gw:4000",
       OPENAI_BASE_URL: "Bearer secret-token",
       OPENCODE_BASE_URL: "http://host/{{",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
     });
     expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
+  });
+
+  it("withholds untrusted base URLs with credentials or a non-http scheme", async () => {
+    const w = await world();
+    const gateway = await createProvider({
+      slug: `base-urls-${uniq()}`,
+      name: "Base URL gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "http://user:pass@litellm:4000",
+        OPENAI_BASE_URL: "https://litellm:4000/v1?team=a#top",
+        GOOGLE_GEMINI_BASE_URL: "ftp://litellm:4000",
+        OPENCODE_BASE_URL: "http://litellm:4000/v1",
+        OPENCODE_MODEL: "coding-router",
+        GEMINI_CLI_TRUST_WORKSPACE: "true",
+      },
+    });
+    await createConnection(
+      {
+        name: "Base URL gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    // Trusted pods keep their previous literal behavior.
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://user:pass@litellm:4000",
+      OPENAI_BASE_URL: "https://litellm:4000/v1?team=a#top",
+      GOOGLE_GEMINI_BASE_URL: "ftp://litellm:4000",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      OPENAI_BASE_URL: "https://litellm:4000/v1?team=a#top",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      OPENCODE_MODEL: "coding-router",
+      GEMINI_CLI_TRUST_WORKSPACE: "true",
+    });
+  });
+
+  it("withholds untrusted base URLs that do not parse as URLs", async () => {
+    const w = await world();
+    const gateway = await createProvider({
+      slug: `bad-urls-${uniq()}`,
+      name: "Bad URL gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "not a url",
+        OPENAI_BASE_URL: "/relative/v1",
+        GOOGLE_GEMINI_BASE_URL: "litellm:4000",
+        OPENCODE_BASE_URL: "http://",
+      },
+    });
+    await createConnection(
+      {
+        name: "Bad URL gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
+  });
+
+  it("drops empty literals in both modes and whitespace-only literals untrusted", async () => {
+    const w = await world();
+    const gateway = await createProvider({
+      slug: `blank-${uniq()}`,
+      name: "Blank gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "",
+        OPENAI_BASE_URL: "   ",
+        GOOGLE_GEMINI_BASE_URL: "http://litellm:4000",
+        OPENCODE_BASE_URL: "http://litellm:4000/v1",
+        OPENCODE_MODEL: "",
+        GEMINI_CLI_TRUST_WORKSPACE: "  ",
+      },
+    });
+    await createConnection(
+      {
+        name: "Blank gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
+    const input = base(w.ws.id);
+    // The trusted path's renderEnvTemplates drops empty literals; it keeps
+    // whitespace-only values as they are (unchanged here).
+    expect(await connectionShellEnv(input)).toEqual({
+      OPENAI_BASE_URL: "   ",
+      GOOGLE_GEMINI_BASE_URL: "http://litellm:4000",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+      GEMINI_CLI_TRUST_WORKSPACE: "  ",
+    });
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      GOOGLE_GEMINI_BASE_URL: "http://litellm:4000",
+      OPENCODE_BASE_URL: "http://litellm:4000/v1",
+    });
   });
 
   it("skips reserved and invalid env names in both modes", async () => {
