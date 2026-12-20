@@ -67,7 +67,13 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       },
       readNamespacedStatefulSet: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
-        return { spec: { replicas: cluster.sets.get(name), template: undefined } };
+        return {
+          spec: {
+            replicas: cluster.sets.get(name),
+            template: undefined,
+            persistentVolumeClaimRetentionPolicy: cluster.policies.get(name),
+          },
+        };
       },
       createNamespacedStatefulSet: async ({
         body,
@@ -142,6 +148,9 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
     deleteStatefulSet: async (name: string) => {
       cluster.sets.delete(name);
     },
+    statefulSetKeepsClaims: async (name: string) =>
+      (cluster.policies.get(name) as { whenDeleted?: string } | undefined)?.whenDeleted !==
+      "Delete",
   };
   return {
     ...original,
@@ -188,6 +197,7 @@ import {
   cleanupIdleRepoPods,
   getOrCreateRepoPod,
   listRepoPodsForRepo,
+  releaseWaitingRepoPods,
 } from "./repo-pool-service.js";
 import { repoCleanupQueue, sweepPods } from "../workers/repo-cleanup-worker.js";
 
@@ -1068,5 +1078,94 @@ describe("a row whose creator went away before naming it", () => {
     expect(podPool.statefulSetCreationAbandoned({ ...row, state: "error" })).toBe(false);
     // A bare pod's row has its own rule (provisioningAbandoned): removed, not remade.
     expect(podPool.statefulSetCreationAbandoned({ ...row, managedBy: "bare-pod" })).toBe(false);
+  });
+});
+
+// With OPTIO_WAITING_REPO_POD_RELEASE_MS set, the sweep deletes the
+// StatefulSet of a repo pod whose tasks only wait on their PRs, keeps its row
+// and claims, and the next run on it (a resume after review) makes it again
+// under the same row.
+describe("repo pods whose tasks wait on their PRs are released", () => {
+  const RELEASE_ENV = "OPTIO_WAITING_REPO_POD_RELEASE_MS";
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function waitingOn(podId: string, repoUrl: string, id: string = randomUUID()) {
+    await db.insert(tasks).values({
+      id,
+      title: "waits on its PR",
+      prompt: "work",
+      repoUrl,
+      agentType: "claude-code",
+      lastPodId: podId,
+      state: "pr_opened",
+      worktreeState: "preserved",
+    });
+    await db
+      .update(agentPods)
+      .set({ updatedAt: new Date(Date.now() - 2 * 60 * 60_000) })
+      .where(eq(agentPods.id, podId));
+  }
+
+  it("off by default: the pod keeps running", async () => {
+    const repo = nextRepo();
+    const first = await pick(repo);
+    await waitingOn(first.id, repo);
+
+    expect(await releaseWaitingRepoPods()).toBe(0);
+    await sweepPods();
+
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(true);
+    expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "ready" });
+  });
+
+  it("the sweep releases it, later sweeps leave it, and a resume makes it again under its row", async () => {
+    vi.stubEnv(RELEASE_ENV, String(60 * 60_000));
+    const repo = nextRepo();
+    const first = await pick(repo);
+    await waitingOn(first.id, repo);
+
+    await sweepPods();
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(false);
+    expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "released" });
+    // Its pod went with it; nothing waits for a released pod to come back by itself.
+    deleteStatefulSet(first.statefulSetName!);
+    await sweepPods();
+    expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "released" });
+
+    cluster.ensured.length = 0;
+    const resumed = await pick(repo, { preferredPodId: first.id, reserveSlot: true });
+
+    expect(resumed).toMatchObject({ id: first.id, state: "ready", activeCount: 1 });
+    expect(resumed.podName).toBe(first.podName);
+    expect(cluster.ensured).toEqual([first.statefulSetName]);
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(true);
+  }, 20_000);
+
+  it("a released pod whose PR merged is reaped like any idle pod", async () => {
+    vi.stubEnv(RELEASE_ENV, String(60 * 60_000));
+    const repo = nextRepo();
+    const first = await pick(repo);
+    const taskId = randomUUID();
+    await waitingOn(first.id, repo, taskId);
+    expect(await releaseWaitingRepoPods()).toBe(1);
+
+    await db.update(tasks).set({ state: "completed" }).where(eq(tasks.id, taskId));
+    await cleanupIdleRepoPods();
+
+    expect(await listRepoPodsForRepo(repo)).toEqual([]);
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(false);
+  });
+
+  it("never releases a run's own pod: its claims would be deleted with the StatefulSet", async () => {
+    vi.stubEnv(RELEASE_ENV, String(60 * 60_000));
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const run = { id: randomUUID(), podScope: "run" as const };
+    const first = await pick(repo, { run });
+    await waitingOn(first.id, repo, run.id);
+
+    expect(await releaseWaitingRepoPods()).toBe(0);
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(true);
+    expect(await onlyRow(repo)).toMatchObject({ id: first.id, state: "ready" });
   });
 });

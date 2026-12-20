@@ -244,7 +244,9 @@ export class K8sWorkloadManager {
 
     // Build the StatefulSet
     logger.info({ name }, "Building pod template");
-    const layout = configuredVolumeLayout();
+    const layout =
+      (!opts.deleteVolumesWithPods && (await this.keptVolumeLayout(name))) ||
+      configuredVolumeLayout();
     const podTemplate = this.buildPodTemplate(spec, name, "Always", layout);
     logger.info(
       { name, serviceAccountName: podTemplate.spec?.serviceAccountName },
@@ -373,6 +375,46 @@ export class K8sWorkloadManager {
     try {
       await this.appsApi.readNamespacedStatefulSet({ name, namespace: this.namespace });
       return false;
+    } catch (err: unknown) {
+      if (this.isNotFoundError(err)) return true;
+      throw err;
+    }
+  }
+
+  /**
+   * The layout of the claims a deleted StatefulSet of this name left behind (a
+   * released pod, or one deleted out of band). Made again with the other layout,
+   * its pod would start on new, empty claims and leave the worktrees behind.
+   * Null when ordinal 0 kept none.
+   */
+  private async keptVolumeLayout(name: string): Promise<AgentVolumeLayout | null> {
+    const kept = async (claim: string) => {
+      try {
+        await this.coreApi.readNamespacedPersistentVolumeClaim({
+          name: `${claim}-${name}-0`,
+          namespace: this.namespace,
+        });
+        return true;
+      } catch (err: unknown) {
+        if (this.isNotFoundError(err)) return false;
+        throw err;
+      }
+    };
+    if (await kept("workspace")) return "separate";
+    if (await kept(SINGLE_VOLUME_NAME)) return "single";
+    return null;
+  }
+
+  /**
+   * Whether deleting the StatefulSet keeps its volume claims: false for a run's
+   * own pod (`persistentVolumeClaimRetentionPolicy.whenDeleted: Delete`), whose
+   * claims would go with it. True once it no longer exists (nothing left to
+   * lose); throws when the cluster can't be asked.
+   */
+  async statefulSetKeepsClaims(name: string): Promise<boolean> {
+    try {
+      const sts = await this.appsApi.readNamespacedStatefulSet({ name, namespace: this.namespace });
+      return sts.spec?.persistentVolumeClaimRetentionPolicy?.whenDeleted !== "Delete";
     } catch (err: unknown) {
       if (this.isNotFoundError(err)) return true;
       throw err;

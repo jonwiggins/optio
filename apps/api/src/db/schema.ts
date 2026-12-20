@@ -572,6 +572,7 @@ export const agentPodStateEnum = pgEnum("agent_pod_state", [
   "ready",
   "error",
   "terminating",
+  "released",
 ]);
 
 /**

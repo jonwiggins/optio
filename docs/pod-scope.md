@@ -50,6 +50,15 @@ runs awaiting recovery can keep their pods longer. Cancelled and failed
 tasks keep preserved worktrees indefinitely unless the deployment sets
 `OPTIO_PRESERVED_WORKTREE_RETENTION_MS`. Expiry can discard unpushed work.
 
+A pod whose tasks only wait on their pull requests or on a person keeps
+running until they merge. With `OPTIO_WAITING_REPO_POD_RELEASE_MS` set, such
+a pod is released once unused for that long: its StatefulSet is deleted and
+its volume claims are kept, so its worktrees and agent sessions survive, and
+the next run on it, such as a resume after review, starts it again. That run
+waits for the pod to start, on the claims it kept even if
+`agent.pvc.singleVolume` was switched since. Run-scoped pods are never
+released, because their claims are deleted with them.
+
 Bare pods use ephemeral storage. StatefulSets must support
 `persistentVolumeClaimRetentionPolicy`. Optio checks the stored policy
 before starting a dedicated pod and requests deletion of its home and

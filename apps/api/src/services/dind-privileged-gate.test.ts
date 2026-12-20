@@ -56,6 +56,9 @@ function managerWith(opts: {
   const core = {
     readNamespacedService: vi.fn(async () => ({})),
     deleteNamespacedService: vi.fn(async () => ({})),
+    readNamespacedPersistentVolumeClaim: vi.fn(async () => {
+      throw notFound();
+    }),
   };
   const manager = Object.create(K8sWorkloadManager.prototype) as K8sWorkloadManager;
   Object.assign(manager, { namespace: "optio", appsApi: apps, coreApi: core });
