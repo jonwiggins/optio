@@ -41,8 +41,16 @@
  * skipped, so it is asked about once and never counts against the limit.
  */
 import { and, eq, gt, inArray, lte, sql } from "drizzle-orm";
-import { TaskState, parseIntEnv, roundTripSettings, roundTripSupport } from "@optio/shared";
 import {
+  TaskState,
+  featureAllows,
+  parseRepoUrl,
+  parseIntEnv,
+  roundTripSettings,
+  roundTripSupport,
+} from "@optio/shared";
+import {
+  atMentions,
   getTicketRoundTrip,
   gitLabRoundTripConfig,
   parseTicketTime,
@@ -54,6 +62,14 @@ import {
 import { db } from "../db/client.js";
 import { tasks, type ticketProviders, ticketWritebacks } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { mentionsUser } from "./gitlab-bot/commands.js";
+import {
+  botHosts,
+  botIdentity,
+  botSettings,
+  githubBotIdentity,
+  isNamedHost,
+} from "./gitlab-bot/settings.js";
 import * as taskService from "./task-service.js";
 import { ensureRoundTripSince, followUpFloor, roundTripMarks } from "./ticket-round-trip-marks.js";
 import {
@@ -86,9 +102,9 @@ export function mentionedInstruction(
   roundTrip: TicketRoundTrip,
 ): string | null {
   const text = body.trim();
-  const slash = text.match(/^\/optio\b[:,]?\s*([\s\S]*)$/i);
+  const slash = text.match(/^\/optio(?=$|[\s:,])[:,]?\s*([\s\S]*)$/i);
   if (slash) return slash[1].trim() || text;
-  if (/(^|[^\w@])@optio\b/i.test(text)) return text;
+  if (atMentions(text, "optio")) return text;
   return roundTrip.mentionsAccount(text, account) ? text : null;
 }
 
@@ -208,6 +224,8 @@ function waitingPage(
     .select({
       id: tasks.id,
       state: tasks.state,
+      repoUrl: tasks.repoUrl,
+      workspaceId: tasks.workspaceId,
       createdAt: tasks.createdAt,
       prUrl: tasks.prUrl,
       sessionId: tasks.sessionId,
@@ -307,6 +325,20 @@ export async function pollTicketFollowUps(
   return resumed;
 }
 
+/** Reserve bot commands even if the poll beats delivery of the webhook. */
+async function issueBot(source: string, task: Awaited<ReturnType<typeof waitingTasks>>[number]) {
+  if (source !== "github" && source !== "gitlab") return null;
+  if (!featureAllows("gitPlatforms", source)) return null;
+  const settings = await botSettings(source);
+  if (!settings.enabled) return null;
+  if (source === "github") {
+    return (await githubBotIdentity("https://api.github.com", settings)).identity;
+  }
+  const repo = task.repoUrl && parseRepoUrl(task.repoUrl, "gitlab");
+  if (!repo || !isNamedHost(repo.host, await botHosts())) return null;
+  return (await botIdentity(repo.apiBaseUrl, task.workspaceId, settings)).identity;
+}
+
 async function resumeFromComments(
   provider: ProviderRow,
   config: Record<string, unknown>,
@@ -344,7 +376,10 @@ async function resumeFromComments(
   // A service that says per author who may change the project (GitLab). A
   // comment it refuses is taken as skipped, so it is asked about once, and
   // never counts against the limit.
-  if (rt.mayInstruct) {
+  const bot = candidates.some((c) => c.body.includes("@"))
+    ? await issueBot(provider.source, task)
+    : null;
+  if (rt.mayInstruct || bot) {
     const verdicts = new Map<string, Promise<boolean>>();
     const may = (c: (typeof candidates)[number]) => {
       const who = c.author.accountId ?? c.author.name ?? "";
@@ -353,7 +388,8 @@ async function resumeFromComments(
     };
     const allowed: typeof candidates = [];
     for (const c of candidates) {
-      if (await may(c)) {
+      const botCommand = bot && mentionsUser(c.body, bot.username);
+      if (!botCommand && (!rt.mayInstruct || (await may(c)))) {
         allowed.push(c);
         continue;
       }
@@ -362,7 +398,11 @@ async function resumeFromComments(
         event: "follow_up",
         key: `${task.id}:follow_up:${c.id}`,
         status: "skipped",
-        details: { author: authorName(c), commentId: c.id, notAllowed: true },
+        details: {
+          author: authorName(c),
+          commentId: c.id,
+          ...(botCommand ? { botCommand: true } : { notAllowed: true }),
+        },
       });
     }
     candidates = allowed;

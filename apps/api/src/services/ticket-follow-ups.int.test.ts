@@ -519,6 +519,10 @@ describe("the rules, without Jira", () => {
       "[~optio-bot] add a test",
     );
     expect(mentionedInstruction("email me at x@optio.corp", me, jiraRoundTrip)).toBeNull();
+    for (const text of ["@optio-bot do it", "@optio.team do it", "/optio-extra do it"]) {
+      expect(mentionedInstruction(text, me, jiraRoundTrip)).toBeNull();
+    }
+    expect(mentionedInstruction("Thanks @Optio.", me, jiraRoundTrip)).toBe("Thanks @Optio.");
     expect(mentionedInstruction("optional", me, jiraRoundTrip)).toBeNull();
   });
 
