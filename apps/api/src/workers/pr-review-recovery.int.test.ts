@@ -132,6 +132,7 @@ it.each(["oauth-token", "max-subscription", "api-key"])(
       expect(env.OPENAI_API_KEY).toBe("synthetic-openai");
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
       expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(env.EXPLICIT_WORK_ENV).toBe("synthetic-app");
     }
     expect(getCachedTokenValidation).not.toHaveBeenCalled();
     expect(getClaudeAuthToken).not.toHaveBeenCalled();

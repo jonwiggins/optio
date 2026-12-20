@@ -16,7 +16,12 @@ import {
   environmentOptions,
 } from "./agent-environment-service.js";
 import { logger } from "../logger.js";
-import { createConnection, seedBuiltInProviders, updateConnection } from "./connection-service.js";
+import {
+  createConnection,
+  createProvider,
+  seedBuiltInProviders,
+  updateConnection,
+} from "./connection-service.js";
 import { createMcpServer } from "./mcp-server-service.js";
 import * as secretService from "./secret-service.js";
 import { controllerGrantKey } from "./controller-auth.js";
@@ -673,6 +678,25 @@ describe("buildAgentEnvironment", () => {
       },
       w.ws.id,
     );
+    const gateway = await createProvider({
+      slug: `gateway-${uniq()}`,
+      name: "LiteLLM gateway",
+      type: "http",
+      requiredSecrets: [],
+      shellEnv: {
+        ANTHROPIC_BASE_URL: "http://litellm:4000",
+        GATEWAY_TOKEN: "{{GATEWAY_TOKEN}}",
+      },
+    });
+    await createConnection(
+      {
+        name: "Gateway",
+        providerSlug: gateway.slug,
+        config: {},
+        assignments: [{ repoId: null }],
+      },
+      w.ws.id,
+    );
     const input = {
       agentType: "claude-code",
       repoUrl: null,
@@ -714,9 +738,13 @@ describe("buildAgentEnvironment", () => {
       AWS_ACCESS_KEY_ID: "AKIA",
       AWS_SECRET_ACCESS_KEY: "sec",
       AWS_REGION: "eu-west-1",
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
     });
-    // A pod reading untrusted input gets no shell env and no credentials.
-    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({});
+    // A pod reading untrusted input gets only literal shell env (a gateway
+    // base URL), never a value rendered from config or a secret.
+    expect(await connectionShellEnv({ ...input, connectionSecrets: false })).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+    });
     const untrusted = await build({ ...input, connectionSecrets: false });
     expect(JSON.stringify(filesOf(untrusted))).not.toContain("pyl_t");
 
@@ -729,7 +757,9 @@ describe("buildAgentEnvironment", () => {
       command: "uvx",
       env: { AWS_ACCESS_KEY_ID: "AKIA", AWS_REGION: "eu-west-1" },
     });
-    expect(await connectionShellEnv(input)).toEqual({});
+    expect(await connectionShellEnv(input)).toEqual({
+      ANTHROPIC_BASE_URL: "http://litellm:4000",
+    });
     expect(pylon.id).toBeDefined();
   });
 

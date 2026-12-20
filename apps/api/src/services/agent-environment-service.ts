@@ -290,18 +290,27 @@ async function templateLookup(
 /**
  * The vars a work's connections export into the agent's own shell (the
  * provider's `shellEnv`, for connections that export it): rendered from the
- * connection's values, a var left out when nothing fills it. None for a pod
- * reading untrusted input. Workers spread this last, so a connection's
- * `AWS_*` beats the deployment's.
+ * connection's values, a var left out when nothing fills it. A pod reading
+ * untrusted input gets only the literal vars (no `{{...}}` templates). Workers
+ * spread this last, so a connection's `AWS_*` beats the deployment's.
  */
 export async function connectionShellEnv(
   input: AgentEnvironmentInput,
 ): Promise<Record<string, string>> {
-  if (!input.agentType || input.connectionSecrets === false) return {};
+  if (!input.agentType) return {};
+  const untrusted = input.connectionSecrets === false;
   const conns = await connectionsFor({ ...input, agentType: input.agentType });
   const env: Record<string, string> = {};
   for (const conn of conns) {
     if (!conn.shellEnv || !conn.exportShellEnv) continue;
+    if (untrusted) {
+      for (const [name, value] of Object.entries(conn.shellEnv)) {
+        if (value.includes("{{")) continue;
+        if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;
+        env[name] = value;
+      }
+      continue;
+    }
     const lookup = await templateLookup(conn, Object.values(conn.shellEnv), input);
     for (const [name, value] of Object.entries(renderEnvTemplates(conn.shellEnv, lookup))) {
       if (!VALID_ENV_NAME.test(name) || isReservedPodEnvName(name)) continue;
