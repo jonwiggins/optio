@@ -1698,6 +1698,9 @@ export const prReviews = pgTable(
     userEngaged: boolean("user_engaged").notNull().default(false),
     autoSubmitted: boolean("auto_submitted").notNull().default(false),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    submitClaimToken: text("submit_claim_token"),
+    submitClaimExpiresAt: timestamp("submit_claim_expires_at", { withTimezone: true }),
+    submitClaimFromState: text("submit_claim_from_state"),
     errorMessage: text("error_message"),
     createdBy: uuid("created_by"),
     // Control plane — same shape as tasks/workflow_runs.

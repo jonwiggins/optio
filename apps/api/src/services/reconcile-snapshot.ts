@@ -804,6 +804,8 @@ async function buildPrReviewStatus(row: typeof prReviews.$inferSelect): Promise<
     summary: row.summary ?? null,
     fileComments: row.fileComments ?? null,
     submittedAt: row.submittedAt ?? null,
+    submitClaimToken: row.submitClaimToken ?? null,
+    submitClaimExpiresAt: row.submitClaimExpiresAt ?? null,
     errorMessage: row.errorMessage ?? null,
     controlIntent:
       row.controlIntent === "cancel" || row.controlIntent === "rereview" ? row.controlIntent : null,
