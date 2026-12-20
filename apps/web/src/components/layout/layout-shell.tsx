@@ -17,6 +17,7 @@ import { ThemedToaster } from "./themed-toaster";
 import { OptioChatPanel } from "@/components/optio-chat";
 import { PushSwRegistrar } from "@/components/notifications/push-sw-registrar";
 import { GlobalAuthProvider } from "./global-auth-banner";
+import { AgentWorkPausedBanner } from "./agent-work-paused-banner";
 import { NoWorkspace } from "./no-workspace";
 import { useCurrentUserStore } from "@/hooks/use-current-user";
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
@@ -112,6 +113,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
       ) : (
         <div className="flex flex-col h-dvh" style={{ height: "var(--app-height, 100dvh)" }}>
           <GlobalAuthProvider>
+            <AgentWorkPausedBanner />
             <div className="flex flex-1 min-h-0">
               {/* Mobile overlay */}
               {sidebarOpen && (

@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
+  listDiscoverableWorkspaces: vi.fn().mockResolvedValue({ workspaces: [] }),
   createWorkspace: vi.fn(),
   switchWorkspace: vi.fn(),
   getDeploymentSettings: vi.fn(),

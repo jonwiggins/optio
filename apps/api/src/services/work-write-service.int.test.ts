@@ -10,7 +10,7 @@ import { and, eq } from "drizzle-orm";
 import type { WorkSpec } from "@optio/shared";
 import { getWebhookTriggerByPath, updateTrigger, deleteTrigger } from "./trigger-service.js";
 import { sealPlaintextTriggerKeys } from "./trigger-signing-keys.js";
-import { triggerSecretDigest } from "../utils/webhook-signature.js";
+import { verifyTriggerSecret } from "../utils/webhook-signature.js";
 import { db } from "../db/client.js";
 import {
   persistentAgents,
@@ -503,9 +503,10 @@ describe("settings", () => {
     expect(created.trigger?.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const [trigger] = await triggersOf(created.id);
     expect(trigger.id).toBe(created.trigger!.id);
+    expect(await verifyTriggerSecret(created.trigger?.secret, trigger.config?.secret)).toBe(true);
     expect(trigger.config).toEqual({
       events: ["issue.created"],
-      secret: triggerSecretDigest(created.trigger!.secret!),
+      secret: expect.objectContaining({ algorithm: "scrypt-v1" }),
     });
 
     // The form saves what it read: the redacted config (`hasSecret`, no secret).
@@ -523,7 +524,7 @@ describe("settings", () => {
     expect(saved.id).toBe(trigger.id);
     expect(saved.config).toEqual({
       events: ["issue.updated"],
-      secret: triggerSecretDigest(created.trigger!.secret!),
+      secret: trigger.config?.secret,
     });
 
     // Moving the When to Pylon from something else mints a fresh secret, returned once.
@@ -539,7 +540,12 @@ describe("settings", () => {
     expect(moved.trigger?.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
     const [movedTrigger] = await triggersOf(other.id);
     expect(movedTrigger.type).toBe("pylon");
-    expect(movedTrigger.config).toEqual({ secret: triggerSecretDigest(moved.trigger!.secret!) });
+    expect(movedTrigger.config).toEqual({
+      secret: expect.objectContaining({ algorithm: "scrypt-v1" }),
+    });
+    expect(await verifyTriggerSecret(moved.trigger?.secret, movedTrigger.config?.secret)).toBe(
+      true,
+    );
   });
 });
 

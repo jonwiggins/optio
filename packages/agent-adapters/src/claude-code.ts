@@ -1,7 +1,7 @@
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, parseAllLines } from "./types.js";
 
 export class ClaudeCodeAdapter implements AgentAdapter {
   readonly type = "claude-code";
@@ -120,8 +120,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   createResultParser(): AgentResultParser {
     // Match both GitHub PR URLs and GitLab MR URLs (web URLs only, not API URLs)
-    const pr = firstMatch(
-      /https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
+    const pr = firstPrMatch(
+      /^https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
     );
     // Cost: take the LAST total_cost_usd, not the first. In stream-json mode a
     // multi-turn run (mid-task user messages) emits a `result` event PER TURN,

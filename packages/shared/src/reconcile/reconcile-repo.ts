@@ -402,6 +402,14 @@ function decideFailed(snapshot: WorldSnapshot): RepoAction {
   return { kind: "noop", reason: "failed_no_pr" };
 }
 
+/**
+ * What the deployment's merge confirmation adds to the auto-merge path
+ * (work/auto-merge.ts): a setting a person confirmed. With it off, nothing.
+ */
+function autoMergeAllowed(settings: WorldSnapshot["settings"]): boolean {
+  return settings.mergeConfirmationRequired !== true || settings.autoMergeConfirmed === true;
+}
+
 function decideSettledPr(
   pr: NonNullable<WorldSnapshot["pr"]>,
   status: RepoRunStatus,
@@ -551,7 +559,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "launchReview", reason: "on_pr_launch_review" };
   }
 
-  // Auto-merge path.
+  // Auto-merge path. With the deployment's merge confirmation on, only a
+  // setting a person confirmed (the checkbox AND the dialog) merges.
   const checksOk = pr.checksStatus === "passing" || pr.checksStatus === "none";
   if (
     checksOk &&
@@ -562,6 +571,7 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     pr.reviewStatus !== "changes_requested" &&
     (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
       (!!pr.headSha && pr.headApproved === true)) &&
+    autoMergeAllowed(snapshot.settings) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {

@@ -63,6 +63,9 @@ export async function createTask(
     podSecrets?: string[] | null;
     /** What it changes about the repo's agent environment; null = the repo's. */
     settings?: WorkSettings | null;
+    /** When / by whom a person confirmed `autoMerge: true` (shared work/auto-merge.ts). */
+    autoMergeConfirmedAt?: Date | null;
+    autoMergeConfirmedBy?: string | null;
   },
 ) {
   if (input.id) {
@@ -100,6 +103,10 @@ export async function createTask(
       settings: input.settings ?? null,
       autoResume: input.autoResume ?? null,
       autoMerge: input.autoMerge ?? null,
+      // Kept only with merging on (the reconciler reads it while the
+      // deployment's merge confirmation is on).
+      autoMergeConfirmedAt: input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
+      autoMergeConfirmedBy: input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
       workId: input.workId ?? null,
     })
     .returning();
@@ -157,6 +164,8 @@ export async function submitTask(
     ownerUserId?: string | null;
     podSecrets?: string[] | null;
     settings?: WorkSettings | null;
+    autoMergeConfirmedAt?: Date | null;
+    autoMergeConfirmedBy?: string | null;
     dependsOn?: string[];
   },
   userId?: string,
@@ -606,9 +615,19 @@ async function announceTransition(written: WrittenTransition) {
     (task.ticketSource === "github" || task.ticketSource === "gitlab") &&
     task.ticketExternalId
   ) {
-    closeIssue(task.repoUrl, task.ticketExternalId, task.prUrl).catch((err) =>
+    closeIssue(task.repoUrl, task.ticketExternalId, task.prUrl, task.workspaceId).catch((err) =>
       logger.warn({ err, taskId: id }, "Failed to close linked issue"),
     );
+  }
+
+  // The ticket round trip: the ticket hears how its work goes (ticket-writeback.ts;
+  // nothing unless the provider's round trip is on).
+  if (task.ticketSource && task.ticketExternalId) {
+    import("./ticket-writeback.js")
+      .then(({ onTicketWorkTransition }) =>
+        onTicketWorkTransition({ taskId: id, toState, trigger, at: updatedTask.updatedAt }),
+      )
+      .catch((err) => logger.warn({ err, taskId: id }, "Failed to write back to the ticket"));
   }
 
   // Dispatch webhook notifications for relevant state changes
@@ -649,6 +668,11 @@ async function announceTransition(written: WrittenTransition) {
   import("./glance-service.js")
     .then(({ onTaskTransition }) => onTaskTransition(updated[0], toState))
     .catch((err) => logger.warn({ err, taskId: id }, "Failed to send native push notification"));
+
+  // The result of work an @-mention started goes back to its thread (services/gitlab-bot/).
+  import("./gitlab-bot/outcome.js")
+    .then(({ onMentionedTaskTransition }) => onMentionedTaskTransition(id, toState))
+    .catch((err) => logger.warn({ err, taskId: id }, "Failed to post the run's result"));
 
   // Handle task dependency graph: unblock dependents on completion, cascade on failure
   if (toState === TaskState.COMPLETED) {
@@ -718,9 +742,17 @@ async function announceTransition(written: WrittenTransition) {
     .catch((err) => logger.warn({ err, taskId: id }, "Failed to enqueue reconcile"));
 }
 
-async function closeIssue(repoUrl: string, issueNumber: string, prUrl?: string | null) {
+async function closeIssue(
+  repoUrl: string,
+  issueNumber: string,
+  prUrl?: string | null,
+  workspaceId?: string | null,
+) {
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
-  const { platform, ri } = await getGitPlatformForRepo(repoUrl, { server: true });
+  const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
+    server: true,
+    workspaceId: workspaceId ?? null,
+  });
 
   // Post completion comment
   const comment = prUrl

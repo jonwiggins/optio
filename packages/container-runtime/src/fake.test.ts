@@ -335,11 +335,11 @@ describe("FakeContainerRuntime", () => {
         "[[mock:pr]]",
         makeSpec({ env: { OPTIO_REPO_URL: "https://github.com/acme/widgets" } }),
       );
-      expect(first.some((l) => l.includes("https://github.com/acme/widgets/pull/1"))).toBe(true);
+      expect(first).toContain("Opened pull request: https://github.com/acme/widgets/pull/1");
 
       // No OPTIO_REPO_URL in the spec env → default mock repo, counter at 2.
       const second = await runAgent(runtime, "[[mock:pr]]");
-      expect(second.some((l) => l.includes("https://github.com/mock/repo/pull/2"))).toBe(true);
+      expect(second).toContain("Opened pull request: https://github.com/mock/repo/pull/2");
     });
   });
 

@@ -46,14 +46,17 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 function inPod(lines: string[], env: Record<string, string> = {}): string {
+  // The generated shell contains literal absolute paths, including quoted paths.
+  if (!/^[/a-zA-Z0-9_.-]+$/.test(root)) throw new Error("Unsupported fixture directory");
   const script = ["set -e", `cd /workspace/repo`, `git fetch -q origin`, ...lines]
     .join("\n")
     .replaceAll("/workspace/", `${root}/workspace/`)
     .replaceAll("/home/agent/", `${root}/home/agent/`);
-  return execFileSync("bash", ["-c", script], {
+  return execFileSync("bash", ["-s"], {
+    input: script,
     env: { ...gitEnv, ...env },
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: "pipe",
   });
 }
 
