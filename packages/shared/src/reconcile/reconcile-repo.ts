@@ -568,25 +568,29 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "autoMergePr", reason: "auto_merge_ready" };
   }
 
-  // Review requested changes (edge-triggered on status OR headSha change).
-  // A new review on a new commit is a new edge even if the aggregate status
-  // was already "changes_requested" from a prior review on an older commit.
+  // Review requested changes (edge-triggered on status or reviewed commit).
+  // A new change request on a different commit is a new edge even if the
+  // aggregate status was already "changes_requested".
+  const rejectedSha = pr.rejectedCommitSha ?? null;
   const reviewChanged =
     pr.reviewStatus === "changes_requested" &&
     (prev.review !== "changes_requested" ||
-      (!!pr.headSha && !!status.prReviewHeadSha && pr.headSha !== status.prReviewHeadSha));
+      (!!rejectedSha && status.prReviewHeadSha !== null && rejectedSha !== status.prReviewHeadSha));
   if (reviewChanged) {
+    const statusPatch: Partial<RepoRunStatus> = { prReviewStatus: "changes_requested" };
+    if (rejectedSha) statusPatch.prReviewHeadSha = rejectedSha;
     if (autoResumeAllowed) {
       return {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
+        statusPatch,
       };
     }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
-      statusPatch: { prReviewStatus: "changes_requested" },
+      statusPatch,
       trigger: "review_changes_requested",
       reason: "review_changes_needs_attention",
     };
@@ -598,7 +602,9 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   if (prev.checks !== effectiveChecks) patch.prChecksStatus = effectiveChecks;
   if (prev.review !== pr.reviewStatus) patch.prReviewStatus = pr.reviewStatus;
   if (status.prState !== pr.state) patch.prState = pr.state;
-  if (pr.headSha && pr.headSha !== status.prReviewHeadSha) patch.prReviewHeadSha = pr.headSha;
+  if (rejectedSha && rejectedSha !== status.prReviewHeadSha) {
+    patch.prReviewHeadSha = rejectedSha;
+  }
   if (Object.keys(patch).length > 0) {
     return {
       kind: "patchStatus",

@@ -36,17 +36,23 @@ export function determineCheckStatus(
 
 /** Determine a PR's review status from its reviews (GitHub, or GitLab's as getReviews reads them). */
 export function determineReviewStatus(
-  reviews: { state: string; body?: string; author?: string }[],
+  reviews: { state: string; body?: string; author?: string; commitId?: string }[],
 ): {
   status: string;
   comments: string;
+  rejectedCommitSha: string | null;
 } {
-  if (reviews.length === 0) return { status: "none", comments: "" };
+  if (reviews.length === 0) {
+    return { status: "none", comments: "", rejectedCommitSha: null };
+  }
   // Each reviewer's latest say counts, as the merge guard reads it
   // (hasChangesRequested): a later approval by someone else does not clear
   // an open change request, or the PR would be sent to merge, refused there,
   // and never resumed.
-  const latest = new Map<string | undefined, { state: string; body?: string }>();
+  const latest = new Map<
+    string | undefined,
+    { state: string; body?: string; author?: string; commitId?: string }
+  >();
   for (const r of reviews) {
     if (r.state === "COMMENTED") continue;
     latest.delete(r.author);
@@ -60,14 +66,18 @@ export function determineReviewStatus(
         .map((r) => r.body ?? "")
         .filter(Boolean)
         .join("\n\n"),
+      // Map order follows review order: the last open request is the latest.
+      rejectedCommitSha: open[open.length - 1].commitId ?? null,
     };
   }
   const substantive = reviews.filter((r) => r.state !== "COMMENTED" && r.state !== "DISMISSED");
   if (substantive[substantive.length - 1]?.state === "APPROVED") {
-    return { status: "approved", comments: "" };
+    return { status: "approved", comments: "", rejectedCommitSha: null };
   }
-  if (reviews.some((r) => r.state === "COMMENTED")) return { status: "pending", comments: "" };
-  return { status: "none", comments: "" };
+  if (reviews.some((r) => r.state === "COMMENTED")) {
+    return { status: "pending", comments: "", rejectedCommitSha: null };
+  }
+  return { status: "none", comments: "", rejectedCommitSha: null };
 }
 
 export const prWatcherQueue = new Queue("pr-watcher", { ...bullmqOpts });
@@ -180,7 +190,6 @@ export async function pollPrs(): Promise<void> {
         prNumber,
         prState: prData.merged ? "merged" : prData.state,
         prReviewStatus: reviewStatus,
-        prReviewHeadSha: prData.headSha ?? null,
         updatedAt: new Date(),
       };
       if (reviewComments) {

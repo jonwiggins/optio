@@ -42,6 +42,7 @@ function makeStatus(overrides: Partial<RepoRunStatus> = {}): RepoRunStatus {
     prChecksStatus: null,
     prReviewStatus: null,
     prReviewComments: null,
+    prReviewHeadSha: null,
     containerId: null,
     sessionId: null,
     worktreeState: null,
@@ -1147,112 +1148,140 @@ describe("review precedence over auto-merge", () => {
   });
 });
 
-describe("reconcileRepo — review on new commits (headSha change)", () => {
+describe("reconcileRepo — review on new commits (reviewed commit change)", () => {
   const openedStatus = (o: Partial<RepoRunStatus> = {}): Partial<RepoRunStatus> => ({
     state: TaskState.PR_OPENED,
     prUrl: "https://github.com/acme/repo/pull/1",
     prNumber: 1,
     ...o,
   });
+  const autoResumeOn = {
+    stallThresholdMs: 300_000,
+    autoMerge: false,
+    cautiousMode: false,
+    autoResume: true,
+    reviewEnabled: false,
+    reviewTrigger: null,
+    offPeakOnly: false,
+    offPeakActive: false,
+    hasReviewSubtask: false,
+    maxAutoResumes: 10,
+    recentAutoResumeCount: 0,
+  };
 
-  it("resumes when a new review arrives on a new commit even if status was already changes_requested", () => {
+  it("resumes when a new review requests changes on a different commit than the handled one", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "old-sha" }),
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
       {
-        pr: makePr({ reviewStatus: "changes_requested", headSha: "new-sha" }),
-        settings: {
-          stallThresholdMs: 300_000,
-          autoMerge: false,
-          cautiousMode: false,
-          autoResume: true,
-          reviewEnabled: false,
-          reviewTrigger: null,
-          offPeakOnly: false,
-          offPeakActive: false,
-          hasReviewSubtask: false,
-          maxAutoResumes: 10,
-          recentAutoResumeCount: 0,
-        },
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          rejectedCommitSha: "review-commit-2",
+          headSha: "head-2",
+        }),
+        settings: autoResumeOn,
       },
     );
     const action = reconcileRepo(s);
-    expect(action.kind).toBe("resumeAgent");
-    if (action.kind === "resumeAgent") expect(action.resumeReason).toBe("review");
+    expect(action).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewHeadSha: "review-commit-2",
+      },
+    });
   });
 
-  it("does not resume when status is changes_requested and headSha unchanged (same review)", () => {
+  it("does not resume when the agent pushes a new head but the review commit is unchanged", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "same-sha" }),
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
       {
-        pr: makePr({ reviewStatus: "changes_requested", headSha: "same-sha" }),
-        settings: {
-          stallThresholdMs: 300_000,
-          autoMerge: false,
-          cautiousMode: false,
-          autoResume: true,
-          reviewEnabled: false,
-          reviewTrigger: null,
-          offPeakOnly: false,
-          offPeakActive: false,
-          hasReviewSubtask: false,
-          maxAutoResumes: 10,
-          recentAutoResumeCount: 0,
-        },
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          rejectedCommitSha: "review-commit-1",
+          headSha: "head-2",
+        }),
+        settings: autoResumeOn,
       },
     );
     expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("does not resume a legacy row with a NULL stored commit, and backfills it", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          rejectedCommitSha: "review-commit-2",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    const action = reconcileRepo(s);
+    expect(action).not.toMatchObject({ kind: "resumeAgent" });
+    expect(action).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: expect.objectContaining({ prReviewHeadSha: "review-commit-2" }),
+    });
+  });
+
+  it("takes the status edge when the previous status was not changes_requested", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "review-commit-1" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          rejectedCommitSha: "review-commit-2",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewHeadSha: "review-commit-2",
+      },
+    });
   });
 
   it("does not resume when headSha changes but review status is not changes_requested", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "old-sha" }),
+      openedStatus({ prReviewStatus: "approved", prReviewHeadSha: "review-commit-1" }),
       {
         pr: makePr({ reviewStatus: "approved", headSha: "new-sha" }),
-        settings: {
-          stallThresholdMs: 300_000,
-          autoMerge: false,
-          cautiousMode: false,
-          autoResume: true,
-          reviewEnabled: false,
-          reviewTrigger: null,
-          offPeakOnly: false,
-          offPeakActive: false,
-          hasReviewSubtask: false,
-          maxAutoResumes: 10,
-          recentAutoResumeCount: 0,
-        },
+        settings: autoResumeOn,
       },
     );
     expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
   });
 
-  it("requests attention when autoResume is off and headSha changed", () => {
+  it("requests attention and persists the new review commit when autoResume is off", () => {
     const s = snapshot(
       {},
-      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "old-sha" }),
+      openedStatus({ prReviewStatus: "changes_requested", prReviewHeadSha: "review-commit-1" }),
       {
-        pr: makePr({ reviewStatus: "changes_requested", headSha: "new-sha" }),
-        settings: {
-          stallThresholdMs: 300_000,
-          autoMerge: false,
-          cautiousMode: false,
-          autoResume: false,
-          reviewEnabled: false,
-          reviewTrigger: null,
-          offPeakOnly: false,
-          offPeakActive: false,
-          hasReviewSubtask: false,
-          maxAutoResumes: 10,
-          recentAutoResumeCount: 0,
-        },
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          rejectedCommitSha: "review-commit-2",
+        }),
+        settings: { ...autoResumeOn, autoResume: false },
       },
     );
     expect(reconcileRepo(s)).toMatchObject({
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewHeadSha: "review-commit-2",
+      },
     });
   });
 });

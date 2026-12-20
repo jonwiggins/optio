@@ -366,3 +366,79 @@ describe("what the row shows after a watcher tick", () => {
     });
   });
 });
+
+describe("a review on a new commit, seen by the watcher first", () => {
+  async function taskWithReviewState(prReviewHeadSha: string | null) {
+    const repo = await insertRepo({ autoResume: true, autoMerge: false, reviewEnabled: false });
+    pr.url = `${repo.repoUrl}/pull/42`;
+    pr.headSha = "head-2";
+    return insertTask({
+      repoUrl: repo.repoUrl,
+      state: "pr_opened",
+      prUrl: pr.url,
+      prChecksStatus: "pending",
+      prReviewStatus: "changes_requested",
+      prReviewHeadSha,
+    });
+  }
+
+  it("leaves the stored review commit to the reconciler, which resumes on a new commit", async () => {
+    const task = await taskWithReviewState("review-commit-1");
+    git.getReviews.mockResolvedValue([
+      {
+        author: "alice",
+        state: "CHANGES_REQUESTED",
+        body: "Fix again",
+        commitId: "review-commit-2",
+      },
+    ]);
+
+    await reconciler.pause();
+    await pollPrs();
+    expect(await rowOf(task.id)).toMatchObject({
+      prReviewStatus: "changes_requested",
+      prReviewHeadSha: "review-commit-1",
+    });
+    reconciler.resume();
+    await settled();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewHeadSha: "review-commit-2",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain("Fix again");
+  });
+
+  it("does not resume when only the PR head moved and the review commit is unchanged", async () => {
+    const task = await taskWithReviewState("review-commit-1");
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", commitId: "review-commit-1" },
+    ]);
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewHeadSha: "review-commit-1",
+    });
+    expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+
+  it("backfills a legacy NULL stored commit without resuming", async () => {
+    const task = await taskWithReviewState(null);
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", commitId: "review-commit-2" },
+    ]);
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewHeadSha: "review-commit-2",
+    });
+    expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+});

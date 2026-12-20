@@ -1052,6 +1052,57 @@ describe("reconcile-executor", () => {
         expect.any(Object),
       );
     });
+
+    it("persists the action's statusPatch before transitioning", async () => {
+      const chain = chainable([{ id: "task-1" }]);
+      mockDbUpdate.mockReturnValue(chain);
+      mockTransitionTask.mockResolvedValue({ id: "task-1" });
+      const snap = repoSnapshot();
+      if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
+      snap.run.status.state = TaskState.PR_OPENED;
+      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: {
+          prReviewStatus: "changes_requested",
+          prReviewHeadSha: "review-commit-2",
+        },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("applied");
+      expect(chain.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prReviewStatus: "changes_requested",
+          prReviewHeadSha: "review-commit-2",
+        }),
+      );
+      expect(mockTransitionTask).toHaveBeenCalledWith(
+        "task-1",
+        TaskState.QUEUED,
+        "auto_resume_review",
+      );
+    });
+
+    it("returns stale without resuming when the statusPatch CAS fails", async () => {
+      mockDbUpdate.mockReturnValue(chainable([]));
+      const snap = repoSnapshot();
+      if (snap.run.kind !== "repo") throw new Error("fixture mismatch");
+      snap.run.status.state = TaskState.PR_OPENED;
+      snap.run.status.prUrl = "https://github.com/acme/repo/pull/42";
+
+      const action: RepoAction = {
+        kind: "resumeAgent",
+        resumeReason: "review",
+        reason: "review_changes_auto_resume",
+        statusPatch: { prReviewHeadSha: "review-commit-2" },
+      };
+      const outcome = await executeAction(action, snap);
+      expect(outcome.status).toBe("stale");
+      expect(mockTransitionTask).not.toHaveBeenCalled();
+    });
   });
 
   describe("error paths", () => {

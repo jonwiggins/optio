@@ -415,6 +415,7 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
     headApproved: await hasHeadApproval(platform, ri, reviews, prData.headSha),
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
+    rejectedCommitSha: reviewResult.rejectedCommitSha,
     headSha: prData.headSha ?? null,
   };
 }
@@ -847,6 +848,7 @@ async function loadPrStatusForReview(row: typeof prReviews.$inferSelect): Promis
     checksStatus,
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
+    rejectedCommitSha: reviewResult.rejectedCommitSha,
     headSha: prData.headSha ?? null,
   };
 }

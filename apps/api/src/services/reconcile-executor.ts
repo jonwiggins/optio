@@ -440,7 +440,12 @@ async function applyResumeAgent(
   // as its agent starts, the PR still failing until the agent pushes, and a
   // row that still said "pending" would resume it again on every pass.
   const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
-  if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
+  const patch: Record<string, unknown> = { ...(consumed ?? {}), ...(action.statusPatch ?? {}) };
+  const stillCurrent =
+    Object.keys(patch).length > 0
+      ? await patchTaskIfVersionMatches(taskId, status.updatedAt, patch)
+      : await versionStillMatches("tasks", taskId, status.updatedAt);
+  if (!stillCurrent) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
   const { prompt, trigger, jobSuffix, freshSession } = buildResumeContext(action.resumeReason, {
@@ -883,6 +888,23 @@ async function recordObservedChecks(snapshot: WorldSnapshot): Promise<boolean> {
   return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, {
     prChecksStatus: snapshot.pr.checksStatus,
   });
+}
+
+/**
+ * Write a task patch only if the row is still at `version`, leaving the
+ * version alone (like `recordObservedChecks`) so the pass's later writes match.
+ */
+async function patchTaskIfVersionMatches(
+  taskId: string,
+  version: Date,
+  patch: Record<string, unknown>,
+): Promise<boolean> {
+  const rows = await db
+    .update(tasks)
+    .set({ ...patch, updatedAt: sql`${tasks.updatedAt}` })
+    .where(and(eq(tasks.id, taskId), updatedAtMatches(tasks.updatedAt, version)))
+    .returning({ id: tasks.id });
+  return rows.length > 0;
 }
 
 /**

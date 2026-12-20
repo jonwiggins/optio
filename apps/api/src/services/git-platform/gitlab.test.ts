@@ -893,6 +893,7 @@ describe("GitLabPlatform", () => {
       expect(determineReviewStatus(reviews)).toEqual({
         status: "changes_requested",
         comments: "Changes requested: the retry loop never ends",
+        rejectedCommitSha: null,
       });
       expect(String(mockFetch.mock.calls[1][0])).toBe(
         `https://gitlab.com/api/v4/projects/${projectId}/merge_requests/7/notes?sort=desc&order_by=created_at&per_page=100&page=1`,

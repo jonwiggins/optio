@@ -1,4 +1,4 @@
--- Adds pr_review_head_sha to repo_tasks so the reconciler can detect a new
--- review on a new commit even when the aggregate review status was already
--- "changes_requested" from a prior review on an older commit.
-ALTER TABLE repo_tasks ADD COLUMN IF NOT EXISTS pr_review_head_sha text;
+-- Records the commit SHA of the latest open changes-requested review the
+-- reconciler acted on, so a review on a different commit is a new edge even
+-- while the aggregate review status stays "changes_requested".
+ALTER TABLE "tasks" ADD COLUMN IF NOT EXISTS pr_review_head_sha text;
