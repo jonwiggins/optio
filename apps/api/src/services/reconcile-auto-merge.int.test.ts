@@ -307,6 +307,7 @@ describe("automatic merge with review requirements", () => {
       .where(eq(tasks.id, task.id));
     await pass(task.id);
     expect(git.mergePullRequest).not.toHaveBeenCalled();
+    expect(await db.select().from(tasks).where(eq(tasks.parentTaskId, task.id))).toHaveLength(0);
     git.getReviews.mockResolvedValue([approval]);
     await pass(task.id);
     expect(git.mergePullRequest).toHaveBeenCalledExactlyOnceWith(
@@ -315,6 +316,7 @@ describe("automatic merge with review requirements", () => {
       "squash",
       "head-a",
     );
+    expect(await db.select().from(tasks).where(eq(tasks.parentTaskId, task.id))).toHaveLength(0);
   });
 
   it("applies the registered review policy to a .git URL with task auto-merge enabled", async () => {

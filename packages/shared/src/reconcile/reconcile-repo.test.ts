@@ -746,6 +746,234 @@ describe("reconcileRepo — PR_OPENED", () => {
     expect(reconcileRepo(s).kind).toBe("launchReview");
   });
 
+  it("steady passing + no review for PR (catch-up, edge was missed) → launchReview", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        hasActiveReviewSubtask: false,
+        hasReviewForPr: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("launchReview");
+    if (action.kind === "launchReview") expect(action.reason).toBe("ci_passing_no_review_catchup");
+  });
+
+  it("steady passing + completed review subtask but no coverage → launchReview", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: true,
+        hasActiveReviewSubtask: false,
+        hasReviewForPr: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).toBe("launchReview");
+    if (action.kind === "launchReview") expect(action.reason).toBe("ci_passing_no_review_catchup");
+  });
+
+  it("steady passing + active review subtask → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: true,
+        hasActiveReviewSubtask: true,
+        hasReviewForPr: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
+  it("steady passing + catch-up already launched this passing episode (marker set) → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: true,
+        hasActiveReviewSubtask: false,
+        hasReviewForPr: false,
+        reviewCatchupDone: true,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
+  it("steady passing + review already covers PR → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        hasReviewForPr: true,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
+  it("steady passing + hasReviewForPr unset (legacy caller) → noop", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ checksStatus: "passing" }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+      },
+    });
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("launchReview");
+  });
+
+  function catchupSnapshot(overrides: {
+    pr?: Partial<PrStatus>;
+    status?: Partial<RepoRunStatus>;
+    settings?: Partial<WorldSnapshot["settings"]>;
+  }) {
+    return snapshot({}, openedStatus({ prChecksStatus: "passing", ...overrides.status }), {
+      pr: makePr({ checksStatus: "passing", ...overrides.pr }),
+      settings: {
+        stallThresholdMs: 300_000,
+        autoMerge: false,
+        cautiousMode: false,
+        autoResume: false,
+        reviewEnabled: true,
+        reviewTrigger: "on_ci_pass",
+        offPeakOnly: false,
+        offPeakActive: false,
+        hasReviewSubtask: false,
+        hasActiveReviewSubtask: false,
+        hasReviewForPr: false,
+        reviewCatchupDone: false,
+        maxAutoResumes: 10,
+        recentAutoResumeCount: 0,
+        ...overrides.settings,
+      },
+    });
+  }
+
+  it("catch-up requires reviewEnabled", () => {
+    const s = catchupSnapshot({ settings: { reviewEnabled: false } });
+    expect(reconcileRepo(s).kind).not.toBe("launchReview");
+  });
+
+  it.each([null, "on_pr"] as const)(
+    "catch-up does not run with reviewTrigger %s",
+    (reviewTrigger) => {
+      const s = catchupSnapshot({ settings: { reviewTrigger } });
+      expect(reconcileRepo(s).kind).not.toBe("launchReview");
+    },
+  );
+
+  it.each(["pending", "failing", "none"] as const)(
+    "catch-up does not run while checks are %s",
+    (checksStatus) => {
+      const s = catchupSnapshot({
+        pr: { checksStatus },
+        status: { prChecksStatus: checksStatus === "pending" ? "pending" : checksStatus },
+      });
+      expect(reconcileRepo(s).kind).not.toBe("launchReview");
+    },
+  );
+
+  it.each([
+    [
+      "merged",
+      { pr: { merged: true, state: "merged" as const }, to: TaskState.COMPLETED },
+    ] as const,
+    ["closed", { pr: { state: "closed" as const }, to: TaskState.FAILED }] as const,
+  ])("a %s PR never triggers a catch-up", (_label, { pr, to }) => {
+    const s = catchupSnapshot({ pr, status: { prState: "open" } });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({ kind: "transition", to });
+  });
+
+  it("auto-merge takes precedence over review catch-up", () => {
+    const s = catchupSnapshot({
+      pr: { headSha: "head-a", headApproved: true },
+      settings: { autoMerge: true },
+    });
+    expect(reconcileRepo(s).kind).toBe("autoMergePr");
+  });
+
+  it("changes_requested auto-resume takes precedence over review catch-up", () => {
+    const s = catchupSnapshot({
+      pr: { reviewStatus: "changes_requested" },
+      settings: { autoResume: true },
+    });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({ kind: "resumeAgent", resumeReason: "review" });
+  });
+
+  it("changes_requested attention takes precedence over review catch-up", () => {
+    const s = catchupSnapshot({ pr: { reviewStatus: "changes_requested" } });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({
+      kind: "transition",
+      to: TaskState.NEEDS_ATTENTION,
+      trigger: "review_changes_requested",
+    });
+  });
+
   it("auto-merge when CI passing and no subtasks blocking", () => {
     const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
       pr: makePr({ checksStatus: "passing" }),
