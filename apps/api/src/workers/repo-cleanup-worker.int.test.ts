@@ -49,6 +49,7 @@ vi.mock("../services/repo-pool-service.js", async (importOriginal) => {
     listRepoPods: async () => fakePods.repoPods,
     reconcileActiveTaskCounts: async () => 0,
     cleanupIdleRepoPods: async () => 0,
+    releaseWaitingRepoPods: async () => 0,
   };
 });
 vi.mock("../services/workflow-pool-service.js", () => ({

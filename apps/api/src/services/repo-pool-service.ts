@@ -1317,6 +1317,57 @@ export async function cleanupIdleRepoPods(): Promise<number> {
 }
 
 /**
+ * Release repo pods whose tasks only wait on their PRs or on a person, once
+ * untouched for OPTIO_WAITING_REPO_POD_RELEASE_MS: the StatefulSet is
+ * deleted, its rows (`released`) and volume claims stay, and the next run on
+ * the pod makes it again under the same row. Off by default; a release a
+ * previous sweep left half done is finished either way. A run's own pod is
+ * never released: its claims are deleted with the StatefulSet. Returns how
+ * many pods were released.
+ */
+export async function releaseWaitingRepoPods(): Promise<number> {
+  const releaseMs = parseIntEnv("OPTIO_WAITING_REPO_POD_RELEASE_MS", 0);
+  const cutoff = releaseMs > 0 ? new Date(Date.now() - releaseMs) : null;
+  const bySet = new Map<string, RepoPod[]>();
+  for (const pod of await podPool.waitingPods(cutoff)) {
+    // Only a StatefulSet named the way the create path names it: the restore
+    // makes that one again (pickPod's `restore.workloadGone`).
+    const named = isolatedPodResource("optio-repo", pod.poolKey, pod.isolationKey ?? "");
+    if (!pod.statefulSetName || pod.statefulSetName !== named) continue;
+    bySet.set(pod.statefulSetName, [...(bySet.get(pod.statefulSetName) ?? []), pod]);
+  }
+
+  let released = 0;
+  for (const [stsName, pods] of bySet) {
+    try {
+      const manager = getWorkloadManager();
+      if (!(await manager.statefulSetKeepsClaims(stsName))) continue;
+      const done = await podPool.releaseRepoPods(pods, cutoff, async () => {
+        await manager.deleteStatefulSet(stsName);
+        // Foreground deletion may still be draining the pods: stay fenced
+        // until a sweep sees the StatefulSet gone.
+        if (!(await manager.statefulSetGone(stsName))) return false;
+        await deleteEnvoyConfigMap(`envoy-config-${stsName}`).catch(() => {});
+        for (const pod of pods) {
+          if (pod.podName) await deleteNetworkPolicy(pod.podName).catch(() => {});
+        }
+        return true;
+      });
+      if (done) {
+        logger.info(
+          { repoUrl: pods[0].poolKey, stsName, pods: pods.length },
+          "Released repo pods whose tasks wait (StatefulSet deleted, claims kept)",
+        );
+        released += pods.length;
+      }
+    } catch (err) {
+      logger.warn({ err, stsName }, "Failed to release repo pods whose tasks wait");
+    }
+  }
+  return released;
+}
+
+/**
  * List all repo pods.
  */
 export async function listRepoPods(): Promise<RepoPod[]> {

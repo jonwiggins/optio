@@ -6,7 +6,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
-import { agentPods } from "../db/schema.js";
+import { eq } from "drizzle-orm";
+import { agentPods, tasks } from "../db/schema.js";
 import { insertTask } from "../test-utils/integration/fixtures.js";
 
 const running = new Set<string>();
@@ -590,5 +591,270 @@ describe("slots and count repair", () => {
         vi.unstubAllEnvs();
       }
     }
+  });
+});
+
+// A repo pod whose tasks only wait on their PRs (or on a person) is
+// released: its StatefulSet goes, its row and volume claims stay, and the
+// next pick makes it again under the same row.
+describe("releasing repo pods whose tasks wait", () => {
+  const old = () => new Date(Date.now() - 60 * 60_000);
+  const cutoff = () => new Date(Date.now() - 60_000);
+
+  function stsPod(
+    poolKey: string,
+    over: Partial<typeof agentPods.$inferInsert> & { up?: boolean } = {},
+  ) {
+    return pod(poolKey, {
+      pool: "repo",
+      managedBy: "statefulset",
+      statefulSetName: `sts-${poolKey}`,
+      updatedAt: old(),
+      ...over,
+    });
+  }
+
+  it("lists a StatefulSet pod whose every preserved worktree waits on a PR or a person", async () => {
+    const k = nextKey();
+    const waiting = await stsPod(`${k}-a`);
+    const attention = await stsPod(`${k}-b`);
+    const withFailed = await stsPod(`${k}-c`);
+    const withQueued = await stsPod(`${k}-d`);
+    const withRecovery = await stsPod(`${k}-e`);
+    const plainIdle = await stsPod(`${k}-f`);
+    const recent = await stsPod(`${k}-g`, { updatedAt: new Date() });
+    const busy = await stsPod(`${k}-h`, { activeCount: 1 });
+    const bare = await pod(`${k}-i`, { pool: "repo", updatedAt: old() });
+    const preserved = { worktreeState: "preserved" } as const;
+    await insertTask({ ...preserved, state: "pr_opened", lastPodId: waiting.id });
+    await insertTask({ ...preserved, state: "completed", lastPodId: waiting.id });
+    await insertTask({ ...preserved, state: "needs_attention", lastPodId: attention.id });
+    await insertTask({ ...preserved, state: "pr_opened", lastPodId: withFailed.id });
+    await insertTask({ ...preserved, state: "failed", lastPodId: withFailed.id });
+    await insertTask({ ...preserved, state: "pr_opened", lastPodId: withQueued.id });
+    await insertTask({ state: "queued", lastPodId: withQueued.id });
+    await insertTask({
+      ...preserved,
+      state: "pr_opened",
+      recoveryRequired: true,
+      lastPodId: withRecovery.id,
+    });
+    await insertTask({ state: "completed", worktreeState: "removed", lastPodId: plainIdle.id });
+    for (const p of [recent, busy, bare]) {
+      await insertTask({ ...preserved, state: "pr_opened", lastPodId: p.id });
+    }
+
+    const ids = (await podPool.waitingPods(cutoff())).map((p) => p.id);
+    expect(ids).toContain(waiting.id);
+    expect(ids).toContain(attention.id);
+    for (const p of [withFailed, withQueued, withRecovery, plainIdle, recent, busy, bare]) {
+      expect(ids).not.toContain(p.id);
+    }
+    // Off (no cutoff): nothing is started, only a release left half done is finished.
+    expect((await podPool.waitingPods(null)).map((p) => p.id)).not.toContain(waiting.id);
+  });
+
+  it("releases every row of the StatefulSet, fenced against a run picking it meanwhile", async () => {
+    const k = nextKey();
+    const first = await stsPod(k);
+    const second = await stsPod(k, { instanceIndex: 1 });
+    await insertTask({ worktreeState: "preserved", state: "pr_opened", lastPodId: first.id });
+    await insertTask({
+      worktreeState: "preserved",
+      state: "needs_attention",
+      lastPodId: second.id,
+    });
+
+    const released = await podPool.releaseRepoPods([first, second], cutoff(), async () => {
+      expect(await podPool.acquireSlot(first.id)).toBeNull();
+      return true;
+    });
+
+    expect(released).toBe(true);
+    for (const p of [first, second]) {
+      expect(await podPool.getPod(p.id)).toMatchObject({
+        state: "released",
+        activeCount: 0,
+        podName: p.podName,
+      });
+    }
+  });
+
+  it("refuses while another row of the StatefulSet is not waiting", async () => {
+    const k = nextKey();
+    const waiting = await stsPod(k);
+    const working = await stsPod(k, { instanceIndex: 1, activeCount: 1 });
+    await insertTask({ worktreeState: "preserved", state: "pr_opened", lastPodId: waiting.id });
+    const destroy = vi.fn(async () => true);
+
+    expect(await podPool.releaseRepoPods([waiting], cutoff(), destroy)).toBe(false);
+    expect(destroy).not.toHaveBeenCalled();
+    expect(await podPool.getPod(waiting.id)).toMatchObject({ state: "ready" });
+    expect(await podPool.getPod(working.id)).toMatchObject({ state: "ready", activeCount: 1 });
+  });
+
+  it("a release the cluster could not finish stays fenced, and a later sweep finishes it", async () => {
+    const k = nextKey();
+    const held = await stsPod(k);
+    await insertTask({ worktreeState: "preserved", state: "pr_opened", lastPodId: held.id });
+
+    expect(await podPool.releaseRepoPods([held], cutoff(), async () => false)).toBe(false);
+    expect(await podPool.getPod(held.id)).toMatchObject({ state: "terminating" });
+    expect(await podPool.markPodProvisioning(held.id)).toBeNull();
+    // The plain idle reaper leaves it to the release: a task still waits on it.
+    expect((await podPool.idlePods("repo", cutoff())).map((p) => p.id)).not.toContain(held.id);
+
+    // Even with the release switched off since, the half-done one is finished.
+    const left = await podPool.waitingPods(null);
+    expect(left.map((p) => p.id)).toContain(held.id);
+    expect(
+      await podPool.releaseRepoPods(
+        left.filter((p) => p.id === held.id),
+        null,
+        async () => true,
+      ),
+    ).toBe(true);
+    expect(await podPool.getPod(held.id)).toMatchObject({ state: "released" });
+  });
+
+  // A waiting task resumed while its pod's release is still deleting the
+  // StatefulSet is queued: neither the waiting test nor the idle reaper's would
+  // take the fenced row then, and every pick for the repo would be refused.
+  it("finishes a fenced release even after its waiting task was resumed", async () => {
+    const k = nextKey();
+    const held = await stsPod(k);
+    const task = await insertTask({
+      worktreeState: "preserved",
+      state: "pr_opened",
+      lastPodId: held.id,
+    });
+    expect(await podPool.releaseRepoPods([held], cutoff(), async () => false)).toBe(false);
+    await db.update(tasks).set({ state: "queued" }).where(eq(tasks.id, task.id));
+
+    const left = (await podPool.waitingPods(null)).filter((p) => p.id === held.id);
+    expect(left).toHaveLength(1);
+    expect(await podPool.releaseRepoPods(left, null, async () => true)).toBe(true);
+    expect(await podPool.getPod(held.id)).toMatchObject({ state: "released" });
+  });
+
+  it("leaves a partial scale-down's fenced tail to the idle reaper", async () => {
+    const k = nextKey();
+    const live = await stsPod(k);
+    const tail = await stsPod(k, { instanceIndex: 1, state: "terminating" });
+    await insertTask({ worktreeState: "preserved", state: "pr_opened", lastPodId: live.id });
+
+    const ids = (await podPool.waitingPods(null)).map((p) => p.id);
+    expect(ids).not.toContain(tail.id);
+    expect(ids).not.toContain(live.id);
+  });
+
+  it("a released pod is reaped once nothing waits on it any more", async () => {
+    const k = nextKey();
+    const released = await stsPod(k, { state: "released" });
+    const stillWaiting = await stsPod(`${k}-b`, { state: "released" });
+    await insertTask({ worktreeState: "preserved", state: "completed", lastPodId: released.id });
+    await insertTask({
+      worktreeState: "preserved",
+      state: "pr_opened",
+      lastPodId: stillWaiting.id,
+    });
+
+    const ids = (await podPool.idlePods("repo", cutoff())).map((p) => p.id);
+    expect(ids).toContain(released.id);
+    expect(ids).not.toContain(stillWaiting.id);
+    expect(await podPool.retireIdleRepoPods([released], cutoff(), async () => true)).toBe(true);
+    expect(await podPool.getPod(released.id)).toBeNull();
+  });
+
+  function restoring(workloadGone: () => Promise<boolean>) {
+    const recreated: string[] = [];
+    return {
+      recreated,
+      create: async (): Promise<podPool.AgentPod> => {
+        throw new Error("a released pod is restored, never created anew");
+      },
+      restore: {
+        workloadGone,
+        recreate: async (p: podPool.AgentPod) => {
+          recreated.push(p.id);
+          await podPool.markPodProvisioning(p.id);
+          running.add(p.podName!);
+          return podPool.markPodReady(p.id, { podName: p.podName!, podId: null });
+        },
+      },
+    };
+  }
+
+  it("a resume restores its own released pod first, and the StatefulSet's other rows come back", async () => {
+    const k = nextKey();
+    const first = await stsPod(k, { state: "released", up: false });
+    const own = await stsPod(k, { state: "released", instanceIndex: 1, up: false });
+    const pool = restoring(async () => true);
+
+    const picked = await podPool.pickPod("repo", k, {
+      isolationKey: "test-boundary",
+      preferredPodId: own.id,
+      maxAgentsPerPod: 2,
+      maxPodInstances: 2,
+      reserveSlot: true,
+      ...pool,
+    });
+
+    expect(picked).toMatchObject({ id: own.id, state: "ready", activeCount: 1 });
+    expect(pool.recreated).toEqual([own.id]);
+    // It comes back with the StatefulSet; the health sweep marks it ready.
+    expect(await podPool.getPod(first.id)).toMatchObject({ state: "provisioning" });
+  });
+
+  it("new work for the repo restores a released pod under its row", async () => {
+    const k = nextKey();
+    const released = await stsPod(k, { state: "released", up: false });
+    const pool = restoring(async () => true);
+
+    const picked = await podPool.pickPod("repo", k, {
+      isolationKey: "test-boundary",
+      maxAgentsPerPod: 2,
+      maxPodInstances: 1,
+      ...pool,
+    });
+
+    expect(picked).toMatchObject({ id: released.id, state: "ready" });
+    expect(pool.recreated).toEqual([released.id]);
+  });
+
+  it("a released pod whose StatefulSet exists again waits like a pod coming back", async () => {
+    const k = nextKey();
+    const released = await stsPod(k, { state: "released", up: false });
+    const pool = restoring(async () => false);
+
+    await expect(
+      podPool.pickPod("repo", k, {
+        isolationKey: "test-boundary",
+        maxAgentsPerPod: 2,
+        maxPodInstances: 1,
+        ...pool,
+      }),
+    ).rejects.toThrow("Pod is recovering");
+    expect(pool.recreated).toEqual([]);
+    expect(await podPool.getPod(released.id)).toMatchObject({ state: "provisioning" });
+  });
+
+  it("a cluster that can't be asked leaves a released pod released", async () => {
+    const k = nextKey();
+    const released = await stsPod(k, { state: "released", up: false });
+    const pool = restoring(async () => {
+      throw Object.assign(new Error("Service Unavailable"), { code: 503 });
+    });
+
+    await expect(
+      podPool.pickPod("repo", k, {
+        isolationKey: "test-boundary",
+        preferredPodId: released.id,
+        maxAgentsPerPod: 2,
+        maxPodInstances: 1,
+        ...pool,
+      }),
+    ).rejects.toThrow("Service Unavailable");
+    expect(await podPool.getPod(released.id)).toMatchObject({ state: "released" });
   });
 });

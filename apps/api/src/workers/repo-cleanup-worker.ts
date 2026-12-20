@@ -6,6 +6,7 @@ import { agentPods, podHealthEvents, prReviewRuns, tasks, repos } from "../db/sc
 import { deletePod } from "../services/agent-pod-pool.js";
 import {
   cleanupIdleRepoPods,
+  releaseWaitingRepoPods,
   claimWorktreeRemoval,
   updateWorktreeState,
   reconcileActiveTaskCounts,
@@ -112,7 +113,8 @@ export async function sweepPods(): Promise<void> {
     // Skip pods without a K8s name. For bare pods, also skip "provisioning"
     // (still being created). For StatefulSet pods, "provisioning" means
     // recovering from a crash — we need to check if they've come back.
-    if (!pod.podName || pod.state === "terminating") continue;
+    // A released pod has no StatefulSet on purpose; nothing waits for it to come back.
+    if (!pod.podName || pod.state === "terminating" || pod.state === "released") continue;
     if (pod.state === "provisioning" && pod.managedBy !== "statefulset") continue;
 
     try {
@@ -512,6 +514,12 @@ export async function sweepPods(): Promise<void> {
   const cleaned = await cleanupIdleRepoPods();
   if (cleaned > 0) {
     logger.info({ cleaned }, "Cleaned up idle repo pods");
+  }
+
+  // Release pods whose tasks only wait (OPTIO_WAITING_REPO_POD_RELEASE_MS)
+  const released = await releaseWaitingRepoPods();
+  if (released > 0) {
+    logger.info({ released }, "Released repo pods whose tasks wait");
   }
 
   // Clean up idle workflow pods, after repairing their counts the same way

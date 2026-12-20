@@ -118,24 +118,34 @@ describe("single volume (OPTIO_AGENT_SINGLE_VOLUME)", () => {
 
   const notFound = () => Promise.reject(Object.assign(new Error("not found"), { code: 404 }));
 
-  function managerWith(read: () => Promise<unknown>) {
+  function managerWith(
+    read: () => Promise<unknown>,
+    readClaim: (req: { name: string }) => Promise<unknown> = notFound,
+  ) {
     const manager = Object.create(K8sWorkloadManager.prototype) as K8sWorkloadManager;
     const create = vi.fn(async ({ body }: { body: any }) => body);
     const replace = vi.fn(async ({ body }: { body: any }) => body);
+    const claimRead = vi.fn(readClaim);
     Object.assign(manager, {
       namespace: "optio",
       ensureHeadlessService: async () => {},
+      coreApi: { readNamespacedPersistentVolumeClaim: claimRead },
       appsApi: {
         readNamespacedStatefulSet: read,
         createNamespacedStatefulSet: create,
         replaceNamespacedStatefulSet: replace,
       },
     });
-    return { manager, create, replace };
+    return { manager, create, replace, claimRead };
   }
 
-  async function createSts(opts: { deleteVolumesWithPods?: boolean } = {}) {
-    const { manager, create } = managerWith(notFound);
+  async function createSts(
+    opts: { deleteVolumesWithPods?: boolean } = {},
+    keptClaims: string[] = [],
+  ) {
+    const { manager, create } = managerWith(notFound, async ({ name }) =>
+      keptClaims.includes(name) ? { metadata: { name } } : notFound(),
+    );
     await manager.ensureStatefulSet({
       name: "repo-abc",
       spec: baseSpec(),
@@ -220,6 +230,38 @@ describe("single volume (OPTIO_AGENT_SINGLE_VOLUME)", () => {
       expect(agentMounts(updated.spec.template.spec.containers[0])).toEqual(mounts);
     },
   );
+
+  it.each([
+    {
+      kept: "workspace-repo-abc-0",
+      setting: "true",
+      claims: ["home", "workspace"],
+      mounts: TWO_VOLUMES,
+    },
+    { kept: "agent-data-repo-abc-0", setting: "false", claims: ["agent-data"], mounts: ONE_VOLUME },
+  ])(
+    "makes a deleted StatefulSet again on the claims it kept ($kept), whatever the setting now says",
+    async ({ kept, setting, claims, mounts }) => {
+      process.env.OPTIO_AGENT_SINGLE_VOLUME = setting;
+      const sts = await createSts({}, [kept]);
+
+      expect(claimNames(sts)).toEqual(claims);
+      expect(agentMounts(sts.spec.template.spec.containers[0])).toEqual(mounts);
+    },
+  );
+
+  it("does not look for kept claims for a pod that serves one run", async () => {
+    const { manager, create, claimRead } = managerWith(notFound);
+    process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
+    await manager.ensureStatefulSet({
+      name: "repo-abc",
+      spec: baseSpec(),
+      deleteVolumesWithPods: true,
+    });
+
+    expect(claimRead).not.toHaveBeenCalled();
+    expect(claimNames(create.mock.calls[0][0].body)).toEqual(["agent-data"]);
+  });
 
   it("leaves Job pods without agent volumes", () => {
     process.env.OPTIO_AGENT_SINGLE_VOLUME = "true";
