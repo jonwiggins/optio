@@ -56,6 +56,7 @@ function snapshot(
         prChecksStatus: "passing",
         prReviewStatus: prOverrides.reviewStatus ?? "none",
         prReviewComments: null,
+        prReviewSeenId: null,
         containerId: null,
         sessionId: null,
         worktreeState: null,

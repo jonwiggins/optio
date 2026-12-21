@@ -1,4 +1,3 @@
-import { readPrReviews } from "../services/pr-review-state.js";
 import { Queue, Worker } from "bullmq";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -35,18 +34,21 @@ export function determineCheckStatus(
 }
 
 /** Determine a PR's review status from its reviews (GitHub, or GitLab's as getReviews reads them). */
-export function determineReviewStatus(
-  reviews: { state: string; body?: string; author?: string }[],
-): {
+type ReviewLike = { id?: string; state: string; body?: string; author?: string; commitId?: string };
+
+export function determineReviewStatus(reviews: ReviewLike[]): {
   status: string;
   comments: string;
+  changesRequestedReviewId: string | null;
 } {
-  if (reviews.length === 0) return { status: "none", comments: "" };
+  if (reviews.length === 0) {
+    return { status: "none", comments: "", changesRequestedReviewId: null };
+  }
   // Each reviewer's latest say counts, as the merge guard reads it
   // (hasChangesRequested): a later approval by someone else does not clear
   // an open change request, or the PR would be sent to merge, refused there,
   // and never resumed.
-  const latest = new Map<string | undefined, { state: string; body?: string }>();
+  const latest = new Map<string | undefined, ReviewLike>();
   for (const r of reviews) {
     if (r.state === "COMMENTED") continue;
     latest.delete(r.author);
@@ -60,14 +62,24 @@ export function determineReviewStatus(
         .map((r) => r.body ?? "")
         .filter(Boolean)
         .join("\n\n"),
+      changesRequestedReviewId: newestReview(open)?.id ?? null,
     };
   }
   const substantive = reviews.filter((r) => r.state !== "COMMENTED" && r.state !== "DISMISSED");
   if (substantive[substantive.length - 1]?.state === "APPROVED") {
-    return { status: "approved", comments: "" };
+    return { status: "approved", comments: "", changesRequestedReviewId: null };
   }
-  if (reviews.some((r) => r.state === "COMMENTED")) return { status: "pending", comments: "" };
-  return { status: "none", comments: "" };
+  if (reviews.some((r) => r.state === "COMMENTED")) {
+    return { status: "pending", comments: "", changesRequestedReviewId: null };
+  }
+  return { status: "none", comments: "", changesRequestedReviewId: null };
+}
+
+/** Newest open review: numeric provider ids order by value, otherwise review order. */
+function newestReview(open: ReviewLike[]): ReviewLike {
+  const allNumeric = open.every((r) => typeof r.id === "string" && /^\d+$/.test(r.id));
+  if (!allNumeric) return open[open.length - 1];
+  return open.reduce((best, r) => (BigInt(r.id!) > BigInt(best.id!) ? r : best));
 }
 
 export const prWatcherQueue = new Queue("pr-watcher", { ...bullmqOpts });
@@ -125,10 +137,9 @@ export async function pollPrs(): Promise<void> {
   // whose PR is still open (a merged / closed one never changes again) (CI may recover, auto-merge may become possible).
   // Only watch coding tasks, NOT review subtasks (avoid recursive reviews).
   //
-  // The watcher's only job is to refresh the PR's state and review on the
-  // row and wake the reconciler — every transition / side-effect (auto-merge,
-  // review launch, resume, completion) is decided in reconcile-repo.ts
-  // and applied by reconcile-executor.ts.
+  // The watcher's only job is to wake the reconciler — every transition /
+  // side-effect (auto-merge, review launch, resume, completion) is decided in
+  // reconcile-repo.ts and applied by reconcile-executor.ts.
   const openPrTasks = await db
     .select()
     .from(tasks)
@@ -154,40 +165,11 @@ export async function pollPrs(): Promise<void> {
       const prData = await platform.getPullRequest(ri, prNumber).catch(() => null);
       if (!prData) continue;
 
-      const reviewsData = await readPrReviews(platform, ri, prNumber, prData);
-      const reviewResult = determineReviewStatus(reviewsData);
-      const reviewStatus = reviewResult.status;
-      let reviewComments = reviewResult.comments;
-
-      // If changes requested, also fetch inline comments for context.
-      if (reviewStatus === "changes_requested") {
-        try {
-          const inlineComments = await platform.getInlineComments(ri, prNumber);
-          const recent = inlineComments.slice(-5);
-          if (recent.length > 0) {
-            reviewComments +=
-              "\n\nInline comments:\n" +
-              recent.map((c) => `${c.path}:${c.line ?? ""} — ${c.body}`).join("\n");
-          }
-        } catch {}
-      }
-
-      // The checks status is not written here: the reconciler reads the
-      // PR's checks itself and compares them with the row's to see that CI
-      // *just* failed or passed (reconcile-repo.ts), then writes the new
-      // status. Writing it here first made every change look like old news
-      // to it, and a PR whose CI failed was never resumed (#812).
-      const updates: Record<string, unknown> = {
-        prNumber,
-        prState: prData.merged ? "merged" : prData.state,
-        prReviewStatus: reviewStatus,
-        updatedAt: new Date(),
-      };
-      if (reviewComments) {
-        updates.prReviewComments = reviewComments;
-      }
-      await db.update(tasks).set(updates).where(eq(tasks.id, task.id));
-
+      // The watcher never writes the row: the reconciler reads the PR's
+      // checks, reviews and comments itself and writes them together with the
+      // transition or patch it decided on. Writing them here made every change
+      // look like old news (#812), bumped the row version on every poll and
+      // left stale comments behind when a new review had no body.
       await enqueueReconcile(
         { kind: "repo", id: task.id },
         { reason: `pr_watch:${prData.merged ? "merged" : prData.state}` },

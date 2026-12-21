@@ -74,6 +74,8 @@ export interface RepoRunStatus {
   prChecksStatus: "pending" | "passing" | "failing" | "none" | "conflicts" | null;
   prReviewStatus: "approved" | "changes_requested" | "pending" | "none" | null;
   prReviewComments: string | null;
+  /** Provider id of the latest open changes-requested review the reconciler acted on. */
+  prReviewSeenId: string | null;
   containerId: string | null;
   sessionId: string | null;
   worktreeState: string | null;
@@ -242,6 +244,8 @@ export interface PrStatus {
   baseRepoId?: string;
   reviewStatus: "none" | "pending" | "approved" | "changes_requested";
   latestReviewComments: string | null;
+  /** Provider id of the newest open changes_requested review, when the host reports it. */
+  changesRequestedReviewId?: string | null;
   /** Head SHA of the PR. Used by pr-review reconciler for stale detection. */
   headSha: string | null;
 }
@@ -390,6 +394,7 @@ export type RepoAutoMerge = { kind: "autoMergePr" } & ActionBase;
 export type RepoResume = {
   kind: "resumeAgent";
   resumeReason: "ci_failure" | "conflicts" | "review";
+  statusPatch?: Partial<RepoRunStatus>;
 } & ActionBase;
 export type RepoRequeueForAgent = {
   kind: "requeueForAgent";

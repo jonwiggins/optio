@@ -534,6 +534,7 @@ export class GitHubPlatform implements GitPlatform {
         if (r.state === "PENDING") continue;
         reviews.push({
           author: r.user?.login ?? "unknown",
+          ...(r.id != null ? { id: String(r.id) } : {}),
           authorId: Number.isSafeInteger(r.user?.id) ? String(r.user.id) : undefined,
           commitId: typeof r.commit_id === "string" ? r.commit_id : undefined,
           state: r.state,

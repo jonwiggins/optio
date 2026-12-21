@@ -272,6 +272,7 @@ function loadRepoRun(row: typeof tasks.$inferSelect, ref: RunRef): Run {
     prChecksStatus: (row.prChecksStatus as RepoRunStatus["prChecksStatus"]) ?? null,
     prReviewStatus: (row.prReviewStatus as RepoRunStatus["prReviewStatus"]) ?? null,
     prReviewComments: row.prReviewComments ?? null,
+    prReviewSeenId: row.prReviewSeenId ?? null,
     containerId: row.containerId ?? null,
     sessionId: row.sessionId ?? null,
     worktreeState: row.worktreeState ?? null,
@@ -420,6 +421,20 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
   ]);
   const checksStatus = determineCheckStatus(checkRuns);
   const reviewResult = determineReviewStatus(reviews);
+  let reviewComments = reviewResult.comments;
+
+  // If changes requested, also fetch inline comments for context.
+  if (reviewResult.status === "changes_requested") {
+    try {
+      const inlineComments = await platform.getInlineComments(ri, parsed.prNumber);
+      const recent = inlineComments.slice(-5);
+      if (recent.length > 0) {
+        reviewComments +=
+          "\n\nInline comments:\n" +
+          recent.map((c) => `${c.path}:${c.line ?? ""} — ${c.body}`).join("\n");
+      }
+    } catch {}
+  }
 
   return {
     url: status.prUrl,
@@ -435,7 +450,8 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
     baseRepoId: prData.baseRepoId,
     headApproved: await hasHeadApproval(platform, ri, reviews, prData.headSha),
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
-    latestReviewComments: reviewResult.comments || null,
+    latestReviewComments: reviewComments || null,
+    changesRequestedReviewId: reviewResult.changesRequestedReviewId,
     headSha: prData.headSha ?? null,
   };
 }
@@ -871,6 +887,7 @@ async function loadPrStatusForReview(row: typeof prReviews.$inferSelect): Promis
     checksStatus,
     reviewStatus: reviewResult.status as PrStatus["reviewStatus"],
     latestReviewComments: reviewResult.comments || null,
+    changesRequestedReviewId: reviewResult.changesRequestedReviewId,
     headSha: prData.headSha ?? null,
   };
 }
