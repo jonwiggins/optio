@@ -76,6 +76,7 @@ export default function ConnectingReposPage() {
               ["Cargo.toml", "rust", "cargo test"],
               ["go.mod", "go", "go test ./..."],
               ["pyproject.toml / setup.py / requirements.txt", "python", "pytest"],
+              ["*.sln / *.slnx / *.csproj / *.fsproj / global.json", "dotnet", "dotnet test"],
               ["Multiple languages", "full", "(varies)"],
             ].map(([file, preset, cmd]) => (
               <tr key={file}>
@@ -111,6 +112,7 @@ export default function ConnectingReposPage() {
               ["python", "Base + Python, pip, poetry, uv"],
               ["go", "Base + Go toolchain"],
               ["rust", "Base + Rust, cargo, rustup"],
+              ["dotnet", "Base + .NET 10 (LTS) and .NET 11 SDKs"],
               ["full", "All language runtimes combined"],
             ].map(([preset, includes]) => (
               <tr key={preset}>

@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing budgets and using MCP to manage reviews require sign-in. You can still inspect accessible reviews and pull request checks with sign-in disabled (#987).
 - PR review follow-ups verify who can use the original session and credentials. Choose **Re-review** if Optio cannot verify an older session (#803).
 
+### Added
+
+- A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
+
 ### Changed
 
 - Codex pods no longer offer app-server sign-in. [Migrate saved settings](docs/model-providers.md#migrating-codex-sign-in) to an OpenAI API key or configured provider, or run Codex on a paired machine. Optio stops on unreadable settings. Codex setup and runs no longer require Claude credentials (#992).
