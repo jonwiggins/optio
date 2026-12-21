@@ -133,6 +133,8 @@ spec:
               value: {{ .Values.agent.pvc.storageClass | quote }}
             - name: OPTIO_HOME_PVC_SIZE
               value: {{ .Values.agent.pvc.size | quote }}
+            - name: OPTIO_AGENT_SINGLE_VOLUME
+              value: {{ .Values.agent.pvc.singleVolume | default false | quote }}
             {{- if .Values.metrics.enabled }}
             - name: OPTIO_METRICS_PORT
               value: {{ .Values.metrics.port | quote }}
