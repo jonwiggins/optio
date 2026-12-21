@@ -26,7 +26,7 @@
  */
 
 const PLACEHOLDER = /^\{\{\s*(\w+)\s*\}\}/;
-const CONDITIONAL = /\{\{#if\s+\w+\s*\}\}([\s\S]*?)\{\{\/if\}\}/g;
+const CONDITIONAL = /\{\{#if\s+\w+\s*\}\}/g;
 
 /** A `{{param}}` in a word: its name, where it starts in the word, and whether bash evaluates it as arithmetic there. */
 interface Hole {
@@ -62,13 +62,22 @@ export interface CommandTemplateHazard {
 
 /** Each way a template's `{{#if}}` blocks can come out: every one kept, every one dropped. */
 function variants(template: string): string[] {
-  const pick = (kept: boolean) =>
-    template.replace(CONDITIONAL, (_m, body: string) => {
-      const at = body.indexOf("{{else}}");
-      if (at === -1) return kept ? body : "";
-      return kept ? body.slice(0, at) : body.slice(at + "{{else}}".length);
-    });
-  return [...new Set([pick(true), pick(false)])];
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  let offset = 0;
+  const start = new RegExp(CONDITIONAL);
+  for (let match; (match = start.exec(template));) {
+    const close = template.indexOf("{{/if}}", start.lastIndex);
+    if (close < 0) break;
+    const prefix = template.slice(offset, match.index);
+    const body = template.slice(start.lastIndex, close);
+    const at = body.indexOf("{{else}}");
+    kept.push(prefix, at === -1 ? body : body.slice(0, at));
+    dropped.push(prefix, at === -1 ? "" : body.slice(at + "{{else}}".length));
+    offset = start.lastIndex = close + "{{/if}}".length;
+  }
+  const tail = template.slice(offset);
+  return [...new Set([kept.join("") + tail, dropped.join("") + tail])];
 }
 
 const REDIRECTS = new Set([">", ">>", "<", "<>", ">|", ">&", "<&", "&>", "&>>"]);

@@ -762,9 +762,8 @@ enum WorkForm {
             : !d.withRepo ? (local ? "It works on the PR it opens — pick “On a new branch” above." : "It works on the PR it opens — pick a repository above.")
             : nil
         let waitsForMe: String? =
-            !local && !d.withRepo ? "A pod terminal is attached to a repo — pick a repository above."
+            !local && isTerminal && !d.withRepo ? "A pod terminal is attached to a repo — pick a repository above."
             : !local && isTriggered(d) ? "A pod terminal is opened by hand. On your machine, triggers can open one."
-            : !local && !isTerminal && d.runtime != "claude-code" ? "A pod session chats with Claude Code — pick Terminal or Claude Code above."
             : nil
         // In a pod, with or without a repo (it then works in a checkout of it, turn after turn).
         let messages: String? =
@@ -1100,9 +1099,7 @@ enum WorkForm {
     /// What the sentence can't fill in, plus the prompt (or command) when the work needs one.
     static func missingFields(_ d: Draft, _ ctx: Context = Context()) -> [SentenceField] {
         var gaps = describe(d, ctx).compactMap(\.field)
-        // A terminal that opens a shell needs nothing to run; a command needs its
-        // command; and everything an agent runs unattended needs a prompt. (An
-        // agent terminal you open on your machine can start without one.)
+        // Interactive sessions can start without a prompt.
         if asksForPrompt(d), d.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, deriveKind(d) != .localTerminal {
             gaps.append(.prompt)
         }
@@ -1111,7 +1108,7 @@ enum WorkForm {
 
     /// Whether the What section asks for anything: an agent's prompt, or a command to run.
     static func asksForPrompt(_ d: Draft) -> Bool {
-        // A pod session starts empty: only its repo and name travel.
+        // Start in chat. Never reuse a prompt from a previously selected one-shot task.
         if deriveKind(d) == .podSession { return false }
         return d.runtime != terminal || d.then == .exits
     }

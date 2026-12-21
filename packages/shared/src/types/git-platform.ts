@@ -162,7 +162,7 @@ export interface GitPlatform {
     options?: { forMerge: boolean },
   ): Promise<CICheck[]>;
   canApprove?(ri: RepoIdentifier, review: Review): Promise<boolean>;
-  getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]>;
+  getReviews(ri: RepoIdentifier, prNumber: number, opts?: { all?: boolean }): Promise<Review[]>;
   getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]>;
   getIssueComments(ri: RepoIdentifier, issueOrPrNumber: number): Promise<IssueComment[]>;
   /** One issue by number (on GitHub a PR answers here too, `isPullRequest`). Platforms without issues leave it out. */

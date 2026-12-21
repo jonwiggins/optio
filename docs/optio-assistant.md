@@ -22,6 +22,11 @@ Changing the harness applies on the next request. Each request launches a harnes
 turn with the saved conversation; it does not migrate a provider's native session
 or automatically replay an interrupted request.
 
+Ask “Which subagents are still running in my session?” or “What did the failed
+child report?” With the two subagent discovery tools enabled, Optio can inspect
+your saved Claude Code and Codex children on a machine or in a pod. Usage may
+be unavailable. Follow-ups go to the parent conversation.
+
 ## Where a turn runs
 
 Every turn runs in an **isolated agent pod per conversation**, using the same

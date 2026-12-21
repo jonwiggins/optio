@@ -892,3 +892,32 @@ describe("environmentOptions", () => {
     expect(mine.connections.map((c) => c.name)).toContain("mine");
   });
 });
+
+it("offers official Linear and HTTP MCP tools to Codex without exposing Linear to credential-free review runs", async () => {
+  const ws = await insertWorkspace();
+  await createConnection(
+    {
+      name: "linear",
+      providerSlug: "linear",
+      config: { LINEAR_API_KEY: "fixture-linear-key" },
+      assignments: [{ repoId: null }],
+    },
+    ws.id,
+  );
+  await createMcpServer(
+    { name: "wiki", transport: "http", url: "https://wiki.example/mcp" },
+    ws.id,
+  );
+  const base = { repoUrl: null, workspaceId: ws.id, agentType: "codex", ownerUserId: null };
+  const env = await build(base);
+  expect(mcpOf(env).linear).toMatchObject({
+    command: "node",
+    args: ["/opt/optio/controller-mcp.js", "--linear"],
+    env: { LINEAR_API_KEY: "fixture-linear-key" },
+  });
+  const config = filesOf(env).find((f) => f.path.endsWith("/codex/config.toml"))?.content;
+  expect(config).toContain("--linear");
+  expect(config).toContain("--remote");
+  expect(config).toContain("https://wiki.example/mcp");
+  expect(mcpOf(await build({ ...base, connectionSecrets: false })).linear).toBeUndefined();
+});

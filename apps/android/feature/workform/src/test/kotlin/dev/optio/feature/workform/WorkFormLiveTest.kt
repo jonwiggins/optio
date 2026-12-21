@@ -209,15 +209,14 @@ class WorkFormLiveTest {
     }
 
     @Test
-    fun podSessionKeepsTheNameAndOnlyChatsWithClaudeCode() {
+    fun podSessionKeepsTheNameAndRuntime() {
         val state = form("pr")
         on {
             state.setRuntime("codex")
-            assertNotNull(state.thenChoices.first { it.value == Then.WAITS_FOR_ME }.disabled, "Codex can't wait for you in a pod")
-            state.setRuntime("claude-code")
+            assertNull(state.thenChoices.first { it.value == Then.WAITS_FOR_ME }.disabled)
             state.setThen(Then.WAITS_FOR_ME)
             assertEquals(WorkKind.POD_SESSION, state.kind)
-            // The first message is typed in the session: no prompt is asked for.
+            // The initial prompt is optional.
             assertEquals(emptyList(), state.gaps)
             state.setName(named("pod session"))
             assertEquals("Open session", state.submitLabel)
@@ -225,6 +224,7 @@ class WorkFormLiveTest {
         val route = assertIs<SessionDetailRoute>(submit(state).route)
         val session = get("/api/sessions/${route.id}").obj("session")
         assertEquals(named("pod session"), session.str("title"))
+        assertEquals("codex", session.str("agentRuntime"))
         assertEquals("https://github.com/e2e-org/e2e-repo", session.str("repoUrl"))
     }
 

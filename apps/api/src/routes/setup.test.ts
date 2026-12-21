@@ -421,6 +421,7 @@ describe("POST /api/setup/validate/repo", () => {
       repo: { fullName: "acme/example.dev", defaultBranch: "main", isPrivate: true },
     });
     expect(fetchMock).toHaveBeenCalledWith("https://api.github.com/repos/acme/example.dev", {
+      redirect: "error",
       headers: { "User-Agent": "Optio", Authorization: "Bearer stored-token" },
     });
   });

@@ -26,6 +26,7 @@
     "vite": "^7.3.7"
   },
   "dependencies": {
+    "re2js": "2.11.0",
     "undici": "^8.13.1"
   }
 }

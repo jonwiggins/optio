@@ -433,7 +433,7 @@ export async function createTrigger(input: CreateTriggerInput, tx: Db = db): Pro
   const token = isSelfSecretTriggerType(input.type)
     ? (nonEmpty(config.secret) ?? generateTriggerSecret())
     : null;
-  if (token) config.secret = triggerSecretDigest(token);
+  if (token) config.secret = await triggerSecretDigest(token);
   // `hasSecret` is a read-side marker, never stored.
   delete config.hasSecret;
   const enabled = input.enabled ?? true;
@@ -501,7 +501,7 @@ export async function updateTrigger(
           await storeTriggerSigningKey(tx, id, replacement);
           config.secret = { sealed: true };
         } else {
-          config.secret = triggerSecretDigest(replacement);
+          config.secret = await triggerSecretDigest(replacement);
         }
       } else {
         delete config.secret;

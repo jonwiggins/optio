@@ -59,8 +59,19 @@ function toPem(cert: string): string {
 
 /** Every certificate in a PEM bundle (or one bare base64 certificate). */
 function splitCerts(bundle: string): string[] {
-  const pems = bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
-  if (pems) return pems.map((p) => p.trim());
+  const begin = "-----BEGIN CERTIFICATE-----";
+  const end = "-----END CERTIFICATE-----";
+  const pems: string[] = [];
+  let cursor = 0;
+  while (cursor < bundle.length) {
+    const start = bundle.indexOf(begin, cursor);
+    if (start < 0) break;
+    const finish = bundle.indexOf(end, start + begin.length + 1);
+    if (finish < 0) break;
+    cursor = finish + end.length;
+    pems.push(bundle.slice(start, cursor));
+  }
+  if (pems.length) return pems;
   return bundle.trim() ? [toPem(bundle)] : [];
 }
 
@@ -163,7 +174,7 @@ async function fetchMetadata(settings: SamlSettings, fresh: boolean): Promise<Sa
   const cached = metadataCache.get(url);
   if (!fresh && cached && Date.now() - cached.fetchedAt < METADATA_TTL_MS) return cached.idp;
   try {
-    const send = oidcFetch(settings)!;
+    const send = oidcFetch(settings);
     const res = await send(url, {
       headers: { Accept: "application/samlmetadata+xml, application/xml, text/xml" },
       signal: AbortSignal.timeout(15_000),
@@ -340,6 +351,17 @@ function attribute(
   return [];
 }
 
+/** Whether the assertion carries the attribute (configured, else a default name) at all. */
+function hasAttribute(
+  attributes: Record<string, unknown>,
+  configured: string | null | undefined,
+  defaults: string[],
+): boolean {
+  const names = configured?.trim() ? [configured.trim()] : defaults;
+  const keys = new Set(Object.keys(attributes).map((k) => k.toLowerCase()));
+  return names.some((name) => keys.has(name.toLowerCase()));
+}
+
 /** `CN=Optio Admins,OU=Groups,DC=example,DC=com` → `Optio Admins`. */
 function cnOf(value: string): string | null {
   const m = /^\s*cn=((?:\\.|[^,])+)/i.exec(value);
@@ -385,6 +407,12 @@ export function samlProfileToUser(profile: Profile, settings: SamlSettings): OAu
   for (const value of attribute(attributes, settings.groupsAttribute, DEFAULT_ATTRIBUTES.groups)) {
     for (const g of [value, cnOf(value)]) if (g && !groups.includes(g)) groups.push(g);
   }
+  // No groups attribute at all is no statement about them.
+  const groupsClaimMissing = !hasAttribute(
+    attributes,
+    settings.groupsAttribute,
+    DEFAULT_ATTRIBUTES.groups,
+  );
 
   // The identity provider signed the assertion that carries the address, but
   // whether people can set their own there is the deployment's to say.
@@ -398,6 +426,7 @@ export function samlProfileToUser(profile: Profile, settings: SamlSettings): OAu
     emailVerifiedByProvider: trusted,
     directoryEmail: !!email && !trusted,
     groups,
+    ...(groupsClaimMissing ? { groupsClaimMissing } : {}),
   };
 }
 

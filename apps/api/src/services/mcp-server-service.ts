@@ -43,10 +43,13 @@ export async function getMcpServer(id: string): Promise<McpServerConfig | null> 
 export async function createMcpServer(
   input: {
     name: string;
-    command: string;
+    command?: string | null;
     args?: string[];
     env?: Record<string, string>;
     installCommand?: string;
+    transport?: "stdio" | "http" | null;
+    url?: string | null;
+    headers?: Record<string, string>;
     repoUrl?: string;
     enabled?: boolean;
     /** Null = the organization's; set = one person's private server. */
@@ -58,10 +61,13 @@ export async function createMcpServer(
     .insert(mcpServers)
     .values({
       name: input.name,
-      command: input.command,
+      command: input.command ?? null,
       args: input.args ?? [],
       env: input.env ?? undefined,
       installCommand: input.installCommand ?? undefined,
+      transport: input.transport ?? undefined,
+      url: input.url ?? undefined,
+      headers: input.headers ?? undefined,
       scope: input.repoUrl ?? "global",
       repoUrl: input.repoUrl ?? undefined,
       workspaceId: workspaceId ?? undefined,
@@ -76,10 +82,13 @@ export async function updateMcpServer(
   id: string,
   input: {
     name?: string;
-    command?: string;
+    command?: string | null;
     args?: string[];
     env?: Record<string, string> | null;
     installCommand?: string | null;
+    transport?: "stdio" | "http" | null;
+    url?: string | null;
+    headers?: Record<string, string> | null;
     enabled?: boolean;
   },
 ): Promise<McpServerConfig> {
@@ -89,6 +98,9 @@ export async function updateMcpServer(
   if (input.args !== undefined) updates.args = input.args;
   if (input.env !== undefined) updates.env = input.env;
   if (input.installCommand !== undefined) updates.installCommand = input.installCommand;
+  if (input.transport !== undefined) updates.transport = input.transport;
+  if (input.url !== undefined) updates.url = input.url;
+  if (input.headers !== undefined) updates.headers = input.headers;
   if (input.enabled !== undefined) updates.enabled = input.enabled;
 
   const [row] = await db.update(mcpServers).set(updates).where(eq(mcpServers.id, id)).returning();
@@ -207,13 +219,20 @@ export async function buildMcpJsonContent(
   repoUrl: string,
   ctx?: McpSecretContext,
 ): Promise<string> {
-  const mcpConfig: Record<
-    string,
-    { command: string; args: string[]; env?: Record<string, string> }
-  > = {};
+  type StdioEntry = { command: string; args: string[]; env?: Record<string, string> };
+  type HttpEntry = { type: "http"; url: string; headers?: Record<string, string> };
+  const mcpConfig: Record<string, StdioEntry | HttpEntry> = {};
 
   for (const server of servers) {
     const serverCtx: McpSecretContext = { ...ctx, definedIn: server.workspaceId ?? null };
+    if (server.transport === "http" || (server.url && !server.command)) {
+      const entry: HttpEntry = { type: "http", url: server.url ?? "" };
+      if (server.headers && Object.keys(server.headers).length > 0) {
+        entry.headers = await resolveSecretRefs(server.headers, repoUrl, serverCtx);
+      }
+      mcpConfig[server.name] = entry;
+      continue;
+    }
     // Resolve secret refs in args
     const resolvedArgs: string[] = [];
     const secretRefPattern = /\$\{\{([^}]+)\}\}/g;
@@ -232,8 +251,8 @@ export async function buildMcpJsonContent(
       resolvedArgs.push(resolvedArg);
     }
 
-    const entry: { command: string; args: string[]; env?: Record<string, string> } = {
-      command: server.command,
+    const entry: StdioEntry = {
+      command: server.command ?? "",
       args: resolvedArgs,
     };
 
@@ -251,10 +270,13 @@ function mapRow(row: typeof mcpServers.$inferSelect): McpServerConfig {
   return {
     id: row.id,
     name: row.name,
-    command: row.command,
+    command: row.command ?? null,
     args: row.args ?? [],
     env: row.env,
     installCommand: row.installCommand,
+    transport: (row.transport as "stdio" | "http" | null) ?? null,
+    url: row.url ?? null,
+    headers: row.headers ?? null,
     scope: row.scope,
     repoUrl: row.repoUrl,
     workspaceId: row.workspaceId,

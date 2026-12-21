@@ -71,7 +71,7 @@ class WorkFormCredentialsTest {
         assertTrue(showsCredentials(pod))
         assertFalse(showsCredentials(machine))
         assertFalse(showsCredentials(pod.copy(runtime = TERMINAL)))
-        assertFalse(showsCredentials(normalize(pod.copy(then = Then.WAITS_FOR_ME))))
+        assertTrue(showsCredentials(normalize(pod.copy(then = Then.WAITS_FOR_ME))))
         assertTrue(usableCredentials(machine, listOf(orgKey)).isEmpty())
         assertEquals(listOf(orgKey, myKey), usableCredentials(pod, listOf(orgKey, myKey)))
     }

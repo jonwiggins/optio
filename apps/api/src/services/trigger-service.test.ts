@@ -23,7 +23,7 @@ vi.mock("../db/schema.js", () => ({
   },
 }));
 
-import { triggerSecretDigest } from "../utils/webhook-signature.js";
+import { triggerSecretDigest, verifyTriggerSecret } from "../utils/webhook-signature.js";
 import { db } from "../db/client.js";
 import {
   advanceSchedule,
@@ -326,7 +326,8 @@ describe("createTrigger", () => {
     });
     const token = created.config!.secret as string;
     expect(token).toMatch(/^[A-Za-z0-9_-]{32}$/);
-    expect(minted.values.config.secret).toEqual(triggerSecretDigest(token));
+    expect(minted.values.config.secret.algorithm).toBe("scrypt-v1");
+    expect(await verifyTriggerSecret(token, minted.values.config.secret)).toBe(true);
     expect(publicTrigger(minted.values).config).toEqual({
       events: ["issue.created"],
       hasSecret: true,
@@ -341,7 +342,8 @@ describe("createTrigger", () => {
       type: "pylon",
       config: { secret: "my-own" },
     });
-    expect(given.values.config.secret).toEqual(triggerSecretDigest("my-own"));
+    expect(given.values.config.secret.algorithm).toBe("scrypt-v1");
+    expect(await verifyTriggerSecret("my-own", given.values.config.secret)).toBe(true);
 
     // Other types are stored as given — no secret appears from nowhere.
     const github = captureInsert();
@@ -404,22 +406,27 @@ describe("updateTrigger", () => {
     const stored = {
       id: "t-1",
       type: "pylon",
-      config: { secret: triggerSecretDigest("keep-me"), events: ["a"] },
+      config: { secret: await triggerSecretDigest("keep-me"), events: ["a"] },
     };
     selectResolving([stored]);
     let captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["b"], hasSecret: true } });
-    expect(captured.set.config).toEqual({ events: ["b"], secret: triggerSecretDigest("keep-me") });
+    expect(captured.set.config).toEqual({ events: ["b"], secret: stored.config.secret });
 
     selectResolving([stored]);
     captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["c"], secret: "" } });
-    expect(captured.set.config).toEqual({ events: ["c"], secret: triggerSecretDigest("keep-me") });
+    expect(captured.set.config).toEqual({ events: ["c"], secret: stored.config.secret });
 
     selectResolving([stored]);
     captured = captureUpdate();
     await updateTrigger("t-1", { config: { events: ["d"], secret: "new-one" } });
-    expect(captured.set.config).toEqual({ events: ["d"], secret: triggerSecretDigest("new-one") });
+    expect(captured.set.config).toEqual({
+      events: ["d"],
+      secret: expect.objectContaining({ algorithm: "scrypt-v1" }),
+    });
+    expect(await verifyTriggerSecret("new-one", captured.set.config.secret)).toBe(true);
+    expect(await verifyTriggerSecret("keep-me", captured.set.config.secret)).toBe(false);
 
     selectResolving([
       { id: "t-2", type: "webhook", config: { path: "p", secret: { sealed: true } } },

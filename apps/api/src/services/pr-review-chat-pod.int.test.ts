@@ -460,8 +460,8 @@ it.each(["creator", "teammate", "no organization key", "relaunch"])(
     expect(read).toHaveBeenCalledWith(
       repo.repoUrl,
       reason === "creator"
-        ? { userId: owner.id, server: false }
-        : { userId: undefined, server: true },
+        ? { workspaceId: review.workspaceId, userId: owner.id, server: false }
+        : { workspaceId: review.workspaceId, userId: undefined, server: true },
     );
     const next = await dispatch(run!.id);
     expect(next.resumeSessionId).toBeNull();

@@ -4,7 +4,12 @@ import { db } from "../db/client.js";
 import { interactiveSessions, localTerminals } from "../db/schema.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireManage, tenant } from "./controller-access.js";
-import { listSessionChatEvents } from "./interactive-session-service.js";
+import {
+  listSessionChatEvents,
+  listSessionSubagents,
+  sessionSubagentHistory,
+} from "./interactive-session-service.js";
+import { listSubagents, subagentHistory } from "./local-subagent-service.js";
 import { getTranscriptBefore } from "./local-terminal-service.js";
 import { enqueueSessionMessage } from "./session-turn-service.js";
 import { sendLocalTerminalInput } from "./local-terminal-input.js";
@@ -38,6 +43,45 @@ async function resolveSession(p: ControllerPrincipal, id: string) {
     );
   if (local) return { kind: "local" as const, row: local };
   throw new ControllerError(404, "Session not found");
+}
+
+export async function controllerSubagents(
+  p: ControllerPrincipal,
+  id: string,
+  offset: number,
+  limit: number,
+) {
+  const target = await resolveSession(p, id);
+  const agents = target.kind === "local" ? await listSubagents(id) : await listSessionSubagents(id);
+  return {
+    id,
+    total: agents.length,
+    agents: agents.slice(offset, offset + limit),
+    nextOffset: offset + limit < agents.length ? offset + limit : null,
+  };
+}
+
+export async function controllerSubagentHistory(
+  p: ControllerPrincipal,
+  id: string,
+  agentId: string,
+  after: number,
+  limit: number,
+) {
+  const target = await resolveSession(p, id);
+  const read = target.kind === "local" ? subagentHistory : sessionSubagentHistory;
+  const rows = await read(id, agentId, after, limit + 1);
+  const entries = rows.slice(0, limit).map((e) => ({
+    seq: e.seq,
+    role: e.role,
+    type: e.kind,
+    at: e.at,
+    toolName: e.toolName,
+    isError: e.isError,
+    text: e.text.slice(0, 2000),
+    truncated: e.text.length > 2000,
+  }));
+  return { id, agentId, entries, nextAfter: rows.length > limit ? entries.at(-1)?.seq : null };
 }
 
 export async function controllerSessionHistory(

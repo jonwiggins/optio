@@ -56,14 +56,14 @@ describe("identity-provider transport boundaries", () => {
       policy: { allowPrivate: false, allowedHosts: [], allowAll: false },
     });
     await expect(
-      oidcFetch({})!("https://127.0.0.1:1/token", {
+      oidcFetch({})("https://127.0.0.1:1/token", {
         method: "POST",
         body: "client_secret=protected",
       }),
     ).rejects.toThrow();
   });
 
-  it("does not follow a real307 with the authorization code and client secret", async () => {
+  it("does not follow a real 307 with the authorization code and client secret", async () => {
     const received: string[] = [];
     const server = createServer((req, res) => {
       received.push(req.url!);
@@ -82,7 +82,7 @@ describe("identity-provider transport boundaries", () => {
       });
       const address = server.address() as { port: number };
       await expect(
-        oidcFetch({})!(`http://127.0.0.1:${address.port}/token`, {
+        oidcFetch({})(`http://127.0.0.1:${address.port}/token`, {
           method: "POST",
           body: "code=private-code&client_secret=private-secret",
         }),

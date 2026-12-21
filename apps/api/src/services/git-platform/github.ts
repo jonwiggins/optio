@@ -1,3 +1,4 @@
+import { githubRepoApiUrl } from "./github-url.js";
 import { browseGitHubRepos } from "../github-repo-browse-service.js";
 import type { Branch, BrowsableRepository, PlatformLocation } from "@optio/shared";
 import { defaultBranchFirst, filterBranches } from "./pr-search.js";
@@ -201,7 +202,7 @@ export class GitHubPlatform implements GitPlatform {
   }
 
   private url(ri: RepoIdentifier, path: string): string {
-    return `${ri.apiBaseUrl}/repos/${ri.owner}/${ri.repo}${path}`;
+    return githubRepoApiUrl(ri, path);
   }
 
   private async fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -217,9 +218,8 @@ export class GitHubPlatform implements GitPlatform {
       headers.set("If-None-Match", cached.etag);
       reqInit = { ...init, headers };
     }
-    const res = await fetch(url, reqInit);
-    if (reqInit?.redirect === "error" && res.redirected)
-      throw new Error("Unexpected GitHub redirect");
+    const res = await fetch(url, { ...reqInit, redirect: "error" });
+    if (res.redirected) throw new Error("Unexpected GitHub redirect");
     if (cached && res.status === 304) {
       etagCache.delete(cacheKey!);
       etagCache.set(cacheKey!, cached); // refresh LRU position
@@ -708,7 +708,7 @@ export class GitHubPlatform implements GitPlatform {
   // ── Repo reads ────────────────────────────────────────────────────────────
 
   async getRepoMetadata(ri: RepoIdentifier): Promise<RepoMetadata> {
-    const data = await this.fetchJson<any>(`${ri.apiBaseUrl}/repos/${ri.owner}/${ri.repo}`, {
+    const data = await this.fetchJson<any>(this.url(ri, ""), {
       headers: this.headers(),
     });
     return {

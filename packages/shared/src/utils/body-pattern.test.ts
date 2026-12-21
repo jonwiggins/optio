@@ -23,7 +23,12 @@ describe("bodyMatches", () => {
     expect(bodyMatches("/deploy/prod", "/deploy/prod now")).toBe(true);
     // Only i, m, s and u are flags; g and y would make .test() stateful.
     expect(parseBodyPattern("/x/g")).toEqual({ prefix: "/x/g" });
-    expect(parseBodyPattern("/x/i")).toEqual({ regex: /x/i });
+    expect(bodyMatches("/x/i", "X")).toBe(true);
+    expect(bodyMatches("/^second$/m", "first\nsecond")).toBe(true);
+    expect(bodyMatches("/first.second/s", "first\nsecond")).toBe(true);
+    expect(bodyMatches("/^.$/u", "🎫")).toBe(true);
+    expect(parseBodyPattern("/x/ii")).toHaveProperty("error");
+    expect(parseBodyPattern("/x(?=y)/")).toHaveProperty("error");
   });
 
   it("refuses regexes that could backtrack catastrophically, and backreferences", () => {

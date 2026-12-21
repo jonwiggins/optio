@@ -1,13 +1,18 @@
 import type { ResourceOwner } from "./model-provider.js";
 import type { ManagedBy } from "./config.js";
 
+export type McpServerTransport = "stdio" | "http";
+
 export interface McpServerConfig {
   id: string;
   name: string;
-  command: string;
+  command: string | null;
   args: string[];
   env?: Record<string, string> | null;
   installCommand?: string | null;
+  transport?: McpServerTransport | null;
+  url?: string | null;
+  headers?: Record<string, string> | null;
   scope: string; // "global" or repo URL
   repoUrl?: string | null;
   workspaceId?: string | null;
@@ -29,20 +34,26 @@ export interface CreateMcpServerInput {
   name: string;
   /** `me` makes it the caller's private server; the organization's (default) need an admin. */
   owner?: ResourceOwner;
-  command: string;
+  command?: string | null;
   args?: string[];
   env?: Record<string, string>;
   installCommand?: string;
+  transport?: McpServerTransport | null;
+  url?: string | null;
+  headers?: Record<string, string>;
   repoUrl?: string;
   enabled?: boolean;
 }
 
 export interface UpdateMcpServerInput {
   name?: string;
-  command?: string;
+  command?: string | null;
   args?: string[];
   env?: Record<string, string> | null;
   installCommand?: string | null;
+  transport?: McpServerTransport | null;
+  url?: string | null;
+  headers?: Record<string, string> | null;
   enabled?: boolean;
 }
 

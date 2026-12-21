@@ -1,3 +1,4 @@
+import { mcpEndpoint, mcpHeaders, refineMcpTransport } from "./mcp-transport.js";
 /**
  * Zod schemas for config as code (docs/config-as-code.md): the manifest
  * format `POST /api/config/apply` and the configuration directory accept, and
@@ -300,14 +301,18 @@ const RepoManifestSchema = z.object({ ...base("Repo"), spec: RepoSpecSchema }).s
 
 const McpServerSpecSchema = z
   .object({
-    command: z.string().min(1),
+    transport: z.enum(["stdio", "http"]).optional(),
+    command: z.string().min(1).optional(),
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).optional().describe("Values may be `${{SECRET_NAME}}` references"),
     installCommand: z.string().nullable().optional(),
+    url: mcpEndpoint.optional(),
+    headers: mcpHeaders.optional().describe("Values may be `${{SECRET_NAME}}` references"),
     repo: repoUrl.nullable().optional().describe("Scope it to one repo; absent = the workspace"),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(refineMcpTransport);
 
 const McpServerManifestSchema = z
   .object({ ...base("McpServer"), spec: McpServerSpecSchema })

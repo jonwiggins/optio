@@ -128,8 +128,8 @@
       },
       "requiredSecrets": ["LINEAR_API_KEY"],
       "mcpConfig": {
-        "args": ["-y", "mcp-linear"],
-        "command": "npx",
+        "args": ["/opt/optio/controller-mcp.js", "--linear"],
+        "command": "node",
         "envMapping": {
           "LINEAR_API_KEY": "LINEAR_API_KEY"
         }

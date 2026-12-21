@@ -1,7 +1,7 @@
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, inOrder, parseAllLines } from "./types.js";
 import {
   OPENCODE_GLOBAL_AGENTS_MD,
   OPENCODE_GLOBAL_AGENTS_MD_PATH,
@@ -128,8 +128,8 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   createResultParser(): AgentResultParser {
     // Extract the PR URL from anywhere in the output (its first mention)
-    const pr = firstMatch(
-      /https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
+    const pr = firstPrMatch(
+      /^https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
     );
     const parsed = this.logParser();
     return {
@@ -312,11 +312,19 @@ function isRawTextError(line: string): boolean {
     return true;
   }
   // Provider errors
-  if (/invalid.*key|key.*invalid|api.*error/i.test(line)) {
+  if (
+    inOrder(line, "invalid", "key") ||
+    inOrder(line, "key", "invalid") ||
+    inOrder(line, "api", "error")
+  ) {
     return true;
   }
   // Model not found
-  if (/model.*not found|model_not_found|does not exist|invalid.*model/i.test(line)) {
+  if (
+    /model_not_found|does not exist/i.test(line) ||
+    inOrder(line, "model", "not found") ||
+    inOrder(line, "invalid", "model")
+  ) {
     return true;
   }
   // Server errors

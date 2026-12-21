@@ -432,13 +432,25 @@ class WorkFormSubmitter(private val api: ApiClient) {
             }
 
             WorkKind.POD_SESSION -> {
-                // A pod session is a terminal plus a Claude Code chat in a repo pod; the runtime
-                // is fixed and the first message is typed in the session, so only the repo and
-                // the name travel.
+                val shell = d.runtime == TERMINAL
                 val id = api.createPodSession(
                     buildJsonObject {
-                        put("repoUrl", repoUrl)
-                        put("title", name)
+                        put("name", name)
+                        put("when", buildJsonObject { put("type", "manual") })
+                        put("where", buildJsonObject {
+                            put("runTarget", "cluster")
+                            if (d.withRepo) {
+                                put("repoUrl", repoUrl)
+                                if (d.repoBranch.isNotBlank()) put("repoBranch", d.repoBranch.trim())
+                            }
+                        })
+                        put("who", buildJsonObject {
+                            put("runtime", if (shell) JsonNull else JsonPrimitive(d.runtime))
+                            if (!shell) options?.let { put("agentOptions", it) }
+                            if (!shell) model?.let { put("model", it) }
+                        })
+                        put("what", buildJsonObject { put("prompt", "") })
+                        put("then", "waits-for-me")
                     },
                 )
                 Created(kind, SessionDetailRoute(id), "$name opened")

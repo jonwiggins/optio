@@ -1,5 +1,5 @@
 import { db } from "../db/client.js";
-import { runBudgetHold } from "../services/usage-budget-service.js";
+import { runBudgetHold, admissionHoldMessage } from "../services/usage-budget-service.js";
 // Persistent Agent worker — executes one turn for a Persistent Agent.
 //
 // Lifecycle per turn:
@@ -28,7 +28,7 @@ import {
   type PersistentAgentWakeSource,
   describeError,
 } from "@optio/shared";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { persistentAgents } from "../db/schema.js";
 import * as paService from "../services/persistent-agent-service.js";
 import { issueControllerToken } from "../services/controller-auth.js";
@@ -59,6 +59,8 @@ import { RunOutputDigest } from "../services/run-output-digest.js";
 import { plusCost } from "../services/run-usage.js";
 import { runHome } from "../utils/harness-config.js";
 import { resolvePodSecrets } from "../services/secret-service.js";
+import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { attributeRunCredentials } from "../services/run-credentials.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import { getEventParser } from "../services/event-parsers.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
@@ -205,7 +207,7 @@ export function startPersistentAgentWorker() {
         .where(
           and(
             eq(persistentAgents.id, agentId),
-            sql`${persistentAgents.lastFailureReason} LIKE 'Usage budget reached:%'`,
+            admissionHoldMessage(persistentAgents.lastFailureReason),
           ),
         );
 
@@ -280,6 +282,14 @@ export function startPersistentAgentWorker() {
         // Personal agents run with their owner's secrets; organization agents
         // never see anyone's (see services/work-ownership.ts).
         const agentOwnerUserId = claimedAgent.ownerUserId ?? null;
+        // Record which credentials this turn is given (run-credentials.ts).
+        const turnRun = {
+          kind: "agent-turn" as const,
+          id: turn.id,
+          workspaceId: claimedAgent.workspaceId ?? null,
+          userId: agentOwnerUserId,
+        };
+        attributeRunCredentials(turnRun);
         const picked = await resolvePodSecrets(claimedAgent.podSecrets, {
           workspaceId: claimedAgent.workspaceId ?? null,
           ownerUserId: agentOwnerUserId,
@@ -323,6 +333,7 @@ export function startPersistentAgentWorker() {
             ? found
             : null;
         if (repo) {
+          attributeRunCredentials({ ...turnRun, repoUrl: repo.repoUrl });
           env.OPTIO_REPO_URL = repo.repoUrl;
           env.OPTIO_REPO_BRANCH = claimedAgent.branch || repo.defaultBranch;
           await applyGitAccess(env, {
@@ -343,11 +354,12 @@ export function startPersistentAgentWorker() {
           runId: turn.id,
           controllerRunKind: "turn" as const,
         };
+        const connectionEnv = await connectionShellEnv(environmentInput);
         Object.assign(
           env,
           await buildAgentEnvironment(environmentInput, log),
           // Last: a connection's shell env is the agent's own choice.
-          await connectionShellEnv(environmentInput),
+          connectionEnv,
         );
 
         const agentCommand = buildAgentCommand(
@@ -360,6 +372,8 @@ export function startPersistentAgentWorker() {
         // once the supervisor runs; any API instance can attach to the
         // turn's output from here on, and this one does so right away.
         executionAttempted = true;
+        // Its secrets, masked in its output wherever it is stored or shown.
+        await registerRunSecrets(turn.id, runSecretValues(env, [picked.env, connectionEnv]));
         const started = await paPool.startTurnInPod(pod, turn.id, agentCommand, env, {
           initialStdin:
             claimedAgent.agentRuntime === "claude-code"

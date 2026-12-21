@@ -181,9 +181,8 @@ describe.skipIf(!clusterUp)("Redis Cluster e2e", () => {
     );
     const tail = logs.split("\n").slice(-40).join("\n");
     expect(logs, tail).toMatch(/mode\S*:\s?"cluster"/);
-    expect(logs, tail).toMatch(
-      new RegExp(`queuePrefix\\S*:\\s?"${prefix.replace(/[{}]/g, "\\$&")}"`),
-    );
+    const prefixes = Array.from(logs.matchAll(/queuePrefix\S*:\s?"([^"]*)"/g), (m) => m[1]);
+    expect(prefixes, tail).toContain(prefix);
     expect(logs).not.toMatch(/CROSSSLOT/);
   });
 

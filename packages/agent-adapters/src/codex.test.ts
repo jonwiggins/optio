@@ -170,6 +170,12 @@ describe("CodexAdapter", () => {
       expect(result.prUrl).toBe("https://github.com/org/repo/pull/42");
     });
 
+    it("separates adjacent repository and PR links", () => {
+      const url = "https://github.com/org/repo/pull/42";
+      const logs = `See https://github.com/org/repo,${url}`;
+      expect(adapter.parseResult(0, logs).prUrl).toBe(url);
+    });
+
     it("extracts cost from usage data in JSON events", () => {
       const logs = [
         '{"type":"message","role":"assistant","content":"Working on it"}',

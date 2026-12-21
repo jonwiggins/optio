@@ -58,7 +58,7 @@ class WorkFormSubmitTest {
         server.post("/api/local/blueprints") { FakeResponse.json("""{"blueprint":{"id":"b-1"}}""", 201) }
         server.post("/api/local/blueprints/:id/triggers") { FakeResponse.json("""{"trigger":{"id":"trg-2"}}""", 201) }
         server.post("/api/local/terminals") { FakeResponse.json("""{"terminal":{"id":"lt-1"}}""", 201) }
-        server.post("/api/sessions") { FakeResponse.json("""{"session":{"id":"s-1"}}""", 201) }
+        server.post("/api/work") { FakeResponse.json("""{"kind":"pod-session","id":"s-1"}""", 201) }
         server.post("/api/persistent-agents") { FakeResponse.json("""{"agent":{"id":"a-1"}}""", 201) }
         server.post("/api/persistent-agents/:id/triggers") { FakeResponse.json("""{"trigger":{"id":"trg-3"}}""", 201) }
         for (path in listOf("/api/jobs/:id", "/api/task-configs/:id", "/api/local/blueprints/:id", "/api/persistent-agents/:id")) {
@@ -335,11 +335,14 @@ class WorkFormSubmitTest {
     }
 
     @Test
-    fun podSessionSendsOnlyTheRepoAndTheName() = runTest {
-        val d = normalize(WorkDraft.EMPTY.copy(then = Then.WAITS_FOR_ME, repoUrl = "https://github.com/e2e-org/e2e-repo", prompt = "ignored"))
+    fun podSessionKeepsRuntimeAndSkipsHiddenPrompt() = runTest {
+        val d = normalize(WorkDraft.EMPTY.copy(then = Then.WAITS_FOR_ME, repoUrl = "https://github.com/e2e-org/e2e-repo", runtime = "codex", prompt = " hello "))
         val created = submitter.create(d, "https://github.com/e2e-org/e2e-repo", autoName = "Session 9")
         assertEquals(Created(WorkKind.POD_SESSION, SessionDetailRoute("s-1"), "Session 9 opened"), created)
-        assertEquals(obj("""{"repoUrl":"https://github.com/e2e-org/e2e-repo","title":"Session 9"}"""), body("POST", "/api/sessions"))
+        val spec = body("POST", "/api/work")
+        assertEquals(obj("""{"runtime":"codex"}"""), spec["who"])
+        assertEquals(obj("""{"prompt":""}"""), spec["what"])
+        assertEquals(obj("""{"runTarget":"cluster","repoUrl":"https://github.com/e2e-org/e2e-repo","repoBranch":"main"}"""), spec["where"])
     }
 
     @Test

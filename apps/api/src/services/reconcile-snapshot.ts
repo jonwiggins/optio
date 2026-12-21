@@ -24,7 +24,9 @@ import {
   PersistentAgentState,
   type PersistentAgentPodLifecycle,
   DEFAULT_STALL_THRESHOLD_MS,
+  effectiveAutoMerge,
   effectivePrSettings,
+  type AutoMergeSetting,
   getOffPeakInfo,
   parseIntEnv,
   parsePrUrl,
@@ -57,6 +59,7 @@ import { hasHeadApproval, matchesGitHubTarget, policyRepoUrl } from "./auto-merg
 import { getPod } from "./agent-pod-pool.js";
 import { jobRunCapacity } from "./workflow-service.js";
 import { logger } from "../logger.js";
+import { mergeConfirmationRequired } from "./deployment-settings.js";
 
 /**
  * Build a WorldSnapshot for a given run.
@@ -175,6 +178,9 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
         repoConfig !== undefined &&
         !repoConfig?.ambiguous &&
         (row.autoMerge ?? repoConfig?.autoMerge ?? false),
+      // With the deployment's merge confirmation on, only a setting a person
+      // confirmed (the checkbox AND the dialog) merges (work/auto-merge.ts).
+      ...(await mergeConfirmationSettings(row, repoConfig)),
       // The task's own settings (WorkSettings) win over the repo's the same way.
       ...prSettings,
       autoResume: row.autoResume ?? repoConfig?.autoResume ?? false,
@@ -370,6 +376,22 @@ function prReadError(err: unknown): WorldReadError {
   return error;
 }
 
+/**
+ * The snapshot's merge-confirmation fields: nothing while the deployment
+ * doesn't ask for one (autoMerge alone decides), else whether the setting
+ * the run merges by was confirmed.
+ */
+async function mergeConfirmationSettings(
+  run: AutoMergeSetting,
+  repo: AutoMergeSetting | null | undefined,
+): Promise<{ mergeConfirmationRequired?: true; autoMergeConfirmed?: boolean }> {
+  if (!(await mergeConfirmationRequired())) return {};
+  return {
+    mergeConfirmationRequired: true,
+    autoMergeConfirmed: effectiveAutoMerge(run, repo, true).autoMergeConfirmed,
+  };
+}
+
 async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus | null> {
   if (run.kind !== "repo") return null;
   const { status, spec } = run;
@@ -378,8 +400,8 @@ async function loadPrStatus(run: Run, userId: string | null): Promise<PrStatus |
   if (!parsed) return null;
 
   const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
-    workspaceId: spec.workspaceId,
     userId: userId ?? undefined,
+    workspaceId: spec.workspaceId ?? null,
   }).catch(() => null);
   if (!platformResult) return null;
   const { platform, ri } = platformResult;
@@ -502,6 +524,7 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
       repoUrl: repos.repoUrl,
       gitPlatform: repos.gitPlatform,
       autoMerge: repos.autoMerge,
+      autoMergeConfirmedAt: repos.autoMergeConfirmedAt,
       cautiousMode: repos.cautiousMode,
       autoResume: repos.autoResume,
       reviewEnabled: repos.reviewEnabled,
@@ -522,6 +545,7 @@ async function loadRepoSettings(repoUrl: string, workspaceId: string | null) {
   // Never choose an arbitrary registration or let a task override ambiguity.
   const row = registrations.length === 1 ? registrations[0] : null;
   return {
+    autoMergeConfirmedAt: row?.autoMergeConfirmedAt ?? null,
     ambiguous: !row,
     autoMerge: row?.autoMerge ?? false,
     cautiousMode: registrations.some((r) => r.cautiousMode),
@@ -820,9 +844,10 @@ async function buildPrReviewStatus(row: typeof prReviews.$inferSelect): Promise<
 async function loadPrStatusForReview(row: typeof prReviews.$inferSelect): Promise<PrStatus | null> {
   const parsed = parsePrUrl(row.prUrl);
   if (!parsed) return null;
-  const platformResult = await getGitPlatformForRepo(row.repoUrl, { server: true }).catch(
-    () => null,
-  );
+  const platformResult = await getGitPlatformForRepo(row.repoUrl, {
+    server: true,
+    workspaceId: row.workspaceId ?? null,
+  }).catch(() => null);
   if (!platformResult) return null;
   const { platform, ri } = platformResult;
 
