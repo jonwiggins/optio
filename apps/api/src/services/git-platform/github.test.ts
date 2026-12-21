@@ -389,6 +389,15 @@ describe("GitHubPlatform", () => {
       mockJsonResponse({ message: "outage" }, false, 503);
       await expect(platform.getReviews(ri, 42)).rejects.toThrow();
     });
+    it("maps the provider review id", async () => {
+      mockJsonResponse([
+        { id: 9007199254, user: { login: "carol" }, state: "CHANGES_REQUESTED", body: "Fix" },
+      ]);
+
+      const [review] = await platform.getReviews(ri, 42);
+
+      expect(review).toMatchObject({ id: "9007199254", author: "carol" });
+    });
     it("fetches reviews and maps response", async () => {
       mockJsonResponse([
         { user: { login: "bob" }, state: "APPROVED", body: "LGTM" },

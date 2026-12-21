@@ -92,6 +92,7 @@ describe("determineReviewStatus agrees with the merge guard", () => {
     expect(determineReviewStatus(reviews)).toEqual({
       status: "changes_requested",
       comments: "Fix X\n\nFix Y",
+      changesRequestedReviewId: null,
     });
   });
 });

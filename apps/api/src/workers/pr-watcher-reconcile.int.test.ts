@@ -365,4 +365,260 @@ describe("what the row shows after a watcher tick", () => {
       prChecksStatus: "passing",
     });
   });
+  it("does not touch or re-stamp the row on a steady poll", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await watcherTick();
+    const first = await rowOf(task.id);
+    expect(first).toMatchObject({
+      prNumber: 42,
+      prState: "open",
+      prChecksStatus: "pending",
+      prReviewStatus: "none",
+    });
+
+    await watcherTick();
+    const second = await rowOf(task.id);
+    expect(second.updatedAt.getTime()).toBe(first.updatedAt.getTime());
+  });
+
+  it("updates and clears review comments through the reconciler", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "First pass", id: "101" },
+    ]);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+      prReviewComments: "First pass",
+    });
+
+    await workerStartsAgent(task.id);
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "", id: "102" },
+    ]);
+    await watcherTick();
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "102",
+      prReviewComments: null,
+    });
+  });
+});
+
+describe("a review on a new commit, seen by the watcher first", () => {
+  async function taskWithReviewState(prReviewSeenId: string | null) {
+    const repo = await insertRepo({ autoResume: true, autoMerge: false, reviewEnabled: false });
+    pr.url = `${repo.repoUrl}/pull/42`;
+    pr.headSha = "head-2";
+    return insertTask({
+      repoUrl: repo.repoUrl,
+      state: "pr_opened",
+      prUrl: pr.url,
+      prChecksStatus: "pending",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId,
+    });
+  }
+
+  it("leaves the stored review id to the reconciler, which resumes on a newer review", async () => {
+    const task = await taskWithReviewState("100");
+    git.getReviews.mockResolvedValue([
+      {
+        author: "alice",
+        state: "CHANGES_REQUESTED",
+        body: "Fix again",
+        id: "101",
+        commitId: "review-commit-2",
+      },
+    ]);
+
+    await reconciler.pause();
+    await pollPrs();
+    expect(await rowOf(task.id)).toMatchObject({
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "100",
+    });
+    reconciler.resume();
+    await settled();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewSeenId: "101",
+      prReviewComments: "Fix again",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain("Fix again");
+  });
+
+  it("does not resume when only the PR head moved and the review id is unchanged", async () => {
+    const task = await taskWithReviewState("100");
+    git.getReviews.mockResolvedValue([
+      {
+        author: "alice",
+        state: "CHANGES_REQUESTED",
+        body: "Fix",
+        id: "100",
+        commitId: "review-commit-1",
+      },
+    ]);
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewSeenId: "100",
+    });
+    expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+
+  it("resumes once for a legacy NULL stored review id, then records it", async () => {
+    const task = await taskWithReviewState(null);
+    git.getReviews.mockResolvedValue([
+      { author: "alice", state: "CHANGES_REQUESTED", body: "Fix", id: "101" },
+    ]);
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+  });
+});
+
+describe("a review that requests changes, seen by the watcher first", () => {
+  const CHANGE_REQUEST = [
+    {
+      author: "reviewer",
+      state: "CHANGES_REQUESTED",
+      body: "Fix the tests",
+      id: "101",
+      commitId: "review-commit-1",
+    },
+  ];
+
+  it("resumes once for the same change request across repeated watcher polls", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+
+    await reconciler.pause();
+    await pollPrs();
+    await pollPrs();
+    // The watcher leaves the review status to the reconciler's edge trigger.
+    expect(await rowOf(task.id)).toMatchObject({
+      prReviewStatus: null,
+      prReviewSeenId: null,
+    });
+    reconciler.resume();
+    await settled();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested", "auto_resume_review"]);
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain("Fix the tests");
+
+    await workerStartsAgent(task.id);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect((await triggersOf(task.id)).filter((t) => t === "auto_resume_review")).toHaveLength(1);
+    expect(await resumeJobsFor(task.id)).toHaveLength(1);
+  });
+
+  it("rolls back the review resume when the prompt was pruned before queueing", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    await db
+      .update(tasks)
+      .set({ metadata: { retention: { prunedAt: new Date().toISOString() } } })
+      .where(eq(tasks.id, task.id));
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+
+    await watcherTick({ retries: "pending" });
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "pr_opened",
+      prReviewStatus: null,
+      prReviewSeenId: null,
+      prReviewComments: null,
+    });
+    expect(await triggersOf(task.id)).toEqual([]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
+
+  it("includes recent inline comments in the stored comments and resume prompt", async () => {
+    const task = await taskWithOpenPr({ autoResume: true });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+    git.getInlineComments.mockResolvedValue([
+      { author: "reviewer", path: "old.ts", line: 1, body: "too old", createdAt: "" },
+      { author: "reviewer", path: "a.ts", line: 10, body: "Rename this", createdAt: "" },
+      { author: "reviewer", path: "b.ts", line: null, body: "Drop this", createdAt: "" },
+      { author: "reviewer", path: "c.ts", line: 3, body: "Explain", createdAt: "" },
+      { author: "reviewer", path: "d.ts", line: 4, body: "Guard null", createdAt: "" },
+      { author: "reviewer", path: "e.ts", line: 5, body: "Add test", createdAt: "" },
+    ]);
+
+    await watcherTick();
+
+    const expected =
+      "Fix the tests\n\nInline comments:\n" +
+      "a.ts:10 — Rename this\n" +
+      "b.ts: — Drop this\n" +
+      "c.ts:3 — Explain\n" +
+      "d.ts:4 — Guard null\n" +
+      "e.ts:5 — Add test";
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "queued",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+      prReviewComments: expected,
+    });
+    const jobs = await resumeJobsFor(task.id);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data.resumePrompt).toContain(expected);
+    expect(jobs[0].data.resumePrompt).not.toContain("too old");
+  });
+
+  it("asks for a person once when the repo does not auto-resume", async () => {
+    const task = await taskWithOpenPr({ autoResume: false });
+    git.getReviews.mockResolvedValue(CHANGE_REQUEST);
+    await watcherTick();
+    await watcherTick();
+
+    expect(await rowOf(task.id)).toMatchObject({
+      state: "needs_attention",
+      prReviewStatus: "changes_requested",
+      prReviewSeenId: "101",
+    });
+    expect(await triggersOf(task.id)).toEqual(["review_changes_requested"]);
+    expect(await resumeJobsFor(task.id)).toHaveLength(0);
+  });
 });
