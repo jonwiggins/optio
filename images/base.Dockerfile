@@ -116,10 +116,10 @@ RUN case ",${AGENT_CLIS}," in *,all,*|*,codex,*) npm install -g @openai/codex \
     && codex exec --help | grep -q -- --dangerously-bypass-approvals-and-sandbox ;; esac
 
 # Pi: native JSONL + MCP protocol used by the Pi adapter.
-ARG PI_VERSION=1.4.0
+ARG PI_VERSION=1.10.0
 COPY images/pi/package.json images/pi/package-lock.json /opt/optio/pi/
 RUN case ",${AGENT_CLIS}," in *,all,*|*,pi,*) \
-    if [ "$PI_VERSION" = "1.4.0" ]; then \
+    if [ "$PI_VERSION" = "1.10.0" ]; then \
       npm ci --prefix /opt/optio/pi --omit=dev --ignore-scripts --no-audit --no-fund; \
     else \
       npm install --prefix /opt/optio/pi --omit=dev --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@${PI_VERSION}"; \

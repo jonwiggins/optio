@@ -561,9 +561,9 @@ describe("the workspace's activity log", () => {
     );
 
     const socket = { close: vi.fn(), readyState: 1 };
-    expect(
-      await requireWsRole(socket as never, { id: optio.id, workspaceId: own.id }, "member", t.id),
-    ).toBe(true);
+    expect(await requireWsRole(socket, { id: optio.id, workspaceId: own.id }, "member", t.id)).toBe(
+      true,
+    );
     expect(await settle(t.id, optio.id)).toHaveLength(1);
   });
 });

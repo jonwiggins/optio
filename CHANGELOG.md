@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
+- `agent.pvc.singleVolume` keeps a repo pod's home and workspace on one claim instead of two, so a node that can attach few disks fits more repo pods. Off by default; existing StatefulSets keep the claims they were created with.
+
 ### Fixed
 
 - A repo pod whose creator went away while it waited for the pod (an API restart or rollout mid-create) no longer keeps every run of the repo in `provisioning` forever, retrying "Timed out waiting for pod" every two minutes while the pod runs unused. Its pod record, still provisioning and never named after `OPTIO_STALE_PROVISIONING_MS` (10 min), is provisioned again under the same id: the StatefulSet and its running pod are found again and the record is marked ready. The record is not removed, so the pod's workspace is kept as before. If the cluster refuses that attempt before the pod is waited for (a 503 from the Kubernetes API, for example), the record is left as it was found and the next run of the repo tries again.
@@ -93,10 +98,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a review is required, auto-merge checks for an eligible reviewer’s explicit approval of the current commit and reads both GitHub checks and external statuses. Review-required GitLab merges stay manual (#983).
 - Changing budgets and using MCP to manage reviews require sign-in. You can still inspect accessible reviews and pull request checks with sign-in disabled (#987).
 - PR review follow-ups verify who can use the original session and credentials. Choose **Re-review** if Optio cannot verify an older session (#803).
-
-### Added
-
-- A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
 
 ### Changed
 

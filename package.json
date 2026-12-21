@@ -31,15 +31,15 @@
   "devDependencies": {
     "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^19.8.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "husky": "^9.1.7",
-    "knip": "^6.48.0",
-    "lint-staged": "^17.6.2",
-    "prettier": "^3.10.1",
-    "turbo": "^2.11.13",
+    "knip": "^6.56.0",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.2",
+    "turbo": "^2.11.14",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.75.0"
   },
   "lint-staged": {
     "*.{ts,tsx,js,mjs,cjs}": [
@@ -61,7 +61,7 @@
       "@humanfs/node@^0.16": "0.16.8",
       "@protobufjs/utf8": "1.1.2",
       "apns2>undici": "7.30.1",
-      "axios": "1.21.1",
+      "axios": "1.22.0",
       "body-parser": "2.4.0",
       "brace-expansion@>=2.0.0 <3.0.0": "2.1.7",
       "brace-expansion@>=5.0.0 <6.0.0": "5.0.12",
@@ -90,6 +90,7 @@
       "nanoid@>=3.0.0 <4.0.0": "3.3.19",
       "postcss": "8.5.31",
       "protobufjs": "7.6.6",
+      "semver@>=7.0.0 <7.8.6": "7.8.6",
       "sharp": "0.35.5",
       "source-map-js": "1.2.2",
       "undici@^6": "6.29.1",
@@ -97,7 +98,7 @@
       "uuid": "11.1.1",
       "vite": "7.3.8",
       "vite@>=7.0.0 <8.0.0": "7.3.8",
-      "ws": "8.23.0",
+      "ws": "8.23.2",
       "yaml": "2.9.1",
       "zod@^4": "4.6.7"
     },

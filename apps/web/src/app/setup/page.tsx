@@ -16,7 +16,6 @@ import { OptioMark } from "@/components/optio-mark";
 import {
   Zap,
   Shield,
-  Github,
   Key,
   GitBranch,
   Ticket,
@@ -987,7 +986,7 @@ export default function SetupPage() {
                         : "border-border text-text-muted hover:bg-bg-hover",
                     )}
                   >
-                    <Github className="w-4 h-4" />
+                    <GitBranch className="w-4 h-4" />
                     GitHub
                   </button>
                 )}
@@ -2373,7 +2372,7 @@ export default function SetupPage() {
               repos.some((r) => isGitHubUrl(r.url)) ? (
                 <div className="p-4 rounded-md bg-bg border border-border">
                   <div className="flex items-center gap-2 mb-1">
-                    <Github className="w-4 h-4" />
+                    <GitBranch className="w-4 h-4" />
                     <h3 className="text-sm font-semibold">GitHub Issues</h3>
                   </div>
                   <p className="text-xs text-text-muted mb-3">
