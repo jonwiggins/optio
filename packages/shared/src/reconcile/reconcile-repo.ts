@@ -426,6 +426,7 @@ function decideSettledPr(
       statusPatch: {
         prState: "merged",
         prChecksStatus: effectiveChecksStatus(pr, status),
+        prReviewStatus: pr.reviewStatus,
       },
       trigger: "pr_merged",
       reason: "pr_merged",
@@ -443,6 +444,7 @@ function decideSettledPr(
       statusPatch: {
         prState: "closed",
         prChecksStatus: effectiveChecksStatus(pr, status),
+        prReviewStatus: pr.reviewStatus,
         errorMessage: "PR was closed without merging",
       },
       trigger: "pr_closed",

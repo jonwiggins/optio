@@ -496,6 +496,7 @@ describe("reconcile-executor", () => {
 
   describe("autoMergePr", () => {
     beforeEach(() => {
+      mockDbUpdate.mockReturnValue(chainable([{ id: "task-1" }]));
       mockReadPR.mockResolvedValue({
         url: "https://github.com/Acme/Repo/pull/42",
         number: 42,

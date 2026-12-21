@@ -581,6 +581,33 @@ describe("reconcileRepo — PR_OPENED", () => {
     if (action.kind === "transition") expect(action.to).toBe(TaskState.FAILED);
   });
 
+  it("settled PRs record the final review status", () => {
+    for (const [merged, reviewStatus] of [
+      [true, "approved"],
+      [false, "changes_requested"],
+    ] as const) {
+      const s = snapshot(
+        {},
+        openedStatus({ prReviewStatus: merged ? "changes_requested" : "approved" }),
+        {
+          pr: makePr({
+            merged,
+            state: merged ? "merged" : "closed",
+            reviewStatus,
+          }),
+        },
+      );
+      const action = reconcileRepo(s);
+      expect(action.kind).toBe("transition");
+      if (action.kind === "transition") {
+        expect(action.statusPatch).toMatchObject({
+          prState: merged ? "merged" : "closed",
+          prReviewStatus: reviewStatus,
+        });
+      }
+    }
+  });
+
   it("merge conflicts, autoResume on → resumeAgent", () => {
     const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
       pr: makePr({ mergeable: false, checksStatus: "passing" }),

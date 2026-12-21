@@ -172,15 +172,16 @@ export async function pollPrs(): Promise<void> {
         } catch {}
       }
 
-      // The checks status is not written here: the reconciler reads the
-      // PR's checks itself and compares them with the row's to see that CI
-      // *just* failed or passed (reconcile-repo.ts), then writes the new
-      // status. Writing it here first made every change look like old news
-      // to it, and a PR whose CI failed was never resumed (#812).
+      // The checks and review statuses are not written here: the reconciler
+      // reads the PR's checks and reviews itself and compares them with the
+      // row's to see that CI *just* failed or passed or a review *just*
+      // requested changes (reconcile-repo.ts), then writes the new status.
+      // Writing them here first made every change look like old news to it,
+      // and a PR whose CI failed or review requested changes was never
+      // resumed (#812).
       const updates: Record<string, unknown> = {
         prNumber,
         prState: prData.merged ? "merged" : prData.state,
-        prReviewStatus: reviewStatus,
         updatedAt: new Date(),
       };
       if (reviewComments) {

@@ -441,11 +441,12 @@ async function applyResumeAgent(
   // They take seconds to read: a task that moved on meanwhile (another pass
   // already resumed it) is stale, not resumed twice.
   const facts = await loadResumeFacts(snapshot, action.resumeReason);
-  // A CI resume records the failure it acts on in that same check, so one
-  // failure is resumed once: the resumed task is back in pr_opened as soon
-  // as its agent starts, the PR still failing until the agent pushes, and a
-  // row that still said "pending" would resume it again on every pass.
-  const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
+  // A CI or review resume records the status it acts on in that same check,
+  // so one failure or change request is resumed once: the resumed task is
+  // back in pr_opened as soon as its agent starts, the PR still failing or
+  // requesting changes until the agent pushes, and a row that still said
+  // "pending" or "none" would resume it again on every pass.
+  const consumed = CONSUMED_RESUME_PATCH[action.resumeReason] ?? null;
   if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
     return { status: "stale", reason: "cas_failed_resume" };
   }
@@ -474,6 +475,7 @@ async function applyResumeAgent(
     if (consumed) {
       await versionStillMatches("tasks", taskId, status.updatedAt, {
         prChecksStatus: status.prChecksStatus,
+        prReviewStatus: status.prReviewStatus,
       }).catch(() => false);
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -506,7 +508,9 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   try {
     await launchReview(taskId);
     // The checks this pass read go on the row now that it has acted on them.
-    await recordObservedChecks(snapshot);
+    // An unhandled change request stays unrecorded so the next pass still
+    // sees its edge and resumes the agent.
+    await recordObservedPrStatus(snapshot, { preserveUnhandledChangeRequest: true });
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -531,13 +535,14 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   }
   const parsed = parsePrUrl(status.prUrl);
   if (!parsed) return { status: "skipped", reason: "unparseable_pr_url" };
-  const headSha = snapshot.pr?.headSha;
-  if (!headSha) return { status: "skipped", reason: "missing_pr_head" };
+  const prStatus = snapshot.pr;
+  const headSha = prStatus?.headSha;
+  if (!prStatus || !headSha) return { status: "skipped", reason: "missing_pr_head" };
   // The checks this pass read go on the row whether or not the merge goes
   // through: a merge the host refuses, or one still waiting, ends the pass
   // before the decision's own refresh of the PR fields. (A row that moved on
   // is not written; the steps below find that out for themselves, as before.)
-  await recordObservedChecks(snapshot);
+  await recordObservedPrStatus(snapshot);
 
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
   const platformResult = await getGitPlatformForRepo(spec.repoUrl, {
@@ -642,6 +647,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   const version = status.updatedAt;
   const casResult = await casUpdate("tasks", taskId, version, {
     prState: "merged",
+    prReviewStatus: prStatus.reviewStatus,
   });
   if (casResult === "stale") return { status: "stale", reason: "cas_failed_post_merge" };
 
@@ -890,36 +896,56 @@ async function applyRequeueRun(
 }
 
 /** The run's row is still at the snapshot's version (a CAS that writes nothing). */
-const CI_FAILING = { prChecksStatus: "failing" } as const;
+const CONSUMED_RESUME_PATCH: Partial<
+  Record<
+    Extract<RepoAction, { kind: "resumeAgent" }>["resumeReason"],
+    { prChecksStatus?: string | null; prReviewStatus?: string | null }
+  >
+> = {
+  ci_failure: { prChecksStatus: "failing" },
+  review: { prReviewStatus: "changes_requested" },
+};
 
 /**
- * Put the checks status this pass read from the PR on the task row, under
- * the snapshot's version and without moving it (the pass's later writes
- * still match). False when the row moved on meanwhile.
+ * Put the PR status this pass read on the task row, under the snapshot's
+ * version and without moving it (the pass's later writes still match).
+ * False when the row moved on meanwhile.
  */
-async function recordObservedChecks(snapshot: WorldSnapshot): Promise<boolean> {
+async function recordObservedPrStatus(
+  snapshot: WorldSnapshot,
+  opts: { preserveUnhandledChangeRequest?: boolean } = {},
+): Promise<boolean> {
   const run = snapshot.run;
   if (run.kind !== "repo" || !snapshot.pr) return true;
-  if (run.status.prChecksStatus === snapshot.pr.checksStatus) return true;
-  return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, {
-    prChecksStatus: snapshot.pr.checksStatus,
-  });
+  const patch: { prChecksStatus?: string | null; prReviewStatus?: string | null } = {};
+  if (run.status.prChecksStatus !== snapshot.pr.checksStatus) {
+    patch.prChecksStatus = snapshot.pr.checksStatus;
+  }
+  const preserveReview =
+    opts.preserveUnhandledChangeRequest === true &&
+    snapshot.pr.reviewStatus === "changes_requested" &&
+    run.status.prReviewStatus !== "changes_requested";
+  if (!preserveReview && run.status.prReviewStatus !== snapshot.pr.reviewStatus) {
+    patch.prReviewStatus = snapshot.pr.reviewStatus;
+  }
+  if (Object.keys(patch).length === 0) return true;
+  return versionStillMatches("tasks", run.ref.id, run.status.updatedAt, patch);
 }
 
 /**
  * Whether the row is still at `version`, as a write that leaves the version
- * alone. `checks` (task rows) goes on the row in that same statement.
+ * alone. `consumed` (task rows) goes on the row in that same statement.
  */
 async function versionStillMatches(
   table: "tasks" | "workflow_runs" | "pr_reviews" | "persistent_agents",
   id: string,
   version: Date,
-  checks?: { prChecksStatus: string | null } | null,
+  consumed?: { prChecksStatus?: string | null; prReviewStatus?: string | null } | null,
 ): Promise<boolean> {
-  if (checks) {
+  if (consumed) {
     const rows = await db
       .update(tasks)
-      .set({ prChecksStatus: checks.prChecksStatus, updatedAt: sql`${tasks.updatedAt}` })
+      .set({ ...consumed, updatedAt: sql`${tasks.updatedAt}` })
       .where(and(eq(tasks.id, id), updatedAtMatches(tasks.updatedAt, version)))
       .returning({ id: tasks.id });
     return rows.length > 0;
@@ -1130,7 +1156,9 @@ async function persistGithubCooldown(
   untilMs: number,
   opts: { incrementAttempts: boolean; errorMessage: string },
 ): Promise<void> {
-  const until = new Date(untilMs);
+  // postgres.js rejects non-string/Buffer template parameters: serialize the
+  // deadline to an ISO string ourselves (Postgres coerces it to timestamptz).
+  const until = new Date(untilMs).toISOString();
   if (kind === "repo") {
     const set: Record<string, unknown> = {
       reconcileBackoffUntil: sql`GREATEST(COALESCE(${tasks.reconcileBackoffUntil}, ${until}), ${until})`,
