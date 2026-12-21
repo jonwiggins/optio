@@ -267,11 +267,12 @@ export interface CreateTerminalInput {
   /** "hold" keeps the terminal pending until a human starts it. */
   hold?: boolean;
   /**
-   * Pre-assigned row id. local-run-service claims the id on the run row
-   * (CAS) before the terminal exists, so two concurrent dispatches can never
-   * spawn two terminals for one run.
+   * Pre-assigned row id. Local runs claim this ID before the terminal
+   * becomes visible so concurrent dispatches cannot spawn twice.
    */
   id?: string;
+  /** Reserve a task link and insert its terminal in one transaction before sending. */
+  claimTask?: (tx: Pick<typeof db, "update">) => Promise<void>;
   /** Job run this terminal executes (spawnedBy = "job"). */
   workflowRunId?: string;
   /** Repo Task this terminal executes (spawnedBy = "task"). */
@@ -375,6 +376,7 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
     spec.kind === "agent" && (spec.claimSession || input.resumedFromTerminalId)
       ? spec.resumeSessionId?.toLowerCase()
       : undefined;
+  const { claimTask } = input;
   const row = sessionId
     ? await db.transaction(async (tx) => {
         const key = `local-resume:${input.host.id}:${sessionId}`;
@@ -421,7 +423,12 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
-    : (await db.insert(localTerminals).values(values).returning())[0];
+    : claimTask
+      ? await db.transaction(async (tx) => {
+          await claimTask(tx);
+          return (await tx.insert(localTerminals).values(values).returning())[0];
+        })
+      : (await db.insert(localTerminals).values(values).returning())[0];
   if (row.id !== id) return row;
 
   if (input.hold) {

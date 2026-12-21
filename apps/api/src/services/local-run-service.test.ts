@@ -51,6 +51,7 @@ vi.mock("./local-terminal-service.js", () => ({
 vi.mock("./task-service.js", () => ({
   getTask: vi.fn(),
   tryTransitionTask: vi.fn(),
+  failQueuedLocalTask: vi.fn(),
   updateTaskPr: vi.fn(),
   updateTaskResult: vi.fn(),
   updateTaskSession: vi.fn(),
@@ -512,10 +513,8 @@ describe("dispatching a run in a Coder workspace", () => {
       new Error("The Coder workspace optio-fix-1's build failed"),
     );
     expect(await dispatchLocalTask(task())).toBeNull();
-    expect(taskService.tryTransitionTask).toHaveBeenCalledWith(
-      "task-1",
-      "failed",
-      "local_dispatch_failed",
+    expect(taskService.failQueuedLocalTask).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "task-1", localTerminalId: null }),
       "The Coder workspace optio-fix-1's build failed",
     );
     expect(terminalService.createTerminal).not.toHaveBeenCalled();
@@ -541,10 +540,8 @@ describe("dispatching a run in a Coder workspace", () => {
       ),
     ).toBeNull();
     expect(mockWakeCoderWork).not.toHaveBeenCalled();
-    expect(taskService.tryTransitionTask).toHaveBeenCalledWith(
-      "task-1",
-      "failed",
-      "local_dispatch_failed",
+    expect(taskService.failQueuedLocalTask).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "task-1", localTerminalId: null }),
       ORGANIZATION_REMOTE_WORKSPACE_REFUSED,
     );
     expect(terminalService.createTerminal).not.toHaveBeenCalled();

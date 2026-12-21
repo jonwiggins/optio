@@ -1,3 +1,4 @@
+import { localChat, sameLocalDispatch } from "./local-chat.js";
 import { ORGANIZATION_REMOTE_WORKSPACE_REFUSED } from "./remote-workspace-policy.js";
 import { localTraceabilityNote } from "./work-traceability.js";
 /**
@@ -44,7 +45,13 @@ import {
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
 import { db } from "../db/client.js";
-import { localTerminalTranscripts, tasks, workDefinitions, workflowRuns } from "../db/schema.js";
+import {
+  localTerminalTranscripts,
+  taskMessages,
+  tasks,
+  workDefinitions,
+  workflowRuns,
+} from "../db/schema.js";
 import { logger } from "../logger.js";
 import { canAccessHost, getHost, isDirAllowed, type LocalHostRow } from "./local-host-service.js";
 import type {
@@ -369,6 +376,25 @@ export async function dispatchLocalTask(
   const existing = await liveTerminal(task.localTerminalId);
   if (existing) return existing;
 
+  const chat = localChat(task);
+  if (chat) {
+    const [message] = await db
+      .select({ content: taskMessages.content })
+      .from(taskMessages)
+      .where(
+        and(
+          eq(taskMessages.taskId, task.id),
+          eq(taskMessages.id, chat.messageId),
+          eq(taskMessages.senderType, "user"),
+        ),
+      );
+    if (!message?.content) {
+      await taskService.failQueuedLocalTask(task, "The Local resume message is unavailable.");
+      return null;
+    }
+    opts = { resumePrompt: message.content, resumeSessionId: chat.sessionId ?? undefined };
+  }
+
   // A Task in a remote workspace: wake the workspace (or make it) first. A
   // scheduled Task's run has its definition's launch.
   const definition = task.remoteWorkspaceLaunch ? null : await definitionLaunch(task.workId);
@@ -406,29 +432,12 @@ export async function dispatchLocalTask(
         });
   if ("error" in resolved) {
     log.warn({ error: resolved.error }, "local task cannot be dispatched");
-    await failLocalTask(task, resolved.error);
+    await taskService.failQueuedLocalTask(task, resolved.error);
     return null;
   }
 
   const terminalId = randomUUID();
-  const claimed = await db
-    .update(tasks)
-    .set({ localTerminalId: terminalId, updatedAt: new Date() })
-    .where(
-      and(
-        eq(tasks.id, task.id),
-        task.localTerminalId
-          ? eq(tasks.localTerminalId, task.localTerminalId)
-          : isNull(tasks.localTerminalId),
-      ),
-    )
-    .returning({ id: tasks.id });
-  if (claimed.length === 0) {
-    log.info("local dispatch lost the claim race — another dispatcher owns this task");
-    const fresh = await taskService.getTask(task.id);
-    return claimedTerminal(fresh?.localTerminalId);
-  }
-
+  const lostClaim = new Error("Local task was already dispatched or replaced");
   const resumeSessionId =
     opts.resumeSessionId && (resolved.agent === "claude-code" || resolved.agent === "codex")
       ? opts.resumeSessionId
@@ -448,6 +457,14 @@ export async function dispatchLocalTask(
 
   try {
     const terminal = await createTerminal({
+      claimTask: async (tx) => {
+        const [claimed] = await tx
+          .update(tasks)
+          .set({ localTerminalId: terminalId, updatedAt: new Date() })
+          .where(sameLocalDispatch(task))
+          .returning({ id: tasks.id });
+        if (!claimed) throw lostClaim;
+      },
       id: terminalId,
       host: resolved.host,
       userId: resolved.host.userId,
@@ -470,9 +487,13 @@ export async function dispatchLocalTask(
     log.info({ terminalId: terminal.id, hostId: resolved.host.id }, "local task dispatched");
     return terminal;
   } catch (err) {
+    if (err === lostClaim) {
+      const fresh = await taskService.getTask(task.id);
+      return claimedTerminal(fresh?.localTerminalId);
+    }
     const message = err instanceof Error ? err.message : String(err);
     log.warn({ err }, "local task spawn failed");
-    await failLocalTask(task, message);
+    await taskService.failQueuedLocalTask(task, message);
     return null;
   }
 }
@@ -577,11 +598,6 @@ async function pinDefinition(
   return fresh?.localHostId
     ? { localHostId: fresh.localHostId, localDir: fresh.localDir ?? made.localDir }
     : made;
-}
-
-async function failLocalTask(task: TaskRow, message: string): Promise<void> {
-  await taskService.updateTaskResult(task.id, undefined, message);
-  await taskService.tryTransitionTask(task.id, TaskState.FAILED, "local_dispatch_failed", message);
 }
 
 /**
@@ -845,7 +861,7 @@ export async function onTaskTranscript(
   if (ids.length === 0) return;
   const task = await taskService.getTask(terminal.taskId);
   if (!task || task.prUrl) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
   const prUrl = await detectLocalTaskPrs(task, terminal, ids);
   if (!prUrl || task.state !== TaskState.RUNNING) return;
   await taskService.tryTransitionTask(
@@ -859,11 +875,11 @@ export async function onTaskTranscript(
 async function syncTask(terminal: LocalTerminalRow): Promise<void> {
   const task = await taskService.getTask(terminal.taskId!);
   if (!task) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
 
   // The agent's own session id doubles as the task's resume handle.
   if (terminal.agentSessionId && task.sessionId !== terminal.agentSessionId) {
-    await taskService.updateTaskSession(task.id, terminal.agentSessionId);
+    await taskService.updateTaskSession(task.id, terminal.agentSessionId, terminal.id);
   }
   const usage = usagePatch(terminal, tasks);
   if (usage) {
