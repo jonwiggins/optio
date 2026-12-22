@@ -405,7 +405,7 @@ struct TaskActivityRow: View {
                     Text(item.user?.displayName ?? "You").font(.caption.weight(.semibold))
                     Text(item.ackedAt != nil ? "acked" : item.deliveredAt != nil ? "delivered" : "sending").font(.caption2).foregroundStyle(.tertiary)
                 }
-                Text(item.content ?? "").font(.body)
+                Text(ChatKeywords.literal(item.content ?? "")).font(.body).textSelection(.enabled)
             default:
                 HStack(spacing: 6) {
                     Image(systemName: "bubble.left").font(.caption).foregroundStyle(.secondary)

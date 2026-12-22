@@ -48,6 +48,10 @@ final class APIClient: @unchecked Sendable {
 
     func url(_ path: String, query: [String: String?] = [:]) -> URL {
         guard let base = baseURL else { preconditionFailure("APIClient used before configure()") }
+        return Self.url(base: base, path: path, query: query)
+    }
+
+    private static func url(base: URL, path: String, query: [String: String?]) -> URL {
         var comps = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
         let items = query.compactMap { key, value in value.map { URLQueryItem(name: key, value: $0) } }
         if !items.isEmpty { comps.queryItems = items }
@@ -110,7 +114,9 @@ final class APIClient: @unchecked Sendable {
     }
 
     func raw(_ method: String, _ path: String, query: [String: String?], body: (some Encodable)?) async throws -> Data {
-        var req = URLRequest(url: url(path, query: query))
+        // Tasks from a disappearing screen can outlive sign-out.
+        guard let base = baseURL else { throw CancellationError() }
+        var req = URLRequest(url: Self.url(base: base, path: path, query: query))
         req.httpMethod = method
         req.timeoutInterval = 30
         applyHeaders(&req)
@@ -127,7 +133,7 @@ final class APIClient: @unchecked Sendable {
             if ErrorText.isCancellation(error) || Task.isCancelled { throw CancellationError() }
             throw APIError(status: 0, message: error.localizedDescription, body: nil, urlCode: (error as? URLError)?.code)
         }
-        let http = response as! HTTPURLResponse
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 { onUnauthorized?() }
             throw APIError(status: http.statusCode, message: Self.errorMessage(from: data) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode), body: data)

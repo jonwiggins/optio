@@ -110,6 +110,8 @@ struct MainTabView: View {
 /// restate the section name. (A bottom-bar placement renders behind the iOS 26
 /// floating tab bar, so this stays in the content column.)
 struct HubSwitcher<T: Hashable>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var underline
     let options: [(T, String)]
     @Binding var selection: T
 
@@ -119,7 +121,7 @@ struct HubSwitcher<T: Hashable>: View {
                 HStack(spacing: Spacing.xl) {
                     ForEach(options, id: \.0) { value, label in
                         Button {
-                            withAnimation(.snappy) { selection = value }
+                            withAnimation(reduceMotion ? nil : .snappy) { selection = value }
                         } label: {
                             Text(label)
                                 .font(.subheadline.weight(selection == value ? .semibold : .regular))
@@ -129,6 +131,7 @@ struct HubSwitcher<T: Hashable>: View {
                                 .overlay(alignment: .bottom) {
                                     if selection == value {
                                         Capsule().fill(AppTheme.accent).frame(height: 3)
+                                            .matchedGeometryEffect(id: "selection", in: underline)
                                     }
                                 }
                         }
@@ -141,7 +144,7 @@ struct HubSwitcher<T: Hashable>: View {
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .onChange(of: selection) { _, value in
-                withAnimation(.snappy) { proxy.scrollTo(value, anchor: .center) }
+                withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(value, anchor: .center) }
             }
         }
         .overlay(alignment: .bottom) { Surface.border.frame(height: 0.5) }
