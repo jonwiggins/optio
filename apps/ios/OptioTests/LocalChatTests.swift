@@ -20,6 +20,14 @@ final class LocalChatTests: XCTestCase {
         XCTAssertTrue(outbox.messages.isEmpty)
     }
 
+    func testTranscriptConfirmationWinsOverALateTransportError() {
+        var outbox = LocalChatOutbox()
+        let id = outbox.begin("Run the tests", afterSeq: 10)
+        outbox.reconcile([entry(11, "Run the tests")])
+        XCTAssertFalse(outbox.settle(id, delivery: .uncertain))
+        XCTAssertTrue(outbox.messages.isEmpty)
+    }
+
     func testOldHistoryAndNonUserMessagesCannotAcknowledgeASend() {
         var outbox = LocalChatOutbox()
         let id = outbox.begin("same", afterSeq: 10)
