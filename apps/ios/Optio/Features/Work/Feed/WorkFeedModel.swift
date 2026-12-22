@@ -11,10 +11,9 @@ extension APIClient {
     private struct AgentsEnvelope: Decodable { var agents: [WorkFeed.AgentRow] }
     private struct HostsEnvelope: Decodable { var hosts: [WorkFeed.HostRow] }
 
-    /// Every source merged into one `Sources`. A failing endpoint contributes an
-    /// empty list (the web `settle`s each call) so one broken kind never blanks
-    /// the whole feed; only a failure of *all* of them is reported.
-    func sessionsFeedSources() async throws -> WorkFeed.Sources {
+    /// Keep successful responses even if a sibling fails. Only a temporary
+    /// failure can reuse data. Empty results and lost access remove old rows.
+    func sessionsFeedSources(previous: WorkFeed.Sources) async throws -> (WorkFeed.Sources, Error?, [String]) {
         async let unified = attempt { try await self.get("/api/tasks", query: ["type": "all", "limit": "200"], as: UnifiedEnvelope.self).tasks }
         async let terminals = attempt { try await self.get("/api/local/terminals", as: TerminalsEnvelope.self).terminals }
         async let blueprints = attempt { try await self.get("/api/local/blueprints", as: BlueprintsEnvelope.self).blueprints }
@@ -23,19 +22,33 @@ extension APIClient {
         async let hosts = attempt { try await self.get("/api/local/hosts", as: HostsEnvelope.self).hosts }
 
         let (u, t, b, s, a, h) = await (unified, terminals, blueprints, sessions, agents, hosts)
-        let errors = [u.error, t.error, b.error, s.error, a.error, h.error]
-        if let error = u.error, errors.allSatisfy({ $0 != nil }) { throw error }
-        return WorkFeed.Sources(
-            unified: u.value ?? [],
-            localTerminals: t.value ?? [],
-            localBlueprints: b.value ?? [],
-            podSessions: s.value ?? [],
-            agents: a.value ?? [],
-            hosts: h.value ?? []
+        try Task.checkCancellation()
+        let failures = [
+            ("tasks and jobs", u.error), ("local sessions", t.error), ("automations", b.error),
+            ("pod sessions", s.error), ("agents", a.error), ("machine names", h.error),
+        ].compactMap { name, error in error.map { (name, $0) } }
+        if failures.contains(where: { ErrorText.isCancellation($0.1) }) { throw CancellationError() }
+        let sources = WorkFeed.Sources(
+            unified: u.resolved(or: previous.unified),
+            localTerminals: t.resolved(or: previous.localTerminals),
+            localBlueprints: b.resolved(or: previous.localBlueprints),
+            podSessions: s.resolved(or: previous.podSessions),
+            agents: a.resolved(or: previous.agents),
+            hosts: h.resolved(or: previous.hosts)
         )
+        return (sources, failures.first?.1, failures.count == 6 ? [] : failures.map { $0.0 })
     }
 
-    private struct Attempt<T: Sendable>: Sendable { var value: T?; var error: Error? }
+    private struct Attempt<T: Sendable>: Sendable {
+        var value: T?
+        var error: Error?
+
+        func resolved(or previous: T) -> T where T: RangeReplaceableCollection {
+            if let value { return value }
+            guard let error, ErrorText.present(error)?.retryable == true else { return T() }
+            return previous
+        }
+    }
 
     private func attempt<T: Sendable>(_ op: @Sendable () async throws -> T) async -> Attempt<T> {
         do { return Attempt(value: try await op(), error: nil) } catch { return Attempt(value: nil, error: error) }
@@ -55,6 +68,11 @@ final class WorkFeedModel {
     private(set) var error: Error?
     private(set) var lastRefreshed: Date?
 
+    private(set) var missing: [String] = []
+    var pinError: String?
+    @ObservationIgnored private var workspaceId: String?
+    @ObservationIgnored private var previous = WorkFeed.Sources()
+    @ObservationIgnored private var revision = 0
     private let api: APIClient
     private var pollTask: Task<Void, Never>?
 
@@ -71,15 +89,33 @@ final class WorkFeedModel {
     func count(in view: WorkView) -> Int { rows.filter { WorkFeed.inView($0, view) }.count }
 
     func refresh() async {
-        do {
-            let sources = try await api.sessionsFeedSources()
-            rows = WorkFeed.collect(sources)
+        let scope = api.workspaceId
+        if scope != workspaceId {
+            workspaceId = scope
+            previous = .init()
+            rows = []
             error = nil
-        } catch {
-            if !ErrorText.isCancellation(error) { self.error = error }
+            missing = []
+            loading = true
+            lastRefreshed = nil
         }
-        loading = false
-        lastRefreshed = .now
+        revision += 1
+        let request = revision
+        do {
+            let (sources, failure, missing) = try await api.sessionsFeedSources(previous: previous)
+            guard request == revision, scope == api.workspaceId, !Task.isCancelled else { return }
+            previous = sources
+            rows = WorkFeed.collect(sources)
+            error = failure
+            self.missing = missing
+            if failure == nil { lastRefreshed = .now }
+            loading = false
+        } catch {
+            // A cancelled poll must not replace the current data or end initial loading.
+            guard request == revision, scope == api.workspaceId, !ErrorText.isCancellation(error) else { return }
+            self.error = error
+            loading = false
+        }
     }
 
     /// Pin or unpin a Local session. The row moves at once; a failed call puts
@@ -94,10 +130,12 @@ final class WorkFeedModel {
             } else {
                 _ = try await api.unpinLocalTerminal(row.sourceId)
             }
-            error = nil
+            if let index = previous.localTerminals.firstIndex(where: { $0.id == row.sourceId }) {
+                previous.localTerminals[index].pinnedAt = pinned ? Date.now.ISO8601Format() : nil
+            }
         } catch {
             rows = WorkFeed.applyPin(rows, sourceId: row.sourceId, pinned: !pinned)
-            if !ErrorText.isCancellation(error) { self.error = error }
+            pinError = ErrorText.message(error, doing: pinned ? "Couldn't pin this session" : "Couldn't unpin this session")
         }
     }
 

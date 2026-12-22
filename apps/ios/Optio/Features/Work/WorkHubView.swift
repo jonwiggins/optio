@@ -198,6 +198,11 @@ struct WorkHubView: View {
         }
         guard let mapped else { return }
         section = mapped
+        if pending == .work, router.pendingWorkView != nil {
+            // A counter opens the list even when a detail or two panes were left open.
+            if spacious { workspace.listShown = true }
+            else { path = NavigationPath() }
+        }
         router.pendingSection = nil
         consumeDetail()
         consumeCreated()

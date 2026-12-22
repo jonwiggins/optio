@@ -20,6 +20,7 @@ final class AppRouter {
     /// The Work view to select once the Work list is on screen (Overview tiles,
     /// `optio://section/work?view=…`). The screen consumes it.
     var pendingWorkView: WorkView?
+    var pendingWorkFocus: WorkFocus?
     /// `optio://work/new` (the New work control / widget): the Work list presents
     /// its New work sheet and sets this back to false.
     var pendingNewWork = false
@@ -80,7 +81,7 @@ final class AppRouter {
         case .local(let id, let compose): pendingDetail = .init(kind: .local, id: id, compose: compose); open(.work)
         case .agent(let id, let compose): pendingDetail = .init(kind: .agent, id: id, compose: compose); open(.work)
         case .session(let id): pendingDetail = .init(kind: .session, id: id); open(.work)
-        case .needsYou: pendingDetail = nil; open(.work, view: .active)
+        case .needsYou: pendingDetail = nil; openWork(.active, focus: .needsYou)
         case .newWork: pendingDetail = nil; pendingNewWork = true; open(.work)
         case .work(let view): pendingDetail = nil; open(.work, view: WorkView(rawValue: view) ?? .active)
         case .section(let name):
@@ -102,9 +103,12 @@ final class AppRouter {
         return true
     }
 
-    func open(_ section: Section, view: WorkView? = nil) {
+    func open(_ section: Section, view: WorkView? = nil, focus: WorkFocus? = nil) {
         pendingSection = section
-        if section == .work, let view { pendingWorkView = view }
+        if section == .work, let view {
+            pendingWorkFocus = focus
+            pendingWorkView = view
+        }
         selectedTab = tab(for: section)
     }
 
@@ -116,7 +120,7 @@ final class AppRouter {
     }
 
     /// Straight to the Work list in a given view (Overview tiles).
-    func openWork(_ view: WorkView) { open(.work, view: view) }
+    func openWork(_ view: WorkView, focus: WorkFocus? = nil) { open(.work, view: view, focus: focus) }
 
     func tab(for section: Section) -> Tab {
         switch section {
