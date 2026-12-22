@@ -15,6 +15,7 @@ overrides:
   body-parser: 2.4.0
   brace-expansion@>=2.0.0 <3.0.0: 2.1.7
   brace-expansion@>=5.0.0 <6.0.0: 5.0.12
+  bullmq@5.81.5>cron-parser: 5.11.0
   cross-spawn@>=7.0.0 <7.1.2: 7.1.2
   dompurify: 3.4.17
   esbuild: 0.28.2
@@ -35,6 +36,7 @@ overrides:
   jira.js>zod: 4.6.6
   js-yaml@^4: 4.3.2
   js-yaml@>=4.0.0 <5.0.0: 4.3.2
+  jsdom@26.1.0>parse5: 8.1.1
   minimatch@<11.0.10: 11.0.10
   nanoid@^3: 3.3.20
   nanoid@>=3.0.0 <4.0.0: 3.3.19
@@ -58,6 +60,9 @@ patchedDependencies:
   '@redocly/openapi-core@1.34.22':
     hash: 5d76eec08064ed1e15df6bf0249208678a656b28e4285bfc390abfad2398788a
     path: patches/@redocly__openapi-core@1.34.22.patch
+  bullmq@5.81.5:
+    hash: fbd6854da21139295da5784ae1648e47f2a39f4a5f28d21e601feaacf59c9bc8
+    path: patches/bullmq@5.81.5.patch
   zod@3.25.76:
     hash: 50b5f8f39d6eb63ea55352a19d7c5314a9a324507f32a5105d2c727fa004caf7
     path: patches/zod@3.25.76.patch
@@ -191,7 +196,7 @@ importers:
         version: 12.2.0
       bullmq:
         specifier: ^5.81.5
-        version: 5.81.5
+        version: 5.81.5(patch_hash=fbd6854da21139295da5784ae1648e47f2a39f4a5f28d21e601feaacf59c9bc8)
       cron-parser:
         specifier: ^5.10.7
         version: 5.11.0
@@ -3357,11 +3362,6 @@ packages:
     resolution: {integrity: sha512-9IkYqtX3YHPCzoVg1Py+o9057a3i0fp7S530UWokCSaFVTc7CwXPRiOjRjBQQ18ZCNafx78YfnG+HALxtVmOGA==}
     engines: {node: '>=10.0.0'}
 
-  cron-parser@4.9.0:
-    resolution: {integrity: sha512-p0SaNjrHOnQeR8/VnfGbmg9te2kfyYSQ7Sc/j/6DtPL3JQvKxmjO9TSjNFpujqV3vEYYBvNNvXSxzyksBWAx1Q==}
-    engines: {node: '>=12.0.0'}
-    deprecated: v4 is no longer maintained, upgrade to v5
-
   cron-parser@5.11.0:
     resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
     engines: {node: '>=18'}
@@ -3651,9 +3651,9 @@ packages:
     resolution: {integrity: sha512-9vhedylFonb2YGogzUKX6+Ja72gOJbN1QHAqdrvqLwhdl/QWbKopzoUC9EbQNVsAns/bx/4uyqalrQAoy1IByw==}
     engines: {node: '>=10.13.0'}
 
-  entities@6.0.1:
-    resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
-    engines: {node: '>=0.12'}
+  entities@9.0.0:
+    resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
+    engines: {node: '>=20.19.0'}
 
   env-paths@2.2.1:
     resolution: {integrity: sha512-+h1lkLKhZMTYjog1VEpJNG7NZJWcuc2DDk/qsqSTRRCOXiLjeQ1d1/udrUGhqMxUgAlwKNZ0cf2uqan5GLuS2A==}
@@ -4908,8 +4908,8 @@ packages:
       '@clack/prompts':
         optional: true
 
-  parse5@7.3.0:
-    resolution: {integrity: sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==}
+  parse5@8.1.1:
+    resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
 
   parseurl@1.3.3:
     resolution: {integrity: sha512-CiyeOxFT/JZyN5m0z9PfXw4SCBJ6Sygz1Dpl0wqjlhDEGGBP1GnsUVEL0p63hoG1fcj3fHynXi9NYO4nWOL+qQ==}
@@ -8695,9 +8695,9 @@ snapshots:
   buildcheck@0.0.7:
     optional: true
 
-  bullmq@5.81.5:
+  bullmq@5.81.5(patch_hash=fbd6854da21139295da5784ae1648e47f2a39f4a5f28d21e601feaacf59c9bc8):
     dependencies:
-      cron-parser: 4.9.0
+      cron-parser: 5.11.0
       ioredis: 5.11.1
       msgpackr: 2.0.5
       node-abort-controller: 3.1.1
@@ -8863,10 +8863,6 @@ snapshots:
       buildcheck: 0.0.7
       nan: 2.30.0
     optional: true
-
-  cron-parser@4.9.0:
-    dependencies:
-      luxon: 3.7.2
 
   cron-parser@5.11.0:
     dependencies:
@@ -9055,7 +9051,7 @@ snapshots:
       graceful-fs: 4.2.11
       tapable: 2.3.3
 
-  entities@6.0.1: {}
+  entities@9.0.0: {}
 
   env-paths@2.2.1: {}
 
@@ -9754,7 +9750,7 @@ snapshots:
       https-proxy-agent: 7.0.6(supports-color@10.2.2)
       is-potential-custom-element-name: 1.0.1
       nwsapi: 2.2.28
-      parse5: 7.3.0
+      parse5: 8.1.1
       rrweb-cssom: 0.8.0
       saxes: 6.0.0
       symbol-tree: 3.2.4
@@ -10639,9 +10635,9 @@ snapshots:
     dependencies:
       '@standard-schema/spec': 1.1.0
 
-  parse5@7.3.0:
+  parse5@8.1.1:
     dependencies:
-      entities: 6.0.1
+      entities: 9.0.0
 
   parseurl@1.3.3: {}
 
