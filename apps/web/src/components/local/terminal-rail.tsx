@@ -1,7 +1,7 @@
 "use client";
 import { focusSessionPane } from "../work-detail/pane-controls";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { PodTerminalGroup } from "../pod-session-rail";
@@ -329,7 +329,9 @@ export function TerminalRail({ onNavigate }: { onNavigate?: () => void }) {
 
   // Keyboard switching. Capture phase on window so it wins over xterm's
   // textarea, which otherwise eats every keystroke while focused.
-  useEffect(() => {
+  // Install the handler for the new rows before paint. A passive effect
+  // leaves a window in which the shortcut still sees the previous feed.
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !e.shiftKey) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
