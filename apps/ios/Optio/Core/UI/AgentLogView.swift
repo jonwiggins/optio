@@ -616,7 +616,7 @@ struct AgentLogRow: View, Equatable {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.secondaryText)
                 }
-                Text(entry.content)
+                Text(ChatKeywords.literal(entry.content))
                     .font(.body)
                     .lineLimit(long && !expanded ? 8 : nil)
                     .textSelection(.enabled)
@@ -745,11 +745,21 @@ struct AgentLogRow: View, Equatable {
         }
     }
 
+    private var toolIcon: (symbol: String, color: Color) {
+        if isError { return ("exclamationmark.circle", Tone.danger.color) }
+        if entry.type == .toolResult { return ("arrow.turn.down.left", AppTheme.secondaryText) }
+        switch toolName {
+        case "create_goal", "get_goal", "update_goal": return ("target", AppTheme.accent)
+        case "Skill", "skill": return ("wand.and.stars", ChatKeywords.skillColor)
+        default: return ("wrench.and.screwdriver", AppTheme.secondaryText)
+        }
+    }
+
     private var toolLabel: some View {
         HStack(spacing: 6) {
-            Image(systemName: isError ? "exclamationmark.circle" : entry.type == .toolUse ? "wrench.and.screwdriver" : "arrow.turn.down.left")
+            Image(systemName: toolIcon.symbol)
                 .font(.caption)
-                .foregroundStyle(isError ? Tone.danger.textStyle : AnyShapeStyle(AppTheme.secondaryText))
+                .foregroundStyle(toolIcon.color)
             Text(toolName)
                 .font(.caption.weight(.semibold).monospaced())
                 .foregroundStyle(isError ? Tone.danger.textStyle : AnyShapeStyle(.primary))
