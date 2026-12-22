@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { extractWorkLinks } from "@optio/shared";
@@ -106,6 +107,27 @@ it("renders Local and pod work together with destructive controls only for Local
   expect(screen.getByRole("link", { name: /Fix my app/ })).toHaveAttribute("href", `/work/${task}`);
   fireEvent.keyDown(window, { key: "Enter", ctrlKey: true, shiftKey: true });
   expect(push).toHaveBeenCalledWith(`/work/${task}`);
+});
+
+it("uses newly visible work for shortcuts on the first commit containing the row", async () => {
+  // Fire once, after the DOM commit and before passive effects can replace a
+  // keyboard listener that still closes over the previous (empty) feed.
+  let sent = false;
+  const onRender = () => {
+    if (sent || !document.querySelector(`a[href="/work/${task}"]`)) return;
+    sent = true;
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true }),
+    );
+  };
+  render(
+    <Profiler id="rail" onRender={onRender}>
+      <TerminalRail />
+    </Profiler>,
+  );
+  expect(await screen.findByRole("link", { name: /Fix my app/ })).toBeVisible();
+  expect(sent).toBe(true);
+  expect(push).toHaveBeenCalledExactlyOnceWith(`/work/${task}`);
 });
 
 it("adds a review only after its own detail endpoint authorizes it", async () => {
