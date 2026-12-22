@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api-client";
 import { SectionCard } from "@/components/ui/section-card";
@@ -44,7 +44,8 @@ export function RuleEditor({
   const [text, setText] = useState(joined);
   const [saving, setSaving] = useState(false);
   // A new saved list (by value: a fresh array each render must not reset typing).
-  useEffect(() => setText(joined), [joined]);
+  // Synchronize before paint so a late reset cannot erase the first edit.
+  useLayoutEffect(() => setText(joined), [joined]);
 
   if (!canEdit) {
     return rules.length === 0 ? (

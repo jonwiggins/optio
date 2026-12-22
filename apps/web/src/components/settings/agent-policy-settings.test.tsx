@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -10,7 +11,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api-client", () => ({ api }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-import { AgentPolicySettings } from "./agent-policy-settings";
+import { AgentPolicySettings, RuleEditor } from "./agent-policy-settings";
 import { RepoAgentPolicy } from "../repos/repo-agent-policy";
 
 const view = (over: Record<string, unknown> = {}) => ({
@@ -29,6 +30,24 @@ const view = (over: Record<string, unknown> = {}) => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("keeps the first edit made as soon as the rule field appears", () => {
+  let edited = false;
+  const edit = () => {
+    if (edited) return;
+    edited = true;
+    fireEvent.change(screen.getByRole("textbox", { name: "Deny rules" }), {
+      target: { value: "Bash(x)" },
+    });
+  };
+  render(
+    <Profiler id="editor" onRender={edit}>
+      <RuleEditor rules={[]} canEdit onSave={vi.fn()} />
+    </Profiler>,
+  );
+  expect(screen.getByRole("textbox", { name: "Deny rules" })).toHaveValue("Bash(x)");
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 });
 
 describe("AgentPolicySettings", () => {
