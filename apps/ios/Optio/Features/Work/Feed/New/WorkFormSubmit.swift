@@ -111,6 +111,12 @@ extension WorkForm {
             "maxRetries": .int(d.maxRetries),
             "priority": .int(d.priority),
         ]
+        if offersMotePost(d), !d.motePost.isEmpty {
+            let grants = d.motePost.sorted { $0.key < $1.key }.map { id, permission in
+                AnyCodable.object(["id": .string(id), "access": .string(permission.rawValue)])
+            }
+            spec["settings"] = .object(["motePost": .array(grants)])
+        }
         if kind == .repoTask, !d.dependsOn.isEmpty { spec["dependsOn"] = .array(d.dependsOn.map { .string($0) }) }
         if kind == .persistentAgent {
             let slug = d.agent.slug.trimmingCharacters(in: .whitespaces)

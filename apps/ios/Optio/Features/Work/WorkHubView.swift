@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The "Work" tab: All · Reviews · Inbox, matching the web's top-level Work /
+/// The "Work" tab: All · Reviews · Inbox · MotePost, matching the web's top-level Work /
 /// Reviews / Inbox entries. One title; the section switcher lives under it and
 /// each section owns its own list → detail flow. The per-kind detail screens
 /// (task, job run, agent, local terminal, pod session) are destinations of
@@ -13,7 +13,7 @@ import SwiftUI
 /// half of the screen so the seam between them is the Duo's fold. Folding and
 /// unfolding switches shape without changing what is open.
 struct WorkHubView: View {
-    enum Section: String, CaseIterable { case all, reviews, inbox }
+    enum Section: String, CaseIterable { case all, reviews, inbox, motePost }
     @State private var section: Section = .all
     @State private var path = NavigationPath()
     @State private var workspace = WorkspaceModel()
@@ -76,7 +76,7 @@ struct WorkHubView: View {
     private var hub: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox")], selection: $section)
+                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox"), (.motePost, "MotePost")], selection: $section)
                 Group {
                     switch section {
                     case .all:
@@ -88,6 +88,7 @@ struct WorkHubView: View {
                         )
                     case .reviews: ReviewsListView()
                     case .inbox: IssuesListView()
+                    case .motePost: MotePostView()
                     }
                 }
                 .id(section)
@@ -194,9 +195,11 @@ struct WorkHubView: View {
         case .work: .all
         case .reviews: .reviews
         case .inbox: .inbox
+        case .motePost: .motePost
         default: nil
         }
         guard let mapped else { return }
+        if pending == .motePost { path = NavigationPath() }
         section = mapped
         if pending == .work, router.pendingWorkView != nil {
             // A counter opens the list even when a detail or two panes were left open.

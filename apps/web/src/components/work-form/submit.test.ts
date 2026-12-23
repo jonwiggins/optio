@@ -857,3 +857,26 @@ describe("Work until merged", () => {
     expect(saved.href).toBe("/tasks/scheduled/c-1");
   });
 });
+
+it("only sends explicit MotePost grants to interactive pod agents", () => {
+  const motePost = [{ id: "a".repeat(64), access: "read" as const }];
+  const agent = draft({
+    withRepo: false,
+    runtime: "codex",
+    then: "waits-for-me",
+    motePost,
+    settings: { controllerAccess: "manage" },
+  });
+  const ctx = { name: "Test", repoUrl: "" };
+  expect(specFor(agent, ctx).settings).toEqual({ motePost });
+  for (const other of [
+    { ...agent, location: onMachine("interactive") },
+    { ...agent, runtime: TERMINAL, withRepo: true, repoUrl: REPO },
+    { ...agent, then: "exits" as const },
+    { ...agent, runtime: "openclaw" },
+  ]) {
+    expect(specFor(other, ctx).settings?.motePost).toBeUndefined();
+  }
+  expect(normalize({ ...agent, then: "exits" }).motePost).toBeUndefined();
+  expect(workDefaultsFrom(agent)).not.toHaveProperty("motePost");
+});

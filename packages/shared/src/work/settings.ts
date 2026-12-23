@@ -37,7 +37,26 @@ export function parseReviewDepth(raw: unknown): ReviewDepth | null {
   return raw === "thorough" || raw === "light" ? raw : null;
 }
 
+/** Public selection only. All MotePost credentials remain on the API host. */
+export interface MotePostChannel {
+  indexed?: boolean;
+  canSubscribe?: boolean;
+  personalPost?: boolean;
+  id: string;
+  group: string;
+  board: string;
+  channel: string;
+  canPost: boolean;
+}
+export interface MotePostGrant {
+  id: string;
+  access: "read" | "post";
+}
+
 export interface WorkSettings {
+  motePost?: MotePostGrant[];
+  /** Generated on the API host, never accepted from a work spec. */
+  motePostAddress?: string;
   /** Built-in Optio controller MCP. Unset/off gives no controller access. */
   controllerAccess?: "off" | "read" | "manage";
   /** Connections (ids) on top of the ones the repo's assignments give, or left out. */
@@ -120,6 +139,7 @@ function cleanIds(o: IdOverrides | undefined): IdOverrides | undefined {
 export function cleanWorkSettings(s: WorkSettings | null | undefined): WorkSettings | null {
   if (!s) return null;
   const out: WorkSettings = {};
+  if (s.motePost?.length) out.motePost = s.motePost;
   if (s.controllerAccess && s.controllerAccess !== "off") {
     out.controllerAccess = s.controllerAccess;
   }
@@ -298,4 +318,27 @@ export interface WorkEnvironmentOptions {
     cautiousMode: boolean;
     maxAutoResumes: number | null;
   } | null;
+}
+
+/** The signed group roster is visible only to an enrolled identity. */
+export interface MotePostDirectory {
+  channels: MotePostChannel[];
+  reader: { address: string; groups: string[] } | null;
+  sessions: {
+    id: string;
+    title: string;
+    address: string;
+    channels: (MotePostChannel & { enrolled: boolean })[] | null;
+  }[];
+  rosters: { group: string; owner: string; members: string[] }[];
+}
+export interface MotePostFeed {
+  posts: {
+    id: string;
+    from: string;
+    created: number;
+    body: { text?: string; reply_to?: string; data?: unknown; parts?: unknown[] };
+  }[];
+  replies?: Record<string, number>;
+  next?: string;
 }

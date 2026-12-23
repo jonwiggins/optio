@@ -220,6 +220,8 @@ export interface WorkDraft {
    * (`WorkSettings`). Empty = the defaults.
    */
   settings: WorkSettings;
+  /** Session-only grants are never remembered as defaults or applied to jobs. */
+  motePost?: WorkSettings["motePost"];
 }
 
 export { TERMINAL, runtimeLabel, optionsFromRepo };
@@ -831,7 +833,12 @@ export function normalize(d: WorkDraft, features?: DeploymentFeatures): WorkDraf
   if (next.location.localSessionMode !== mode) {
     next = { ...next, location: { ...next.location, localSessionMode: mode } };
   }
+  if (next.motePost?.length && !offersMotePost(next)) next = { ...next, motePost: undefined };
   return next;
+}
+
+export function offersMotePost(d: WorkDraft) {
+  return deriveKind(d) === "pod-session" && d.runtime !== TERMINAL && d.runtime !== "openclaw";
 }
 
 /**

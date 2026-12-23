@@ -30,6 +30,8 @@ final class SessionChatModel {
     var costUsd: Double = 0
     var error: String?
     var historyLoaded = false
+    private(set) var pendingPosts: [MotePostProposal] = []
+    private(set) var decidingPosts: Set<String> = []
     private(set) var deliveries: [String: String] = [:]
     private(set) var sendRevision = 0
     private(set) var isInterrupting = false
@@ -52,7 +54,8 @@ final class SessionChatModel {
         switch status {
         case .thinking: return "Thinking…"
         case .executing: return "Working…"
-        case .waitingForApproval: return "Waiting for approval · open this session on the web"
+        case .waitingForApproval:
+            return pendingPosts.isEmpty ? "Waiting for approval · open this session on the web" : "Review a MotePost message"
         case .ready, .idle: return "Ready for your next message"
         case .connecting: return "Connecting…"
         case .disconnected: return "Disconnected · reconnecting…"
@@ -91,21 +94,39 @@ final class SessionChatModel {
         ws?.disconnect()
         ws = nil
         status = .disconnected
+        clearPosts()
         isInterrupting = false
     }
 
     func handle(_ frame: WebSocketClient.Frame) {
         switch frame {
         case .opened:
+            clearPosts()
             status = .connecting
             historyLoaded = false
             replayRows = []
         case .closed(_, let reason):
+            clearPosts()
             status = .disconnected
             isInterrupting = false
             markUnconfirmed()
             if let reason, !reason.isEmpty { error = reason }
         case .json(let obj):
+            // Only live proposals (including authoritative pending rows on reconnect)
+            // are actionable. Never turn a transcript event into an approval button.
+            if let actionID = obj["actionId"] as? String {
+                switch obj["type"] as? String {
+                case "action_proposal":
+                    if let proposal = MotePostProposal(frame: obj),
+                       !pendingPosts.contains(where: { $0.id == actionID }) { pendingPosts.append(proposal) }
+                    return
+                case "action_decision", "action_expired", "action_result":
+                    pendingPosts.removeAll { $0.id == actionID }
+                    decidingPosts.remove(actionID)
+                    return
+                default: break
+                }
+            }
             // Harness sessions also use these frames beyond the legacy generated
             // protocol. In particular, "executing" must never decode as ready.
             if obj["type"] as? String == "status" {
@@ -238,6 +259,21 @@ final class SessionChatModel {
             status = .disconnected
             markUnconfirmed()
             return false
+        }
+    }
+
+    private func clearPosts() {
+        pendingPosts.removeAll()
+        decidingPosts.removeAll()
+    }
+
+    func decide(_ post: MotePostProposal, approve: Bool) async {
+        guard let ws, historyLoaded, pendingPosts.contains(post), decidingPosts.insert(post.id).inserted else { return }
+        do {
+            try await ws.send(json: ["type": approve ? "approve" : "deny", "actionId": post.id])
+        } catch {
+            decidingPosts.remove(post.id)
+            self.error = error.userMessage
         }
     }
 

@@ -332,6 +332,8 @@ enum WorkForm {
         var owner: ResourceOwner = .workspace
         /// Secret names the agent gets in its pod; only what's picked.
         var podSecrets: [String] = []
+        /// Selected for this session only. Never saved as a work default.
+        var motePost: [String: MotePostPermission] = [:]
 
         static let empty = Draft()
     }
@@ -804,7 +806,12 @@ enum WorkForm {
         if then != next.then { next.then = then }
         let mode: LocalSessionMode = next.then == .waitsForMe ? .interactive : .headless
         if next.location.localSessionMode != mode { next.location.localSessionMode = mode }
+        if !offersMotePost(next) { next.motePost = [:] }
         return next
+    }
+
+    static func offersMotePost(_ draft: Draft) -> Bool {
+        deriveKind(draft) == .podSession && draft.runtime != terminal && draft.runtime != "openclaw"
     }
 
     /// Which agent parameters the run will honor. Every pod run — a Task (over
