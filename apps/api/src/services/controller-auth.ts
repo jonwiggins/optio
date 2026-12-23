@@ -4,6 +4,8 @@
  * Redis keeps the current grant per attempt, so issuing a new one invalidates
  * the previous attempt even if that run is resumed within the expiry window.
  */
+import type { MotePostChannel, WorkSettings } from "@optio/shared";
+import { enrollmentStatus } from "./motepost.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -20,6 +22,8 @@ import type { Actor } from "./ownership.js";
 
 export interface ControllerPrincipal {
   actor: Actor;
+  /** When present this credential can ONLY use these MotePost channels. */
+  motePost?: { address: string; channels: (MotePostChannel & { enrolled: boolean })[] };
   access: "read" | "manage";
   name: string;
   sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
@@ -38,7 +42,7 @@ const Grant = z
     id: z.string().uuid(),
     workspaceId: z.string().uuid().nullable(),
     ownerUserId: z.string().uuid().nullable(),
-    access: z.enum(["read", "manage", "messages"]),
+    access: z.enum(["read", "manage", "messages", "motepost"]),
     nonce: z.string().uuid(),
     exp: z.number().int(),
   })
@@ -48,7 +52,7 @@ const TTL = 24 * 60 * 60;
 const PREFIX = "optio_run_";
 /** The Redis key holding a run's current grant nonce: the newest issue is the only valid one. */
 export const controllerGrantKey = (g: Pick<Grant, "kind" | "id" | "access">) =>
-  `optio:controller-grant:${g.kind}:${g.id}:${g.access === "messages" ? "messages" : "mcp"}`;
+  `optio:controller-grant:${g.kind}:${g.id}:${g.access === "messages" || g.access === "motepost" ? g.access : "mcp"}`;
 const key = controllerGrantKey;
 
 function signature(body: string): Buffer {
@@ -158,7 +162,7 @@ async function liveControllerPrincipal(
 ): Promise<ControllerPrincipal | null> {
   let owner: string | null;
   let workspace: string | null;
-  let settings: { controllerAccess?: string } | null;
+  let settings: WorkSettings | null;
   let name: string;
   let previewOrigin: PreviewOrigin | undefined;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
@@ -229,7 +233,24 @@ async function liveControllerPrincipal(
     }
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
-  if (
+  let motePost: ControllerPrincipal["motePost"];
+  if (g.access === "motepost") {
+    if (
+      g.kind !== "session-turn" ||
+      !run.sessionId ||
+      !settings?.motePost?.length ||
+      !settings.motePostAddress ||
+      previewOrigin
+    )
+      return null;
+    const allowed = await enrollmentStatus(
+      { userId: owner, workspaceId: workspace },
+      { sessionId: run.sessionId, address: settings.motePostAddress },
+      settings.motePost,
+    );
+    if (!allowed?.length) return null;
+    motePost = { address: settings.motePostAddress, channels: allowed };
+  } else if (
     purpose === "mcp" &&
     settings?.controllerAccess !== "manage" &&
     settings?.controllerAccess !== g.access
@@ -243,7 +264,8 @@ async function liveControllerPrincipal(
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
-    access: g.access === "read" ? "read" : "manage",
+    access: g.access === "read" || g.access === "motepost" ? "read" : "manage",
+    ...(motePost ? { motePost } : {}),
     name,
     run,
     sessionPolicy,

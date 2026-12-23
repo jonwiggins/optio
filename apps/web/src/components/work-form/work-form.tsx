@@ -98,6 +98,7 @@ import {
   KIND_WORD,
   PRESETS,
   SLACK_CHANNEL_ID,
+  offersMotePost,
   TERMINAL,
   TRIGGER_PARAMS,
   draftForFeatures,
@@ -156,6 +157,7 @@ import { createWork, rememberWorkDefaults, updateWork } from "./submit";
 import { detailHref, type EditTarget } from "./load";
 import { OwnerRow, SignInRow } from "./who-extras";
 import { AddCredentialDialog } from "./add-credential-dialog";
+import { MotePostPicker } from "./motepost-picker";
 import { EnvironmentPanel } from "./environment-panel";
 import { PromptEditor } from "@/components/prompt-editor/prompt-editor";
 import { AutoMergeConfirmedNote, useAutoMergeConfirm } from "@/components/ui/auto-merge-confirm";
@@ -1297,6 +1299,12 @@ export function WorkForm({ edit }: { edit?: EditTarget } = {}) {
                     )}
                   </div>
 
+                  {offersMotePost(draft) && (
+                    <MotePostPicker
+                      value={draft.motePost ?? []}
+                      onChange={(motePost) => setDraft((d) => ({ ...d, motePost }))}
+                    />
+                  )}
                   {podWork && (
                     <div
                       className={

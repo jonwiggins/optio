@@ -61,6 +61,7 @@ const SessionTerminal = dynamic(
 );
 import { SessionRecoveryStatus } from "@/components/session-recovery-status";
 import { SessionSkeleton } from "@/components/skeleton";
+import { MotePostStatus } from "./motepost-status";
 import { SessionShareButton } from "@/components/session-share-button";
 import { SessionChat } from "@/components/session-chat";
 import { SplitPane } from "@/components/split-pane";
@@ -274,6 +275,9 @@ export function PodWorkDetail({ id }: { id: string }) {
       ]}
       rightSlot={
         <>
+          {isActive && owner && session.settings?.motePostAddress && (
+            <MotePostStatus id={id} address={session.settings.motePostAddress} />
+          )}
           {isActive && shells && (
             <OpenTerminalButton
               disabled={terminalPanes.length >= 2}

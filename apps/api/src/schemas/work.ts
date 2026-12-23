@@ -121,6 +121,14 @@ const IdOverridesSchema = z
 /** What a piece of pod work changes about its agent environment — `WorkSettings`. */
 const WorkSettingsSchema = z
   .object({
+    motePost: z
+      .array(
+        z
+          .object({ id: z.string().regex(/^[a-f0-9]{64}$/), access: z.enum(["read", "post"]) })
+          .strict(),
+      )
+      .max(32)
+      .optional(),
     controllerAccess: z
       .enum(["off", "read", "manage"])
       .optional()

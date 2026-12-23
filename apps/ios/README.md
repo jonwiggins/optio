@@ -2,7 +2,7 @@
 
 Native SwiftUI client for the full Optio experience, built around one noun:
 **Work**. The tabs mirror the web sidebar — **Overview**; **Work** (All ·
-Reviews · Inbox); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
+Reviews · Inbox · MotePost); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
 **More** (Insights, Admin, Settings, Account). Insights includes Analytics, Costs,
 Activity and Cluster. The Work screen merges every kind of work — PR tasks, jobs,
 scheduled blueprints, Local automations and terminals, pod sessions, persistent
@@ -10,6 +10,10 @@ agents — into one list (`Features/Work/Feed/WorkFeed.swift`, a port of the
 web's `lib/work-feed.ts`) with Active / Recurring / Agents / History / All
 views; rows open the per-kind detail screens (there are no per-kind lists, on
 web or here). Local Automations are edited under Library › Machines.
+
+**Work → MotePost** opens signed conversations, topics, membership and session access.
+[Configure MotePost](../../docs/motepost.md) to enroll a personal reader or an agent.
+Choose channel permissions in **New work → Where → MotePost** for interactive pod agents.
 
 **New work** opens the native creation form. Switch between **Standard** (the
 default) and **Compact** at the top, even midway through a draft. The app

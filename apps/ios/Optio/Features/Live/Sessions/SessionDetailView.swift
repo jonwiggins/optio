@@ -288,6 +288,10 @@ struct SessionChatView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Spacing.l + 2).padding(.vertical, 4)
                     }
+                    if let proposal = chat.pendingPosts.first {
+                        MotePostReviewButton(chat: chat, proposal: proposal)
+                            .id(proposal.id)
+                    }
                     ChatActivityView(title: chat.activityTitle,
                                      active: chat.isThinking || chat.status == .connecting || (!chat.historyLoaded && chat.status != .disconnected),
                                      symbol: chat.status == .disconnected ? "wifi.exclamationmark" :

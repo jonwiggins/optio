@@ -10,7 +10,7 @@ final class AppRouter {
     enum Tab: Hashable { case overview, work, assistant, library, more }
 
     enum Section: Hashable {
-        case work, reviews, inbox, assistant
+        case work, reviews, inbox, motePost, assistant
         case prompts, repos, machines, connections
         case analytics, costs, activity, cluster
     }
@@ -60,6 +60,7 @@ final class AppRouter {
         case "local": return (.work, .active)
         case "reviews": return (.reviews, nil)
         case "issues", "inbox": return (.inbox, nil)
+        case "motepost": return (.motePost, nil)
         case "prompts", "templates": return (.prompts, nil)
         case "repos": return (.repos, nil)
         case "machines", "hosts": return (.machines, nil)
@@ -124,7 +125,7 @@ final class AppRouter {
 
     func tab(for section: Section) -> Tab {
         switch section {
-        case .work, .reviews, .inbox: return .work
+        case .work, .reviews, .inbox, .motePost: return .work
         case .prompts, .repos, .machines, .connections: return .library
         case .analytics, .costs, .activity, .cluster: return .more
         case .assistant: return .assistant

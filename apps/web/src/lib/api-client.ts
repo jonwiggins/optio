@@ -49,6 +49,9 @@ import type {
   WorkSource,
   WorkSpec,
   WorkEnvironmentOptions,
+  MotePostChannel,
+  MotePostDirectory,
+  MotePostFeed,
   WorkLinkStatus,
 } from "@optio/shared";
 import type { ConfigApplyResult, ConfigStatus, ExportedManifest } from "@optio/shared";
@@ -2383,6 +2386,49 @@ export const api = {
     request<{ trigger: any }>(`/api/work/${id}/triggers/${triggerId}`, {
       method: "PATCH",
       body: JSON.stringify(data),
+    }),
+
+  getMotePostDirectory: () =>
+    request<MotePostDirectory>("/api/work/motepost/directory", { cache: "no-store" }),
+  setupMotePostReader: (input: { action: "create" } | { action: "join"; roster: string }) =>
+    request<{ address: string }>("/api/work/motepost/reader", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  publishMotePost: (input: {
+    channelId: string;
+    group: string;
+    address: string;
+    text: string;
+    replyTo?: string;
+  }) =>
+    request<{ id: string }>("/api/work/motepost/publish", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  readMotePostFeed: (input: {
+    channelId: string;
+    group: string;
+    sessionId: string | null;
+    view: "chat" | "topics";
+    search?: string;
+    thread?: string;
+    before?: string;
+  }) =>
+    request<MotePostFeed>("/api/work/motepost/feed", {
+      method: "POST",
+      body: JSON.stringify({ ...input, limit: 20 }),
+      cache: "no-store",
+    }),
+  getMotePostChannels: () => request<{ channels: MotePostChannel[] }>("/api/work/motepost"),
+  getMotePostEnrollment: (id: string) =>
+    request<{ channels: (MotePostChannel & { enrolled: boolean })[] | null }>(
+      `/api/work/${id}/motepost`,
+    ),
+  joinMotePostBoard: (id: string, roster: string) =>
+    request<{ joined: boolean }>(`/api/work/${id}/motepost`, {
+      method: "POST",
+      body: JSON.stringify({ roster }),
     }),
 
   /**

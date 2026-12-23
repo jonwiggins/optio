@@ -15,6 +15,7 @@ import {
   isEventWhen,
   isLocal,
   isPodWork,
+  offersMotePost,
   asksForPrompt,
   slugify,
   takesOwner,
@@ -200,6 +201,7 @@ export function specFor(d: WorkDraft, ctx: { repoUrl: string; name: string }): W
         }
       : {}),
     ...ownership(d),
+    ...(offersMotePost(d) && d.motePost?.length ? { settings: { motePost: d.motePost } } : {}),
   };
 }
 

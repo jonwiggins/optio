@@ -325,6 +325,8 @@ export async function listControllerRepos(p: ControllerPrincipal, limit: number,
 
 function checkSpec(p: ControllerPrincipal, spec: WorkSpec) {
   requireManage(p);
+  if (spec.settings?.motePost?.length)
+    throw new ControllerError(403, "Choose MotePost access in the session form.");
   // Only a person, in the web form's dialog, confirms automatic merging: a
   // tool call never does (work-write-service then refuses mergeWhenReady
   // while the deployment's merge confirmation is on, unless the saved work

@@ -17,6 +17,7 @@ import { getPersistentAgentScoped } from "../services/persistent-agent-service.j
 import { workActor, workChangeError } from "../services/work-ownership.js";
 import { auditAutoMergeSetting, workSpecAutoMerge } from "../services/audit.js";
 import { logAction } from "../services/optio-action-service.js";
+import { registerMotePostRoutes } from "./motepost.js";
 import { environmentOptions } from "../services/agent-environment-service.js";
 import { requireRole } from "../plugins/auth.js";
 import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
@@ -43,6 +44,8 @@ const TriggerParamsSchema = z.object({ id: z.string(), triggerId: z.string() });
 export async function workRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
   const member = { preHandler: [requireRole("member")] };
+
+  registerMotePostRoutes(rawApp);
 
   app.get(
     "/api/work",

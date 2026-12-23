@@ -34,6 +34,7 @@ export async function attachHarnessChat(
   sessionId: string,
   mayInput: () => Promise<boolean>,
   panel?: { owner: string | null; workspace: string | null; origin: PreviewOrigin },
+  isSessionOwner = false,
 ) {
   // The conversation belongs to a user, but any number of their sessions,
   // PATs and delegated clients can share it. Authorize each recipient.
@@ -49,6 +50,7 @@ export async function attachHarnessChat(
   }
   const send = (frame: Record<string, unknown>) => {
     if (conn.closed || socket.readyState !== 1) return;
+    if (frame.type === "action_proposal" && frame.ownerOnly && !isSessionOwner) return;
     if (!panel && frame.type === "subagent") {
       socket.send(
         JSON.stringify({
@@ -214,6 +216,7 @@ export async function attachHarnessChat(
               msg.actionId,
               msg.type === "approve",
               msg.feedback,
+              isSessionOwner,
             ))
           )
             throw new Error("No pending action to decide");

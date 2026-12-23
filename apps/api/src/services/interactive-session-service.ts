@@ -1,3 +1,4 @@
+import { createMotePostIdentity } from "./motepost.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, desc, gte, isNull, lt, lte, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -42,6 +43,16 @@ export async function createSession(input: {
   const repoUrl = input.repoUrl ? normalizeRepoUrl(input.repoUrl) : "";
   const sessionId = randomUUID();
   if (input.agentRuntime) {
+    const settings = input.settings?.motePost?.length
+      ? {
+          ...input.settings,
+          motePostAddress: await createMotePostIdentity(
+            { workspaceId: input.workspaceId ?? null, userId: input.userId ?? null },
+            sessionId,
+            input.settings.motePost,
+          ),
+        }
+      : input.settings;
     const [session] = await db
       .insert(interactiveSessions)
       .values({
@@ -57,7 +68,7 @@ export async function createSession(input: {
         agentOptions: input.agentOptions,
         initialPrompt: input.initialPrompt ?? "",
         links: extractWorkLinks(input.initialPrompt ?? "", { repoUrl, wrapWidth: Infinity }),
-        settings: input.settings,
+        settings,
         assistant: input.assistant ?? false,
         assistantDefault: input.assistantDefault ?? false,
       })

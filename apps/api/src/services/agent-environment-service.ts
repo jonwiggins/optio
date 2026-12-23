@@ -356,6 +356,7 @@ function checkMcpNames(
   servers: McpServerConfig[],
   connections: TaskConnection[],
   controller: boolean,
+  motePost: boolean,
 ): void {
   const seen = new Map<string, McpSource>();
   const visible = (s: McpSource) =>
@@ -394,6 +395,7 @@ function checkMcpNames(
       workspaceId: c.workspaceId,
     });
   }
+  if (motePost) claim("optio-motepost", { kind: "MotePost" });
   if (controller) claim(CONTROLLER_NAME, { kind: "Optio controller" });
 }
 
@@ -433,11 +435,19 @@ export async function buildAgentEnvironment(
     controllerRunKind &&
     runId &&
     (access === "read" || access === "manage");
+  const motePost =
+    agentType &&
+    input.connectionSecrets !== false &&
+    !input.controllerOnly &&
+    controllerRunKind === "session-turn" &&
+    runId &&
+    input.settings?.motePost?.length;
   checkMcpNames(
     input.workspaceId,
     servers,
     tools.map(({ conn }) => conn),
     !!controller,
+    !!motePost,
   );
 
   const setupFiles: SetupFile[] = [...extraFiles];
@@ -474,13 +484,12 @@ export async function buildAgentEnvironment(
     const note = name && connectionNoteFile(conn, name, codexSkills);
     if (note) setupFiles.push(note);
   }
-  if (controller) {
+  if ((controller || motePost) && controllerRunKind && runId) {
     const baseUrl =
       process.env.OPTIO_API_INTERNAL_URL ??
       process.env.OPTIO_API_URL ??
       `http://localhost:${process.env.API_PORT ?? "4000"}`;
-    // A reserved name: a user connection must not shadow the controller.
-    mcp[CONTROLLER_NAME] = {
+    const bridge = async (scope: "read" | "manage" | "motepost") => ({
       command: "node",
       args: ["/opt/optio/controller-mcp.js"],
       env: {
@@ -490,10 +499,13 @@ export async function buildAgentEnvironment(
           id: runId,
           workspaceId: input.workspaceId,
           ownerUserId: input.ownerUserId,
-          access,
+          access: scope,
         }),
       },
-    };
+    });
+    if (controller && (access === "read" || access === "manage"))
+      mcp[CONTROLLER_NAME] = await bridge(access);
+    if (motePost) mcp["optio-motepost"] = await bridge("motepost");
   }
   if (Object.keys(mcp).length > 0) {
     const sensitive = carriesEnv(mcp);
