@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ import { buildAgentEnvironment } from "./agent-environment-service.js";
 import { createControllerMcp } from "./controller-mcp.js";
 import { validateControllerToken } from "./controller-auth.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
+import { personalReader } from "./motepost.js";
 import { workRoutes } from "../routes/work.js";
 
 const binary = process.env.MOTEPOST_TEST_BINARY;
@@ -342,6 +343,57 @@ it.skipIf(!binary)(
       await app.close();
     } finally {
       relay.kill();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(!binary)(
+  "reuses the existing reader home only for the matching configured account and workspace",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "optio-reader-"));
+    try {
+      const scope = { workspaceId: randomUUID(), userId: randomUUID() };
+      const coworker = { ...scope, userId: randomUUID() };
+      const elsewhere = { ...scope, workspaceId: randomUUID() };
+      const file = join(root, "config.json");
+      vi.stubEnv("OPTIO_MOTEPOST_CONFIG", file);
+      const bindings = [scope, coworker, elsewhere].map((ids) => ({
+        ...ids,
+        owner: "mp1_" + "a".repeat(86),
+        board: "lab",
+        group: "g_" + "0".repeat(64),
+        origin: "https://example.org",
+        viewToken: join(root, "view.token"),
+        channels: [{ name: "updates", access: "read" }],
+      }));
+      writeFileSync(file, JSON.stringify({ binary, homes: root, boards: bindings }));
+      const legacy =
+        "reader-" +
+        createHash("sha256")
+          .update(JSON.stringify([scope.workspaceId, scope.userId]))
+          .digest("hex");
+      const { address } = JSON.parse(
+        execFileSync(binary!, ["init"], {
+          env: { MOTEPOST_HOME: join(root, legacy) },
+          encoding: "utf8",
+        }),
+      );
+      const signedIn = { ...scope, isAdmin: true };
+      expect(await personalReader(signedIn)).toEqual({ sessionId: legacy, address });
+      expect(await personalReader(coworker)).toBeNull();
+      expect(await personalReader(elsewhere)).toBeNull();
+      const other = await personalReader(coworker, true);
+      const second = await personalReader(elsewhere, true);
+      expect(other).not.toBeNull();
+      expect(second).not.toBeNull();
+      expect(new Set([address, other?.address, second?.address]).size).toBe(3);
+      expect(
+        await personalReader({ userId: randomUUID(), workspaceId: scope.workspaceId }, true),
+      ).toBeNull();
+      expect(await personalReader(scope, true)).toEqual({ sessionId: legacy, address });
+    } finally {
       vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }

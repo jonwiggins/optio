@@ -106,10 +106,13 @@ const homeOf = (t: Target, id: string) => join(t.homes, homeName.parse(id));
 export async function personalReader(actor: Owner, create = false) {
   const [target] = await bindings(actor);
   if (!target) return null;
+  // bindings already matched both fields exactly. Derive the stable directory
+  // name solely from the validated config IDs, independent of login method.
+  const { workspaceId, userId } = target.b;
   const sessionId =
     "reader-" +
     createHash("sha256")
-      .update(JSON.stringify([actor.workspaceId, actor.userId]))
+      .update(JSON.stringify([workspaceId, userId]))
       .digest("hex");
   try {
     const home = homeOf(target, sessionId);
