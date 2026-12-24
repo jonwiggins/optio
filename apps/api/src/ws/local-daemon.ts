@@ -5,6 +5,7 @@
  * that belongs to the authenticated user; the instance it lands on becomes
  * the host's owner (local-relay.ts `claimHost`). See docs/optio-local.md.
  */
+import { deliverCodexCredentials } from "../services/paired-codex.js";
 import { storeSubagent } from "../services/local-subagent-service.js";
 import { deliverLimitsResult } from "../services/local-limits-service.js";
 import type { FastifyInstance } from "fastify";
@@ -43,7 +44,8 @@ const HELLO_TIMEOUT_MS = 10_000;
 async function deliverReply(hostId: string, msg: relay.DaemonReply): Promise<void> {
   switch (msg.type) {
     case "credentials-result":
-      deliverCredentialsResult(hostId, msg);
+      if (msg.agent === "codex") deliverCodexCredentials(hostId, msg);
+      else if (msg.agent === undefined) deliverCredentialsResult(hostId, msg);
       return;
     case "dirs-result":
       deliverDirsResult(hostId, msg);
@@ -79,6 +81,7 @@ export async function localDaemonWs(app: FastifyInstance) {
 
     // New clients verify this socket before disclosing any Local resources.
     // Older clients continue to send their hello immediately.
+    let verifiedWorkspaceId: string | null | undefined;
     const challenge = req.headers["x-optio-local-challenge"];
     const intended = req.headers["x-optio-local-host"];
     if (challenge !== undefined || intended !== undefined) {
@@ -105,6 +108,7 @@ export async function localDaemonWs(app: FastifyInstance) {
         return conn.discard();
       }
       if (conn.closed) return;
+      verifiedWorkspaceId = target.workspaceId;
       socket.send(
         JSON.stringify({
           type: "identity",
@@ -162,16 +166,24 @@ export async function localDaemonWs(app: FastifyInstance) {
           flushParked: false,
         });
         if (conn.closed) return;
-        relay.registerDaemon(host.id, host.userId, socket, {
-          claudeCredentials: msg.claudeCredentials === true,
-          transcriptBackfill: msg.transcriptBackfill === true,
-          subagentBackfill: msg.subagentBackfill === true,
-          manageDirs: msg.manageDirs === true,
-          modelProviders: msg.modelProviders === true,
-          refreshLimits: msg.refreshLimits === true,
-          answersQueries: msg.answersQueries === true,
-          claimSessions: msg.claimSessions === true,
-        });
+        relay.registerDaemon(
+          host.id,
+          host.userId,
+          socket,
+          {
+            claudeCredentials: msg.claudeCredentials === true,
+            codexCredentials:
+              verifiedWorkspaceId === host.workspaceId && msg.codexCredentials === true,
+            transcriptBackfill: msg.transcriptBackfill === true,
+            subagentBackfill: msg.subagentBackfill === true,
+            manageDirs: msg.manageDirs === true,
+            modelProviders: msg.modelProviders === true,
+            refreshLimits: msg.refreshLimits === true,
+            answersQueries: msg.answersQueries === true,
+            claimSessions: msg.claimSessions === true,
+          },
+          verifiedWorkspaceId,
+        );
         // The host's lease and bus channel: from here every API instance
         // routes this host's frames to this socket.
         try {

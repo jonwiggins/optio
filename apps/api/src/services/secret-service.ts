@@ -43,6 +43,7 @@ export const IDENTITY_SECRET_DENYLIST = new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
+  "OPTIO_PAIRED_CODEX",
   // Old app-server endpoints may include credentials. Never pass one to shared setup.
   "CODEX_APP_SERVER_URL",
   "GEMINI_API_KEY",
