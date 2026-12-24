@@ -48,10 +48,6 @@ function claudeCommand(env: Record<string, string>, turnId: string) {
   return `exec claude --dangerously-skip-permissions --session-id ${turnId} --settings ${shellQuote(settings)}${flag} -- "$OPTIO_PROMPT"`;
 }
 
-/** A borrowed ChatGPT login lives in the runner's app-server, never in this CLI. */
-const remote = (launch: string) =>
-  launch.replace(/^exec codex/, 'exec codex --remote "$OPTIO_CODEX_REMOTE"');
-
 /** This goes over the private startRun channel, never the terminal socket.
  * The inner script (including all quoted options) is data, not a tmux command. */
 export function agentTerminalCommand(
@@ -68,8 +64,10 @@ export function agentTerminalCommand(
   const paired = codex && !!env.OPTIO_PAIRED_CODEX;
   if (codex) checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
   // The pod is the sandbox, as in every other pod run (buildPooledAgentCommand).
+  // A borrowed ChatGPT login lives in the runner's app-server, never in this CLI.
+  const remote = paired ? ' --remote "$OPTIO_CODEX_REMOTE"' : "";
   const launch = codex
-    ? `exec codex --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
+    ? `exec codex${remote} --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
     : claudeCommand(env, turnId);
   return [
     "set -eu",
@@ -93,7 +91,7 @@ export function agentTerminalCommand(
           ...(env.OPTIO_AUTH_MODE === "max-subscription" ? ["unset ANTHROPIC_API_KEY"] : []),
           SEED_CLAUDE_HOME,
         ]),
-    `printf '%s' ${shellQuote(Buffer.from("#!/bin/bash\n" + (paired ? remote(launch) : launch) + "\n").toString("base64"))} | base64 -d > "$OPTIO_RUN_DIR/native.sh"`,
+    `printf '%s' ${shellQuote(Buffer.from("#!/bin/bash\n" + launch + "\n").toString("base64"))} | base64 -d > "$OPTIO_RUN_DIR/native.sh"`,
     'chmod 700 "$OPTIO_RUN_DIR/native.sh"',
     `cat > "$OPTIO_RUN_DIR/terminal.mjs" <<'OPTIO_NATIVE_SUPERVISOR'`,
     ptySupervisorSource(),
