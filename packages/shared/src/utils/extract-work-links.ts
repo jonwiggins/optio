@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "./strip-trailing-slashes.js";
 /**
  * Find PR / ticket links in terminal output so a session can be located by
  * the work it touches. Provider-specific patterns only (never generic URLs):
@@ -222,7 +223,7 @@ export function workLinkIdentity(link: WorkLink): string {
   if (link.provider === "linear" || link.provider === "jira") {
     return `${link.provider}:${link.label.toUpperCase()}`;
   }
-  return link.url.toLowerCase().replace(/\/+$/, "");
+  return stripTrailingSlashes(link.url.toLowerCase());
 }
 
 const KIND_RANK: Record<WorkLinkKind, number> = { pr: 2, issue: 1, ref: 0 };

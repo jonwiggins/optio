@@ -125,7 +125,7 @@ struct OptioConversationView: View {
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(model.queue) { item in
                 HStack(alignment: .top, spacing: 12) {
-                    Text(item.content).font(.subheadline).textSelection(.enabled)
+                    Text(ChatKeywords.literal(item.content)).font(.subheadline).textSelection(.enabled)
                     Spacer(minLength: 0)
                     Button { Task { await model.cancelQueued(item.requestId) } } label: {
                         Image(systemName: "xmark.circle").font(.body).frame(minWidth: 32, minHeight: 32)

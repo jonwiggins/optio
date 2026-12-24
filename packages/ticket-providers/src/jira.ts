@@ -64,7 +64,7 @@ const guardedJiraAdapter: AxiosAdapter = async (config) => {
  * Convert Atlassian Document Format (ADF) to plaintext.
  * Recursively extracts text from ADF nodes.
  */
-function adfToPlaintext(adf: any): string {
+export function adfToPlaintext(adf: any): string {
   if (!adf || typeof adf !== "object") return "";
 
   let text = "";

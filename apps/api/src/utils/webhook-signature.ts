@@ -9,7 +9,7 @@
  * plugins/auth.ts.
  */
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 
 /** Slack: 5 minutes; Linear documents a 60 s window. */
@@ -76,18 +76,71 @@ export function verifyPagerDutySignature(
     .some((s) => safeEqualHex(expected, s.slice(3)));
 }
 
-/** Self-secret triggers only need to recognize a token. The object shape
- * distinguishes the verifier from a caller-supplied string, even a hex one. */
-export function triggerSecretDigest(token: string) {
-  return { sha256: createHash("sha256").update(token).digest("hex") };
+// Both administrator-supplied and generated tokens use a salted verifier.
+// Keep the work factor in code so stored data cannot change its resource use.
+// scrypt-v1 needs about 32 MiB per invocation. Leave worker slots available
+// for unrelated I/O, and bound the backlog across all hooks on this replica.
+const pending: Array<() => void> = [];
+let running = 0;
+export class TriggerSecretBusyError extends Error {
+  constructor() {
+    super("Trigger verification is busy. Retry shortly.");
+  }
+}
+async function derive(token: string, salt: Buffer): Promise<Buffer> {
+  if (running < 2) running++;
+  else {
+    if (pending.length >= 16) throw new TriggerSecretBusyError();
+    await new Promise<void>((resolve) => pending.push(resolve));
+  }
+  try {
+    return await new Promise<Buffer>((resolve, reject) => {
+      scrypt(token, salt, 32, { N: 32768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 }, (error, key) =>
+        error ? reject(error) : resolve(key),
+      );
+    });
+  } finally {
+    const next = pending.shift();
+    if (next) next();
+    else running--;
+  }
 }
 
-export function verifyTriggerSecret(given: string | undefined, stored: unknown): boolean {
-  if (!given || !stored || typeof stored !== "object" || !("sha256" in stored)) return false;
-  return (
-    typeof stored.sha256 === "string" &&
-    safeEqualHex(triggerSecretDigest(given).sha256, stored.sha256)
-  );
+export async function triggerSecretDigest(token: string) {
+  const salt = randomBytes(16);
+  return {
+    algorithm: "scrypt-v1",
+    salt: salt.toString("hex"),
+    digest: (await derive(token, salt)).toString("hex"),
+  };
+}
+
+export async function verifyTriggerSecret(
+  given: string | undefined,
+  stored: unknown,
+): Promise<boolean> {
+  if (!given || !stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  // Read-only compatibility with the original verifier until the token rotates.
+  if ("sha256" in stored && Object.keys(stored).length === 1) {
+    return (
+      typeof stored.sha256 === "string" &&
+      safeEqualHex(createHash("sha256").update(given).digest("hex"), stored.sha256)
+    );
+  }
+  if (
+    !("algorithm" in stored) ||
+    stored.algorithm !== "scrypt-v1" ||
+    !("salt" in stored) ||
+    typeof stored.salt !== "string" ||
+    !/^[0-9a-f]{32}$/.test(stored.salt) ||
+    !("digest" in stored) ||
+    typeof stored.digest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(stored.digest) ||
+    Object.keys(stored).length !== 3
+  )
+    return false;
+  const derived = await derive(given, Buffer.from(stored.salt, "hex"));
+  return timingSafeEqual(derived, Buffer.from(stored.digest, "hex"));
 }
 
 /**

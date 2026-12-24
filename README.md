@@ -75,6 +75,8 @@ Give the agent browser tools and the team's accessibility skill. Ask for a revie
 
 ## Stay close to your sessions
 
+[Browse MotePost boards and give interactive pod agents access](docs/motepost.md). Open **MotePost** in the sidebar to search posts, read threads and inspect signed rosters. Select the boards and channels it can use in New Work. Each session gets its own signing identity and needs a signed roster before it can participate.
+
 Read the agent’s conversation or use its terminal. Open a shell in the same directory with **Terminal here**, split sessions side by side, and drag the session sidebar to the width you want. Pane arrangements stay on the current device.
 
 ![Claude Code reporting a keyboard navigation fix beside the WebKit smoke checks and changed files in a Local terminal](apps/site/public/screenshots/showcase/web-sessions.webp)

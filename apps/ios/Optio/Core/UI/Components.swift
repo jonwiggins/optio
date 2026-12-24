@@ -42,9 +42,9 @@ struct StatusBadge: View {
 
 // MARK: - State dot
 
-/// 6pt state dot. Yellow = needs you (the only element allowed to pulse),
-/// purple = working, red = failed. Nothing for done / idle.
+/// Only the attention dot pulses, and only when motion is enabled.
 struct StateDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tone: Tone
     var size: CGFloat = 7
 
@@ -52,7 +52,7 @@ struct StateDot: View {
         Image(systemName: "circle.fill")
             .font(.system(size: size))
             .foregroundStyle(tone.color)
-            .symbolEffect(.pulse, options: .repeating, isActive: tone == .accent)
+            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && tone == .accent)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -210,29 +210,39 @@ struct ChipPicker<T: Hashable>: View {
     let options: [(T, String)]
     @Binding var selection: T
     var horizontalPadding: CGFloat = Spacing.l
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Spacing.s) {
-                ForEach(options, id: \.0) { value, label in
-                    let isSelected = selection == value
-                    Button {
-                        withAnimation(.snappy) { selection = value }
-                    } label: {
-                        Text(label)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
-                            .padding(.horizontal, Spacing.m)
-                            .frame(minHeight: 44)
-                            .background(isSelected ? AppTheme.accent.opacity(0.12) : Color.clear, in: Capsule())
-                            .contentShape(Capsule())
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Spacing.s) {
+                    ForEach(options, id: \.0) { value, label in
+                        let isSelected = selection == value
+                        Button {
+                            withAnimation(reduceMotion ? nil : .snappy) { selection = value }
+                        } label: {
+                            Text(label)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? AppTheme.accent : Color.secondary)
+                                .padding(.horizontal, Spacing.m)
+                                .padding(.vertical, 7)
+                                .background(isSelected ? AppTheme.accent.opacity(0.12) : Color.clear, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(value)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, Spacing.s)
             }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, Spacing.s)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onAppear { proxy.scrollTo(selection) }
+            .onChange(of: selection) { _, value in
+                withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(value) }
+            }
         }
         .sensoryFeedback(.selection, trigger: selection)
     }
@@ -353,6 +363,7 @@ struct SkeletonStrip: View {
     var body: some View {
         StatStrip(items: labels.map { StatItem($0, 12) })
             .redacted(reason: .placeholder)
+            .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
 }

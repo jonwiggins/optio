@@ -23,9 +23,12 @@ struct LocalChatOutbox {
         return message.id
     }
 
-    mutating func settle(_ id: UUID, delivery: Delivery) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+    /// A missing message has already been confirmed by a transcript echo.
+    @discardableResult
+    mutating func settle(_ id: UUID, delivery: Delivery) -> Bool {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return false }
         messages[index].delivery = delivery
+        return true
     }
 
     /// Only pass newly fetched entries. Reusing a previous page would let one

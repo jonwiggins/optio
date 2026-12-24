@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
-import { controllerUrl, createControllerProxy } from "./controller.js";
+import { endpoint, controllerUrl, createControllerProxy } from "./controller.js";
 
 const closes: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -52,4 +52,21 @@ it("rejects credential-bearing and non-HTTP endpoint URLs", () => {
   ])
     expect(() => controllerUrl(url)).toThrow();
   expect(controllerUrl("http://localhost:30400/api/mcp").pathname).toBe("/api/mcp");
+});
+
+it("uses Linear's official server with the connection key and no controller settings", () => {
+  const env = {
+    LINEAR_API_KEY: "test-key",
+    OPTIO_MCP_TOKEN: "controller",
+    OPTIO_WORKSPACE_ID: "workspace",
+    OPTIO_MCP_URL: "http://localhost/api/mcp",
+  };
+  expect(endpoint(env, "--linear")).toEqual({
+    url: new URL("https://mcp.linear.app/mcp"),
+    headers: { Authorization: "Bearer test-key" },
+  });
+  expect(() => endpoint({}, "--linear")).toThrow();
+  expect(
+    endpoint({ ...env, OPTIO_REMOTE_MCP_URL: "https://wiki.example/mcp" }, "--remote"),
+  ).toEqual({ url: new URL("https://wiki.example/mcp"), headers: {} });
 });

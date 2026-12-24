@@ -211,6 +211,7 @@ enum MoreImagePresets {
         ("rust", "Rust", "Base + rustup, cargo, cargo-nextest."),
         ("ruby", "Ruby", "Base + rbenv, Ruby 3.3, bundler, rake, rubocop, solargraph."),
         ("dart", "Dart", "Base + Dart SDK, dart_style."),
+        ("dotnet", ".NET", "Base + .NET 10 (LTS) and .NET 11 SDKs."),
         ("full", "Full", "Everything above in one image."),
         ("dind", "Docker-in-Docker", "Full + a Docker daemon for container builds."),
     ]

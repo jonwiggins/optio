@@ -59,11 +59,24 @@ export async function controllerMcpRoutes(app: FastifyInstance) {
           .code(405)
           .header("Allow", "POST")
           .send({ error: "This MCP endpoint is stateless; use POST" });
-      const server = createControllerMcp(principal, async (previewTool) => {
+      const server = createControllerMcp(principal, async (previewTool, postChannel) => {
         const fresh = await authenticateController(
           req.headers.authorization,
           req.headers["x-workspace-id"] as string | undefined,
         );
+        if (postChannel)
+          return (
+            fresh?.run?.id === principal.run?.id &&
+            fresh?.motePost?.address === principal.motePost?.address &&
+            !!fresh?.motePost?.channels.some(
+              (b) =>
+                b.id === postChannel &&
+                b.canPost &&
+                b.enrolled &&
+                b.group ===
+                  principal.motePost?.channels.find((old) => old.id === postChannel)?.group,
+            )
+          );
         if (!previewTool) return !!fresh;
         const policy = fresh?.sessionPolicy;
         return (

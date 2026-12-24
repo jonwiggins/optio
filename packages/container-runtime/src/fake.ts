@@ -96,7 +96,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough, Readable, Writable } from "node:stream";
 import type { ContainerSpec, ContainerHandle, ContainerStatus, ExecSession } from "@optio/shared";
@@ -270,8 +270,9 @@ export class FakeContainerRuntime implements ContainerRuntime {
   // ── The run protocol, played by fake-agent.mjs ──────────────────────────
 
   private runDir(runId: string): string {
-    if (!SAFE_RUN_ID.test(runId)) throw new Error(`Invalid run id: ${JSON.stringify(runId)}`);
-    return join(this.dir, "runs", runId);
+    if (basename(runId) !== runId || !SAFE_RUN_ID.test(runId))
+      throw new Error(`Invalid run id: ${JSON.stringify(runId)}`);
+    return join(this.dir, "runs", basename(runId));
   }
 
   /**
@@ -321,7 +322,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
       return;
     }
     for (const runId of runs) {
-      const dir = join(this.dir, "runs", runId);
+      if (!SAFE_RUN_ID.test(runId)) continue;
+      const dir = this.runDir(runId);
       let owner: string;
       try {
         owner = readFileSync(join(dir, "container"), "utf8").trim();
@@ -663,12 +665,17 @@ export class FakeContainerRuntime implements ContainerRuntime {
       if (plan.hang) {
         return; // stream stays open until close()
       }
-      if (plan.sleepMs > 0) {
-        await new Promise<void>((r) => {
-          sleepTimer = setTimeout(r, plan.sleepMs);
-          sleepTimer.unref?.();
-        });
-        if (closed) return;
+      if (plan.sleepMs > 0 && plan.sleepMs <= 600_000) {
+        // Keep each timer independent of the prompt, as in fake-agent.mjs.
+        // The deadline caps the whole wait and close() cancels the pending tick.
+        const until = Date.now() + plan.sleepMs;
+        while (Date.now() < until) {
+          await new Promise<void>((resolve) => {
+            sleepTimer = setTimeout(resolve, 50);
+            sleepTimer.unref?.();
+          });
+          if (closed) return;
+        }
       }
       for (const line of plan.lines) writeLine(line);
       finish(plan.exitCode);

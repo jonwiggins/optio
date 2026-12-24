@@ -32,6 +32,7 @@ export * from "./types/optio-settings.js";
 export * from "./types/optio-action.js";
 export * from "./types/git-platform.js";
 export * from "./utils/parse-repo-url.js";
+export * from "./utils/strip-trailing-slashes.js";
 export * from "./utils/change-request.js";
 export * from "./utils/is-stalled.js";
 export * from "./utils/error-message.js";
@@ -55,6 +56,7 @@ export * from "./agent-options/index.js";
 export * from "./work/feed.js";
 export * from "./work/spec.js";
 export * from "./work/settings.js";
+export * from "./work/auto-merge.js";
 export * from "./types/model-provider.js";
 export * from "./types/agent-credential.js";
 export * from "./utils/pr-tool-calls.js";
@@ -72,6 +74,9 @@ export * from "./usage/index.js";
 export * from "./controller-tools.js";
 export * from "./instance-update.js";
 
+// Agent policy: deny rules in Claude Code's managed settings (docs/agent-policy.md).
+export * from "./agent-policy.js";
+
 export * from "./utils/session-work-links.js";
 
 export * from "./types/sign-in.js";
@@ -79,6 +84,11 @@ export type { RemoteWorkspaceLaunch } from "./work/spec.js";
 export { remoteWorkspaceOf } from "./work/spec.js";
 
 export * from "./remote-workspaces.js";
+
+export * from "./identity-groups.js";
+export * from "./chat-formats.js";
+
+export * from "./audit/actions.js";
 export * from "./utils/body-pattern.js";
 
 export { changeRequestAbbrev, isMergeRequest } from "./utils/change-request.js";
@@ -88,3 +98,6 @@ export { workOrigin, type WorkOrigin } from "./work/origin.js";
 
 // The keywords an agent harness acts on in a prompt (docs/prompt-keywords.md).
 export * from "./prompt-keywords/index.js";
+
+// The ticket round trip (docs/ticket-round-trip.md).
+export * from "./ticket-round-trip.js";

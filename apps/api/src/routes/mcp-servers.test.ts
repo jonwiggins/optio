@@ -114,6 +114,151 @@ describe("POST /api/mcp-servers", () => {
 
     expect(res.statusCode).toBe(400);
   });
+
+  it("creates an http MCP server from url and headers", async () => {
+    mockCreateMcpServer.mockResolvedValue({ id: "mcp-1", name: "wiki" });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "wiki",
+        transport: "http",
+        url: "https://wiki.example.com/mcp",
+        headers: { Authorization: "Bearer ${{WIKI_TOKEN}}" },
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mockCreateMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "wiki",
+        transport: "http",
+        url: "https://wiki.example.com/mcp",
+        headers: { Authorization: "Bearer ${{WIKI_TOKEN}}" },
+      }),
+      "ws-1",
+    );
+  });
+
+  it("rejects http with command, naming both field groups", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "wiki",
+        transport: "http",
+        url: "https://wiki.example.com/mcp",
+        command: "npx",
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("command");
+    expect(res.body).toContain("url");
+  });
+
+  it("rejects http with args, naming both field groups", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "wiki",
+        transport: "http",
+        url: "https://wiki.example.com/mcp",
+        args: ["-y", "mcp-remote"],
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("args");
+    expect(res.body).toContain("url");
+  });
+
+  it("rejects http with installCommand, naming both field groups", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "wiki",
+        transport: "http",
+        url: "https://wiki.example.com/mcp",
+        installCommand: "npm i -g mcp-remote",
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("installCommand");
+    expect(res.body).toContain("url");
+  });
+
+  it("rejects stdio with url, naming both field groups", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "puppeteer",
+        command: "npx",
+        url: "https://wiki.example.com/mcp",
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("command");
+    expect(res.body).toContain("url");
+  });
+
+  it("rejects stdio with headers", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "puppeteer",
+        command: "npx",
+        headers: { Authorization: "Bearer x" },
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toContain("headers");
+  });
+
+  it("rejects transport http without url", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: { name: "wiki", transport: "http" },
+    });
+
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("rejects transport stdio with url", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: {
+        name: "puppeteer",
+        transport: "stdio",
+        command: "npx",
+        url: "https://wiki.example.com/mcp",
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("creates a stdio server with transport stdio", async () => {
+    mockCreateMcpServer.mockResolvedValue({ id: "mcp-1", name: "puppeteer" });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/mcp-servers",
+      payload: { name: "puppeteer", transport: "stdio", command: "npx" },
+    });
+
+    expect(res.statusCode).toBe(201);
+  });
 });
 
 describe("PATCH /api/mcp-servers/:id", () => {

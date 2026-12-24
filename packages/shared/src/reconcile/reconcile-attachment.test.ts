@@ -169,6 +169,7 @@ function repoRun(status: Partial<RepoRunStatus>, runTarget: "cluster" | "local" 
       prChecksStatus: null,
       prReviewStatus: null,
       prReviewComments: null,
+      prReviewSeenId: null,
       containerId: null,
       sessionId: null,
       worktreeState: null,

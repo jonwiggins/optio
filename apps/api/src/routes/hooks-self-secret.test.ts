@@ -70,12 +70,12 @@ const trigger = (id: string, type: string, config: Record<string, unknown>) => (
   updatedAt: new Date(),
 });
 const AM_TRIGGER = trigger(AM_ID, "alertmanager", {
-  secret: triggerSecretDigest("am-shared"),
+  secret: await triggerSecretDigest("am-shared"),
   events: ["firing"],
   severities: ["critical"],
 });
 const DD_TRIGGER = trigger(DD_ID, "datadog", {
-  secret: triggerSecretDigest("dd-shared"),
+  secret: await triggerSecretDigest("dd-shared"),
   events: ["triggered"],
   priorities: ["P1", "P2"],
 });

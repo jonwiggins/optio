@@ -1,3 +1,4 @@
+import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
@@ -33,6 +34,7 @@ export async function attachHarnessChat(
   sessionId: string,
   mayInput: () => Promise<boolean>,
   panel?: { owner: string | null; workspace: string | null; origin: PreviewOrigin },
+  isSessionOwner = false,
 ) {
   // The conversation belongs to a user, but any number of their sessions,
   // PATs and delegated clients can share it. Authorize each recipient.
@@ -48,6 +50,7 @@ export async function attachHarnessChat(
   }
   const send = (frame: Record<string, unknown>) => {
     if (conn.closed || socket.readyState !== 1) return;
+    if (frame.type === "action_proposal" && frame.ownerOnly && !isSessionOwner) return;
     if (!panel && frame.type === "subagent") {
       socket.send(
         JSON.stringify({
@@ -115,8 +118,10 @@ export async function attachHarnessChat(
       });
     send({ type: "history_done", count: history.length });
   }
+  let terminalUpdate = false;
   conn.onClose(
     subscribeSessionChat(sessionId, (frame) => {
+      if (frame.type === "agent_terminal") terminalUpdate = true;
       if (!frame.instanceUpdate) return send(frame);
       void previewAccess()
         .then((enabled) => {
@@ -165,6 +170,17 @@ export async function attachHarnessChat(
         )
       : undefined,
   });
+  if (
+    !panel &&
+    session &&
+    agentTerminalEnabled(session) &&
+    latest?.state === "running" &&
+    !latest.finishedAt
+  ) {
+    const state = await terminalState(latest.id);
+    // Never overwrite a live state transition received during this snapshot.
+    if (!terminalUpdate) send({ type: "agent_terminal", turnId: latest.id, state });
+  }
   send({ type: "queue", messages: queue });
   conn.ready(
     serializeWsInput(socket, async (data) => {
@@ -200,6 +216,7 @@ export async function attachHarnessChat(
               msg.actionId,
               msg.type === "approve",
               msg.feedback,
+              isSessionOwner,
             ))
           )
             throw new Error("No pending action to decide");

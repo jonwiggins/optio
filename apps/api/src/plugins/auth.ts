@@ -99,7 +99,8 @@ const SELF_SCOPED_MUTATIONS: RegExp[] = [
   /^\/api\/auth\/api-keys(\/[^/]+)?$/,
   /^\/api\/workspaces$/,
   /^\/api\/workspaces\/[^/]+\/switch$/,
-  /^\/api\/notifications\/(subscribe|preferences|test)$/,
+  // The caller's own chat hook (routes/notify-delivery.ts) is theirs to set and test.
+  /^\/api\/notifications\/(subscribe|preferences|test|channels|chat-hook(\/test)?)$/,
   // Commenting is a viewer right; edits/deletes are owner-gated in the service.
   /^\/api\/tasks\/[^/]+\/comments(\/[^/]+)?$/,
   // Ending one's own session is owner-gated in the route.
@@ -177,7 +178,15 @@ const PUBLIC_WEBHOOK_RECEIVERS = new Set([
  * webhook management lives under /api/webhooks and must remain protected
  * (the signed inbound receivers there are listed one by one above).
  */
-const PUBLIC_PREFIXES = ["/api/hooks/", "/api/internal/persistent-agents/", "/ws/", "/docs"];
+const PUBLIC_PREFIXES = [
+  "/api/hooks/",
+  "/api/internal/persistent-agents/",
+  "/ws/",
+  "/docs",
+  // SCIM provisioning checks its own bearer token (routes/scim.ts).
+  "/api/scim/v2/",
+  "/scim/v2/",
+];
 
 /**
  * Auth routes that are public (OAuth login/callback flows only).

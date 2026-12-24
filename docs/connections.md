@@ -65,3 +65,15 @@ A connection's health check runs server-side (`POST /api/connections/:id/test`: 
 **Outbound URL guard.** The URL a health check probes is something an admin typed (a custom HTTP API's base URL, a Pylon host), so the API vets it the way it vets outbound webhooks, Slack notifications and ticket providers before fetching (`@optio/shared/ssrf`, `apps/api/src/utils/outbound-url.ts`): http(s) only; the host name and every DNS answer classified; loopback, unspecified, link-local (where cloud metadata lives), multicast and reserved addresses and the metadata host names (`metadata.google.internal`, `instance-data`, …) blocked; private ranges (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and internal-looking names (`*.internal`, `*.local`, `*.svc.cluster.local`) blocked by default. The connection is then pinned to the vetted addresses, so a DNS answer that changes between the check and the connect goes nowhere; redirects are followed at most five hops, each vetted, credentials dropped when the origin changes; every request has a 10 s timeout. A blocked check reads `GET https://… blocked: host resolves to a private address (10.0.0.5); set OPTIO_OUTBOUND_ALLOW_PRIVATE=true or list it in OPTIO_OUTBOUND_ALLOWED_HOSTS`. In-cluster APIs are a legitimate target: `OPTIO_OUTBOUND_ALLOW_PRIVATE=true` (Helm `outbound.allowPrivate`) allows the private ranges and internal names; `OPTIO_OUTBOUND_ALLOWED_HOSTS` (Helm `outbound.allowedHosts`: host names, `*.suffix` names, IPs or CIDRs) lists hosts that are always allowed, loopback and metadata included — a listed host is allowed whatever it resolves to. `OPTIO_ALLOW_PRIVATE_URLS=1`, the older switch, turns the guard off entirely (local dev only). Connection routes are admin-only already; this is defence in depth against an admin account, a pasted manifest, or a provider template that points somewhere it should not.
 
 Tiers: unit (`connection-service.test.ts` manifests, `connection-template.test.ts`, `connection-health.test.ts`, the bridge's own tests), integration (`connection-secrets.int.test.ts`, `connection-catalog.int.test.ts`, `agent-environment-service.int.test.ts`), pipeline e2e (`apps/api/e2e/connections.e2e.test.ts`: the fake runtime's `[[mock:file:PATH]]` and `[[mock:env:NAME]]` directives show what a pod would get).
+
+### Linear and Streamable HTTP
+
+The built-in Linear connection uses [Linear’s hosted MCP server](https://linear.app/docs/mcp)
+at `https://mcp.linear.app/mcp` through the adapter bundled with Optio's agent image.
+Existing connections keep their Linear API key. A read-only key limits the tools to
+read operations. Upgrade agent images with the API before starting new runs.
+
+For other servers, use `transport: http` and an HTTP(S) `url` in an McpServer manifest
+or in `POST /api/mcp-servers`. Use secret references in authentication headers, such
+as `Authorization: Bearer ${{WIKI_TOKEN}}`. Keep credentials out of URLs. The endpoint
+must be reachable from the agent pod. Existing command-based servers keep using stdio.

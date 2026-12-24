@@ -1,4 +1,10 @@
 "use client";
+import { MyNotifications } from "@/components/notifications/my-notifications";
+import { EmailSettings } from "@/components/settings/email-settings";
+import { UndeliveredNotifications } from "@/components/settings/undelivered-notifications";
+
+import { DirectorySyncSettings } from "@/components/settings/directory-sync-settings";
+import { AuditRetentionCard } from "@/components/audit/audit-retention-card";
 
 import { useOptioChatStore } from "@/hooks/use-optio-chat";
 import { AgentChoice } from "@/components/agent-choice";
@@ -40,6 +46,7 @@ import { RemoteWorkspaceConnections } from "@/components/settings/remote-workspa
 import { ModelProvidersManager } from "@/components/settings/model-providers-manager";
 import { useFeatures } from "@/hooks/use-features";
 import { ticketSourceOptions } from "@/components/settings/ticket-sources";
+import { TicketRoundTrip } from "@/components/settings/ticket-round-trip";
 import {
   JIRA_AUTH_OPTIONS,
   JIRA_FLAVOR_OPTIONS,
@@ -51,9 +58,14 @@ import {
   missingJiraFields,
 } from "@/components/settings/jira-provider-form";
 import { WorkspaceCreationSettings } from "@/components/settings/workspace-creation-settings";
+import { SharedGitTokenSettings } from "@/components/settings/shared-git-token-settings";
 import { OnboardingSettings } from "@/components/settings/onboarding-settings";
 import { RunRetentionSettings } from "@/components/settings/run-retention-settings";
 import { DeploymentAdminsAllWorkspaces } from "@/components/settings/deployment-admins-all-workspaces";
+import { AgentWorkSettings } from "@/components/settings/agent-work-settings";
+import { CredentialUseSearch } from "@/components/settings/credential-use-search";
+import { GitLabBotSettings } from "@/components/settings/gitlab-bot-settings";
+import { MergeConfirmationSettings } from "@/components/settings/merge-confirmation-settings";
 import { SignInSettings } from "@/components/settings/sign-in-settings";
 import { ReviewAgentPicker } from "@/components/review-agent-picker";
 import { AgentIcon, BrandIcon, brandFor } from "@/components/brand-icon";
@@ -193,6 +205,7 @@ function DefaultReviewEditor() {
   const [reviewEffort, setReviewEffort] = useState("medium");
   const [reviewThinking, setReviewThinking] = useState(true);
   const [reviewTestCommand, setReviewTestCommand] = useState("");
+  const [reviewDepth, setReviewDepth] = useState<"thorough" | "light">("thorough");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -213,6 +226,7 @@ function DefaultReviewEditor() {
         if (s) {
           if (s.defaultReviewAgentType) setReviewAgentType(s.defaultReviewAgentType as AgentType);
           if (s.defaultReviewModel) setReviewModel(s.defaultReviewModel);
+          if (s.reviewDepth === "light") setReviewDepth("light");
         }
       })
       .finally(() => setLoading(false));
@@ -239,6 +253,21 @@ function DefaultReviewEditor() {
             { value: "on_ci_pass", label: "After CI passes" },
             { value: "on_pr", label: "When the PR opens" },
             { value: "manual", label: "Manual only" },
+          ]}
+        />
+      </Field>
+
+      <Field
+        label="Depth"
+        help="Light reads the diff only: no test command, half the turns, the top findings. A repo can set its own."
+      >
+        <Segmented
+          value={reviewDepth}
+          onChange={setReviewDepth}
+          aria-label="Default review depth"
+          options={[
+            { value: "thorough", label: "Thorough" },
+            { value: "light", label: "Light" },
           ]}
         />
       </Field>
@@ -337,6 +366,7 @@ function DefaultReviewEditor() {
               await api.updateOptioSettings({
                 defaultReviewAgentType: reviewAgentType,
                 defaultReviewModel: reviewModel || null,
+                reviewDepth,
               });
               toast.success("Review defaults saved");
             } catch (err) {
@@ -1328,9 +1358,14 @@ function AuthenticationSettings() {
     <>
       <SignInSettings />
       <WorkspaceCreationSettings />
+      <SharedGitTokenSettings />
       <OnboardingSettings />
       <DeploymentAdminsAllWorkspaces />
       <RunRetentionSettings />
+      <AgentWorkSettings />
+      <CredentialUseSearch />
+
+      <MergeConfirmationSettings />
     </>
   );
 }
@@ -2102,6 +2137,7 @@ function TicketIntegration() {
                     </p>
                   </div>
                 )}
+                <TicketRoundTrip provider={p} />
               </li>
             );
           })}
@@ -2427,8 +2463,10 @@ export default function SettingsPage() {
             content: (
               <>
                 <AuthenticationSettings />
+                <DirectorySyncSettings />
                 <ApiKeysManager />
                 <CredentialLifetimeSettings />
+                <AuditRetentionCard link />
                 <GitHubTokenManager />
                 <ModelProvidersManager />
               </>
@@ -2447,6 +2485,9 @@ export default function SettingsPage() {
             content: (
               <>
                 <TicketIntegration />
+                {/* @-mentions of Optio's bot on GitHub and GitLab (docs/gitlab-bot.md). */}
+                <GitLabBotSettings platform="github" />
+                <GitLabBotSettings />
                 <RemoteWorkspaceConnections />
                 <GlobalMcpServers />
                 <DeploymentSecrets />
@@ -2459,7 +2500,14 @@ export default function SettingsPage() {
             id: "notifications",
             title: "Notifications",
             description: "Choose what needs your attention and where to hear about it.",
-            content: <NotificationPreferences />,
+            content: (
+              <>
+                <MyNotifications />
+                <EmailSettings />
+                <UndeliveredNotifications />
+                <NotificationPreferences />
+              </>
+            ),
           },
         ]}
       />

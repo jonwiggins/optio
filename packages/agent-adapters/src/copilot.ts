@@ -1,7 +1,7 @@
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, inOrder, parseAllLines } from "./types.js";
 
 /**
  * Copilot CLI (copilot --autopilot --output-format json) outputs NDJSON events.
@@ -70,7 +70,7 @@ export class CopilotAdapter implements AgentAdapter {
 
   createResultParser(): AgentResultParser {
     // Extract the PR URL from anywhere in the output (its first mention)
-    const pr = firstMatch(/https:\/\/github\.com\/[^\s"]+\/pull\/\d+/);
+    const pr = firstPrMatch(/^https:\/\/github\.com\/[^\s"]+\/pull\/\d+/);
     const parsed = this.logParser();
     return {
       push(line) {
@@ -217,20 +217,32 @@ function isRawTextError(line: string): boolean {
   // Auth / token errors
   if (
     /error|failed|fatal/i.test(line) &&
-    /COPILOT_GITHUB_TOKEN|copilot.*auth|authentication|unauthorized|forbidden/i.test(line)
+    (/COPILOT_GITHUB_TOKEN|authentication|unauthorized|forbidden/i.test(line) ||
+      inOrder(line, "copilot", "auth"))
   ) {
     return true;
   }
   // Subscription errors
-  if (/subscription.*required|copilot.*not.*enabled|no.*copilot.*access/i.test(line)) {
+  if (
+    inOrder(line, "subscription", "required") ||
+    inOrder(line, "copilot", "not", "enabled") ||
+    inOrder(line, "no", "copilot", "access")
+  ) {
     return true;
   }
   // Classic PAT not supported
-  if (/classic.*pat.*not.*supported|ghp_.*not.*supported/i.test(line)) {
+  if (
+    inOrder(line, "classic", "pat", "not", "supported") ||
+    inOrder(line, "ghp_", "not", "supported")
+  ) {
     return true;
   }
   // Model not found
-  if (/model.*not found|model_not_found|does not exist|invalid.*model/i.test(line)) {
+  if (
+    /model_not_found|does not exist/i.test(line) ||
+    inOrder(line, "model", "not found") ||
+    inOrder(line, "invalid", "model")
+  ) {
     return true;
   }
   // Server errors

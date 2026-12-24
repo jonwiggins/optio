@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, Check, ChevronDown, CornerDownRight } from "lucide-react";
-import { formatTokens, type SessionSubagent } from "@optio/shared";
-import { cn } from "@/lib/utils";
+import { ArrowLeft, Check, ChevronDown, CornerDownRight, Clock3 } from "lucide-react";
+import { formatTokens, formatUsd, type SessionSubagent } from "@optio/shared";
+import { cn, formatDuration } from "@/lib/utils";
 import { AgentAvatar } from "./agent-avatar";
-import { StateBadge } from "./state-badge";
 
 export function subagentTokens({ usage }: SessionSubagent) {
   return (
@@ -13,49 +12,104 @@ export function subagentTokens({ usage }: SessionSubagent) {
   );
 }
 
+export function subagentCost(usd: number) {
+  const price = formatUsd(usd);
+  return price.startsWith("<") ? price : "~" + price;
+}
+
+const statusStyle = {
+  running: "text-info",
+  completed: "text-success",
+  interrupted: "text-warning",
+  failed: "text-error",
+  unknown: "text-text-muted",
+};
+
+export function SubagentStatus({ status }: Pick<SessionSubagent, "status">) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 text-[11px] font-medium",
+        statusStyle[status],
+      )}
+    >
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      {status[0]!.toUpperCase() + status.slice(1)}
+    </span>
+  );
+}
+
 function AgentSummary({
   agent,
   detail,
   parent,
+  selected,
 }: {
   agent: SessionSubagent;
   detail?: boolean;
   parent?: SessionSubagent;
+  selected?: boolean;
 }) {
   const tokens = subagentTokens(agent);
-  const model = agent.usage?.model || (agent.runtime === "claude" ? "Claude Code" : "Codex");
+  const { usage, startedAt, lastActivityAt } = agent;
+  const model = usage?.model || (agent.runtime === "claude" ? "Claude Code" : "Codex");
+  const duration =
+    startedAt && lastActivityAt && Date.parse(lastActivityAt) >= Date.parse(startedAt)
+      ? formatDuration(startedAt, lastActivityAt)
+      : null;
   return (
     <>
       <AgentAvatar
         runtime={agent.runtime === "claude" ? "claude-code" : "codex"}
-        className={detail ? "size-6" : "size-7"}
+        className="h-5 w-5 self-start mt-0.5"
       />
       <span className="min-w-0 flex-1">
-        <span className="flex items-center justify-between gap-1">
+        <span className="flex items-start gap-2">
           <span
             className={cn(
-              "text-sm font-semibold text-text-heading",
+              "min-w-0 flex-1 text-sm font-semibold leading-5 text-text-heading",
               detail ? "line-clamp-2 wrap-anywhere" : "truncate",
             )}
             title={agent.name}
           >
             {agent.name}
           </span>
-          <StateBadge state={agent.status} />
+          {selected && <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-text-heading" />}
         </span>
-        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-text-muted">
+        <span className="mt-0.5 flex items-center gap-2 text-xs text-text-muted">
+          <SubagentStatus status={agent.status} />
           <span className="truncate" title={model}>
             {model}
           </span>
-          {detail && (
-            <span className="tabular-nums">
-              · {agent.toolCalls} tool {agent.toolCalls === 1 ? "call" : "calls"}
-              {tokens != null && <> · {formatTokens(tokens)} tokens</>}
+          {detail && usage?.costUsd != null && (
+            <span
+              className="ml-auto shrink-0 font-medium tabular-nums text-text"
+              title="Estimated cost"
+            >
+              {subagentCost(usage.costUsd)}
             </span>
           )}
         </span>
+        {detail && (
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] leading-4 tabular-nums text-text-muted">
+            <span>
+              {agent.toolCalls} tool {agent.toolCalls === 1 ? "call" : "calls"}
+            </span>
+            {tokens != null && <span>· {formatTokens(tokens)} tokens</span>}
+            {duration && (
+              <span
+                className="inline-flex items-center gap-1"
+                title="First to last recorded activity"
+              >
+                <Clock3 aria-hidden className="size-3" />
+                <span className="sr-only">Active span </span>
+                {duration}
+              </span>
+            )}
+          </span>
+        )}
         {parent && (
-          <span className="mt-1 flex items-center gap-1 text-xs text-text-muted">
+          <span className="mt-1 flex items-center gap-1 text-[11px] text-text-muted">
             <CornerDownRight className="size-3 shrink-0" aria-hidden />
             <span className="truncate" title={parent.name}>
               From {parent.name}
@@ -178,7 +232,7 @@ export function SubagentPicker({
           role="listbox"
           aria-label="Subagent sessions"
           onMouseDown={(e) => e.preventDefault()}
-          className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[min(30rem,calc(100dvh-12rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-bg-card p-1 shadow-xl"
+          className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-[min(30rem,calc(100dvh-12rem))] overflow-y-auto overscroll-contain rounded-xl border border-border-strong bg-bg-card p-1.5 shadow-xl"
         >
           {options.map((agent, i) => {
             const selected = agent?.id === current.id;
@@ -192,9 +246,9 @@ export function SubagentPicker({
                 tabIndex={-1}
                 onClick={() => choose(agent)}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-lg border border-transparent p-2 text-left text-text hover:bg-bg-hover",
+                  "flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-2.5 text-left text-text hover:bg-bg-hover",
                   selected && "bg-primary/10",
-                  active === i && "border-primary/50 bg-primary/5",
+                  active === i && "border-primary/60",
                 )}
               >
                 {agent ? (
@@ -202,9 +256,9 @@ export function SubagentPicker({
                     <AgentSummary
                       agent={agent}
                       detail
+                      selected={selected}
                       parent={agent.parentId ? byId.get(agent.parentId) : undefined}
                     />
-                    {selected && <Check aria-hidden className="size-4 shrink-0 text-primary" />}
                   </>
                 ) : (
                   <span className="flex items-center gap-2 py-0.5 text-xs font-medium text-text-muted">

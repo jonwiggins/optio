@@ -402,6 +402,14 @@ function decideFailed(snapshot: WorldSnapshot): RepoAction {
   return { kind: "noop", reason: "failed_no_pr" };
 }
 
+/**
+ * What the deployment's merge confirmation adds to the auto-merge path
+ * (work/auto-merge.ts): a setting a person confirmed. With it off, nothing.
+ */
+function autoMergeAllowed(settings: WorldSnapshot["settings"]): boolean {
+  return settings.mergeConfirmationRequired !== true || settings.autoMergeConfirmed === true;
+}
+
 function decideSettledPr(
   pr: NonNullable<WorldSnapshot["pr"]>,
   status: RepoRunStatus,
@@ -501,6 +509,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         reason: "pr_conflicts_auto_resume",
       };
     }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "pr_conflicts_failed_task",
+      };
+    }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
@@ -517,6 +532,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         kind: "resumeAgent",
         resumeReason: "ci_failure",
         reason: "ci_failing_auto_resume",
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "ci_failing_failed_task",
       };
     }
     return {
@@ -551,7 +573,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "launchReview", reason: "on_pr_launch_review" };
   }
 
-  // Auto-merge path.
+  // Auto-merge path. With the deployment's merge confirmation on, only a
+  // setting a person confirmed (the checkbox AND the dialog) merges.
   const checksOk = pr.checksStatus === "passing" || pr.checksStatus === "none";
   if (
     checksOk &&
@@ -562,25 +585,55 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     pr.reviewStatus !== "changes_requested" &&
     (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
       (!!pr.headSha && pr.headApproved === true)) &&
+    autoMergeAllowed(snapshot.settings) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {
     return { kind: "autoMergePr", reason: "auto_merge_ready" };
   }
 
-  // Review requested changes (edge-triggered).
-  if (pr.reviewStatus === "changes_requested" && prev.review !== "changes_requested") {
+  // Review requested changes (edge-triggered on status or review identity).
+  // The newest open change request gets its own monotonic provider id, so a
+  // newer one is a new edge even when the aggregate status and commit did not
+  // change; a dismissal that exposes an older review never fires.
+  const liveReviewId = pr.changesRequestedReviewId ?? null;
+  // A temporarily empty review response can reset the aggregate status. A
+  // known numeric id still has to advance before we spend another resume.
+  const comparableIds =
+    /^\d+$/.test(liveReviewId ?? "") && /^\d+$/.test(status.prReviewSeenId ?? "");
+  const reviewStatusEdge =
+    pr.reviewStatus === "changes_requested" &&
+    prev.review !== "changes_requested" &&
+    !comparableIds;
+  const reviewIdEdge =
+    pr.reviewStatus === "changes_requested" &&
+    liveReviewId !== null &&
+    (status.prReviewSeenId === null || isNewerReviewId(liveReviewId, status.prReviewSeenId));
+  if (reviewStatusEdge || reviewIdEdge) {
+    const statusPatch: Partial<RepoRunStatus> = { prReviewStatus: "changes_requested" };
+    if (liveReviewId !== null) statusPatch.prReviewSeenId = liveReviewId;
+    if (status.prReviewComments !== pr.latestReviewComments) {
+      statusPatch.prReviewComments = pr.latestReviewComments;
+    }
     if (autoResumeAllowed) {
       return {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
+        statusPatch,
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch,
+        reason: "review_changes_failed_task",
       };
     }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
-      statusPatch: { prReviewStatus: "changes_requested" },
+      statusPatch,
       trigger: "review_changes_requested",
       reason: "review_changes_needs_attention",
     };
@@ -592,6 +645,10 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   if (prev.checks !== effectiveChecks) patch.prChecksStatus = effectiveChecks;
   if (prev.review !== pr.reviewStatus) patch.prReviewStatus = pr.reviewStatus;
   if (status.prState !== pr.state) patch.prState = pr.state;
+  if (status.prNumber !== pr.number) patch.prNumber = pr.number;
+  if (status.prReviewComments !== pr.latestReviewComments) {
+    patch.prReviewComments = pr.latestReviewComments;
+  }
   if (Object.keys(patch).length > 0) {
     return {
       kind: "patchStatus",
@@ -604,6 +661,12 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Strictly newer provider review id; nonnumeric ids cannot be ordered, so no id edge. */
+function isNewerReviewId(live: string, stored: string): boolean {
+  if (!/^\d+$/.test(live) || !/^\d+$/.test(stored)) return false;
+  return BigInt(live) > BigInt(stored);
+}
 
 function blockingSubtasksComplete(subs: DependencyObservation[]): boolean {
   if (subs.length === 0) return true;

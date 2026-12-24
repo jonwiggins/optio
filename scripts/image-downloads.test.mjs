@@ -2,7 +2,7 @@
 // supply-chain item): a release archive or binary fetched with curl or wget,
 // in a Dockerfile or in the install scripts in images/tools, has its SHA-256
 // checked before it is used (a pinned one, or one from a signed checksum
-// file), or its signature verified against a pinned key fingerprint
+// file; a pinned SHA-512 where that is what the vendor publishes), or its signature verified against a pinned key fingerprint
 // (`gpg --assert-signer`); an apt key has its fingerprint compared,
 // npm installs name their versions (npm then checks the registry's integrity)
 // and pip installs take hashes. What deliberately tracks upstream is listed in
@@ -118,8 +118,8 @@ function findings(file, run) {
   const found = [];
   const add = (what, command) => found.push({ file, what, command: command.trim() });
   // curl / wget (a URL or a variable among the arguments; an apt package list
-  // has neither): the bytes must land in a file whose SHA-256 is checked
-  // (`echo "<sum>  <file>" | sha256sum -c -`), whose signature is verified
+  // has neither): the bytes must land in a file whose SHA-256 or SHA-512 is
+  // checked (`echo "<sum>  <file>" | sha256sum -c -`, or `sha512sum`), whose signature is verified
   // against a pinned fingerprint (`gpg --assert-signer <fingerprint> ...
   // --verify ... <file>`), or, for an apt key, whose fingerprints are compared
   // (`gpg --show-keys ... <file> | ... | diff -`).
@@ -135,7 +135,7 @@ function findings(file, run) {
     }
     if (out[2] === "/dev/null") continue;
     const target = out[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const sum = new RegExp(`echo "\\$\\w+  ${target}" \\| sha256sum -c -`);
+    const sum = new RegExp(`echo "\\$\\w+  ${target}" \\| sha(?:256|512)sum -c -`);
     const key = new RegExp(`gpg --show-keys --with-colons ${target}\\b[\\s\\S]*?\\| diff - `);
     if (!sum.test(run) && !key.test(run) && !signed(run, target)) {
       add("download without a checksum", m[0]);
@@ -190,18 +190,22 @@ describe("image build downloads", () => {
     assert.deepEqual(stale, []);
   });
 
-  it("pins one SHA-256 per platform the images are released for", () => {
+  it("pins one SHA-256 (or SHA-512) per platform the images are released for", () => {
     // (A checksum taken from a signed checksum file is not pinned here.)
     for (const file of SOURCES) {
       for (const run of runs(file).filter(
-        (r) => /sha256sum -c/.test(r) && !/--assert-signer/.test(r),
+        (r) => /sha(?:256|512)sum -c/.test(r) && !/--assert-signer/.test(r),
       )) {
-        const sums = [...run.matchAll(/\b(amd64|arm64|x86_64|aarch64)\)[^;]*?sha256=([0-9a-f]+)/g)];
+        const sums = [
+          ...run.matchAll(/\b(amd64|arm64|x86_64|aarch64)\)[^;]*?sha(256|512)=([0-9a-f]+)/g),
+        ];
         assert.ok(
           sums.length >= 2,
           `${file}: one checksum per architecture in: ${run.slice(0, 120)}`,
         );
-        for (const [, , sum] of sums) assert.match(sum, /^[0-9a-f]{64}$/, `${file}: ${sum}`);
+        for (const [, , bits, sum] of sums) {
+          assert.equal(sum.length, Number(bits) / 4, `${file}: ${sum}`);
+        }
       }
     }
   });
@@ -223,6 +227,10 @@ describe("image build downloads", () => {
     assert.deepEqual(
       f('curl -fsSL "https://e.com/a.zip" -o /tmp/a.zip && echo "$s  /tmp/b.zip" | sha256sum -c -'),
       ["download without a checksum"],
+    );
+    assert.deepEqual(
+      f('curl -fsSL "https://e.com/a.tgz" -o /tmp/a.tgz && echo "$s  /tmp/a.tgz" | sha512sum -c -'),
+      [],
     );
     const fpr = "F3DCC08A8572C0749B3E18888EAB4D40A7B22B59";
     assert.deepEqual(

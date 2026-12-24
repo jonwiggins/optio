@@ -36,6 +36,7 @@ struct MachinesView: View {
             if let error {
                 ErrorRow(error: error, what: "machines") { Task { await refresh() } }
             }
+            if let feed { WorkRefreshNotice(model: feed) }
             if !loaded, error == nil {
                 SkeletonRows()
             } else if loaded, hosts.isEmpty {
@@ -126,7 +127,7 @@ struct MachinesView: View {
     @ViewBuilder
     private func podSections(_ groups: [PodGroup]) -> some View {
         Section {
-            if groups.isEmpty {
+            if groups.isEmpty, feed?.error == nil {
                 Text(feedLoading ? "Loading…" : "Nothing running in Optio pods, and nothing set up to.")
                     .font(.footnote).foregroundStyle(.tertiary)
             }
@@ -169,7 +170,7 @@ struct MachinesView: View {
                            setUpTitle: String = "Set up to run here",
                            empty: String) -> some View {
         if work.isEmpty {
-            if !empty.isEmpty {
+            if !empty.isEmpty, feed?.error == nil {
                 Text(feedLoading ? "Loading…" : empty).font(.footnote).foregroundStyle(.tertiary)
             }
         } else {

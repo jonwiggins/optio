@@ -26,7 +26,7 @@ struct SessionsBoardSections: View {
                     .listRowBackground(Color.clear)
             } else {
                 let items = [
-                    StatItem("Need you", counts.needsYou, tone: .accent, key: "active"),
+                    StatItem("Need you", counts.needsYou, tone: .accent, key: "needsYou"),
                     StatItem("Running", counts.running, key: "running"),
                     StatItem("Waiting", counts.waiting, key: "waiting"),
                     StatItem("Recurring", counts.recurring, key: "recurring"),
@@ -42,14 +42,12 @@ struct SessionsBoardSections: View {
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
             }
-            if let error = feed.error {
-                ErrorRow(error: error, what: "work") { Task { await feed.refresh() } }
-                    .listRowBackground(Color.clear)
-            }
+            WorkRefreshNotice(model: feed)
+                .listRowBackground(Color.clear)
         }
 
         Section {
-            if active.isEmpty {
+            if active.isEmpty, feed.error == nil {
                 Text(placeholder ? "Loading…" : "Nothing running or waiting on you right now.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -83,6 +81,9 @@ struct SessionsBoardSections: View {
 
     private func open(_ item: StatItem) {
         switch item.key {
+        case "needsYou": router.openWork(.active, focus: .needsYou)
+        case "running": router.openWork(.active, focus: .running)
+        case "waiting": router.openWork(.active, focus: .waiting)
         case "recurring": router.openWork(.recurring)
         case "agents": router.openWork(.agents)
         default: router.openWork(.active)
@@ -99,7 +100,7 @@ struct SessionsBoardSections: View {
 
     private func miniList(_ title: String, rows: [WorkRow], view: WorkView, empty: String) -> some View {
         Section {
-            if rows.isEmpty {
+            if rows.isEmpty, feed.error == nil, !placeholder {
                 Text(empty).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
             } else {
                 ForEach(rows) { row in slimRow(row) }
@@ -116,6 +117,7 @@ struct SessionsBoardSections: View {
 struct CountBar: View {
     let items: [StatItem]
     var onSelect: (StatItem) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tapCount = 0
 
     var body: some View {
@@ -133,6 +135,7 @@ struct CountBar: View {
                             .font(.system(.title3, design: .rounded).weight(.semibold).monospacedDigit())
                             .foregroundStyle(item.isZero ? AnyShapeStyle(AppTheme.mutedText) : item.tone?.textStyle ?? AnyShapeStyle(Color.primary))
                             .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : .snappy, value: item.value)
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                         Text(item.label)
