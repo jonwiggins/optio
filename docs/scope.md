@@ -130,3 +130,21 @@ a chip says **Private** (or **Private · Name** for someone else's).
 `apps/api/src/services/ownership.int.test.ts` — two members and an admin in
 one workspace, every resource kind, the secret round trip through the route,
 and the boot-time heal of private secrets saved before the fix.
+
+Private Job and connection activity, and the workspace scope of the action
+log and activity feed, against real Postgres (paths under `apps/api/src/`):
+
+- `routes/private-actions.int.test.ts` — the owner, another member and an
+  admin through both lists, their counts and the live stream: entries the
+  owner's own requests record, an admin acting on a private resource, a
+  resource that is shared, handed over or deleted, and the auth-disabled
+  operator.
+- `routes/optio-actions.int.test.ts`, `routes/activity.int.test.ts` — one
+  workspace never reads another's entries, task events, pod events or alerts,
+  whatever the filters; what has no workspace takes a deployment admin.
+- `db/activity-workspace-scope.int.test.ts`, `db/action-audience.int.test.ts`
+  — both upgrades on a deployment that already has history.
+
+The unit tier checks the same conditions without a database:
+`services/optio-action-service.test.ts`, `services/event-visibility.test.ts`,
+`routes/activity.test.ts`, `routes/optio-actions.test.ts`.
