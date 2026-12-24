@@ -170,9 +170,13 @@ function codexEvent(row) {
 
 const assistantIds = new Set();
 const billed = new Set();
+// The text of the message that would end the turn: empty again once a tool
+// call or its result follows, so an earlier reply can't pass for the last one.
+let closing = { key: undefined, blocks: [] };
 function claudeEvent(row) {
   if (row.isSidechain || !row.message || (row.sessionId && row.sessionId !== rootId)) return;
   if (row.type === "user" || row.type === "assistant") progress();
+  if (row.type === "user") closing = { key: undefined, blocks: [] };
   const message = row.message;
   if (row.type === "assistant") {
     if (row.isApiErrorMessage || row.error) throw Error();
@@ -181,6 +185,7 @@ function claudeEvent(row) {
     const key = message.id || row.requestId || row.uuid;
     if (!key) throw Error();
     assistantIds.add(key);
+    if (closing.key !== key) closing = { key, blocks: [] };
     if (assistantIds.size > maxTurns) throw Error();
     if (u && !billed.has(key)) {
       billed.add(key);
@@ -192,8 +197,12 @@ function claudeEvent(row) {
   }
   if (!Array.isArray(message.content)) return;
   for (const block of message.content) {
-    if (row.type === "assistant" && block.type === "text") reply(block.text);
+    if (row.type === "assistant" && block.type === "text") {
+      reply(block.text);
+      closing.blocks.push(block.text);
+    }
     if (row.type === "assistant" && block.type === "tool_use") {
+      closing.blocks = [];
       emit("tool_use");
       if (block.name === "AskUserQuestion") state("needs_input");
     }
@@ -230,6 +239,7 @@ let checkedRoot = false;
 const chunk = Buffer.alloc(64 * 1024);
 let pending = "";
 let skip = false;
+let lastRead = started;
 const decoder = new TextDecoder();
 
 function readTranscript() {
@@ -248,7 +258,8 @@ function readTranscript() {
   // interpret the tail of an oversized record as an independent JSON event.
   for (let i = 0; i < 64; i++) {
     const n = fs.readSync(fd, chunk, 0, chunk.length);
-    if (!n) return !pending && !skip;
+    if (!n) return pending || skip ? "partial" : "end";
+    lastRead = Date.now();
     const lines = (pending + decoder.decode(chunk.subarray(0, n), { stream: true })).split("\n");
     pending = lines.pop();
     for (const line of lines) {
@@ -286,8 +297,28 @@ function stopped(file) {
   const marker = open(file);
   try {
     const body = parse(fs.readFileSync(marker, "utf8"));
-    return body?.hook_event_name === "Stop" && body.session_id === rootId && body.transcript_path === transcript;
+    if (body?.hook_event_name !== "Stop" || body.session_id !== rootId || body.transcript_path !== transcript)
+      return false;
+    return { at: Date.now(), reply: body.last_assistant_message };
   } finally { fs.closeSync(marker); }
+}
+
+// Claude can run the Stop hook before it writes its last message to the
+// transcript. Wait briefly for the reply the hook names, or it would be lost.
+// Only compare the hook's text, never emit it. Returns whether the turn
+// succeeded, or undefined to keep reading. The wait counts from the last bytes
+// read, so a long transcript can drain, and a CLI that died in the middle of a
+// record fails instead of holding the turn.
+let ending;
+const squash = text => String(text ?? "").replace(/\s+/g, "");
+function settle() {
+  const at = readTranscript();
+  if (!at) return;
+  const { blocks } = closing;
+  const wanted = squash(ending.reply);
+  if (at === "end" && (!wanted || squash(blocks.at(-1)) === wanted || squash(blocks.join("")) === wanted))
+    return true;
+  if (Date.now() - Math.max(ending.at, lastRead) > 5000) return at === "end";
 }
 
 async function run() {
@@ -314,7 +345,13 @@ async function run() {
     readTranscript();
     // Stop can already be present while a large tool result is still being
     // read. Require EOF on a read after Stop, including the last reply/usage.
-    if (complete || (!codex && stopped(stop) && readTranscript())) return finish(true);
+    if (!codex) ending ||= stopped(stop);
+    if (complete) return finish(true);
+    if (ending) {
+      const ok = settle();
+      if (ok === undefined) continue;
+      return finish(ok);
+    }
     if (!tmux("-N", "has-session", "-t", "=agent")) return finish(false);
     if (fs.existsSync(blocked)) {
       fs.unlinkSync(blocked);

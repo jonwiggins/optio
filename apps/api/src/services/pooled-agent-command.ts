@@ -1,3 +1,4 @@
+import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { shellQuote } from "@optio/shared";
 import {
@@ -76,6 +77,14 @@ export function buildPooledAgentCommand(
     }
     case "codex": {
       checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
+      if (env.OPTIO_PAIRED_CODEX) {
+        return [
+          `echo "[optio] Running ${label} (paired Codex)..."`,
+          'export CODEX_HOME="$OPTIO_RUN_DIR/codex"',
+          'mkdir -p "$CODEX_HOME" || exit 1',
+          pairedCodexCommand(env, codexModelFlags(env)),
+        ];
+      }
       return [
         `echo "[optio] Running ${label} (Codex)..."`,
         observeSubagents("codex"),

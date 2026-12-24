@@ -40,7 +40,7 @@ import {
   PROXIED_SECRET_ENV_VARS,
   type SecretProxySecrets,
 } from "./envoy-sidecar.js";
-import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
+import { assessStall, parseIntEnv, type StallLimits } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
@@ -1543,6 +1543,51 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
 }
 
 /**
+ * The pod of each task that is past `running` while an instance still
+ * streams its agent, unless that agent is stalled: `assessStall` under the
+ * task's own repo's threshold, the rule and the numbers the reconciler holds
+ * its PR by (`agent_still_running`). One entry per task.
+ */
+async function podsOfActiveAttachedTasks(): Promise<string[]> {
+  const attached = await db
+    .select({
+      podId: tasks.lastPodId,
+      repoUrl: tasks.repoUrl,
+      workspaceId: tasks.workspaceId,
+      lastActivityAt: tasks.lastActivityAt,
+      lastProgressAt: tasks.lastProgressAt,
+    })
+    .from(tasks)
+    .where(
+      sql`${tasks.lastPodId} IS NOT NULL
+        AND ${tasks.state} NOT IN ('running', 'provisioning')
+        AND ${tasks.attachLeaseUntil} > now()
+        AND ${tasks.lastActivityAt} IS NOT NULL`,
+    );
+  if (attached.length === 0) return [];
+  const { loadStallLimits } = await import("./reconcile-snapshot.js");
+  const now = new Date();
+  // One policy read per repo and workspace. A failed one cannot say which
+  // threshold applies, so its tasks keep their pods until the next sweep.
+  const limits = new Map<string, Promise<StallLimits | null>>();
+  const pods: string[] = [];
+  for (const task of attached) {
+    const key = JSON.stringify([task.workspaceId, task.repoUrl]);
+    let read = limits.get(key);
+    if (!read) {
+      read = loadStallLimits(task.repoUrl, task.workspaceId).catch((err) => {
+        logger.warn({ err, repoUrl: task.repoUrl }, "Could not read a repo's stall threshold");
+        return null;
+      });
+      limits.set(key, read);
+    }
+    const repoLimits = await read;
+    if (!repoLimits || !assessStall(task, now, repoLimits).isStale) pods.push(task.podId!);
+  }
+  return pods;
+}
+
+/**
  * Reconcile each repo pod's active count (`agent_pods.active_count`) to match
  * the tasks and reviews whose agents are using it.
  *
@@ -1551,22 +1596,14 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
  * of tasks that reference that pod via lastPodId and are running/provisioning
  * or still have an instance streaming an agent that is active (a PR-state task
  * can). The lease renews on a timer, so activity is what lets a hung agent's
- * pod be reaped.
+ * pod be reaped: its output, or its processes working through a silent
+ * command, judged as the reconciler judges it (`podsOfActiveAttachedTasks`).
  */
 export async function reconcileActiveTaskCounts(): Promise<number> {
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
   const rows = await db
     .select({ podId: tasks.lastPodId, n: sql<number>`count(*)::int` })
     .from(tasks)
-    .where(
-      sql`${tasks.lastPodId} IS NOT NULL AND (
-        ${tasks.state} IN ('running', 'provisioning')
-        OR (
-          ${tasks.attachLeaseUntil} > now()
-          AND ${tasks.lastActivityAt} > now() - ${stallThresholdMs} * interval '1 millisecond'
-        )
-      )`,
-    )
+    .where(sql`${tasks.lastPodId} IS NOT NULL AND ${tasks.state} IN ('running', 'provisioning')`)
     .groupBy(tasks.lastPodId);
   const reviews = await db
     .select({ podId: prReviewRuns.podId, n: sql<number>`count(*)::int` })
@@ -1576,6 +1613,9 @@ export async function reconcileActiveTaskCounts(): Promise<number> {
     )
     .groupBy(prReviewRuns.podId);
   const counts = new Map(rows.map((r) => [r.podId as string, r.n]));
+  for (const podId of await podsOfActiveAttachedTasks()) {
+    counts.set(podId, (counts.get(podId) ?? 0) + 1);
+  }
   for (const review of reviews) {
     const podId = review.podId as string;
     counts.set(podId, (counts.get(podId) ?? 0) + review.n);

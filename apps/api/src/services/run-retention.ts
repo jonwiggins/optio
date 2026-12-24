@@ -318,11 +318,41 @@ const STEPS: Array<[string, Step]> = [
       WHERE lt.content_pruned_at IS NOT NULL LIMIT ${RETENTION_BATCH}) RETURNING 1`,
   ],
   [
+    // What the subagents used stays: it is part of the session's total. It
+    // moves onto the terminal, whole and once, before any summary goes (the
+    // mark above already refuses new ones). A parent that reported nothing gets
+    // zero turns, which readers take as no usage, and the epoch, so that a late
+    // report of its own is still accepted.
+    "terminal subagent usage",
+    () => sql`UPDATE local_terminals lt SET usage = COALESCE(lt.usage, ${JSON.stringify({
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      turns: 0,
+      model: null,
+      costUsd: null,
+      updatedAt: new Date(0).toISOString(),
+    })}::text::jsonb) || jsonb_build_object('subagents', COALESCE((
+        SELECT jsonb_agg(x.summary->'usage' ORDER BY x.agent_id)
+        FROM local_subagents x
+        WHERE x.terminal_id = lt.id AND x.summary->>'usage' IS NOT NULL), '[]'::jsonb))
+      WHERE lt.id IN (
+        SELECT lt.id FROM local_terminals lt
+        WHERE lt.content_pruned_at IS NOT NULL
+          AND NOT COALESCE(lt.usage ? 'subagents', false)
+          AND EXISTS (SELECT 1 FROM local_subagents x WHERE x.terminal_id = lt.id)
+        LIMIT ${RETENTION_BATCH})
+        AND NOT COALESCE(lt.usage ? 'subagents', false)
+      RETURNING 1`,
+  ],
+  [
     "terminal subagents",
     () => sql`DELETE FROM local_subagents WHERE (terminal_id, agent_id) IN (
       SELECT x.terminal_id, x.agent_id FROM local_subagents x
       JOIN local_terminals lt ON lt.id = x.terminal_id
       WHERE lt.content_pruned_at IS NOT NULL
+        AND lt.usage ? 'subagents'
         AND NOT EXISTS (
           SELECT 1 FROM local_subagent_entries e
           WHERE e.terminal_id = x.terminal_id AND e.agent_id = x.agent_id)

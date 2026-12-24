@@ -16,6 +16,8 @@ export interface Grants {
   execute: boolean;
   remoteDirs: boolean;
   refreshClaude: boolean;
+  /** Absent on existing pairings, denied unless explicitly true. */
+  refreshCodex?: boolean;
 }
 
 export interface Pairing {
@@ -144,6 +146,7 @@ export function audit(
   pair: Pairing,
   event: "paired" | "grants" | "pause" | "reconnect" | "unpair" | "refresh",
   result?: "denied" | "sent" | "failed" | "cancelled",
+  agent?: "codex" | "claude",
 ) {
   // Allowlist fields. Never persist network payloads, credential error text,
   // prompts, agent login details or server-provided request ids in this log.
@@ -156,6 +159,7 @@ export function audit(
       event,
       grants: event === "grants" || event === "paired" ? pair.grants : undefined,
       result,
+      agent,
     }) + "\n",
     { mode: 0o600 },
   );

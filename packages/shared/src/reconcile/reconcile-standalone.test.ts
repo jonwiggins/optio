@@ -368,6 +368,50 @@ describe("reconcileStandalone — RUNNING", () => {
     }
   });
 
+  it("quiet work: a Job's agent silent past the threshold with processes working is healthy", () => {
+    const s = snapshot(
+      {},
+      { state: WorkflowRunState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileStandalone(s)).toEqual({ kind: "noop", reason: "running_healthy" });
+  });
+
+  it("fails a Job run whose processes stayed busy past the quiet-work limit", () => {
+    const s = snapshot(
+      {},
+      { state: WorkflowRunState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 1_800_000),
+          lastProgressAt: new Date(NOW.getTime() - 5_000),
+          isStale: true,
+          silentForMs: 1_800_000,
+          staleReason: "quiet_work_limit",
+        },
+      },
+    );
+    s.settings = { ...s.settings, stallQuietWorkLimitMs: 1_800_000 };
+    expect(reconcileStandalone(s)).toMatchObject({
+      kind: "transition",
+      to: WorkflowRunState.FAILED,
+      trigger: "stall_detected",
+      reason: "quiet_work_limit_reached",
+      statusPatch: {
+        recoveryRequired: true,
+        errorMessage:
+          "Agent stalled: no output for 1800s. Its processes were still working, past the quiet-work limit of 1800s",
+      },
+    });
+  });
+
   it("transitions to FAILED when pod is terminated", () => {
     const s = snapshot(
       {},

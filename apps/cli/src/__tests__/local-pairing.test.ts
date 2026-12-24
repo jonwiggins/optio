@@ -9,12 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import type { LocalDaemonMessage } from "@optio/shared";
-import { pairServer, verifiedClient, localServer } from "../local/pairing.js";
+import { confirmGrants, pairServer, verifiedClient, localServer } from "../local/pairing.js";
 import { loadPairings, selectPairing, SessionOwners, pairingStatus } from "../config/pairings.js";
 import { saveConfig } from "../config/config-store.js";
 import { saveLocalConfig, loadLocalConfig } from "../config/local-store.js";
 import { runDaemon } from "../local/supervisor.js";
 import { addAllowedDir } from "../local/dir-allowlist.js";
+import { freshCodexCredentials, hasCodexCredentials } from "../local/codex-credentials.js";
 import { freshClaudeCredentials } from "../local/claude-credentials.js";
 
 describe("Optio Local deployment boundary", () => {
@@ -66,6 +67,13 @@ const ptys = vi.hoisted(() =>
   })),
 );
 vi.mock("node-pty", () => ({ spawn: ptys }));
+vi.mock("../local/codex-credentials.js", () => ({
+  hasCodexCredentials: vi.fn(async () => true),
+  freshCodexCredentials: vi.fn(async () => ({
+    accessToken: "fake-codex",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+  })),
+}));
 vi.mock("../local/claude-credentials.js", () => ({
   hasClaudeCredentials: async () => true,
   freshClaudeCredentials: vi.fn(async () => ({
@@ -487,6 +495,9 @@ it("restarts with both pinned hosts and per-origin credentials, refusing a new s
   expect(b.credentials.every((c) => c === "Bearer " + b.opts.apiKey)).toBe(true);
   a.rotate();
   const before = a.credentials.length;
+  await expect(verifiedClient({ ...previous[0], publicKey: "" })).rejects.toThrow(
+    /pinned identity/,
+  );
   await expect(verifiedClient(previous[0])).rejects.toThrow(/identity/);
   expect(a.credentials).toHaveLength(before);
   b.account.id = randomUUID();
@@ -738,5 +749,110 @@ it("checks explicit selectors for every Local operation while leaving offline co
     expect(network).not.toHaveBeenCalled();
   } finally {
     network.mockRestore();
+  }
+});
+
+it("says who can use a shared Codex login on a deployment with no sign-in", async () => {
+  const a = await deployment();
+  const pair = await pairServer("a", a.opts, { ...execute, refreshCodex: true });
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    const text = async (userId: string | null) => {
+      stderr.mockClear();
+      await confirmGrants({ ...pair, userId }, true);
+      return stderr.mock.calls.join("");
+    };
+    expect(await text(pair.userId)).not.toMatch(/anyone who can reach/);
+    expect(await text(null)).toMatch(/anyone who can reach its API .* your ChatGPT login/);
+  } finally {
+    stderr.mockRestore();
+  }
+});
+
+it("requires a separate Codex grant and refuses delayed answers after revocation", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  await pairServer("a", a.opts, refresh);
+  await pairServer("b", b.opts, { ...execute, execute: false });
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  try {
+    await vi.waitFor(() => expect([a.hellos().length, b.hellos().length]).toEqual([1, 1]));
+    expect(hasCodexCredentials).not.toHaveBeenCalled();
+    const request = { type: "credentials", requestId: "codex-request", agent: "codex" };
+    a.send(request);
+    b.send(request);
+    a.send({ ...request, agent: "unknown" });
+    a.send({ ...request, agent: null });
+    for (const peer of [a, b]) {
+      expect(peer.hellos()[0].codexCredentials).toBe(false);
+      await vi.waitFor(() =>
+        expect(peer.messages).toContainEqual(
+          expect.objectContaining({
+            type: "credentials-result",
+            agent: "codex",
+            error: expect.any(String),
+          }),
+        ),
+      );
+    }
+    expect(freshCodexCredentials).not.toHaveBeenCalled();
+    expect(freshClaudeCredentials).not.toHaveBeenCalled();
+
+    await cli("grants", "b", "--refresh-codex", "--approve");
+    await vi.waitFor(() => expect(b.hellos()).toHaveLength(2), { timeout: 3000 });
+    expect(b.hellos()[1]).toMatchObject({
+      codexCredentials: true,
+      claudeCredentials: false,
+      dirs: [],
+      manageDirs: false,
+    });
+    b.send(request);
+    b.send({ type: "credentials", requestId: "claude-request" });
+    await vi.waitFor(() =>
+      expect(b.messages).toContainEqual({
+        type: "credentials-result",
+        requestId: "codex-request",
+        agent: "codex",
+        token: "fake-codex",
+        expiresAt: "2030-01-01T00:00:00.000Z",
+      }),
+    );
+    expect(freshClaudeCredentials).not.toHaveBeenCalled();
+    expect(JSON.stringify(a.messages)).not.toContain("fake-codex");
+
+    type Renewal = Awaited<ReturnType<typeof freshCodexCredentials>>;
+    let finish!: (value: Renewal) => void;
+    vi.mocked(freshCodexCredentials).mockReturnValueOnce(
+      new Promise<Renewal>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    b.send({ ...request, requestId: "late" });
+    await vi.waitFor(() => expect(freshCodexCredentials).toHaveBeenCalledTimes(2));
+    await cli("grants", "b", "--refresh-claude", "--approve");
+    await vi.waitFor(() => expect(b.hellos()).toHaveLength(3), { timeout: 3000 });
+    expect(b.hellos()[2].codexCredentials).toBe(false);
+    finish({ accessToken: "late-codex", expiresAt: "2030-01-01T00:00:00.000Z" });
+    await vi.waitFor(() => {
+      const log = readFileSync(join(home, "optio", "local-audit.jsonl"), "utf8");
+      expect(log).toContain('"agent":"codex"');
+      expect(log).toContain('"result":"cancelled"');
+      expect(log).not.toMatch(/fake-codex|late-codex|codex-request/);
+    });
+    expect(JSON.stringify(b.messages)).not.toContain("late-codex");
+
+    await cli("grants", "b", "--refresh-claude", "--refresh-codex", "--approve");
+    await vi.waitFor(() => expect(b.hellos()).toHaveLength(4), { timeout: 3000 });
+    expect(b.hellos()[3]).toMatchObject({
+      codexCredentials: true,
+      claudeCredentials: true,
+      dirs: [],
+      manageDirs: false,
+    });
+    expect(ptys).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    await running;
   }
 });

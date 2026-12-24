@@ -41,6 +41,8 @@ import {
   pruneRunData,
   resetRetentionRest,
 } from "./run-retention.js";
+import { getTerminal, handleUsage, presentTerminals } from "./local-terminal-service.js";
+import { storeSubagent } from "./local-subagent-service.js";
 import { adoptTaskPrs, type ConfirmedPr } from "./task-pr-service.js";
 import { setDeploymentSetting } from "./deployment-settings.js";
 import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
@@ -706,6 +708,80 @@ describe("run retention", () => {
       ).toEqual([]);
       expect(await subagentsOf(t.id)).toEqual({ agents: [], entries: [] });
     }
+  });
+
+  it("keeps a session's total, its subagents included, after their summaries are deleted", async () => {
+    const usage = (costUsd: number | null, model = "claude-opus-5") => ({
+      inputTokens: 10,
+      outputTokens: 3,
+      cacheReadTokens: 6,
+      cacheWriteTokens: 1,
+      turns: 1,
+      model,
+      costUsd,
+      updatedAt: "2026-09-17T00:00:00.000Z",
+    });
+    const session = async (parent: number | null, children: Array<number | null>) => {
+      const t = await terminal(null);
+      if (parent !== null) await handleUsage(t.hostId, t.id, usage(parent));
+      for (const [i, cost] of children.entries())
+        await storeSubagent(t.hostId, t.id, {
+          agent: {
+            id: `agent-${i}`,
+            parentId: null,
+            runtime: "claude",
+            name: "private words",
+            status: "completed",
+            startedAt: null,
+            lastActivityAt: null,
+            entryCount: 1,
+            toolCalls: 0,
+            usage: usage(cost, cost === null ? "unknown" : undefined),
+          },
+          entries: [],
+        });
+      await db
+        .update(localTerminals)
+        .set({ state: "exited", exitCode: 0, endedAt: ago(45) })
+        .where(eq(localTerminals.id, t.id));
+      return t;
+    };
+    const sessions = [
+      await session(0.1, [0.3, 0.2]),
+      await session(0.1, [null]),
+      await session(null, [0.2, 0.2]),
+      await session(0.1, []),
+    ];
+    const ledger = () => db.execute(sql`SELECT * FROM usage_ledger ORDER BY id`);
+    const shown = async () => {
+      const rows = await Promise.all(sessions.map((t) => getTerminal(t.id)));
+      return (await presentTerminals(rows.map((r) => r!))).map((r) => ({
+        costUsd: r.costUsd,
+        usage: r.usage,
+      }));
+    };
+    const before = await shown();
+    const billed = await ledger();
+    expect(before.map((r) => r.costUsd)).toEqual(["0.6", null, "0.4", "0.1"]);
+    expect(before[1].usage).toMatchObject({ turns: 2, costUsd: null });
+
+    await pruneRunData(NOW, RETAIN);
+
+    for (const t of sessions) {
+      expect(await subagentsOf(t.id)).toEqual({ agents: [], entries: [] });
+      expect(JSON.stringify(await getTerminal(t.id))).not.toContain("private words");
+    }
+    expect(await shown()).toEqual(before);
+    expect(await ledger()).toEqual(billed);
+
+    // A late report of the parent's own usage doesn't drop the subagents'.
+    const [first, , orphan] = sessions;
+    const late = { ...usage(0.15), turns: 2, updatedAt: "2026-09-18T00:00:00.000Z" };
+    await handleUsage(first.hostId, first.id, late);
+    await handleUsage(orphan.hostId, orphan.id, late);
+    resetRetentionRest();
+    await pruneRunData(NOW, RETAIN);
+    expect((await shown()).map((r) => r.costUsd)).toEqual(["0.65", null, "0.55", "0.1"]);
   });
 
   it("keeps a submitted review's chat while its PR is still open", async () => {

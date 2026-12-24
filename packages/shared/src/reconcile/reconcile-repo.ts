@@ -7,6 +7,7 @@ import type {
   DependencyObservation,
 } from "./types.js";
 import { readExecution } from "./attachment.js";
+import { assessStall, describeStall } from "../utils/is-stalled.js";
 
 /**
  * Pure decision function for Repo Task runs (tasks table).
@@ -38,10 +39,15 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
 
   // If any upstream world read failed, defer rather than act on stale data.
   // Exception: capacity reads are only needed in QUEUED.
-  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   const hasBlockingReadError = snapshot.readErrors.some((e) =>
     e.source === "capacity" ? status.state === TaskState.QUEUED : true,
   );
+  // A stall is read off the run's own row, so neither a PR that cannot be
+  // read nor one that is not this task's may keep a hung agent running.
+  if ((snapshot.pr?.targetMismatch || hasBlockingReadError) && isAttachedAndStalled(snapshot)) {
+    return stalled(snapshot);
+  }
+  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   if (hasBlockingReadError) {
     return {
       kind: "deferWithBackoff",
@@ -358,21 +364,41 @@ function decideRunning(snapshot: WorldSnapshot): RepoAction {
   }
 
   // Stall detection: only while an instance streams the run.
-  if (snapshot.heartbeat.isStale) {
-    return {
-      kind: "transition",
-      to: TaskState.FAILED,
-      statusPatch: {
-        errorMessage: `Agent stalled: no activity for ${Math.round(
-          snapshot.heartbeat.silentForMs / 1000,
-        )}s`,
-      },
-      trigger: "stall_detected",
-      reason: "heartbeat_stale",
-    };
-  }
+  if (snapshot.heartbeat.isStale) return stalled(snapshot);
 
   return { kind: "noop", reason: "running_healthy" };
+}
+
+/** Fails a stalled run. The snapshot has already told silence from quiet work (`assessStall`). */
+function stalled(snapshot: WorldSnapshot): RepoAction {
+  const { silentForMs, staleReason } = snapshot.heartbeat;
+  return {
+    kind: "transition",
+    to: TaskState.FAILED,
+    statusPatch: {
+      errorMessage: describeStall(
+        { silentForMs, staleReason: staleReason ?? "silent" },
+        { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
+      ),
+    },
+    trigger: "stall_detected",
+    reason: staleReason === "quiet_work_limit" ? "quiet_work_limit_reached" : "heartbeat_stale",
+  };
+}
+
+/**
+ * A running task an instance streams, whose agent is stalled. The cleanup
+ * worker's stale sweep leaves attached runs to this module, so nothing else
+ * ends one.
+ */
+function isAttachedAndStalled(snapshot: WorldSnapshot): boolean {
+  return (
+    snapshot.run.kind === "repo" &&
+    snapshot.run.status.state === TaskState.RUNNING &&
+    snapshot.run.spec.runTarget !== "local" &&
+    snapshot.heartbeat.isStale &&
+    readExecution(snapshot.execution, snapshot.now).kind === "attached"
+  );
 }
 
 function decideNeedsAttention(snapshot: WorldSnapshot): RepoAction {
@@ -476,7 +502,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   // The agent still streaming is the one on the PR (a conflicts or CI
   // resume starts on a PR that is already open): what is wrong with the PR
   // is its job, and the next pass judges the result. The lease renews on a
-  // timer, not on output, so only recent activity keeps a hung agent from
+  // timer, not on output, so only recent activity (its output, or its
+  // processes working through a silent command) keeps a hung agent from
   // holding the PR forever.
   const lease = snapshot.execution?.attachLeaseUntil;
   const lastActivity = snapshot.heartbeat.lastActivityAt;
@@ -484,7 +511,14 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     lease &&
     lease.getTime() > snapshot.now.getTime() &&
     lastActivity &&
-    snapshot.now.getTime() - lastActivity.getTime() < snapshot.settings.stallThresholdMs
+    !assessStall(
+      { lastActivityAt: lastActivity, lastProgressAt: snapshot.heartbeat.lastProgressAt },
+      snapshot.now,
+      {
+        thresholdMs: snapshot.settings.stallThresholdMs,
+        quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs,
+      },
+    ).isStale
   ) {
     return { kind: "noop", reason: "agent_still_running" };
   }

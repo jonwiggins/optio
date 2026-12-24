@@ -193,3 +193,136 @@ it("excludes the Codex fork prefix, checks both ends of the parent link, and exc
   ]);
   expect(tracker.poll()).toEqual([]);
 });
+
+const forkTurn = (extra: object, message: object) => ({
+  sessionId: "r",
+  type: "assistant",
+  timestamp: at,
+  ...extra,
+  message: { model: "claude-sonnet-4", ...message },
+});
+
+it.each(["marked", "unmarked"])(
+  "does not count the parent turn copied into a %s Claude fork",
+  (kind) => {
+    const d = dir(),
+      root = join(d, "r.jsonl"),
+      folder = join(d, "r/subagents");
+    mkdirSync(folder, { recursive: true });
+    const content = [{ type: "tool_use", name: "Agent", id: "spawn", input: {} }];
+    const spawn = { id: "m1", content };
+    // The copy is taken while the turn streams, so its usage can differ.
+    const parentTurn = forkTurn(
+      { uuid: "p1", requestId: "q1" },
+      { ...spawn, usage: { input_tokens: 1000, output_tokens: 50 } },
+    );
+    // A marked copy is recognized before the parent's own line is on disk.
+    writeFileSync(root, kind === "marked" ? "" : lines(parentTurn));
+    writeFileSync(join(folder, "agent-f.meta.json"), JSON.stringify({ toolUseId: "spawn" }));
+    const fork = { agentId: "f", isSidechain: true };
+    writeFileSync(
+      join(folder, "agent-f.jsonl"),
+      lines(
+        ...(kind === "marked"
+          ? [{ type: "fork-context-ref", agentId: "f", parentSessionId: "r" }]
+          : []),
+        forkTurn(
+          { ...fork, uuid: "c1", requestId: "q1" },
+          { ...spawn, usage: { input_tokens: 1000, output_tokens: 2 } },
+        ),
+        {
+          ...fork,
+          sessionId: "r",
+          type: "user",
+          uuid: "c2",
+          timestamp: at,
+          message: { content: "go" },
+        },
+        forkTurn(
+          { ...fork, uuid: "c3", requestId: "q2" },
+          {
+            id: "m2",
+            content: [{ type: "text", text: "done" }],
+            usage: { input_tokens: 10, output_tokens: 3 },
+          },
+        ),
+      ),
+    );
+    const [{ agent }] = new SubagentTracker(root, "claude").poll();
+    expect(agent).toMatchObject({
+      // The copied spawn does not make the fork its own parent.
+      parentId: null,
+      entryCount: 3,
+      usage: { turns: 1, inputTokens: 10, outputTokens: 3 },
+    });
+  },
+);
+
+it.each([true, false])(
+  "starts an older Codex fork after its parent's running total (session_meta copied: %s)",
+  (copiedMeta) => {
+    const d = dir(),
+      folder = join(d, "sessions/2026/12/11");
+    mkdirSync(folder, { recursive: true });
+    const rootId = "01a2662e-589e-7c22-814a-3adc3e9d60b2",
+      child = "01a2662e-68d3-7640-9c11-870d5cce7f8a";
+    const file = (id: string) => join(folder, `rollout-time-${id}.jsonl`);
+    const event = (type: string, extra: object) => ({
+      type: "event_msg",
+      timestamp: at,
+      payload: { type, ...extra },
+    });
+    const usage = (input: number, cached: number, output: number) => ({
+      input_tokens: input,
+      cached_input_tokens: cached,
+      output_tokens: output,
+    });
+    const tokens = (total: object, last: object) =>
+      event("token_count", { info: { total_token_usage: total, last_token_usage: last } });
+    const parentTurn = [
+      event("task_started", { turn_id: "01a2662e-5900-7c22-814a-3adc3e9d60b2" }),
+      event("agent_message", { message: "parent text" }),
+      tokens(usage(1000, 400, 50), usage(1000, 400, 50)),
+    ];
+    const meta = { type: "session_meta", payload: { id: rootId, cwd: d } };
+    writeFileSync(
+      file(rootId),
+      lines(
+        meta,
+        ...parentTurn,
+        event("item_completed", {
+          thread_id: rootId,
+          item: { type: "SubAgentActivity", kind: "started", agent_thread_id: child },
+        }),
+      ),
+    );
+    writeFileSync(
+      file(child),
+      lines(
+        {
+          type: "session_meta",
+          payload: {
+            id: child,
+            forked_from_id: rootId,
+            source: { subagent: { thread_spawn: { parent_thread_id: rootId } } },
+          },
+        },
+        ...(copiedMeta ? [meta] : []),
+        ...parentTurn,
+        event("task_started", { turn_id: "01a2662e-68ed-7801-8d57-58cdbe8b3ac1" }),
+        // A rate-limit refresh repeats the inherited total.
+        tokens(usage(1000, 400, 50), usage(1000, 400, 50)),
+        event("agent_message", { message: "child text" }),
+        tokens(usage(1010, 404, 53), usage(10, 4, 3)),
+      ),
+    );
+    const [{ agent, entries }] = new SubagentTracker(file(rootId), "codex", d).poll();
+    expect(agent.usage).toMatchObject({
+      turns: 1,
+      inputTokens: 6,
+      cacheReadTokens: 4,
+      outputTokens: 3,
+    });
+    expect(entries).toMatchObject([{ text: "child text" }]);
+  },
+);
