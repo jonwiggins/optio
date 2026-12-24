@@ -55,6 +55,8 @@ export async function optioChatWs(app: FastifyInstance) {
           workspace: workspace ?? null,
           origin: { loginSessionId: login ?? null, localPreview: userId === null },
         },
+        // getOptioSession matched the exact owner, so board posts can be approved here.
+        true,
       );
     } catch (err) {
       app.log.error({ err }, "Unable to open Optio session");

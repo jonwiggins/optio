@@ -98,7 +98,9 @@ export async function attachHarnessChat(
         const frame = e.metadata?.frame as Record<string, unknown> | undefined;
         if (frame?.instanceUpdate && !cardVisible(frame, allowed)) return [];
         return frame &&
-          ["text", "user_message", "error", "action_result"].includes(String(frame.type))
+          ["text", "user_message", "error", "action_result", "board_message"].includes(
+            String(frame.type),
+          )
           ? [frame]
           : [];
       }),
@@ -246,6 +248,11 @@ export async function attachHarnessChat(
                 "Wait for queued messages and the current request to finish before clearing the conversation",
               );
             await tx.delete(sessionChatEvents).where(eq(sessionChatEvents.sessionId, sessionId));
+            // Its board text is gone with it (optio-board.ts).
+            await tx
+              .update(sessionChatTurns)
+              .set({ boardRead: false })
+              .where(eq(sessionChatTurns.sessionId, sessionId));
           });
           broadcastSessionChat(sessionId, {
             type: "history",

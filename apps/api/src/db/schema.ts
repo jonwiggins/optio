@@ -765,6 +765,9 @@ export const sessionChatTurns = pgTable(
     // Who started the turn (services/turn-origin.ts). The database default is
     // not a person, so a writer that forgets it can only lose authority.
     origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
+    // The turn took in message board text (services/optio-board.ts). From then
+    // on the conversation's writes ask first, until it is cleared.
+    boardRead: boolean("board_read").notNull().default(false),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -1705,6 +1708,9 @@ export const optioSettings = pgTable(
     // NULL means "fall back to repo's defaultAgentType / catalog default".
     defaultReviewAgentType: text("default_review_agent_type"),
     defaultReviewModel: text("default_review_model"),
+    // Board channels the Optio Agent may post in without asking, named
+    // owner/board/channel (services/optio-board.ts). Empty = always ask.
+    boardAutoPost: jsonb("board_auto_post").$type<string[]>().notNull().default([]),
     // How deep a code review goes in this workspace when the repo doesn't
     // say: "thorough" or "light" (review-defaults.ts).
     reviewDepth: text("review_depth").notNull().default("thorough"),
@@ -2653,6 +2659,69 @@ export const sessionToolApprovals = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("session_tool_approvals_session_idx").on(t.sessionId)],
+);
+
+/** What the Optio Agent posted on a message board: routes replies back and says
+ * whether the person approved the exact text (services/optio-board.ts). */
+export const optioBoardPosts = pgTable(
+  "optio_board_posts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id"),
+    userId: uuid("user_id"),
+    sessionId: uuid("session_id").references(() => interactiveSessions.id, {
+      onDelete: "set null",
+    }),
+    turnId: uuid("turn_id"),
+    address: text("address").notNull(),
+    groupId: text("group_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    // Null until the relay confirms it; matched by text when that answer is lost.
+    postId: text("post_id"),
+    replyTo: text("reply_to"),
+    textHash: text("text_hash").notNull(),
+    approved: boolean("approved").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("optio_board_posts_post_key").on(t.address, t.groupId, t.postId),
+    index("optio_board_posts_created_idx").on(t.address, t.createdAt),
+  ],
+);
+
+/** Board posts on their way to an Optio Agent conversation. */
+export const optioBoardDeliveries = pgTable(
+  "optio_board_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id"),
+    userId: uuid("user_id"),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => interactiveSessions.id, { onDelete: "cascade" }),
+    address: text("address").notNull(),
+    groupId: text("group_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    channelName: text("channel_name").notNull(),
+    postId: text("post_id").notNull(),
+    rootId: text("root_id").notNull(),
+    fromAddress: text("from_address").notNull(),
+    fromName: text("from_name").notNull(),
+    // Cleared once delivered: the conversation holds the text from then on.
+    text: text("text").notNull(),
+    // False: shown in the conversation without starting a paid turn.
+    startsTurn: boolean("starts_turn").notNull(),
+    state: text("state").$type<"pending" | "batched" | "delivered" | "shown">().notNull(),
+    // The queued message's request id, so a repeated delivery is one turn.
+    batchId: uuid("batch_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    batchedAt: timestamp("batched_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("optio_board_deliveries_post_key").on(t.address, t.groupId, t.postId),
+    index("optio_board_deliveries_state_idx").on(t.address, t.state),
+    index("optio_board_deliveries_batch_idx").on(t.batchId),
+  ],
 );
 
 export const userIdentities = pgTable(

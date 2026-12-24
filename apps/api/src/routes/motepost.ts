@@ -147,6 +147,22 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
                 }),
               )
               .optional(),
+            optioAgent: z
+              .object({
+                address: z.string(),
+                handle: z.string().nullable(),
+                state: z.string(),
+                channels: z.array(
+                  z.object({
+                    id: z.string(),
+                    board: z.string(),
+                    channel: z.string(),
+                    canPost: z.boolean(),
+                    enrolled: z.boolean(),
+                  }),
+                ),
+              })
+              .optional(),
             reader: z.object({ address: z.string(), groups: z.string().array() }).nullable(),
             sessions: z
               .object({

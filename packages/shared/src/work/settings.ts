@@ -331,6 +331,13 @@ export interface MotePostDirectory {
     here?: boolean;
   }[];
   teams?: { handle: string; name: string; agentIds: string[] }[];
+  /** The account's built-in Optio Agent, once it has an address. */
+  optioAgent?: {
+    address: string;
+    handle: string | null;
+    state: string;
+    channels: Omit<OptioBoardStatus["channels"][number], "autoPostKey">[];
+  };
   channels: MotePostChannel[];
   reader: { address: string; groups: string[] } | null;
   sessions: {
@@ -340,6 +347,27 @@ export interface MotePostDirectory {
     channels: (MotePostChannel & { enrolled: boolean })[] | null;
   }[];
   rosters: { group: string; owner: string; members: string[] }[];
+}
+/** The Optio Agent's place on the message board (`GET /api/optio/board`). */
+export interface OptioBoardStatus {
+  /**
+   * `unavailable`: no board for this account. `no-identity`: no address yet.
+   * `not-configured`: the operator hasn't added the address. `pending`: the
+   * board owner hasn't signed it into the roster.
+   */
+  state:
+    "unavailable" | "no-identity" | "not-configured" | "misconfigured" | "pending" | "enrolled";
+  address: string | null;
+  handle: string | null;
+  channels: {
+    id: string;
+    board: string;
+    channel: string;
+    canPost: boolean;
+    enrolled: boolean;
+    /** Names the channel in the `boardAutoPost` setting. */
+    autoPostKey: string;
+  }[];
 }
 export interface MotePostFeed {
   posts: {

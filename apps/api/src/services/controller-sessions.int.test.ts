@@ -401,7 +401,9 @@ describe("Controller interactive session tools", () => {
     await client.connect(b);
     try {
       expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(
-        ALL_CONTROLLER_TOOL_NAMES.filter((n) => !n.endsWith("_instance_update"))
+        ALL_CONTROLLER_TOOL_NAMES.filter(
+          (n) => !n.endsWith("_instance_update") && !n.startsWith("motepost_"),
+        )
           .map((n) => `optio_${n}`)
           .sort(),
       );

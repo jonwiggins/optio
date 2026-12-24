@@ -7,6 +7,7 @@
 import type { MotePostChannel, WorkSettings } from "@optio/shared";
 import { persistentBoardAccess } from "./board-delivery.js";
 import { enrollmentStatus } from "./motepost.js";
+import { conversationReadBoard, optioBoardAccess, type OptioBoardAccess } from "./optio-board.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -26,9 +27,12 @@ export interface ControllerPrincipal {
   actor: Actor;
   /** When present this credential can ONLY use these MotePost channels. */
   motePost?: { address: string; channels: (MotePostChannel & { enrolled: boolean })[] };
+  /** The board credential of an Optio Agent turn: the account's one identity. */
+  optioBoard?: OptioBoardAccess;
   access: "read" | "manage";
   name: string;
-  /** `confirmWrites` is already true for a turn no person started (turn-origin.ts). */
+  /** `confirmWrites` is already true for a turn no person started (turn-origin.ts)
+   * and for a conversation that has read the message board (optio-board.ts). */
   sessionPolicy?: {
     confirmWrites: boolean;
     enabledTools: string[];
@@ -173,6 +177,7 @@ async function liveControllerPrincipal(
   let settings: WorkSettings | null;
   let name: string;
   let previewOrigin: PreviewOrigin | undefined;
+  let assistant = false;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
   let run: NonNullable<ControllerPrincipal["run"]> = { kind: g.kind, id: g.id };
   if (g.kind === "session-turn") {
@@ -188,11 +193,14 @@ async function liveControllerPrincipal(
     workspace = session.workspaceId;
     settings = session.settings;
     name = session.title ?? "Interactive session";
+    assistant = session.assistant;
     const { getSettings } = await import("./optio-settings-service.js");
     if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
-      confirmWrites: writesNeedApproval(policy?.confirmWrites ?? true, turn.origin),
+      confirmWrites:
+        writesNeedApproval(policy?.confirmWrites ?? true, turn.origin) ||
+        (assistant && (await conversationReadBoard(session.id))),
       origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };
@@ -243,19 +251,24 @@ async function liveControllerPrincipal(
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
   let motePost: ControllerPrincipal["motePost"];
+  let optioBoard: OptioBoardAccess | undefined;
   if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
     const agent = await getPersistentAgentUnscoped(run.agentId);
     if (!agent || agent.workspaceId !== workspace || agent.ownerUserId !== owner) return null;
     const access = await persistentBoardAccess(agent);
     if (!access) return null;
     motePost = access;
+  } else if (g.access === "motepost" && assistant) {
+    // Which board, channels and key come from the operator's file, live.
+    optioBoard = (await optioBoardAccess({ userId: owner, workspaceId: workspace })) ?? undefined;
+    if (!optioBoard) return null;
+    motePost = { address: optioBoard.address, channels: optioBoard.channels };
   } else if (g.access === "motepost") {
     if (
       g.kind !== "session-turn" ||
       !run.sessionId ||
       !settings?.motePost?.length ||
-      !settings.motePostAddress ||
-      previewOrigin
+      !settings.motePostAddress
     )
       return null;
     const allowed = await enrollmentStatus(
@@ -281,6 +294,7 @@ async function liveControllerPrincipal(
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
     access: g.access === "read" || g.access === "motepost" ? "read" : "manage",
     ...(motePost ? { motePost } : {}),
+    ...(optioBoard ? { optioBoard } : {}),
     name,
     run,
     sessionPolicy,

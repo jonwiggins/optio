@@ -44,6 +44,7 @@ import { logger } from "../logger.js";
 import { startedByPerson } from "./turn-origin.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
+import { optioBoardAccess } from "./optio-board.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -185,7 +186,10 @@ async function runHarnessSessionTurn(
     if (hold) throw new Error(hold);
     const runtime = session.agentRuntime!;
     const history = await listSessionChatEvents(sessionId, { limit: 1000 });
-    const fullPrompt = buildSessionPrompt(session, history, prompt, origin);
+    const board = session.assistant
+      ? await optioBoardAccess({ workspaceId: session.workspaceId, userId: session.userId })
+      : null;
+    const fullPrompt = buildSessionPrompt(session, history, prompt, origin, board);
     await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId, origin });
     broadcastSessionChat(sessionId, {
       type: "status",
@@ -226,6 +230,7 @@ async function runHarnessSessionTurn(
           runId: turnId,
           controllerRunKind: "session-turn",
           controllerOnly: session.assistant,
+          optioBoard: !!board,
         },
         logger,
       ),

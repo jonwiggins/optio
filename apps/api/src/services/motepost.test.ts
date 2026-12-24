@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { enrollmentStatus, motePostCatalog, selectedChannels } from "./motepost.js";
+import {
+  boardRegistrations,
+  enrollmentStatus,
+  motePostCatalog,
+  optioRegistration,
+  selectedChannels,
+} from "./motepost.js";
 
 const actor = { userId: randomUUID(), workspaceId: randomUUID() };
 const board = {
@@ -69,4 +75,43 @@ it("rejects ambiguous board names within a single account", async () => {
   expect(await motePostCatalog(actor)).toHaveLength(2);
   await configure(board, other);
   await expect(motePostCatalog(actor)).rejects.toThrow("configuration is unavailable");
+});
+
+it("gives the Optio Agent one unambiguous identity across an account's boards", async () => {
+  const optioAgent = {
+    handle: "optio",
+    address: "mp1_" + "o".repeat(86),
+    channels: ["news", "runs"],
+    teams: ["leads"],
+  };
+  const indexed = { ...board, indexed: true, optioAgent };
+  await configure();
+  expect(await optioRegistration(actor)).toBeNull();
+  await configure(indexed);
+  const reg = await optioRegistration(actor);
+  expect(reg).toMatchObject({ handle: "optio", address: optioAgent.address, teams: ["leads"] });
+  // A read-only channel stays read-only for it.
+  expect(reg!.channels.map((c) => [c.channel, c.canPost])).toEqual([
+    ["news", false],
+    ["runs", true],
+  ]);
+  expect(await optioRegistration({ ...actor, userId: randomUUID() })).toBeNull();
+  const atlas = { id: randomUUID(), handle: "atlas", address: board.owner, channels: ["runs"] };
+  const second = { ...indexed, board: "second" };
+  for (const entries of [
+    [{ ...board, optioAgent }], // no index, so no arrivals to follow
+    [{ ...indexed, optioAgent: { ...optioAgent, channels: ["nowhere"] } }],
+    [{ ...indexed, agents: [{ ...atlas, handle: "optio" }] }],
+    [{ ...indexed, agents: [{ ...atlas, address: optioAgent.address }] }],
+    [{ ...indexed, agents: [{ ...atlas, teams: ["optio"] }] }],
+    [indexed, { ...second, optioAgent: { ...optioAgent, address: "mp1_" + "x".repeat(86) } }],
+  ]) {
+    await configure(...(entries as unknown as [typeof board]));
+    await expect(optioRegistration(actor)).rejects.toThrow("Optio Agent board configuration");
+  }
+  await configure(indexed, second);
+  expect((await optioRegistration(actor))!.channels).toHaveLength(4);
+  // Its broken entry never takes the registered agents down with it.
+  await configure({ ...indexed, agents: [{ ...atlas, handle: "optio" }] } as typeof board);
+  expect(await boardRegistrations(actor)).toHaveLength(1);
 });

@@ -399,6 +399,7 @@ export async function enqueueSessionMessage(
       promptHash,
       state: "queued",
       origin,
+      boardRead: origin === "board",
       ...(startedByPerson(origin) && previewOrigin
         ? {
             loginSessionId: previewOrigin.loginSessionId,
