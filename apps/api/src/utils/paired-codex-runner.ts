@@ -29,10 +29,13 @@ const terminal = process.argv[1] === "--terminal" ? process.argv.slice(2) : unde
 let server, client, ws, proxy, done = false;
 const timeout = setTimeout(() => finish(1), 30000);
 async function stop(child, ms) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
-  child.kill();
-  await Promise.race([once(child, "exit"), delay(ms)]);
-  child.kill("SIGKILL");
+  // Wait after SIGKILL too: it lands a moment later, and a process that is
+  // still there when this one exits outlives the run that lent it the login.
+  for (const [signal, wait] of [["SIGTERM", ms], ["SIGKILL", 2000]]) {
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill(signal);
+    await Promise.race([once(child, "exit"), delay(wait)]);
+  }
 }
 async function finish(code) {
   if (done) return;
