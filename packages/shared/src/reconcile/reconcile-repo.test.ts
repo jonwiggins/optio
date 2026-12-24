@@ -167,6 +167,71 @@ describe("reconcileRepo — world-read failures", () => {
   });
 });
 
+describe("reconcileRepo — a stall while the PR gives no answer", () => {
+  const NO_ANSWER: Array<[string, Partial<WorldSnapshot>, string]> = [
+    [
+      "the PR read fails",
+      { readErrors: [{ source: "pr", message: "502" }] },
+      "world_read_failed:pr",
+    ],
+    [
+      "the PR is not the task's",
+      { pr: { ...makePr(), targetMismatch: true } },
+      "pr_target_mismatch",
+    ],
+  ];
+  const attached = {
+    runId: "task-1",
+    execState: "started" as const,
+    attachedBy: "api-1/hold",
+    attachLeaseUntil: new Date(NOW.getTime() + 60_000),
+    touchedAt: NOW,
+  };
+  const hung = {
+    lastActivityAt: new Date(NOW.getTime() - 572_000),
+    isStale: true,
+    silentForMs: 572_000,
+    staleReason: "silent" as const,
+  };
+  const running = { state: TaskState.RUNNING, prUrl: "https://github.com/org/repo/pull/7" };
+
+  it.each(NO_ANSWER)("%s: an attached, hung agent is failed all the same", (_name, extras) => {
+    expect(
+      reconcileRepo(snapshot({}, running, { ...extras, execution: attached, heartbeat: hung })),
+    ).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      statusPatch: { errorMessage: "Agent stalled: no activity for 572s" },
+    });
+  });
+
+  it.each(NO_ANSWER)("%s: every other run waits for the PR as before", (_name, extras, reason) => {
+    const healthy = { ...hung, isStale: false, staleReason: null };
+    const detached = { ...attached, attachLeaseUntil: new Date(NOW.getTime() - 1) };
+    for (const s of [
+      snapshot({}, running, { ...extras, execution: attached, heartbeat: healthy }),
+      snapshot({}, running, { ...extras, execution: detached, heartbeat: hung }),
+      snapshot({ runTarget: "local" }, running, {
+        ...extras,
+        execution: attached,
+        heartbeat: hung,
+      }),
+      snapshot(
+        {},
+        { ...running, state: TaskState.PR_OPENED },
+        {
+          ...extras,
+          execution: attached,
+          heartbeat: hung,
+        },
+      ),
+    ]) {
+      expect(reconcileRepo(s).reason).toBe(reason);
+    }
+  });
+});
+
 // ── Control intent ──────────────────────────────────────────────────────────
 
 describe("reconcileRepo — control intent", () => {

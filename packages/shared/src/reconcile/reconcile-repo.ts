@@ -39,10 +39,15 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
 
   // If any upstream world read failed, defer rather than act on stale data.
   // Exception: capacity reads are only needed in QUEUED.
-  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   const hasBlockingReadError = snapshot.readErrors.some((e) =>
     e.source === "capacity" ? status.state === TaskState.QUEUED : true,
   );
+  // A stall is read off the run's own row, so neither a PR that cannot be
+  // read nor one that is not this task's may keep a hung agent running.
+  if ((snapshot.pr?.targetMismatch || hasBlockingReadError) && isAttachedAndStalled(snapshot)) {
+    return stalled(snapshot);
+  }
+  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   if (hasBlockingReadError) {
     return {
       kind: "deferWithBackoff",
@@ -358,30 +363,42 @@ function decideRunning(snapshot: WorldSnapshot): RepoAction {
     };
   }
 
-  // Stall detection: only while an instance streams the run. The snapshot
-  // has already told silence from quiet work (`assessStall`).
-  if (snapshot.heartbeat.isStale) {
-    return {
-      kind: "transition",
-      to: TaskState.FAILED,
-      statusPatch: {
-        errorMessage: describeStall(
-          {
-            silentForMs: snapshot.heartbeat.silentForMs,
-            staleReason: snapshot.heartbeat.staleReason ?? "silent",
-          },
-          { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
-        ),
-      },
-      trigger: "stall_detected",
-      reason:
-        snapshot.heartbeat.staleReason === "quiet_work_limit"
-          ? "quiet_work_limit_reached"
-          : "heartbeat_stale",
-    };
-  }
+  // Stall detection: only while an instance streams the run.
+  if (snapshot.heartbeat.isStale) return stalled(snapshot);
 
   return { kind: "noop", reason: "running_healthy" };
+}
+
+/** Fails a stalled run. The snapshot has already told silence from quiet work (`assessStall`). */
+function stalled(snapshot: WorldSnapshot): RepoAction {
+  const { silentForMs, staleReason } = snapshot.heartbeat;
+  return {
+    kind: "transition",
+    to: TaskState.FAILED,
+    statusPatch: {
+      errorMessage: describeStall(
+        { silentForMs, staleReason: staleReason ?? "silent" },
+        { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
+      ),
+    },
+    trigger: "stall_detected",
+    reason: staleReason === "quiet_work_limit" ? "quiet_work_limit_reached" : "heartbeat_stale",
+  };
+}
+
+/**
+ * A running task an instance streams, whose agent is stalled. The cleanup
+ * worker's stale sweep leaves attached runs to this module, so nothing else
+ * ends one.
+ */
+function isAttachedAndStalled(snapshot: WorldSnapshot): boolean {
+  return (
+    snapshot.run.kind === "repo" &&
+    snapshot.run.status.state === TaskState.RUNNING &&
+    snapshot.run.spec.runTarget !== "local" &&
+    snapshot.heartbeat.isStale &&
+    readExecution(snapshot.execution, snapshot.now).kind === "attached"
+  );
 }
 
 function decideNeedsAttention(snapshot: WorldSnapshot): RepoAction {

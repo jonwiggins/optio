@@ -313,6 +313,8 @@ describe("probeRunScript", () => {
     expect(script).toContain(
       `pid=$(optio_run_pid "$d") || { echo "${RUN_PROBE_MARKER}:none"; exit 0; }`,
     );
+    // Before anything is looked up on the container's PATH.
+    expect(script.startsWith("PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH\n")).toBe(true);
     // By parent, not by session or process group: an agent's tool calls run
     // in sessions of their own.
     expect(script).toContain(`-v root="$pid"`);
@@ -679,7 +681,7 @@ describe("execRunProtocol", () => {
       ticksPerSecond: 100,
       uptimeMs: 42_500,
     });
-    expect(live.calls[0]).toEqual(["bash", "-c", probeRunScript(RUN_DIR)]);
+    expect(live.calls[0]).toEqual(["/bin/bash", "-c", probeRunScript(RUN_DIR)]);
     const gone = stubExec((_cmd, s) => {
       s.stdoutW.end(`${RUN_PROBE_MARKER}:none\n`);
       s.stderrW.end();
@@ -694,6 +696,70 @@ describe("execRunProtocol", () => {
     ).toBeNull();
     // The exec is not left open behind the caller.
     expect(hung.sessions[0].stdoutW.writableEnded).toBe(true);
+  });
+
+  it("probeRun survives frames that arrive after it gave up (an unhandled stream error ends the API)", async () => {
+    const hung = stubExec(() => {});
+    await execRunProtocol.probeRun(hung.rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 });
+    const { stdoutW, stderrW } = hung.sessions[0];
+    const failed: string[] = [];
+    for (const [name, stream] of [
+      ["stdout", stdoutW],
+      ["stderr", stderrW],
+    ] as const) {
+      // With no listener of the probe's own, this one would hide the crash.
+      expect(stream.listenerCount("error"), name).toBeGreaterThan(0);
+      stream.on("error", (err: NodeJS.ErrnoException) => failed.push(`${name}:${err.code}`));
+      stream.write("late frame\n");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(failed.sort()).toEqual([
+      "stderr:ERR_STREAM_WRITE_AFTER_END",
+      "stdout:ERR_STREAM_WRITE_AFTER_END",
+    ]);
+  });
+
+  it("probeRun closes an exec that floods it, on either stream, without keeping the output", async () => {
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    const flood = stubExec((_cmd, s) => {
+      for (let i = 0; i < 16; i++) s.stderrW.write(chunk);
+      s.stdoutW.write(chunk);
+    });
+    // Long before the deadline, and even though a reading may follow.
+    const started = Date.now();
+    expect(
+      await execRunProtocol.probeRun(flood.rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 5_000 }),
+    ).toBeNull();
+    expect(Date.now() - started).toBeLessThan(4_000);
+    const { stdoutW, stderrW } = flood.sessions[0];
+    expect(stdoutW.writableEnded).toBe(true);
+    expect([stdoutW.readableLength, stderrW.readableLength]).toEqual([0, 0]);
+  });
+
+  it("probeRun's deadline covers opening the exec, and a session that opens late is closed", async () => {
+    let open!: (session: ExecSession) => void;
+    const rt = {
+      exec: () => new Promise<ExecSession>((resolve) => (open = resolve)),
+    };
+    expect(
+      await execRunProtocol.probeRun(rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 }),
+    ).toBeNull();
+    const late = stubExec(() => {});
+    open(await late.rt.exec(HANDLE, []));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(late.sessions[0].stdoutW.writableEnded).toBe(true);
+    expect(late.sessions[0].stderrW.listenerCount("error")).toBeGreaterThan(0);
+  });
+
+  it("probeRun ignores an exec that fails to open after the deadline", async () => {
+    let fail!: (err: Error) => void;
+    const rt = { exec: () => new Promise<ExecSession>((_resolve, reject) => (fail = reject)) };
+    expect(
+      await execRunProtocol.probeRun(rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 }),
+    ).toBeNull();
+    fail(new Error("handshake reset"));
+    // An unhandled rejection would fail the run.
+    await new Promise((r) => setTimeout(r, 10));
   });
 
   it("killRun reports whether anything was signalled", async () => {

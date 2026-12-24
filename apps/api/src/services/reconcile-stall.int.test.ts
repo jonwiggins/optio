@@ -27,6 +27,32 @@ import { getRedisClient } from "./event-bus.js";
 import { reconcileQueue } from "./reconcile-queue.js";
 import { recordTaskProgress, transitionTask } from "./task-service.js";
 
+// The PR of a task that has one: open, with CI that cannot be read, or
+// answered with another repository's PR.
+const github = vi.hoisted(() => ({ ciFails: false }));
+vi.mock("./git-token-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./git-token-service.js")>()),
+  getGitPlatformForRepo: async () => ({
+    ri: { platform: "github", host: "github.com", owner: "it-org", repo: "it-repo" },
+    platform: {
+      type: "github",
+      getPullRequest: async () => ({
+        number: 7,
+        url: "https://github.com/other/repo/pull/7",
+        state: "open",
+        merged: false,
+        headSha: "a".repeat(40),
+      }),
+      getCIChecks: async () => {
+        if (github.ciFails) throw new Error("502 Bad Gateway");
+        return [];
+      },
+      getReviews: async () => [],
+      getInlineComments: async () => [],
+    },
+  }),
+}));
+
 const ago = (ms: number) => new Date(Date.now() - ms);
 const MINUTE = 60_000;
 
@@ -197,6 +223,31 @@ describe("quiet work", () => {
     const stuck = await insertWorkflowRun(job.id, quiet);
     const stale = await buildWorldSnapshot({ kind: "standalone", id: stuck.id });
     expect(stale!.heartbeat).toMatchObject({ isStale: true, staleReason: "silent" });
+  });
+});
+
+describe("a hung agent whose PR gives no answer", () => {
+  it.each([
+    { name: "CI cannot be read", ciFails: true, otherwise: "world_read_failed:pr" },
+    { name: "the PR is another repository's", ciFails: false, otherwise: "pr_target_mismatch" },
+  ])("is failed as stalled when $name", async ({ ciFails, otherwise }) => {
+    github.ciFails = ciFails;
+    const withPr = { ...streamed, prUrl: "https://github.com/it-org/it-repo/pull/7" };
+    const hung = await insertTask({ ...withPr, lastActivityAt: ago(20 * MINUTE) });
+    expect((await pass(hung.id)).action).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+    });
+
+    // Its repo's longer threshold still protects one that is only quiet.
+    const patient = await insertRepo({ stallThresholdMs: 60 * MINUTE });
+    const quiet = await insertTask({
+      ...withPr,
+      repoUrl: patient.repoUrl,
+      lastActivityAt: ago(20 * MINUTE),
+    });
+    expect((await pass(quiet.id)).action.reason).toBe(otherwise);
   });
 });
 

@@ -459,6 +459,9 @@ const PROBE_AWK = [
 export function probeRunScript(runDir: string): string {
   const d = shellQuote(assertRunDir(runDir));
   return [
+    // The system's tools, not whatever an agent-writable directory on the
+    // container's PATH calls `awk`.
+    `PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH`,
     `d=${d}`,
     ...RUN_ALIVE_HELPER,
     `pid=$(optio_run_pid "$d") || { echo "${RUN_PROBE_MARKER}:none"; exit 0; }`,
@@ -488,6 +491,8 @@ export function parseRunProbe(output: string): RunProbe | null {
 
 /** How long a probe's exec gets to answer before it is given up on. */
 const PROBE_TIMEOUT_MS = 10_000;
+/** The most a probe may answer; its one line is under 200 bytes. */
+const PROBE_MAX_BYTES = 4 * 1024;
 
 /** Reads a whole stream as a string. */
 function collect(stream: NodeJS.ReadableStream): Promise<string> {
@@ -498,6 +503,30 @@ function collect(stream: NodeJS.ReadableStream): Promise<string> {
     });
     stream.on("end", () => resolve(buf));
     stream.on("error", reject);
+  });
+}
+
+/**
+ * Reads a whole stream as a string, or null once it has sent more than
+ * `maxBytes` or failed. What comes after that is read and dropped.
+ */
+function collectUpTo(stream: NodeJS.ReadableStream, maxBytes: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    let chunks: Buffer[] = [];
+    let size = 0;
+    stream.on("data", (chunk: Buffer | string) => {
+      if (size > maxBytes) return;
+      const bytes = Buffer.from(chunk);
+      size += bytes.length;
+      if (size > maxBytes) {
+        chunks = [];
+        resolve(null);
+      } else {
+        chunks.push(bytes);
+      }
+    });
+    stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    stream.on("error", () => resolve(null));
   });
 }
 
@@ -724,23 +753,43 @@ export const execRunProtocol = {
     handle: ContainerHandle,
     input: { runDir: string; timeoutMs?: number },
   ): Promise<RunProbe | null> {
-    const session = await rt.exec(handle, ["bash", "-c", probeRunScript(input.runDir)], {
-      tty: false,
-    });
+    // One deadline over opening the exec and reading its answer: the cluster
+    // API can accept a connection and never finish the handshake. A reading
+    // that takes this long is no reading: the caller asks again.
     let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), input.timeoutMs ?? PROBE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    let close = () => {};
+    let givenUp = false;
+    // By path: some images put directories the agent can write ahead of
+    // /bin on the PATH.
+    const opening = rt
+      .exec(handle, ["/bin/bash", "-c", probeRunScript(input.runDir)], { tty: false })
+      .then((opened) => {
+        // For as long as the session lives, closed or not: a frame that
+        // arrives after close() is written to an ended stream, and that
+        // error unhandled would take the process down.
+        const streams: NodeJS.EventEmitter[] = [opened.stdin, opened.stdout, opened.stderr];
+        for (const stream of streams) stream.on("error", () => {});
+        opened.stderr.resume();
+        if (givenUp) {
+          opened.close();
+          return null;
+        }
+        close = () => opened.close();
+        return collectUpTo(opened.stdout, PROBE_MAX_BYTES);
+      });
     try {
-      // A reading that takes this long is no reading: the caller asks again.
-      const stdout = await Promise.race([
-        collect(session.stdout),
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), input.timeoutMs ?? PROBE_TIMEOUT_MS);
-          timer.unref?.();
-        }),
-      ]);
+      const stdout = await Promise.race([opening, deadline]);
       return stdout === null ? null : parseRunProbe(stdout);
     } finally {
-      if (timer) clearTimeout(timer);
-      session.close();
+      givenUp = true;
+      clearTimeout(timer);
+      // The deadline won: a late failure to open has nobody left to tell.
+      opening.catch(() => {});
+      close();
     }
   },
 };

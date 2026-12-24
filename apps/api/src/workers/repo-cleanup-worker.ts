@@ -468,7 +468,9 @@ export async function sweepPods(): Promise<void> {
   // A running task under a live attachment lease is not this loop's: a
   // worker streams it, so its silence is the reconciler's to judge, by the
   // run's own stall threshold and what its processes are doing. Judged here
-  // too, a repo's threshold above OPTIO_STALE_TASK_MS was never honored.
+  // too, a repo's threshold above OPTIO_STALE_TASK_MS was never honored. The
+  // same goes for a started run whose lease lapsed or was given up recently
+  // (an API restart): the attach sweep has it streamed again within seconds.
   const STALE_TASK_MS = parseIntEnv("OPTIO_STALE_TASK_MS", 600000); // 10 min
   const staleTasks = await db
     .select()
@@ -477,8 +479,11 @@ export async function sweepPods(): Promise<void> {
       sql`${tasks.runTarget} = 'cluster'
               AND ${tasks.state} IN ('running', 'provisioning')
               AND ${tasks.updatedAt} < NOW() - INTERVAL '1 millisecond' * ${STALE_TASK_MS}
-              AND NOT (${tasks.state} = 'running'
-                       AND COALESCE(${tasks.attachLeaseUntil} > NOW(), false))`,
+              AND NOT (${tasks.state} = 'running' AND COALESCE(
+                ${tasks.attachLeaseUntil} > NOW()
+                OR (${tasks.execState} = 'started'
+                    AND ${tasks.attachLeaseUntil} > NOW() - INTERVAL '1 millisecond' * ${STALE_TASK_MS}),
+                false))`,
     );
 
   for (const task of staleTasks) {

@@ -152,9 +152,9 @@ What keeps this from hiding a dead run:
 
 A run that prints steadily is never probed. The first reading after the output goes silent is a baseline, so work shows within three probe intervals (at most 30 s each, a fifth of the threshold when that is shorter).
 
-The same rule (`assessStall` in `@optio/shared`) drives the task's `stalled` flag in the UI (`activity_substate`, the cleanup worker) and whether a `pr_opened` task still holds its pod. A **command Job** (no agent) is the exception it always was: its output is the command's own, so it stays alive while its stream is open.
+The same rule (`assessStall` in `@optio/shared`) drives the task's `stalled` flag in the UI (`activity_substate`, the cleanup worker) and whether a `pr_opened` task still holds its pod, by its own repo's threshold. A **command Job** (no agent) is the exception it always was: its output is the command's own, so it stays alive while its stream is open.
 
-The cleanup worker's older stale sweep (`OPTIO_STALE_TASK_MS`, 10 minutes without a row write, then `needs_attention`) is for runs nobody streams. It leaves a running task alone while a worker holds its attachment lease, so a repo threshold longer than ten minutes is honored.
+The cleanup worker's older stale sweep (`OPTIO_STALE_TASK_MS`, 10 minutes without a row write, then `needs_attention`) is for runs nobody streams. It leaves a running task alone while a worker holds its attachment lease, and for as long again after a started run's lease ends (an API restart, until the attach sweep has it streamed again), so a repo threshold longer than ten minutes is honored. In return the reconciler decides an attached task's stall before anything about its PR: a PR that cannot be read, or that is not the task's, defers every other decision but never keeps a hung agent running.
 
 ### When Claude Code returns a result but stays open
 

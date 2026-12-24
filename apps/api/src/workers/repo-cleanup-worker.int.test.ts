@@ -102,6 +102,23 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
       attachedBy: "api-1/hold",
       attachLeaseUntil: new Date(Date.now() + 60_000),
     });
+    // Its API restarted: the lease is just over and the attach sweep has not
+    // come round yet. One nobody came back for is this sweep's after all.
+    const detached = { state: "running", updatedAt: old, attachedBy: "api-1/hold" } as const;
+    const podRestarting = await insertTask({
+      ...detached,
+      execState: "started",
+      attachLeaseUntil: new Date(Date.now() - 5_000),
+    });
+    const podAbandoned = await insertTask({
+      ...detached,
+      execState: "started",
+      attachLeaseUntil: old,
+    });
+    const podNeverStarted = await insertTask({
+      ...detached,
+      attachLeaseUntil: new Date(Date.now() - 5_000),
+    });
     // …and this one is silent but its processes are working.
     const podQuietWork = await insertTask({
       state: "running",
@@ -149,6 +166,10 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
       worktreeState: null,
       updatedAt: old,
     });
+    expect(await getTask(podRestarting.id)).toMatchObject({ state: "running", updatedAt: old });
+    for (const left of [podAbandoned, podNeverStarted]) {
+      expect(await getTask(left.id)).toMatchObject({ state: "needs_attention" });
+    }
     expect(await getTask(podQuietWork.id)).toMatchObject({
       state: "running",
       activitySubstate: "active",
