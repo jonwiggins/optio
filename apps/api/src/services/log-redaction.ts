@@ -103,6 +103,9 @@ export function runSecretValues(
   for (const [name, value] of Object.entries(env)) {
     if (isCredentialName(name)) add(name, value);
   }
+  // A paired machine's sign-in travels as JSON. Output would show the token alone.
+  if (env.OPTIO_PAIRED_CODEX)
+    add("CODEX_ACCESS_TOKEN", JSON.parse(env.OPTIO_PAIRED_CODEX).accessToken);
   return out;
 }
 

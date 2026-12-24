@@ -25,6 +25,7 @@ function approval(command: Command) {
     .option("--execute", "Run shells and read session history as this OS user")
     .option("--remote-dirs", "Allow remote directory changes")
     .option("--refresh-claude", "Share Claude access tokens with this deployment")
+    .option("--refresh-codex", "Share Codex ChatGPT access tokens with this deployment")
     .option("--approve", "Explicitly approve this selection without an interactive prompt");
 }
 
@@ -33,6 +34,7 @@ function grants(opts: Partial<Grants>): Grants {
     execute: !!opts.execute,
     remoteDirs: !!opts.remoteDirs,
     refreshClaude: !!opts.refreshClaude,
+    ...(opts.refreshCodex ? { refreshCodex: true } : {}),
   };
 }
 

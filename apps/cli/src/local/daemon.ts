@@ -39,6 +39,7 @@ import { readSessionTranscript } from "./transcript-backfill.js";
 import { lookupSession } from "./session-lookup.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
+import { freshCodexCredentials, hasCodexCredentials } from "./codex-credentials.js";
 import { freshClaudeCredentials, hasClaudeCredentials } from "./claude-credentials.js";
 import { TerminalManager, ensureSpawnHelperExecutable } from "./terminal-manager.js";
 
@@ -403,7 +404,13 @@ export async function servePairing(opts: Connection): Promise<void> {
 
   async function handleServerMessage(msg: LocalServerMessage, socket: WebSocket): Promise<void> {
     const valid = () => connected(socket);
-    if (msg.type === "credentials") return answerCredentials(msg.requestId, valid);
+    if (msg.type === "credentials") {
+      // Only absence means Claude. An unknown discriminator must never
+      // fall through to a different credential.
+      if (msg.agent !== undefined && msg.agent !== "codex") return;
+      if (typeof msg.requestId !== "string" || !msg.requestId || msg.requestId.length > 256) return;
+      return answerCredentials(msg.requestId, msg.agent, valid);
+    }
     if (msg.type === "dirs") return answerDirsRequest(msg, valid);
     if (!execute) {
       const error = "Local execution is disabled for this deployment";
@@ -753,40 +760,48 @@ export async function servePairing(opts: Connection): Promise<void> {
     return host;
   }
 
-  async function answerCredentials(requestId: string, valid: () => boolean) {
+  function mayRefreshCodex() {
+    return !opts.provisioned && pair.grants.refreshCodex === true;
+  }
+
+  async function answerCredentials(
+    requestId: string,
+    agent: "codex" | undefined,
+    valid: () => boolean,
+  ) {
     const request = pair;
-    status("Claude access token requested");
-    if (!request.grants.refreshClaude) {
-      audit(request, "refresh", "denied");
-      sendRaw({
-        type: "credentials-result",
-        requestId,
-        error: "Claude refresh disabled for this pairing",
-      });
+    const name = agent === "codex" ? "Codex" : "Claude";
+    const result = { type: "credentials-result" as const, requestId, agent };
+    const record = (outcome: "denied" | "failed" | "cancelled" | "sent") =>
+      audit(request, "refresh", outcome, agent ?? "claude");
+    status(name + " access token requested");
+    if (!(agent === "codex" ? mayRefreshCodex() : request.grants.refreshClaude)) {
+      record("denied");
+      sendRaw({ ...result, error: name + " refresh disabled for this pairing" });
       return;
     }
-    const result = await freshClaudeCredentials().catch(() => null);
+    const creds =
+      agent === "codex"
+        ? await freshCodexCredentials().catch(() => null)
+        : await freshClaudeCredentials()
+            .then((response) => (response.error ? null : response.creds))
+            .catch(() => null);
     if (!valid()) {
-      audit(request, "refresh", "cancelled");
+      record("cancelled");
       return;
     }
-    if (!result?.creds || result.error) {
-      audit(request, "refresh", "failed");
-      sendRaw({
-        type: "credentials-result",
-        requestId,
-        error: "No fresh Claude login. Sign in on this machine.",
-      });
+    if (!creds) {
+      record("failed");
+      sendRaw({ ...result, error: "No fresh " + name + " login. Sign in on this machine." });
       return;
     }
     const sent = sendRaw({
-      type: "credentials-result",
-      requestId,
-      token: result.creds.accessToken,
-      expiresAt: result.creds.expiresAt,
+      ...result,
+      token: creds.accessToken,
+      expiresAt: creds.expiresAt,
     });
-    audit(request, "refresh", sent ? "sent" : "failed");
-    status(sent ? "Claude access token sent" : "Could not send Claude access token");
+    record(sent ? "sent" : "failed");
+    status(sent ? name + " access token sent" : "Could not send " + name + " access token");
   }
 
   /** One connection lifetime; resolves when the socket closes. */
@@ -795,6 +810,7 @@ export async function servePairing(opts: Connection): Promise<void> {
     host: LocalHost,
     dirs: LocalHostDir[],
     claudeCredentials: boolean,
+    codexCredentials: boolean,
   ): Promise<void> {
     return new Promise((resolve) => {
       const protocols = ["optio-ws-v1"];
@@ -827,6 +843,7 @@ export async function servePairing(opts: Connection): Promise<void> {
           dirs,
           terminals: manager.terminalsSync(),
           claudeCredentials,
+          codexCredentials,
           transcriptBackfill: execute,
           subagentBackfill: execute,
           manageDirs: grants().remoteDirs,
@@ -943,10 +960,12 @@ export async function servePairing(opts: Connection): Promise<void> {
       if (execute && !dirs.length)
         status(yellow("No starting directories. Use optio local add <dir> --pairing " + pair.name));
       const host = await register(client);
-      const credentials =
-        pair.grants.refreshClaude && (await hasClaudeCredentials().catch(() => false));
+      const [claude, codex] = await Promise.all([
+        pair.grants.refreshClaude && hasClaudeCredentials().catch(() => false),
+        mayRefreshCodex() && hasCodexCredentials().catch(() => false),
+      ]);
       if (!active()) continue;
-      await connectOnce(client, host, dirs, credentials);
+      await connectOnce(client, host, dirs, claude, codex);
     } catch (err) {
       if (!shuttingDown) {
         state(err instanceof IdentityError ? "identity mismatch" : "disconnected");
