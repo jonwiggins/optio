@@ -58,6 +58,8 @@ import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
 import { addUsage } from "../services/run-usage.js";
 import { activityFlusher } from "../services/activity-flush.js";
+import { watchRunQuietWork } from "../services/run-progress.js";
+import { stallThresholdMs } from "../services/stall-settings.js";
 import { WORKFLOW_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 import { resolvePodSecrets } from "../services/secret-service.js";
 import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
@@ -277,7 +279,7 @@ export function startWorkflowWorker() {
             workflowRunId,
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
-            { startedAt: now, lastActivityAt: now },
+            { startedAt: now, lastActivityAt: now, lastProgressAt: null },
           );
         });
 
@@ -631,6 +633,22 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
         void activity.maybeFlush().catch(() => {});
       }, ACTIVITY_FLUSH_MS)
     : null;
+  // An agent is not alive just because its stream is open: while its output
+  // is silent, what counts is whether its processes are working (a tool
+  // call's build or test suite prints nothing for minutes). This attempt's
+  // only, like its activity.
+  const quietWork = command
+    ? null
+    : watchRunQuietWork({
+        runtime,
+        handle: pod.handle,
+        runId: workflowRunId,
+        runDir,
+        hold,
+        thresholdMs: stallThresholdMs(),
+        record: (at) => db.update(workflowRuns).set({ lastProgressAt: at }).where(thisAttempt()),
+        log,
+      });
 
   let streamed: StreamRunResult;
   try {
@@ -653,7 +671,11 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
       },
       // Stall detection: meaningful agent events are signs of life.
       onEntries(entries) {
-        for (const entry of entries) activity.mark(entry.type);
+        // Only what counts as activity: the watch reads the processes of a
+        // run whose activity clock is not moving.
+        for (const entry of entries) {
+          if (activity.mark(entry.type)) quietWork?.noteOutput();
+        }
       },
       // The live frame (WS) for the stored row.
       publish: (row) =>
@@ -670,6 +692,7 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
     });
   } finally {
     if (keepAlive) clearInterval(keepAlive);
+    quietWork?.stop();
   }
   await activity.flush();
   const { outcome } = streamed;

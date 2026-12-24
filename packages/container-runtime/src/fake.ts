@@ -27,6 +27,10 @@
  *   [[mock:fail]]        → result with is_error=true → run fails
  *   [[mock:silent]]      → no events at all → no session id → `no_output`
  *   [[mock:sleep:MS]]    → wait MS before emitting the result (stall testing)
+ *   [[mock:busy:MS]]     → (run protocol only) work for MS without printing
+ *                          anything, as a command the agent waits on does:
+ *                          CPU time `probeRun` sees advancing — quiet work,
+ *                          where `sleep` is a stuck command
  *   [[mock:hang]]        → emit init, then never finish — reaped only by
  *                          close(), destroy(), or a kill-style utility exec
  *   [[mock:cost:X]]      → report X as total_cost_usd (default 0.0123)
@@ -108,6 +112,8 @@ import type {
   RunAttachment,
   RunExit,
   RunKillInput,
+  RunProbe,
+  RunProbeInput,
   RunStartInput,
   RunStartResult,
   RunStdinInput,
@@ -569,6 +575,36 @@ export class FakeContainerRuntime implements ContainerRuntime {
     // Only the attempt the caller means.
     if (input.pid !== undefined && pid !== input.pid) return false;
     return this.signal(pid, input.signal);
+  }
+
+  /**
+   * The fake agent's own account of the CPU time it has used (`cpu` in its
+   * run directory, which it rewrites several times a second): a real pod's
+   * probe reads /proc, which only Linux has. Null once the run is over.
+   */
+  async probeRun(_handle: ContainerHandle, input: RunProbeInput): Promise<RunProbe | null> {
+    const dir = this.runDir(input.runId);
+    if (existsSync(join(dir, RUN_FILES.exit))) return null;
+    const pid = this.runPid(dir);
+    if (pid === null) return null;
+    try {
+      const startTime = readFileSync(join(dir, RUN_FILES.pid), "utf8").trim().split(/\s+/)[1];
+      const [cpuMicros, atMs] = readFileSync(join(dir, "cpu"), "utf8")
+        .trim()
+        .split(" ")
+        .map(Number);
+      if (!startTime || !Number.isFinite(cpuMicros) || !Number.isFinite(atMs)) return null;
+      // Clock ticks of 10 ms, as Linux reports them.
+      return {
+        pid,
+        startTime,
+        cpuTicks: Math.floor(cpuMicros / 10_000),
+        ticksPerSecond: 100,
+        uptimeMs: atMs,
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** Test helper: the run directory the fake keeps for a run. */

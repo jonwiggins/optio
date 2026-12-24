@@ -283,11 +283,21 @@ export interface WorldSnapshot {
   };
   heartbeat: {
     lastActivityAt: Date | null;
+    /**
+     * The last time the run's processes were seen working while its output
+     * was silent (`assessStall`); absent for kinds that do not watch for it.
+     */
+    lastProgressAt?: Date | null;
     isStale: boolean;
     silentForMs: number;
+    /** Why a stale run is stale (`assessStall`); absent reads as `silent`. */
+    staleReason?: "silent" | "quiet_work_limit" | null;
   };
   settings: {
+    /** The run's stall threshold: its repo's override, else the deployment's. */
     stallThresholdMs: number;
+    /** How long working processes may keep a silent run alive (absent or 0: output only). */
+    stallQuietWorkLimitMs?: number;
     autoMerge: boolean;
     /**
      * The deployment asks for a confirmation before automatic merging

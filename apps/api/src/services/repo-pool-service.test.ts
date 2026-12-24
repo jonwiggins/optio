@@ -53,6 +53,7 @@ vi.mock("../db/schema.js", () => ({
     lastPodId: "lastPodId",
     attachLeaseUntil: "attachLeaseUntil",
     lastActivityAt: "lastActivityAt",
+    lastProgressAt: "lastProgressAt",
     updatedAt: "updatedAt",
   },
   interactiveSessions: {
@@ -544,6 +545,12 @@ describe("reconcileActiveTaskCounts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     (db as any).groupBy.mockResolvedValue([]);
+    // The ungrouped query (attached tasks past `running`) finds none; which of
+    // those count is repo-pool-service.int.test.ts's, on real rows.
+    (db as any).where.mockReturnValue(Object.assign([], { groupBy: (db as any).groupBy }));
+  });
+  afterEach(() => {
+    (db as any).where.mockReset().mockReturnThis();
   });
 
   it("returns 0 when no pods exist", async () => {
@@ -585,30 +592,23 @@ describe("reconcileActiveTaskCounts", () => {
     );
   });
 
-  it("counts running/provisioning or attached and active tasks that record a pod, grouped by pod", async () => {
+  it("counts running/provisioning tasks that record a pod, grouped by pod", async () => {
     (db as any).groupBy.mockResolvedValueOnce([
       { podId: "pod-1", n: 2 },
       { podId: "pod-2", n: 1 },
     ]);
     podPool.reconcileActiveCounts.mockResolvedValueOnce(0);
 
-    vi.stubEnv("OPTIO_STALL_THRESHOLD_MS", "120000");
-    const result = await reconcileActiveTaskCounts().finally(() => vi.unstubAllEnvs());
+    const result = await reconcileActiveTaskCounts();
     expect(result).toBe(0);
 
     const filter = vi
       .mocked(sql)
-      .mock.calls.find(([strings]) => strings.join("?").includes("IN ('running', 'provisioning')"));
-    expect(filter).toBeDefined();
-    expect(filter!.slice(1)).toEqual([
-      "lastPodId",
-      "state",
-      "attachLeaseUntil",
-      "lastActivityAt",
-      120_000,
-    ]);
+      .mock.calls.find(([strings]) =>
+        strings.join("?").includes(" IN ('running', 'provisioning')"),
+      );
+    expect(filter!.slice(1)).toEqual(["lastPodId", "state"]);
     expect(filter![0].join("?")).toContain("IS NOT NULL");
-    expect(filter![0].join("?")).toContain("> now()");
     expect((db as any).groupBy).toHaveBeenCalledWith("lastPodId");
     expect(podPool.reconcileActiveCounts).toHaveBeenCalledWith(
       "repo",
