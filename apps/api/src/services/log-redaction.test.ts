@@ -85,6 +85,16 @@ describe("runSecretValues", () => {
     ]);
   });
 
+  it("takes a paired Codex token out of its envelope", () => {
+    const accessToken = "synthetic paired value";
+    const values = runSecretValues({
+      OPTIO_PAIRED_CODEX: JSON.stringify({ accessToken, chatgptAccountId: "a", expiresAt: 1 }),
+    });
+    expect(new Redactor(values, false).redact(`Authorization: ${accessToken}!`)).toBe(
+      "Authorization: [redacted:CODEX_ACCESS_TOKEN]!",
+    );
+  });
+
   it("leaves out short values and Optio's own settings kept as secrets", () => {
     const values = runSecretValues({ GITHUB_TOKEN: "short" }, [
       {

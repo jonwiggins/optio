@@ -508,6 +508,8 @@ export type LocalDaemonMessage =
       terminals: LocalDaemonTerminalSync[];
       /** The machine has a Claude Code login the server may ask for (see `credentials`). */
       claudeCredentials?: boolean;
+      /** Only a daemon explicitly paired for Codex may answer Codex requests. */
+      codexCredentials?: boolean;
       /** The daemon answers `transcript-request` (reads a finished session's conversation off disk). */
       transcriptBackfill?: boolean;
       subagentBackfill?: boolean;
@@ -563,10 +565,11 @@ export type LocalDaemonMessage =
     }
   /**
    * Answer to the server's `credentials` request: the machine's current
-   * Claude OAuth access token (never the refresh token), or why not.
+   * Claude or Codex access token (never the refresh token), or why not.
    */
   | {
       type: "credentials-result";
+      agent?: "codex";
       requestId: string;
       token?: string;
       expiresAt?: string | null;
@@ -650,11 +653,11 @@ export type LocalServerMessage =
   | { type: "attach"; terminalId: string; attachId: string }
   | { type: "detach"; terminalId: string }
   /**
-   * Ask the daemon for the machine's Claude OAuth access token so the
-   * cluster's CLAUDE_CODE_OAUTH_TOKEN can be refreshed without a copy/paste.
-   * Only ever sent to a host owned by an admin (or in auth-disabled dev).
+   * Omit agent for the original Claude request (admin or auth-disabled
+   * development). Send Codex requests only after a codexCredentials hello.
+   * Older daemons interpret every credentials request as Claude.
    */
-  | { type: "credentials"; requestId: string }
+  | { type: "credentials"; requestId: string; agent?: "codex" }
   /**
    * Ask the daemon for the machine's current agent limits now (Codex's, from
    * its app server — the session log only moves when Codex runs). Only sent

@@ -2,6 +2,7 @@ import { checkCodexAuthMode } from "@optio/agent-adapters";
 import { costForTokens, priceForModel, shellQuote, type AgentResult } from "@optio/shared";
 import { z } from "zod";
 import { EXPORT_CODEX_API_KEY } from "../utils/codex-config.js";
+import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { codexModelFlags } from "./pooled-agent-command.js";
 import { ptySupervisorSource } from "./pty-supervisor.js";
 import type { TerminalState } from "./agent-terminal.js";
@@ -56,13 +57,17 @@ export function agentTerminalCommand(
   maxTurns: number,
 ): string[] {
   z.string().uuid().parse(turnId);
+  const supervisor = `"$OPTIO_RUN_DIR/terminal.mjs" ${runtime} ${turnId} "$OPTIO_RUN_DIR/native.sh"`;
   if (runtime !== "codex" && runtime !== "claude-code")
     throw new Error("Unsupported terminal runtime");
   const codex = runtime === "codex";
+  const paired = codex && !!env.OPTIO_PAIRED_CODEX;
   if (codex) checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
   // The pod is the sandbox, as in every other pod run (buildPooledAgentCommand).
+  // A borrowed ChatGPT login lives in the runner's app-server, never in this CLI.
+  const remote = paired ? ' --remote "$OPTIO_CODEX_REMOTE"' : "";
   const launch = codex
-    ? `exec codex --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
+    ? `exec codex${remote} --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
     : claudeCommand(env, turnId);
   return [
     "set -eu",
@@ -91,7 +96,7 @@ export function agentTerminalCommand(
     `cat > "$OPTIO_RUN_DIR/terminal.mjs" <<'OPTIO_NATIVE_SUPERVISOR'`,
     ptySupervisorSource(),
     "OPTIO_NATIVE_SUPERVISOR",
-    `exec node "$OPTIO_RUN_DIR/terminal.mjs" ${runtime} ${turnId} "$OPTIO_RUN_DIR/native.sh"`,
+    paired ? pairedCodexCommand(env, ` --terminal ${supervisor}`) : `exec node ${supervisor}`,
   ];
 }
 

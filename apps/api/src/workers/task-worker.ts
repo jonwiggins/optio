@@ -126,6 +126,8 @@ import {
 } from "../services/review-delivery.js";
 import { attributeRunCredentials } from "../services/run-credentials.js";
 import { activityFlusher } from "../services/activity-flush.js";
+import { watchRunQuietWork } from "../services/run-progress.js";
+import { stallLimits } from "../services/stall-settings.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 
 const bullmqOpts = getBullMQOptions();
@@ -1169,6 +1171,20 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   const HEARTBEAT_INTERVAL_MS = 60_000;
   // Stall detection: debounced activity timestamp flush
   const activity = activityFlusher((at) => taskService.updateTaskActivity(taskId, at), 5_000);
+  // …and, while the output is silent, whether the run's processes are
+  // working (a commit hook's typecheck prints nothing for minutes).
+  const { loadStallLimits } = await import("../services/reconcile-snapshot.js");
+  const limits = await loadStallLimits(task.repoUrl, taskWorkspaceId).catch(() => stallLimits());
+  const quietWork = watchRunQuietWork({
+    runtime,
+    handle: pod.handle,
+    runId: taskId,
+    runDir,
+    hold,
+    thresholdMs: limits.thresholdMs,
+    record: (at) => taskService.recordTaskProgress(taskId, hold.token, at),
+    log,
+  });
 
   const { outcome, sessionId } = await streamRun({
     runtime,
@@ -1189,7 +1205,11 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       log.info({ sessionId: id }, "Session ID captured");
     },
     onEntries(entries) {
-      for (const entry of entries) activity.mark(entry.type);
+      // Only what counts as activity: the watch reads the processes of a
+      // run whose activity clock is not moving.
+      for (const entry of entries) {
+        if (activity.mark(entry.type)) quietWork?.noteOutput();
+      }
     },
     publish: (row) => taskService.publishTaskLogRow(taskId, row),
     async onChunk() {
@@ -1203,7 +1223,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       // Debounced flush of lastActivityAt to avoid per-event DB writes
       await activity.maybeFlush();
     },
-  });
+  }).finally(() => quietWork?.stop());
   // Final flush of pending activity timestamp
   await activity.flush();
 

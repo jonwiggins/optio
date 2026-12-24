@@ -25,8 +25,7 @@ import { useFeatures } from "@/hooks/use-features";
  *  - CodexLimitsPill: the same for Codex, from the snapshot the machine's
  *    daemon read out of Codex's session log (it moves after each turn).
  *    SessionLimitsPills picks which of the two a session shows.
- *  - SessionUsageChip: this terminal's own tokens + estimated spend, summed
- *    by the daemon from the agent's transcript.
+ *  - SessionUsageChip: session tokens and estimated spend, including subagents.
  */
 
 type Bucket = { utilization: number | null; resetsAt: string | null };
@@ -534,7 +533,7 @@ export function SessionUsageChip({
         </span>
       )}
       <span className="block mt-1 max-w-64 text-[10px] text-text-muted/70">
-        API-equivalent estimate from recorded tokens. Subscription charges may differ.
+        Includes recorded subagent usage. Estimated at API rates. Subscription charges may differ.
       </span>
     </>
   );

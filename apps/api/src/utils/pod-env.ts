@@ -28,6 +28,7 @@ import {
   superviseAgent,
 } from "@optio/container-runtime";
 import { runHome } from "./harness-config.js";
+import { readsPairedLogin } from "./paired-codex-runner.js";
 
 // The run protocol's script fragments (docs/plans/scale-out.md §1) live with
 // the runtimes that run them (packages/container-runtime/src/run-protocol.ts)
@@ -315,11 +316,15 @@ export function buildPooledStartScript(input: {
 }): string {
   const dir = input.checkout ? POOLED_CHECKOUT_DIR : input.workDir;
   const what = input.label ?? "pod";
+  const { OPTIO_PAIRED_CODEX: pairedLogin, ...env } = input.env;
+  // Unread, the login would stay on an open descriptor for the whole run.
+  if (pairedLogin && !readsPairedLogin(input.agentCommand))
+    throw new Error("This run cannot use a paired Codex sign-in");
   const lock = createHash("sha256").update(input.workDir).digest("hex").slice(0, 32);
   const home = runHome(input.runId);
   return [
     "set -e",
-    ...buildEnvExports(input.env),
+    ...buildEnvExports(env),
     ...(input.label ? [`echo "[optio] Waiting for ${what} to be ready..."`] : []),
     `for i in $(seq 1 120); do [ -f /workspace/.ready ] && break; sleep 1; done`,
     `[ -f /workspace/.ready ] || { echo "[optio] ERROR: ${what} not ready after 120s"; exit 1; }`,
@@ -339,6 +344,10 @@ export function buildPooledStartScript(input: {
     `cd ${shellQuote(dir)}`,
     ...WRITE_SETUP_FILES,
     ...RUN_WORK_SETUP_COMMANDS,
+    // The start script travels over stdin. Hand the paired access token
+    // to the runner on a separate inherited pipe after setup, never in an
+    // exported variable, a shell argument or a file in the pod.
+    ...(pairedLogin ? [`exec 8< <(printf '%s' ${shellQuote(pairedLogin)})`] : []),
     ...superviseAgent(home.podDir, input.agentCommand),
   ].join("\n");
 }

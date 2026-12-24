@@ -115,7 +115,7 @@ export function planCommandRun(script) {
  * The plan for an agent run.
  *
  *   { kind: "silent" }                        → nothing at all, exit 0
- *   { kind: "play", init, hang, sleepMs,
+ *   { kind: "play", init, hang, sleepMs, busyMs,
  *     lines: Array<{ event } | { raw }>,
  *     exitCode, echoStdin }
  *
@@ -130,6 +130,9 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
   const hang = directive(haystack, "hang");
   // Long-lived fixtures use the explicit hang directive.
   const sleepMs = Math.min(600_000, Number(directiveArg(haystack, "sleep") ?? 0));
+  // [[mock:busy:MS]] → MS of work that prints nothing (CPU time a probe sees
+  // advancing), before any sleep: a command the agent waits on quietly.
+  const busyMs = Math.min(600_000, Number(directiveArg(haystack, "busy") ?? 0));
   // [[mock:ticks:N]] or [[mock:ticks:N:MS]] → N assistant text events
   // `tick 1`…`tick N`, MS apart (default 100), after init: a run that is
   // busy for a while with numbered lines, so a consumer that changed hands
@@ -268,6 +271,7 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     init,
     hang,
     sleepMs,
+    busyMs,
     ticks,
     mark,
     lines,
