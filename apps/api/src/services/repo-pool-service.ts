@@ -44,6 +44,7 @@ import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
+  REPO_READY_MARKER_SETUP,
   RUN_WORK_SETUP_COMMANDS,
   superviseAgent,
   WRITE_SETUP_FILES,
@@ -417,6 +418,7 @@ spec:
       ...env,
       OPTIO_REPO_URL: repoUrl,
       OPTIO_REPO_BRANCH: repoBranch,
+      OPTIO_READY_MARKER: "pod-scoped",
     });
     if (secretProxy) {
       Object.assign(agentEnv, getAgentProxyEnv());
@@ -657,6 +659,7 @@ async function createRepoPodViaStatefulSet(
       ...env,
       OPTIO_REPO_URL: repoUrl,
       OPTIO_REPO_BRANCH: repoBranch,
+      OPTIO_READY_MARKER: "pod-scoped",
     });
     if (secretProxy) {
       Object.assign(agentEnv, getAgentProxyEnv());
@@ -952,6 +955,7 @@ function taskSetupLines(
 
   const setup = [
     "set -e",
+    ...REPO_READY_MARKER_SETUP,
     // Clear pod-level git tokens inherited from whichever run started the
     // shared repo pod; envExports below re-exports them if this run supplies
     // its own.
@@ -960,8 +964,8 @@ function taskSetupLines(
     `exec 7>${shellQuote(`/workspace/.task-${taskId}.lock`)}`,
     "flock -n 7 || { echo 'Previous task process is still running; inspect it before retrying.' >&2; exit 75; }",
     `echo "[optio] Waiting for repo to be ready..."`,
-    `for i in $(seq 1 \${REPO_INIT_TIMEOUT_SECS}); do [ -f /workspace/.ready ] && break; sleep 1; done`,
-    `[ -f /workspace/.ready ] || { echo "[optio] ERROR: repo not ready after \${REPO_INIT_TIMEOUT_SECS}s (increase OPTIO_REPO_INIT_TIMEOUT_MS to extend)"; exit 1; }`,
+    `for i in $(seq 1 \${REPO_INIT_TIMEOUT_SECS}); do optio_ready_marker_ready && break; sleep 1; done`,
+    `optio_ready_marker_ready || { echo "[optio] ERROR: repo not ready after \${REPO_INIT_TIMEOUT_SECS}s (increase OPTIO_REPO_INIT_TIMEOUT_MS to extend)"; exit 1; }`,
     `echo "[optio] Repo ready"`,
     // Use task-scoped credential URL for git operations (user-scoped token).
     // Override the pod-level URL which returns an installation token.

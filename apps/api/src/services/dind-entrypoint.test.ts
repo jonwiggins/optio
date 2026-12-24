@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ENTRYPOINT = fileURLToPath(new URL("../../../../images/dind-entrypoint.sh", import.meta.url));
+const POD_NAME = "dind-test-pod";
+const OTHER_POD_NAME = "other-test-pod";
 
 let root: string;
 
@@ -53,7 +55,13 @@ function sandboxedEntrypoint(): string {
   return file;
 }
 
-function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; ca?: boolean }) {
+function run(opts: {
+  uid: number;
+  dockerStarts: boolean;
+  mountWorks?: boolean;
+  ca?: boolean;
+  legacy?: boolean;
+}) {
   if (opts.ca) {
     mkdirSync(join(root, "ca"), { recursive: true });
     writeFileSync(join(root, "ca", "corp.crt"), "-----BEGIN CERTIFICATE-----\nTESTCA\n");
@@ -61,6 +69,7 @@ function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; c
     if (opts.uid !== 0) stub("cp", 'echo "cp: Permission denied" >&2; exit 1');
   }
   stub("id", `echo ${opts.uid}`);
+  stub("hostname", `echo ${POD_NAME}`);
   stub("dockerd", `echo "$@" > "${root}/dockerd.args"`);
   // dockerd is started in the background: "ready" only once it has run.
   stub(
@@ -76,7 +85,10 @@ function run(opts: { uid: number; dockerStarts: boolean; mountWorks?: boolean; c
   stub("mount", opts.mountWorks ? "exit 0" : "exit 32");
   return spawnSync("/bin/bash", [sandboxedEntrypoint(), "arg1"], {
     encoding: "utf8",
-    env: { PATH: `${root}/bin:/usr/bin:/bin` },
+    env: {
+      PATH: `${root}/bin:/usr/bin:/bin`,
+      ...(opts.legacy ? {} : { OPTIO_READY_MARKER: "pod-scoped" }),
+    },
     timeout: 20_000,
   });
 }
@@ -92,7 +104,8 @@ beforeEach(() => {
   for (const dir of ["bin", "opt", "run", "log", "tmp", "workspace", "procsys"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  writeFileSync(join(root, "workspace", ".ready"), "");
+  writeFileSync(join(root, "workspace", `.ready-${POD_NAME}`), "");
+  writeFileSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`), "");
   writeFileSync(
     join(root, "opt", "repo-init.sh"),
     `#!/bin/bash\necho "$@" > "${root}/repo-init.ran"\n`,
@@ -110,7 +123,24 @@ describe("dind-entrypoint.sh: base pod (gate off, uid 1001)", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Continuing without Docker");
     expect(repoInitRan()).toBe("arg1\n");
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(false);
+  });
+
+  it("clears only this pod's marker when /workspace is shared", () => {
+    writeFileSync(join(root, "workspace", ".ready"), "");
+    run({ uid: 1001, dockerStarts: false });
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`))).toBe(true);
+    expect(existsSync(join(root, "workspace", ".ready"))).toBe(true);
+  });
+
+  it("legacy pod (previous version, no marker env): clears the flat marker and leaves pod-scoped ones", () => {
+    writeFileSync(join(root, "workspace", ".ready"), "");
+    const result = run({ uid: 1001, dockerStarts: false, legacy: true });
+    expect(result.status).toBe(0);
     expect(existsSync(join(root, "workspace", ".ready"))).toBe(false);
+    expect(existsSync(join(root, "workspace", `.ready-${POD_NAME}`))).toBe(true);
+    expect(existsSync(join(root, "workspace", `.ready-${OTHER_POD_NAME}`))).toBe(true);
   });
 
   it("starts dockerd as before: fuse-overlayfs, no rootless config, no stub", () => {

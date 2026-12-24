@@ -322,7 +322,18 @@ describe("getOrCreateWorkflowPod", () => {
       workspaceId: "ws-1",
     });
     const spec = mockRuntimeCreate.mock.calls[0][0];
-    expect(spec.env).toEqual({ OPTIO_WORKFLOW_ID: "wf-1", OPTIO_POD_INSTANCE_INDEX: "1" });
+    expect(spec.env).toEqual({
+      OPTIO_WORKFLOW_ID: "wf-1",
+      OPTIO_POD_INSTANCE_INDEX: "1",
+      OPTIO_READY_MARKER: "pod-scoped",
+    });
+    expect(spec.command).toEqual([
+      "bash",
+      "-c",
+      expect.stringContaining(
+        'if [ "${OPTIO_READY_MARKER:-flat}" = "pod-scoped" ]; then touch "/workspace/.ready-$(hostname)"; else touch /workspace/.ready; fi',
+      ),
+    ]);
     expect(spec.labels["optio.type"]).toBe("workflow-pod");
     expect(podPool.markPodReady).toHaveBeenCalledWith("pod-new", {
       podName: "optio-wf-wf1-1-abcd",
