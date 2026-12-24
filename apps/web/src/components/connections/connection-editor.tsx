@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Building2, Loader2, Lock, X, Zap } from "lucide-react";
 import { toast } from "sonner";
-import type { Connection } from "@optio/shared";
+import type { Connection, ConnectionAssignment, UpdateConnectionInput } from "@optio/shared";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ import {
   DefaultAssignmentsField,
   ProviderFields,
   Switch,
-  assignmentRows,
   assignmentsFromRows,
   requiredMissing,
   type ConfigSchema,
@@ -64,6 +63,47 @@ export function changedConfig(
   return out;
 }
 
+/** Merge the picker into the saved rules. Only an explicit scope change
+ * activates a disabled row. Global agent changes leave repo overrides alone. */
+function changedAssignments(
+  rows: ConnectionAssignment[],
+  draft: DefaultAssignments | null,
+): UpdateConnectionInput["assignments"] {
+  if (!draft) return undefined;
+  const global = rows.find((r) => !r.repoId && r.enabled !== false) ?? rows.find((r) => !r.repoId);
+  const remaining = new Set(draft.repoIds);
+  const result: NonNullable<UpdateConnectionInput["assignments"]> = [];
+  let changed = false;
+  for (const { id, repoId, enabled, permission, agentTypes } of rows) {
+    const old = { id, repoId, enabled, permission, agentTypes };
+    if (draft.allRepos && id !== global?.id) {
+      result.push(old);
+      continue;
+    }
+    const selected = repoId ? remaining.delete(repoId) : draft.allRepos;
+    if (!selected) {
+      if (enabled === false) result.push(old);
+      else changed = true;
+      continue;
+    }
+    const next = (repoId && draft.repoAgents?.[repoId]) || draft.agentTypes;
+    const same =
+      next.length === (agentTypes?.length ?? 0) && next.every((a) => agentTypes?.includes(a));
+    if (!same || enabled === false) changed = true;
+    result.push({ ...old, enabled: true, agentTypes: same ? agentTypes : next });
+  }
+  if (draft.allRepos && !global) {
+    result.push({ repoId: null, agentTypes: draft.agentTypes });
+    changed = true;
+  } else if (!draft.allRepos) {
+    for (const repoId of remaining) {
+      result.push({ repoId, agentTypes: draft.repoAgents?.[repoId] ?? draft.agentTypes });
+      changed = true;
+    }
+  }
+  return changed ? result : undefined;
+}
+
 export function ConnectionEditor({
   connectionId,
   open,
@@ -76,11 +116,8 @@ export function ConnectionEditor({
   const [name, setName] = useState("");
   const [config, setConfig] = useState<ConfigValue>({});
   const [exportShellEnv, setExportShellEnv] = useState(true);
-  const [assignments, setAssignments] = useState<DefaultAssignments>({
-    allRepos: true,
-    repoIds: [],
-    agentTypes: [],
-  });
+  // Null until the user touches the assignment controls.
+  const [assignments, setAssignments] = useState<DefaultAssignments | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -98,7 +135,7 @@ export function ConnectionEditor({
         setName(connection.name);
         setConfig({ ...(connection.config ?? {}) });
         setExportShellEnv(connection.exportShellEnv);
-        setAssignments(assignmentsFromRows(connection.assignments));
+        setAssignments(null);
       })
       .catch((err) => {
         if (live) setLoadError(err instanceof Error ? err.message : String(err));
@@ -131,11 +168,12 @@ export function ConnectionEditor({
     if (!conn || !canSave) return;
     setSaving(true);
     try {
+      const edits = changedAssignments(conn.assignments ?? [], assignments);
       const { connection } = await api.updateConnection(conn.id, {
         name: name.trim(),
         config: changedConfig(conn.config ?? {}, config, schema),
         exportShellEnv,
-        assignments: assignmentRows(assignments),
+        ...(edits && { assignments: edits }),
       });
       toast.success(`Saved ${connection.name}`);
       onSaved(connection);
@@ -292,7 +330,10 @@ export function ConnectionEditor({
                 </div>
               )}
 
-              <DefaultAssignmentsField value={assignments} onChange={setAssignments} />
+              <DefaultAssignmentsField
+                value={assignments ?? assignmentsFromRows(conn.assignments)}
+                onChange={setAssignments}
+              />
 
               {conn.statusMessage && (
                 <p

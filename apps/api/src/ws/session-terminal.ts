@@ -25,15 +25,15 @@ const terminalQuery = z.union([
 
 // This client may interact with the CLI, never create a shell or join a
 // different turn. -N forbids starting a tmux server and -E keeps the agent's
-// environment intact. The supervisor disables bindings before publishing the
-// terminal. Repeat that on attach so the client has no tmux command prefix.
+// environment intact. The supervisor removes every binding before publishing the
+// terminal. Don't repeat unbind-key here: with the tables already gone tmux 3.4
+// fails it (-q only hides the message), which aborts the attach after it.
 function agentAttachCommand(turnId: string) {
   return [
     ["env", "TERM=xterm-256color", "COLORTERM=truecolor"],
     ["tmux", "-L", `optio-agent-${turnId}`, "-N"],
     ["set-option", "-g", "prefix", "None", ";"],
     ["set-option", "-g", "prefix2", "None", ";"],
-    ["unbind-key", "-a", ";"],
     ["attach-session", "-E", "-t", "=agent"],
   ].flat();
 }
@@ -54,8 +54,7 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       socket.close(4400, "Invalid terminal pane");
       return conn.discard();
     }
-    const { terminal, turnId } = query.data;
-    const log = logger.child({ sessionId, terminal });
+    const { turnId } = query.data;
 
     const reject = (error: string) => {
       if (conn.closed) return;
@@ -79,14 +78,16 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     }
 
     if (session.state !== "active") return reject("Session is not active");
-    const shellName = `session-${session.id}${terminal ? `-terminal-${terminal}` : ""}`;
     const agentShell = !!session.agentRuntime;
+    // The mobile apps name no pane. In an agent session that is its first shell.
+    const terminal = query.data.terminal ?? (agentShell ? "1" : undefined);
+    const log = logger.child({ sessionId, terminal });
+    const shellName = `session-${session.id}${terminal ? `-terminal-${terminal}` : ""}`;
     if (
       session.assistant ||
       (terminal === "agent" && !agentShell) ||
       (agentShell &&
-        (!terminal ||
-          !session.repoUrl ||
+        (!session.repoUrl ||
           session.workspaceId !== user.workspaceId ||
           session.userId !== (isAuthDisabled() ? null : user.id)))
     ) {
@@ -286,7 +287,7 @@ export async function sessionTerminalWs(app: FastifyInstance) {
 
     try {
       const command =
-        terminal === "agent" ? agentAttachCommand(turnId) : ["bash", "-c", setupScript];
+        terminal === "agent" ? agentAttachCommand(turnId!) : ["bash", "-c", setupScript];
       execSession = await rt.exec(handle, command, { tty: true });
       // Registered before anything else so a client that left while the
       // shell was starting still gets it closed (right away, in that case).
@@ -307,7 +308,9 @@ export async function sessionTerminalWs(app: FastifyInstance) {
         execSession.stdin.on("error", close);
         if (!(await mayInput())) return;
       }
-      if (agentShell) socket.send(JSON.stringify({ type: "terminal_ready" }));
+      // Only a client that names its pane knows this frame.
+      if (agentShell && query.data.terminal)
+        socket.send(JSON.stringify({ type: "terminal_ready" }));
       // Pipe exec stdout → WebSocket + scan for PR URLs
       execSession.stdout.on("data", (chunk: Buffer) => {
         if (socket.readyState === 1) {

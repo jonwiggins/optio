@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -22,6 +29,12 @@ function run(
   options: {
     fork?: unknown[];
     stop?: string;
+    /** What the Stop hook says the last message was. */
+    reply?: string;
+    /** Rows Claude writes only after its Stop hook ran. */
+    late?: unknown[];
+    /** A record Claude never finished writing. */
+    torn?: string;
     maxTurns?: number;
     timeStep?: number;
     refuseShutdown?: boolean;
@@ -39,7 +52,8 @@ echo "$@" >>commands
 echo "${privateText}" >&2
 echo "${privateText}"
 case "$*" in
-  *new-session*) [ ! -f hook ] || cp hook "$OPTIO_PTY_STOP"; exit 0 ;;
+  *new-session*) [ ! -f hook ] || cp hook "$OPTIO_PTY_STOP"
+    [ ! -f late ] || (sleep 1; cat late >>"$(cat transcript)") & exit 0 ;;
   *has-session*-t*) [ -f polled ] && exit 1; touch polled; exit 0 ;;
   *kill-server*) touch killing; exit ${options.refuseShutdown ? 1 : 0} ;;
   *has-session*) [ -f killing ] && exit ${options.refuseShutdown ? 0 : 1}; exit 1 ;;
@@ -65,9 +79,14 @@ esac
         hook_event_name: "Stop",
         session_id: options.stop,
         transcript_path: transcript,
-        last_assistant_message: privateText,
+        last_assistant_message: options.reply ?? "Done.",
       }),
     );
+  if (options.torn) appendFileSync(transcript, options.torn);
+  if (options.late) {
+    writeFileSync(join(dir, "transcript"), transcript);
+    writeFileSync(join(dir, "late"), options.late.map((r) => JSON.stringify(r) + "\n").join(""));
+  }
   const result = spawnSync(process.execPath, [program, runtime, turn, "/tmp/launch"], {
     cwd: dir,
     env: {
@@ -213,6 +232,58 @@ it("checks Claude's matching Stop, excludes sidechains and counts split assistan
   });
 });
 
+it("waits for a reply Claude writes after its Stop hook", () => {
+  const last = {
+    type: "assistant",
+    message: { id: "last", usage: { output_tokens: 5 }, content: [{ type: "text", text: "OK" }] },
+  };
+  const { types, lines, final } = run("claude-code", [assistant], {
+    stop: root,
+    reply: "OK\n",
+    late: [last],
+  });
+  expect(types).toEqual(["working", "text", "text", "done"]);
+  expect(lines.at(-2).text).toBe("OK");
+  expect(final.outputTokens).toBe(13);
+});
+
+it("does not take an earlier message for the last reply", () => {
+  const say = (id: string, ...content: unknown[]) => ({
+    type: "assistant",
+    message: { id, usage: { output_tokens: 5 }, content },
+  });
+  const text = (value: string) => ({ type: "text", text: value });
+  const result = { type: "user", message: { content: [{ type: "tool_result", content: "" }] } };
+  for (const [first, last] of [
+    ["Tests pass.", "Fixed the bug. Tests pass."],
+    ["Done.", "Done."],
+  ]) {
+    const { lines, final } = run(
+      "claude-code",
+      [say("first", text(first), { type: "tool_use" }), result],
+      { stop: root, reply: last, late: [say("last", text(last))] },
+    );
+    expect(lines.at(-2)).toEqual({ type: "text", text: last });
+    expect(final).toMatchObject({ type: "done", outputTokens: 10 });
+  }
+});
+
+it("fails promptly when Claude dies in the middle of its last record", () => {
+  const { types } = run("claude-code", [assistant], {
+    stop: root,
+    reply: "Final answer",
+    torn: '{"type":"assistant","message":{"id":"la',
+    timeStep: 1000,
+  });
+  expect(types).toEqual(["working", "text", "failed"]);
+});
+
+it("stops waiting for a reply that never lands, without logging the hook's copy", () => {
+  // run() checks that privateText stays out of the output.
+  const options = { stop: root, reply: privateText, timeStep: 1000 };
+  expect(run("claude-code", [assistant], options).types).toEqual(["working", "text", "done"]);
+});
+
 it("rejects a Stop for a different Claude session", () => {
   expect(run("claude-code", [assistant], { stop: child }).final.type).toBe("failed");
 });
@@ -258,12 +329,17 @@ it("drains large Claude transcripts after Stop before accepting final output or 
       content: [{ type: "text", text: "Final answer" }],
     },
   };
-  const result = run("claude-code", [assistant, tool, last], { stop: root });
+  const result = run("claude-code", [assistant, tool, last], {
+    stop: root,
+    reply: "Final answer",
+  });
   expect(result.lines.at(-2)).toMatchObject({ type: "text", text: "Final answer" });
   expect(result.final).toMatchObject({ type: "done", outputTokens: 43 });
   expect(
-    run("claude-code", [assistant, tool, { ...last, isApiErrorMessage: true }], { stop: root })
-      .final.type,
+    run("claude-code", [assistant, tool, { ...last, isApiErrorMessage: true }], {
+      stop: root,
+      reply: "Final answer",
+    }).final.type,
   ).toBe("failed");
 });
 

@@ -5,7 +5,7 @@
  * returned rows while every real call 500'd.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { db } from "../db/client.js";
 import { authEvents, optioActions, podHealthEvents, taskEvents, users } from "../db/schema.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
@@ -100,10 +100,37 @@ async function seedFeed() {
       message: "legacy",
     },
   ]);
-  return { ws, user, task, foreignTask };
+  return { ws, other, user, task, foreignTask };
 }
 
+type Feed = { items: Item[]; total: number; stats: Record<string, number> };
+
+/** The feed as `user` reads it (`null` = no one signed in). */
+async function read(
+  user: { id: string; workspaceId: string; workspaceRole: "admin" | "member" } | null,
+  query = "",
+): Promise<Feed> {
+  const app = await buildRouteTestApp(activityRoutes, { user });
+  try {
+    const res = await app.inject({ method: "GET", url: "/api/activity?days=1&limit=200" + query });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json<Feed>();
+  } finally {
+    await app.close();
+  }
+}
+
+const EMPTY: Feed = {
+  items: [],
+  total: 0,
+  stats: { actions: 0, taskEvents: 0, authEvents: 0, infraEvents: 0 },
+};
+
 describe("GET /api/activity (integration)", () => {
+  afterEach(() => {
+    delete process.env.OPTIO_AUTH_DISABLED;
+  });
+
   it("returns every source, including task events with no from_state", async () => {
     const { ws, user, task } = await seedFeed();
     const app = await buildRouteTestApp(activityRoutes, {
@@ -234,5 +261,123 @@ describe("GET /api/activity (integration)", () => {
     );
     expect([...stamps].sort((a, b) => b - a)).toEqual(stamps);
     await app.close();
+  });
+
+  it("shows a member their workspace's actions and task events, no pod or auth events", async () => {
+    const { ws, user, task } = await seedFeed();
+    const member = { id: user.id, workspaceId: ws.id, workspaceRole: "member" as const };
+
+    const body = await read(member);
+    expect(body.stats).toEqual({ actions: 1, taskEvents: 2, authEvents: 0, infraEvents: 0 });
+    expect(body.total).toBe(3);
+    expect(body.items.map((i) => i.type).sort()).toEqual(["action", "task_event", "task_event"]);
+    expect(body.items.filter((i) => i.type === "task_event").map((i) => i.resourceId)).toEqual([
+      task.id,
+      task.id,
+    ]);
+    // Asking for the admin-only sources by name gets nothing, counts included.
+    expect(await read(member, "&type=infra_event")).toEqual(EMPTY);
+    expect(await read(member, "&type=auth_event")).toEqual(EMPTY);
+  });
+
+  it("gives a workspace admin their own pods' events and no auth events, by name too", async () => {
+    const { ws, user } = await seedFeed();
+    const admin = { id: user.id, workspaceId: ws.id, workspaceRole: "admin" as const };
+
+    const pods = await read(admin, "&type=infra_event");
+    expect(pods.stats).toEqual({ actions: 0, taskEvents: 0, authEvents: 0, infraEvents: 1 });
+    expect(pods.total).toBe(1);
+    expect(pods.items.map((i) => i.action)).toEqual(["pod:oom_killed"]);
+    expect(await read(admin, "&type=auth_event")).toEqual(EMPTY);
+  });
+
+  it("gives the other workspace its own feed, and nothing of the first's", async () => {
+    const { ws, other, user, task, foreignTask } = await seedFeed();
+    const outsider = await insertUser("Olu");
+    await db.insert(optioActions).values({
+      workspaceId: other.id,
+      userId: outsider.id,
+      action: "repo.update",
+      success: true,
+    });
+
+    const body = await read({ id: outsider.id, workspaceId: other.id, workspaceRole: "admin" });
+    expect(body.stats).toEqual({ actions: 1, taskEvents: 1, authEvents: 0, infraEvents: 1 });
+    expect(body.total).toBe(3);
+    expect(body.items.find((i) => i.type === "action")).toMatchObject({
+      action: "repo.update",
+      actor: { id: outsider.id },
+    });
+    expect(body.items.find((i) => i.type === "task_event")).toMatchObject({
+      resourceId: foreignTask.id,
+    });
+    expect(body.items.find((i) => i.type === "infra_event")).toMatchObject({
+      action: "pod:crashed",
+      summary: "Pod other-ws-pod crashed",
+    });
+    expect(body.items.some((i) => i.resourceId === task.id)).toBe(false);
+    // A filter naming the first workspace's actor finds nothing of theirs here.
+    expect(
+      await read(
+        { id: outsider.id, workspaceId: other.id, workspaceRole: "admin" },
+        `&userId=${user.id}`,
+      ),
+    ).toEqual(EMPTY);
+
+    // And the first workspace still reads only its own.
+    const first = await read({ id: user.id, workspaceId: ws.id, workspaceRole: "admin" });
+    expect(first.stats).toEqual({ actions: 1, taskEvents: 2, authEvents: 0, infraEvents: 1 });
+    expect(first.items.find((i) => i.type === "action")).toMatchObject({ action: "task.retry" });
+    expect(first.items.some((i) => i.resourceId === foreignTask.id)).toBe(false);
+  });
+
+  it("adds only what has no workspace for a deployment admin, never another workspace's", async () => {
+    const { ws, other, user, task, foreignTask } = await seedFeed();
+    const dee = await insertUser("Dee", true);
+    await db.insert(optioActions).values([
+      { workspaceId: null, userId: dee.id, action: "usage.export", success: true },
+      { workspaceId: other.id, userId: dee.id, action: "secret.create", success: true },
+    ]);
+    // A task from before workspaces has none: the deployment's, like the rest.
+    const legacy = await insertTask({ workspaceId: null, title: "legacy task" });
+    await db
+      .insert(taskEvents)
+      .values({ taskId: legacy.id, fromState: null, toState: "pending", trigger: "created" });
+
+    const body = await read({ id: dee.id, workspaceId: ws.id, workspaceRole: "member" });
+    const actions = body.items.filter((i) => i.type === "action").map((i) => i.action);
+    expect(actions).toContain("task.retry");
+    expect(actions).toContain("usage.export");
+    expect(actions).not.toContain("secret.create");
+    const taskIds = body.items.filter((i) => i.type === "task_event").map((i) => i.resourceId);
+    expect([...taskIds].sort()).toEqual([legacy.id, task.id, task.id].sort());
+    expect(taskIds).not.toContain(foreignTask.id);
+    expect(JSON.stringify(body.items)).not.toContain("other tenant crash");
+    expect(body.stats).toMatchObject({ taskEvents: 3, authEvents: 1, infraEvents: 2 });
+
+    // The same workspace's own admin gets none of the deployment's rows.
+    const own = await read({ id: user.id, workspaceId: ws.id, workspaceRole: "admin" });
+    expect(own.stats).toEqual({ actions: 1, taskEvents: 2, authEvents: 0, infraEvents: 1 });
+    expect(own.items.some((i) => i.resourceId === legacy.id)).toBe(false);
+    expect(own.items.some((i) => i.action === "usage.export")).toBe(false);
+  });
+
+  it("leaves the feed unscoped for the auth-disabled operator (local development)", async () => {
+    const { task, foreignTask } = await seedFeed();
+    process.env.OPTIO_AUTH_DISABLED = "true";
+
+    const body = await read(null);
+    // Auth and pod events start from none in each test: all of them show.
+    expect(body.stats).toMatchObject({ authEvents: 1, infraEvents: 3 });
+    expect(
+      body.items
+        .filter((i) => i.type === "infra_event")
+        .map((i) => i.action)
+        .sort(),
+    ).toEqual(["pod:crashed", "pod:oom_killed", "pod:restarted"]);
+    const taskIds = body.items.filter((i) => i.type === "task_event").map((i) => i.resourceId);
+    expect(taskIds).toContain(task.id);
+    expect(taskIds).toContain(foreignTask.id);
+    expect(body.items.some((i) => i.type === "action" && i.resourceId === task.id)).toBe(true);
   });
 });
