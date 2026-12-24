@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import type { FastifyInstance } from "fastify";
 
@@ -135,6 +135,43 @@ describe("GET /api/optio/actions", () => {
     );
   });
 
+  it("scopes to the caller's own workspace and person, whatever the filters name", async () => {
+    mockListActions.mockResolvedValue({ actions: [], total: 0 });
+    const scoped = await buildRouteTestApp(optioRoutes, {
+      user: { id: "user-B", workspaceId: "ws-B", workspaceRole: "member" },
+    });
+
+    const res = await scoped.inject({
+      method: "GET",
+      url: "/api/optio/actions",
+      // Someone else's id as a filter narrows the list; it is never the viewer.
+      query: { userId: "550e8400-e29b-41d4-a716-446655440000" },
+    });
+    await scoped.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(mockListActions).toHaveBeenCalledWith(
+      { workspaceId: "ws-B", viewerId: "user-B", includeDeployment: false },
+      expect.objectContaining({ userId: "550e8400-e29b-41d4-a716-446655440000" }),
+    );
+  });
+
+  it("gives a caller with no current workspace no workspace to read", async () => {
+    mockListActions.mockResolvedValue({ actions: [], total: 0 });
+    const scoped = await buildRouteTestApp(optioRoutes, {
+      user: { id: "user-B", workspaceId: null, workspaceRole: "member" },
+    });
+
+    const res = await scoped.inject({ method: "GET", url: "/api/optio/actions" });
+    await scoped.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(mockListActions).toHaveBeenCalledWith(
+      { workspaceId: null, viewerId: "user-B", includeDeployment: false },
+      expect.anything(),
+    );
+  });
+
   it("applies default pagination values", async () => {
     mockListActions.mockResolvedValue({ actions: [], total: 0 });
 
@@ -192,5 +229,62 @@ describe("GET /api/optio/actions", () => {
     const call = mockListActions.mock.calls[0][1];
     expect(call.after).toBeInstanceOf(Date);
     expect(call.before).toBeInstanceOf(Date);
+  });
+});
+
+describe("GET /api/optio/actions — who may read the log", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockListActions.mockResolvedValue({ actions: [{ action: "task.retry" }], total: 1 });
+    // requireRole must actually enforce: never let a stray env disable auth.
+    delete process.env.OPTIO_AUTH_DISABLED;
+  });
+
+  afterEach(() => {
+    delete process.env.OPTIO_AUTH_DISABLED;
+  });
+
+  it("forbids viewers (read-only) from reading the audit log", async () => {
+    const app = await buildRouteTestApp(optioRoutes, {
+      user: { id: "u-v", workspaceId: "ws-1", workspaceRole: "viewer" },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/optio/actions" });
+    await app.close();
+
+    expect(res.statusCode).toBe(403);
+    expect(res.payload).not.toContain("task.retry");
+    expect(mockListActions).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request with no one signed in", async () => {
+    const app = await buildRouteTestApp(optioRoutes, { user: null });
+    const res = await app.inject({ method: "GET", url: "/api/optio/actions" });
+    await app.close();
+
+    expect([401, 403]).toContain(res.statusCode);
+    expect(res.payload).not.toContain("task.retry");
+    expect(mockListActions).not.toHaveBeenCalled();
+  });
+
+  it("reads everything only as the auth-disabled operator (local development)", async () => {
+    process.env.OPTIO_AUTH_DISABLED = "true";
+    const operator = await buildRouteTestApp(optioRoutes, { user: null });
+    const res = await operator.inject({ method: "GET", url: "/api/optio/actions" });
+    await operator.close();
+
+    expect(res.statusCode).toBe(200);
+    expect(mockListActions).toHaveBeenCalledWith("unscoped", expect.anything());
+
+    // Someone signed in is scoped all the same, even on such a deployment.
+    mockListActions.mockClear();
+    const signedIn = await buildRouteTestApp(optioRoutes, {
+      user: { id: "user-1", workspaceId: "ws-1", workspaceRole: "member" },
+    });
+    await signedIn.inject({ method: "GET", url: "/api/optio/actions" });
+    await signedIn.close();
+    expect(mockListActions.mock.calls[0][0]).toMatchObject({
+      workspaceId: "ws-1",
+      viewerId: "user-1",
+    });
   });
 });

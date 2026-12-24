@@ -14,7 +14,6 @@ const mockCreateConnection = vi.fn();
 const mockUpdateConnection = vi.fn();
 const mockDeleteConnection = vi.fn();
 const mockTestConnection = vi.fn();
-const mockListAssignments = vi.fn();
 const mockGetAssignment = vi.fn();
 const mockCreateAssignment = vi.fn();
 const mockUpdateAssignment = vi.fn();
@@ -23,6 +22,7 @@ const mockGetConnectionsForTask = vi.fn();
 const mockListConnectionsForRepo = vi.fn();
 
 vi.mock("../services/connection-service.js", () => ({
+  AssignmentRepoNotFoundError: class extends Error {},
   listProviders: (...args: unknown[]) => mockListProviders(...args),
   getProvider: (...args: unknown[]) => mockGetProvider(...args),
   getProviderBySlug: (...args: unknown[]) => mockGetProviderBySlug(...args),
@@ -33,7 +33,6 @@ vi.mock("../services/connection-service.js", () => ({
   updateConnection: (...args: unknown[]) => mockUpdateConnection(...args),
   deleteConnection: (...args: unknown[]) => mockDeleteConnection(...args),
   testConnection: (...args: unknown[]) => mockTestConnection(...args),
-  listAssignments: (...args: unknown[]) => mockListAssignments(...args),
   getAssignment: (...args: unknown[]) => mockGetAssignment(...args),
   createAssignment: (...args: unknown[]) => mockCreateAssignment(...args),
   updateAssignment: (...args: unknown[]) => mockUpdateAssignment(...args),
