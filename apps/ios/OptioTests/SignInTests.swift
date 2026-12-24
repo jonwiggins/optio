@@ -95,6 +95,33 @@ final class SignInTests: XCTestCase {
         XCTAssertNil(status)
     }
 
+    func testOverlappingRestartsAllFinishAndLeaveOneListener() async throws {
+        let relay = try CallbackRelay(redirect: URL(string: "http://localhost:38472/api/auth/oidc/callback")!, server: server)
+        defer { relay.stop() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 { group.addTask { try await relay.start() } }
+            try await group.waitForAll()
+        }
+        let (_, response) = try await URLSession(configuration: .ephemeral).data(from: URL(string: "http://127.0.0.1:38472/x")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 404)
+    }
+
+    /// Cancelling the sheet as the callback arrives must not crash the app.
+    func testStoppingWhileTheCallbackArrives() async throws {
+        let dead = URL(string: "http://127.0.0.1:9")!
+        // A port of its own each round: closing one takes the system a moment.
+        for port in 38_500..<38_650 {
+            let relay = try CallbackRelay(redirect: URL(string: "http://localhost:\(port)/api/auth/oidc/callback")!, server: dead)
+            try await relay.start()
+            let session = URLSession(configuration: .ephemeral)
+            let call = Task { try? await session.data(from: URL(string: "http://127.0.0.1:\(port)/api/auth/oidc/callback?code=c&state=s")!) }
+            try await Task.sleep(for: .microseconds(Int.random(in: 0...3000)))
+            relay.stop()
+            session.invalidateAndCancel()
+            _ = await call.value
+        }
+    }
+
     func testRequestParsing() {
         let post = "POST /cb HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\n"
         XCTAssertEqual(RelayRequest.parse(Data("GET /cb HTTP/1.1\r\nHost".utf8)), .partial)

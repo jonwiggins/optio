@@ -16,7 +16,7 @@ final class CallbackRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
     private var stopped = false
-    private let session: URLSession
+    private var starting: Task<Void, Error>?
 
     static func isNeeded(redirect: URL, server: URL) -> Bool {
         isLoopback(redirect) && !isLoopback(server)
@@ -36,11 +36,24 @@ final class CallbackRelay: @unchecked Sendable {
         self.redirect = redirect
         self.server = server
         self.port = port
-        session = URLSession(configuration: .ephemeral, delegate: KeepRedirects(), delegateQueue: nil)
     }
 
-    /// Starts listening, or starts over: a second call replaces the listener.
+    /// Starts listening, or starts over: a second call replaces the listener. Calls
+    /// take turns, so none cancels a listener that hasn't started.
     func start() async throws {
+        let turn = lock.withLock {
+            let previous = starting
+            let next = Task {
+                _ = await previous?.result
+                try await listen()
+            }
+            starting = next
+            return next
+        }
+        try await turn.value
+    }
+
+    private func listen() async throws {
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
         parameters.allowLocalEndpointReuse = true
@@ -89,7 +102,6 @@ final class CallbackRelay: @unchecked Sendable {
             listener?.cancel()
             listener = nil
         }
-        session.finishTasksAndInvalidate()
     }
 
     // MARK: - One request
@@ -115,6 +127,11 @@ final class CallbackRelay: @unchecked Sendable {
         guard let forwarded = Self.forward(request, redirect: redirect, server: server) else {
             return reply(connection, status: "404 Not Found")
         }
+        guard !lock.withLock({ stopped }) else { return connection.cancel() }
+        // One session per request: a shared one, invalidated by stop(), raises an
+        // exception when a callback arrives at that moment.
+        let session = URLSession(configuration: .ephemeral, delegate: KeepRedirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         guard let (_, response) = try? await session.data(for: forwarded), let http = response as? HTTPURLResponse else {
             return reply(connection, status: "302 Found", location: Self.failed("auth_failed"))
         }
