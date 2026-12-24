@@ -28,7 +28,6 @@ import {
 } from "./offboarding.js";
 import {
   accessDecision,
-  domainDecision,
   isSignInProvider,
   envDeploymentAdmins,
   listDeploymentAdmins,
@@ -299,7 +298,12 @@ async function reconcileOrRestore(userId: string, restore: () => Promise<void>):
 async function emailWouldDisable(email: string): Promise<boolean> {
   const provider = (await scimSignInProvider()) ?? "scim";
   const config = isSignInProvider(provider) ? await resolveProviderConfig(provider) : null;
-  return domainDecision({ email, emailVerified: true }, config?.allowedDomains ?? []) !== "allowed";
+  return (
+    accessDecision(
+      { email, emailVerified: true },
+      { allowedDomains: config?.allowedDomains ?? [], allowedEmails: config?.allowedEmails },
+    ) !== "allowed"
+  );
 }
 
 /**
@@ -1263,17 +1267,14 @@ async function reconcileScimUser(
   // proves nothing about who owns the address — `emailVerified` stays what a
   // sign-in provider made it (a changed address is unverified), and every
   // sign-in still passes the provider's own check with a verified email.
-  const groupDecision = accessDecision(
-    { email: "", groups },
-    { allowedDomains: [], settings: config?.settings },
+  const decision = accessDecision(
+    { email: row.user.email, emailVerified: true, groups },
+    {
+      allowedDomains: config?.allowedDomains ?? [],
+      allowedEmails: config?.allowedEmails,
+      settings: config?.settings,
+    },
   );
-  const decision =
-    groupDecision !== "allowed"
-      ? groupDecision
-      : domainDecision(
-          { email: row.user.email, emailVerified: true },
-          config?.allowedDomains ?? [],
-        );
   const reason = !row.scim.active
     ? "deprovisioned"
     : decision === "group_not_allowed"

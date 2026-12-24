@@ -2,6 +2,7 @@
 
 import { Users } from "lucide-react";
 import type { WorkspaceDeploymentAdminRow } from "@/lib/api-client";
+import { AvatarImage } from "@/components/ui/avatar-image";
 import { Tag } from "@/components/settings/settings-ui";
 
 /**
@@ -24,13 +25,15 @@ export function WorkspaceDeploymentAdmins({ admins }: { admins: WorkspaceDeploym
       >
         {admins.map((a) => (
           <li key={a.userId} className="flex items-center gap-3 px-3 py-2.5">
-            {a.avatarUrl ? (
-              <img src={a.avatarUrl} alt="" className="w-8 h-8 rounded-full shrink-0" />
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-primary/15 flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4 text-primary" />
-              </div>
-            )}
+            <AvatarImage
+              url={a.avatarUrl}
+              className="w-8 h-8 rounded-full shrink-0"
+              fallback={
+                <div className="w-8 h-8 rounded-full bg-primary/15 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4 text-primary" />
+                </div>
+              }
+            />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium truncate">{a.displayName}</p>
               <p className="text-[11px] text-text-muted truncate">{a.email}</p>

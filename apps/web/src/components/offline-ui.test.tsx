@@ -44,6 +44,7 @@ vi.mock("@/components/layout/theme-provider", () => ({
 }));
 
 import { UserMenu } from "./layout/user-menu";
+import { WorkspaceDeploymentAdmins } from "./settings/workspace-deployment-admins";
 import { GitHubTokenBanner } from "./token-refresh-banner";
 import { ClusterSummary } from "./dashboard/cluster-summary";
 import { GuideMarkdown } from "./help/guide-markdown";
@@ -71,6 +72,16 @@ describe("avatars", () => {
     expect(avatars(container)).toEqual([user.avatarUrl, user.avatarUrl]);
   });
 
+  it("shows the placeholder when the picture doesn't load", () => {
+    offline(false);
+    const { container } = render(<UserMenu />);
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+    fireEvent.error(img);
+    expect(avatars(container)).toEqual([]);
+    expect(container.querySelector("svg.lucide-user")).not.toBeNull();
+  });
+
   it("offline, an outside avatar shows the placeholder: no request leaves the network", () => {
     offline(true);
     const { container } = render(<UserMenu />);
@@ -84,6 +95,27 @@ describe("avatars", () => {
     user.avatarUrl = `${window.location.origin}/avatars/u1.png`;
     const { container } = render(<UserMenu />);
     expect(avatars(container)).toEqual([user.avatarUrl]);
+  });
+
+  it("the deployment admins' rows follow the same rules", () => {
+    const admins = [
+      {
+        userId: "u1",
+        displayName: "Ann",
+        email: "ann@example.com",
+        avatarUrl: user.avatarUrl,
+        membershipRole: null,
+      },
+    ];
+    offline(true);
+    const hidden = render(<WorkspaceDeploymentAdmins admins={admins} />);
+    expect(avatars(hidden.container)).toEqual([]);
+    hidden.unmount();
+    offline(false);
+    const { container } = render(<WorkspaceDeploymentAdmins admins={admins} />);
+    expect(avatars(container)).toEqual([user.avatarUrl]);
+    fireEvent.error(container.querySelector("img")!);
+    expect(avatars(container)).toEqual([]);
   });
 });
 

@@ -34,7 +34,7 @@ import {
   disableUser,
   signInAccountCheck,
 } from "../services/offboarding.js";
-import { saveSignInConfig } from "../services/sign-in-config-service.js";
+import { deleteSignInConfig, saveSignInConfig } from "../services/sign-in-config-service.js";
 import * as signInConfig from "../services/sign-in-config-service.js";
 import { setDeploymentSetting } from "../services/deployment-settings.js";
 import {
@@ -640,6 +640,35 @@ describe("SCIM review trust and safety boundaries", () => {
     const [deniedRow] = await db.select().from(users).where(eq(users.id, denied.id));
     expect(deniedRow.emailVerified).toBe(false);
     expect(deniedRow.disabledReason).toBe("scim_domain_not_allowed");
+  });
+
+  it("keeps a provisioned account Google sign-in names, outside the allowed domains", async () => {
+    const before = await scimSignInProvider();
+    await saveScimSignInProvider("google", adminId);
+    const named = `named-${randomUUID()}@outside.test`;
+    try {
+      await saveSignInConfig(
+        "google",
+        {
+          clientId: "client",
+          clientSecret: "secret",
+          allowedDomains: ["example.test"],
+          allowedEmails: [named],
+        },
+        adminId,
+      );
+      const reason = async (email: string) => {
+        const { id } = await provision("google-" + randomUUID(), {
+          emails: [{ value: email, primary: true }],
+        });
+        return (await db.select().from(users).where(eq(users.id, id)))[0].disabledReason;
+      };
+      expect(await reason(named)).toBeNull();
+      expect(await reason(`other-${randomUUID()}@outside.test`)).toBe("scim_domain_not_allowed");
+    } finally {
+      await saveScimSignInProvider(before, adminId);
+      await deleteSignInConfig("google");
+    }
   });
 
   it("serializes simultaneous deactivations so the last deployment admin survives", async () => {

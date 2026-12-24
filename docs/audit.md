@@ -55,7 +55,7 @@ Everything upstream's action log already recorded stays: `task.*`, `repo.*`,
   (`via: auto`) and a person's agent through the controller's `merge_pr`
   (`via: mcp`) are recorded. A merge the git host refuses has
   `success: false` and the host's answer as its reason.
-- **Refused OAuth sign-ins** record `domain_not_allowed`, `invalid_state`,
+- **Refused OAuth sign-ins** record `domain_not_allowed`, `email_not_allowed`, `invalid_state`,
   `missing_params`, `provider_error` or `auth_failed`, as applicable.
   Refused LDAP sign-ins record the directory's reason (such as
   `invalid_credentials`), `domain_not_allowed`, or `too_many_attempts` when
