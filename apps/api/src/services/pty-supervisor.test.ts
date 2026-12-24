@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -26,6 +33,8 @@ function run(
     reply?: string;
     /** Rows Claude writes only after its Stop hook ran. */
     late?: unknown[];
+    /** A record Claude never finished writing. */
+    torn?: string;
     maxTurns?: number;
     timeStep?: number;
     refuseShutdown?: boolean;
@@ -73,6 +82,7 @@ esac
         last_assistant_message: options.reply ?? "Done.",
       }),
     );
+  if (options.torn) appendFileSync(transcript, options.torn);
   if (options.late) {
     writeFileSync(join(dir, "transcript"), transcript);
     writeFileSync(join(dir, "late"), options.late.map((r) => JSON.stringify(r) + "\n").join(""));
@@ -235,6 +245,37 @@ it("waits for a reply Claude writes after its Stop hook", () => {
   expect(types).toEqual(["working", "text", "text", "done"]);
   expect(lines.at(-2).text).toBe("OK");
   expect(final.outputTokens).toBe(13);
+});
+
+it("does not take an earlier message for the last reply", () => {
+  const say = (id: string, ...content: unknown[]) => ({
+    type: "assistant",
+    message: { id, usage: { output_tokens: 5 }, content },
+  });
+  const text = (value: string) => ({ type: "text", text: value });
+  const result = { type: "user", message: { content: [{ type: "tool_result", content: "" }] } };
+  for (const [first, last] of [
+    ["Tests pass.", "Fixed the bug. Tests pass."],
+    ["Done.", "Done."],
+  ]) {
+    const { lines, final } = run(
+      "claude-code",
+      [say("first", text(first), { type: "tool_use" }), result],
+      { stop: root, reply: last, late: [say("last", text(last))] },
+    );
+    expect(lines.at(-2)).toEqual({ type: "text", text: last });
+    expect(final).toMatchObject({ type: "done", outputTokens: 10 });
+  }
+});
+
+it("fails promptly when Claude dies in the middle of its last record", () => {
+  const { types } = run("claude-code", [assistant], {
+    stop: root,
+    reply: "Final answer",
+    torn: '{"type":"assistant","message":{"id":"la',
+    timeStep: 1000,
+  });
+  expect(types).toEqual(["working", "text", "failed"]);
 });
 
 it("stops waiting for a reply that never lands, without logging the hook's copy", () => {
