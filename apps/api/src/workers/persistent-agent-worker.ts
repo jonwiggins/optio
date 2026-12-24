@@ -55,6 +55,7 @@ import {
   type AttachedPod,
   type RunEnd,
 } from "../services/run-attachment.js";
+import { persistentBoardAccess } from "../services/board-delivery.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { plusCost } from "../services/run-usage.js";
 import { runHome } from "../utils/harness-config.js";
@@ -345,12 +346,18 @@ export function startPersistentAgentWorker() {
 
         // The agent's environment: MCP servers, connections, and skills with
         // its settings applied, and its setup commands — as every pod run gets.
+        const boardAccess = await persistentBoardAccess(claimedAgent);
         const environmentInput = {
           repoUrl: repo?.repoUrl ?? null,
           agentType: claimedAgent.agentRuntime,
           workspaceId: claimedAgent.workspaceId ?? null,
           ownerUserId: agentOwnerUserId,
-          settings: claimedAgent.settings,
+          settings: boardAccess
+            ? {
+                ...claimedAgent.settings,
+                motePost: boardAccess.channels.map((c) => ({ id: c.id, access: "post" as const })),
+              }
+            : claimedAgent.settings,
           runId: turn.id,
           controllerRunKind: "turn" as const,
         };

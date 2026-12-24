@@ -60,11 +60,11 @@ export function MotePostStatus({ id, address }: { id: string; address: string })
         className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-text-muted hover:text-primary"
       >
         <MessagesSquare className="size-3.5" />
-        MotePost
+        Message board
       </button>
       {open && (
         <Dialog
-          title="MotePost access"
+          title="Message board access"
           busy={busy}
           onClose={() => {
             setError(false);

@@ -25,7 +25,7 @@ it("shows the new address, checks roster membership and refreshes after the oper
     .mockResolvedValueOnce({ channels: [{ ...channel, group: "new", enrolled: true }] });
   api.joinMotePostBoard.mockResolvedValue({ joined: true });
   render(<MotePostStatus id="session" address="public-key" />);
-  fireEvent.click(screen.getByRole("button", { name: "MotePost" }));
+  fireEvent.click(screen.getByRole("button", { name: "Message board" }));
   await screen.findByText("Pending enrollment");
   expect(screen.getByText("public-key", { selector: "code" })).toBeTruthy();
   const file = screen.getByLabelText(/Import the owner/);

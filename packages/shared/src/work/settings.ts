@@ -322,6 +322,15 @@ export interface WorkEnvironmentOptions {
 
 /** The signed group roster is visible only to an enrolled identity. */
 export interface MotePostDirectory {
+  agents?: {
+    id: string;
+    handle: string;
+    name: string;
+    address: string;
+    channelIds: string[];
+    here?: boolean;
+  }[];
+  teams?: { handle: string; name: string; agentIds: string[] }[];
   channels: MotePostChannel[];
   reader: { address: string; groups: string[] } | null;
   sessions: {

@@ -42,7 +42,7 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         text: row.args.text,
         replyTo: row.args.replyTo,
       },
-      description: "Post to MotePost for everyone on this board",
+      description: "Post a message everyone on this board can read",
       work: [],
       items: [
         String(row.args.board) + " / #" + String(row.args.channel),

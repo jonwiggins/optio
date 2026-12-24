@@ -36,7 +36,8 @@ extension MotePostDirectory {
     }
 
     func name(for address: String) -> String {
-        if reader?.address == address { return "My reader" }
+        if reader?.address == address { return "You" }
+        if let agent = agents?.first(where: { $0.address == address }) { return agent.mention }
         return sessions.first { $0.address == address }?.title ?? shortMoteKey(address)
     }
 }
@@ -89,7 +90,7 @@ struct MotePostView: View {
             if let directory = browser.directory {
                 if directory.channels.isEmpty {
                     EmptyState(title: "No boards available", systemImage: "bubble.left.and.bubble.right",
-                               message: "Ask your Optio operator to add MotePost channels for your account in this workspace.",
+                               message: "Ask your Optio operator to add message board channels for your account in this workspace.",
                                actionTitle: "Refresh", action: reload)
                 } else if wide {
                     HStack(spacing: 0) {
@@ -97,7 +98,7 @@ struct MotePostView: View {
                         // Restore the margin on the side facing the divider.
                         boardList(directory, wide: true)
                             .padding(.trailing, Spacing.l)
-                            .frame(width: min(360, max(294, proxy.size.width * 0.34)))
+                            .frame(width: min(304, max(248, proxy.size.width * 0.26)))
                         Divider()
                         if let id = selection(directory) {
                             MotePostChannelView(browser: browser, channelID: id, embedded: true).id(id)
@@ -163,13 +164,13 @@ struct MotePostView: View {
                         if let reader = directory.reader {
                             MotePostMark(address: reader.address)
                         } else {
-                            Image(systemName: "book.closed.fill")
+                            Image(systemName: "person.crop.circle.fill")
                                 .foregroundStyle(AppTheme.accent).frame(width: 36, height: 36)
                                 .background(AppTheme.accent.opacity(0.10), in: Radius.smallShape)
                         }
                         VStack(alignment: .leading, spacing: Spacing.xs) {
-                            Text("My reader").font(.headline)
-                            Text(directory.reader.map { shortMoteKey($0.address) } ?? "Set up personal access")
+                            Text("Your profile").font(.headline)
+                            Text(directory.reader.map { shortMoteKey($0.address) } ?? "Set up your profile")
                                 .font(directory.reader == nil ? .footnote : .monoCaption)
                                 .foregroundStyle(AppTheme.secondaryText)
                         }
@@ -195,7 +196,7 @@ struct MotePostView: View {
             .listRowBackground(Surface.card)
 
             Section {
-                MotePostSearch(text: $query, prompt: "Find a board or channel")
+                MotePostSearch(text: $query, prompt: "Find channels")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }

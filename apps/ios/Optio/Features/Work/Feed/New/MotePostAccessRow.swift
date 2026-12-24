@@ -17,7 +17,7 @@ struct MotePostAccessRow: View {
                     .frame(width: 32, height: 32)
                     .background(AppTheme.accent.opacity(0.1), in: .rect(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("MotePost").font(.body.weight(.medium)).foregroundStyle(.primary)
+                    Text("Message board").font(.body.weight(.medium)).foregroundStyle(.primary)
                     if grants.isEmpty {
                         Text("Choose boards and channels").font(.caption).foregroundStyle(.secondary)
                     } else {
@@ -106,7 +106,7 @@ private struct MotePostAccessPicker: View {
                     }
                 }
             }
-            .navigationTitle("MotePost")
+            .navigationTitle("Message board")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Boards and channels")
             .toolbar {

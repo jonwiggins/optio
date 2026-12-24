@@ -26,7 +26,7 @@ extension WorkFormState {
 
     var compactWhere: String {
         let count = draft.motePost.count
-        return count == 0 ? locationSummary : "\(locationSummary) · MotePost (\(count))"
+        return count == 0 ? locationSummary : "\(locationSummary) · Message board (\(count))"
     }
 
     private var locationSummary: String {

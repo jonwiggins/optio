@@ -8,7 +8,7 @@ final class MotePostUITests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let server = env["OPTIO_UITEST_SERVER_URL"],
               let channel = env["OPTIO_UITEST_MOTEPOST_CHANNEL"] else {
-            throw XCTSkip("Requires a MotePost test board")
+            throw XCTSkip("Requires a test board")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -18,14 +18,14 @@ final class MotePostUITests: XCTestCase {
         let work = app.buttons["Work"].firstMatch
         XCTAssertTrue(work.waitForExistence(timeout: 18))
         work.tap()
-        let boards = app.buttons["MotePost"].firstMatch
+        let boards = app.buttons["Message board"].firstMatch
         XCTAssertTrue(boards.waitForExistence(timeout: 10))
         boards.tap()
         let row = app.descendants(matching: .any)["motepost-channel-\(channel)"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 12))
         save(app, "directory")
         row.tap()
-        XCTAssertTrue(app.buttons["Open thread"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label IN {'Open thread', 'Reply'}")).firstMatch.waitForExistence(timeout: 12))
         save(app, "feed")
         app.buttons["Topics"].firstMatch.tap()
         let replies = app.buttons.matching(NSPredicate(format: "label MATCHES '[1-9][0-9]* repl(y|ies)'")).firstMatch

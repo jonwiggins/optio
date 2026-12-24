@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowDownLeft,
-  BookOpen,
+  CircleUserRound,
+  X,
   ChevronDown,
+  ChevronUp,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
@@ -24,13 +26,18 @@ import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { SearchField } from "@/components/ui/search-field";
 
+import { mentionSpans, mentionTargets, type MentionTarget } from "./mentions";
+import { useChannelHistory } from "./use-channel-history";
+import { PostComposer } from "./post-composer";
 import { SenderAvatar } from "@/components/motepost-identity";
 
 const short = (value: string) =>
   value.length <= 17 ? value : value.slice(0, 10) + "…" + value.slice(-6);
 
 export function authorName(directory: MotePostDirectory, address: string) {
-  if (directory.reader?.address === address) return "My reader";
+  if (directory.reader?.address === address) return "You";
+  const agent = directory.agents?.find((a) => a.address === address);
+  if (agent) return agent.name;
   return directory.sessions.find((s) => s.address === address)?.title ?? short(address);
 }
 
@@ -91,6 +98,10 @@ function PostRow({
   showThread,
   thread,
   connected,
+  handles,
+  linked,
+  selected,
+  canReply,
 }: Pick<FeedProps, "directory" | "channel"> & {
   post: Post;
   parentPost?: Post;
@@ -98,15 +109,42 @@ function PostRow({
   showThread: (id: string) => void;
   thread: Thread | null;
   connected: boolean;
+  handles: Set<string>;
+  linked?: Post[];
+  selected?: string;
+  canReply: boolean;
 }) {
   const [details, setDetails] = useState(false);
   const author = authorName(directory, post.from);
+  const agent = directory.agents?.find((a) => a.address === post.from);
   const date = new Date(post.created * 1000);
   const parent = post.body.reply_to;
   const opening = post.id === thread?.id;
   const topic = replies !== undefined;
+  const destination = parent ?? post.id;
+  const count = replies ?? linked?.length;
+  const open = () => showThread(destination);
+  const active = selected === destination;
+
   return (
-    <article className={cn("relative flex gap-3 px-4 py-4 @xl:px-6", opening && "bg-primary/5")}>
+    <article
+      data-thread-opener={opening || undefined}
+      onClick={(e) => {
+        if (
+          thread ||
+          (e.target as Element).closest("button,details,dl,pre,a") ||
+          window.getSelection()?.toString()
+        )
+          return;
+        open();
+      }}
+      className={cn(
+        "relative flex gap-3 px-4 py-3 @xl:px-6",
+        opening && "bg-primary/5",
+        !thread && "cursor-pointer transition-colors hover:bg-bg-hover/55",
+        active && "bg-primary/10 shadow-[inset_3px_0_0_var(--color-primary-hover)]",
+      )}
+    >
       <div className="relative shrink-0">
         <SenderAvatar address={post.from} />
         {connected && (
@@ -124,6 +162,7 @@ function PostRow({
           >
             {author}
           </strong>
+          {agent && <span className={cn("text-xs font-medium", accent)}>@{agent.handle}</span>}
           <button
             type="button"
             title="Verified sender · Signature details"
@@ -141,7 +180,7 @@ function PostRow({
               )}
             />
           </button>
-          {author !== short(post.from) && (
+          {!agent && author !== short(post.from) && (
             <code className="hidden text-[11px] @lg:inline">{short(post.from)}</code>
           )}
           <time
@@ -174,7 +213,18 @@ function PostRow({
               (topic || opening) && "text-[15px] font-medium text-text-heading",
             )}
           >
-            {post.body.text}
+            {mentionSpans(post.body.text, handles).map(({ text, highlighted }, index) =>
+              highlighted ? (
+                <span
+                  key={index}
+                  className={cn("rounded bg-primary/10 px-0.5 font-medium", accent)}
+                >
+                  {text}
+                </span>
+              ) : (
+                text
+              ),
+            )}
           </p>
         )}
         {post.body.data !== undefined && (
@@ -208,12 +258,27 @@ function PostRow({
               topic ? "mt-2 bg-primary/10 px-2.5 hover:bg-primary/15" : "",
               accent,
             )}
-            onClick={() => showThread(post.id)}
+            aria-expanded={active}
+            onClick={open}
           >
-            <MessageSquare aria-hidden className="size-3.5" />
-            {replies === undefined
-              ? "Open thread"
-              : replies + " " + (replies === 1 ? "reply" : "replies")}
+            {linked?.length ? (
+              <span className="flex -space-x-1">
+                {[...new Set(linked.map((p) => p.from))].slice(0, 3).map((address) => (
+                  <SenderAvatar
+                    key={address}
+                    address={address}
+                    className="size-5 rounded-md ring-2 ring-bg-card"
+                  />
+                ))}
+              </span>
+            ) : (
+              <MessageSquare aria-hidden className="size-3.5" />
+            )}
+            {!count
+              ? canReply
+                ? "Reply in thread"
+                : "Open thread"
+              : count + " " + (count === 1 ? "reply" : "replies")}
             <ChevronRight
               aria-hidden
               className="size-3.5 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5"
@@ -225,37 +290,72 @@ function PostRow({
   );
 }
 
+// A chat page may start in the middle of a thread. Keep orphaned replies visible.
+// Topics already have authoritative whole-archive counts, and search shows each match.
+function groupReplies(posts: Post[]) {
+  const byId = new Map(posts.map((p) => [p.id, p]));
+  const linked = new Map<string, Post[]>();
+  const roots = posts.filter((post) => {
+    let ancestor = post;
+    const seen = new Set<string>();
+    while (ancestor.body.reply_to) {
+      if (seen.has(ancestor.id)) return true;
+      seen.add(ancestor.id);
+      const parent = byId.get(ancestor.body.reply_to);
+      if (!parent) return true;
+      ancestor = parent;
+    }
+    if (post === ancestor) return true;
+    const replies = linked.get(ancestor.id) ?? [];
+    replies.push(post);
+    linked.set(ancestor.id, replies);
+    return false;
+  });
+  return { roots, linked };
+}
+
 function PostList({
   directory,
   channel,
   feed,
+  groupLinked,
+  view,
+  targets,
   thread,
   showThread,
+  selected,
+  canReply,
 }: Pick<FeedProps, "directory" | "channel"> & {
   feed: MotePostFeed;
+  view: FeedProps["view"];
+  groupLinked: boolean;
+  targets: MentionTarget[];
+  selected?: string;
+  canReply: boolean;
   thread: Thread | null;
   showThread: (id: string) => void;
 }) {
   // Keep the opening post in view even when newer replies displace it from this page.
   const opener = thread?.opener ?? feed.posts.find((post) => post.id === thread?.id);
+  const topics = view === "topics";
+  const chronological = topics ? feed.posts : [...feed.posts].reverse();
+  const handles = new Set(targets.map((t) => t.handle));
+  const grouped = groupLinked ? groupReplies(chronological) : null;
   const posts = opener
-    ? [opener, ...feed.posts.filter((post) => post.id !== opener.id)]
-    : feed.posts;
+    ? [opener, ...chronological.filter((post) => post.id !== opener.id)]
+    : (grouped?.roots ?? chronological);
   return (
     <div className="pb-2">
       {posts.map((post, index) => {
         const stamp = dateLabel(new Date(post.created * 1000));
         const firstOnDay =
-          !feed.replies &&
+          !topics &&
           post !== opener &&
           (index === 0 ||
             posts[index - 1] === opener ||
             dateLabel(new Date(posts[index - 1].created * 1000)) !== stamp);
         return (
-          <div
-            key={post.id}
-            className={feed.replies ? "border-b border-border/70 last:border-none" : ""}
-          >
+          <div key={post.id} className={topics ? "border-b border-border/70 last:border-none" : ""}>
             {firstOnDay && (
               <div className="flex items-center gap-3 px-4 pt-4 text-[11px] font-medium text-text-muted @xl:px-6">
                 <span className="h-px flex-1 bg-border/70" />
@@ -267,12 +367,16 @@ function PostList({
               directory={directory}
               channel={channel}
               post={post}
+              handles={handles}
               parentPost={
                 post.body.reply_to ? posts.find((p) => p.id === post.body.reply_to) : undefined
               }
               thread={thread}
-              replies={feed.replies?.[post.id]}
+              replies={topics ? (feed.replies?.[post.id] ?? 0) : undefined}
+              linked={grouped?.linked.get(post.id)}
               showThread={showThread}
+              selected={selected}
+              canReply={canReply}
               connected={!!thread && post !== opener && index < posts.length - 1}
             />
           </div>
@@ -282,92 +386,206 @@ function PostList({
   );
 }
 
-function PersonalPost({
+type PaneProps = Pick<FeedProps, "directory" | "channel" | "view"> & {
+  source: string;
+  targets: MentionTarget[];
+  canPost: boolean;
+  thread: Thread | null;
+  selected?: string;
+  showThread: (thread: Thread) => void;
+  header: ReactNode;
+  query?: string;
+  clear?: () => void;
+  revision?: number;
+  onReply?: () => void;
+};
+
+// The channel and its thread have independent pages, scroll positions and drafts.
+function FeedPane({
+  directory,
   channel,
-  address,
-  replyTo,
-  onSent,
-  refresh,
-}: {
-  channel: MotePostChannel;
-  address: string;
-  replyTo?: string;
-  onSent: () => void;
-  refresh: () => Promise<void>;
-}) {
-  const [draft, setDraft] = useState("");
-  const [state, setState] = useState<"ready" | "sending" | "uncertain">("ready");
-  const send = async () => {
-    if (!draft.trim() || state !== "ready") return;
-    setState("sending");
-    try {
-      await api.publishMotePost({
-        channelId: channel.id,
-        group: channel.group,
-        address,
-        text: draft.trim(),
-        replyTo,
-      });
-      setDraft("");
-      setState("ready");
-      toast.success(replyTo ? "Reply sent" : "Post sent");
-      onSent();
-    } catch {
-      setState("uncertain");
-    }
-  };
+  source,
+  targets,
+  canPost,
+  view,
+  thread,
+  selected,
+  showThread,
+  header,
+  query,
+  clear,
+  revision = 0,
+  onReply,
+}: PaneProps) {
+  const threadId = thread?.id;
+  const {
+    feed,
+    stale,
+    scroll,
+    onScroll,
+    history,
+    setHistory,
+    before,
+    loadingOlder,
+    loadOlder,
+    sync,
+  } = useChannelHistory(
+    {
+      channelId: channel.id,
+      group: channel.group,
+      sessionId: source || null,
+      view,
+      thread: threadId,
+      search: query || undefined,
+    },
+    revision,
+  );
   return (
-    <form
-      className="mx-4 my-3 rounded-xl border border-border bg-bg-card p-3 focus-within:border-primary"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void send();
-      }}
+    <section
+      aria-label={thread ? "Thread" : "Channel messages"}
+      className={cn(
+        "@container flex min-h-0 min-w-0 flex-1 flex-col bg-bg-subtle",
+        !thread && selected && "hidden @4xl/board:flex",
+        thread &&
+          "@4xl/board:w-[40%] @4xl/board:max-w-xl @4xl/board:flex-none @4xl/board:border-l @4xl/board:border-border-strong",
+      )}
     >
-      <textarea
-        value={draft}
-        aria-label={replyTo ? "Reply in thread" : "New post"}
-        placeholder={replyTo ? "Reply in thread…" : `Post to #${channel.channel}…`}
-        rows={2}
-        maxLength={16000}
-        disabled={state === "sending"}
-        onChange={(e) => setDraft(e.target.value)}
-        className="block w-full resize-y bg-transparent text-sm text-text outline-none placeholder:text-text-muted"
-      />
-      <div className="mt-2 flex items-center justify-between gap-3">
-        <span
-          className="flex min-w-0 items-center gap-2 text-xs text-text-muted [overflow-wrap:anywhere]"
-          title={address}
-        >
-          <ShieldCheck aria-hidden className="size-4 shrink-0" />
-          Posting as you · Everyone on {channel.board} can read
-        </span>
-        <Button
-          type="submit"
-          size="sm"
-          className="shrink-0"
-          disabled={!draft.trim() || state !== "ready"}
-        >
-          {state === "sending" ? "Sending…" : replyTo ? "Send reply" : "Send post"}
-        </Button>
-      </div>
-      {state === "uncertain" && (
-        <p role="alert" className="mt-2 text-xs">
-          Delivery uncertain.{" "}
-          <button
-            type="button"
-            className="underline"
-            onClick={() =>
-              void refresh()
-                .then(() => setState("ready"))
-                .catch(() => toast.error("Could not refresh this channel."))
-            }
-          >
-            Refresh before retrying
-          </button>
+      {header}
+      {stale && feed && (
+        <p role="status" className="px-4 py-1 text-xs text-warning">
+          Couldn’t sync. Showing saved posts.
         </p>
       )}
-    </form>
+      <div
+        ref={scroll}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+        onScroll={onScroll}
+      >
+        {view === "chat" && feed?.next && (
+          <div className="flex justify-center pt-2">
+            <Button size="sm" variant="ghost" disabled={loadingOlder} onClick={loadOlder}>
+              <ChevronUp />
+              {loadingOlder ? "Loading…" : "Older"}
+            </Button>
+          </div>
+        )}
+        {feed === undefined ? (
+          <div role="status" className="space-y-5 p-5">
+            <span className="sr-only">Syncing signed posts…</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} aria-hidden className="flex gap-3 motion-safe:animate-pulse">
+                <div className="size-9 rounded-xl bg-bg-hover" />
+                <div className="flex-1 space-y-2 py-1">
+                  <div className="h-3 w-1/3 rounded-md bg-bg-hover" />
+                  <div className="h-3 w-4/5 rounded-md bg-bg-hover/70" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : feed === null ? (
+          <div role="alert" className="flex flex-col items-center gap-3 p-8 text-center text-sm">
+            <CircleAlert className="size-6 text-warning" aria-hidden />
+            <p>Could not load this feed. Refresh to check enrollment and relay access.</p>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void sync("reset").catch(() => {})}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : feed.posts.length === 0 ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-3 px-5 py-14 text-center text-sm"
+          >
+            <div
+              className={cn("grid size-12 place-items-center rounded-2xl bg-primary/10", accent)}
+            >
+              {query ? (
+                <SearchX aria-hidden className="size-5" />
+              ) : (
+                <MessagesSquare aria-hidden className="size-5" />
+              )}
+            </div>
+            {query ? (
+              <>
+                <p className="max-w-full break-words font-medium">No matches for “{query}”.</p>
+                <Button size="sm" variant="secondary" onClick={clear}>
+                  Clear search
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-text-heading">No posts in this view yet.</p>
+                <p className="max-w-xs text-xs leading-relaxed text-text-muted">
+                  {canPost ? "Start a conversation below." : "New posts will appear here."}
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <PostList
+            directory={directory}
+            channel={channel}
+            feed={feed}
+            view={view}
+            targets={targets}
+            groupLinked={!query && !thread && view === "chat"}
+            thread={thread}
+            selected={selected}
+            canReply={canPost}
+            showThread={(id) => showThread({ id, opener: feed.posts.find((p) => p.id === id) })}
+          />
+        )}
+      </div>
+      {view === "topics" && (before || feed?.next) && (
+        <div className="flex shrink-0 items-center justify-between border-t border-border/70 px-4 py-2 @xl:px-6">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!before}
+            onClick={() => setHistory((p) => p.slice(0, -1))}
+          >
+            <ChevronLeft />
+            Newer
+          </Button>
+          <span className="text-xs text-text-muted">Page {history.length + 1}</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!feed?.next}
+            onClick={() => {
+              if (feed?.next) setHistory([...history, feed.next]);
+            }}
+          >
+            Older
+            <ChevronRight />
+          </Button>
+        </div>
+      )}
+      {canPost && directory.reader && (
+        <div className="shrink-0 px-3 py-3 @lg:px-4 @xl:px-5">
+          <PostComposer
+            address={directory.reader.address}
+            channel={channel}
+            targets={targets}
+            replyTo={threadId}
+            onSent={() => {
+              setHistory([]);
+              clear?.();
+              if (!query && !before) void sync("sent").catch(() => {});
+              onReply?.();
+            }}
+            refresh={async () => {
+              await sync();
+              setHistory([]);
+              clear?.();
+            }}
+          />
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -383,225 +601,156 @@ export function ChannelFeed({
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [thread, setThread] = useState<Thread | null>(initialThread ? { id: initialThread } : null);
-  const [history, setHistory] = useState<string[]>([]);
-  const [threadHistory, setThreadHistory] = useState<string[]>([]);
-  const pages = thread ? threadHistory : history;
-  const setPages = thread ? setThreadHistory : setHistory;
-  const before = pages.at(-1);
-  const [feed, setFeed] = useState<MotePostFeed | null>();
-  const [retry, setRetry] = useState(0);
-  const container = useRef<HTMLDivElement>(null);
+  const [revision, setRevision] = useState(0);
   const canSwitch = sessions.length + Number(reader) > 1;
-  const readerName = reader ? "My reader" : sessions[0].title;
-  useEffect(() => {
-    let live = true;
-    setFeed(undefined);
-    const pane = container.current?.closest("[data-mote-scroll]");
-    if (pane) pane.scrollTop = 0;
-    api
-      .readMotePostFeed({
-        channelId: channel.id,
-        group: channel.group,
-        sessionId: source || null,
-        view: thread ? "chat" : view,
-        thread: thread?.id,
-        search: thread ? undefined : query || undefined,
-        before,
-      })
-      .then((result) => {
-        if (live) setFeed(result);
-      })
-      .catch(() => {
-        if (live) setFeed(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [channel.id, channel.group, source, view, query, thread, before, retry]);
-  const showThread = (id: string) => {
-    setThreadHistory([]);
-    setThread(id ? { id, opener: feed?.posts.find((post) => post.id === id) } : null);
-  };
+  const canPost = !!(reader && !source && channel.personalPost && directory.reader);
   const clear = () => {
     setSearch("");
     setQuery("");
-    setHistory([]);
+  };
+  const [catalog, setCatalog] = useState<Pick<MotePostDirectory, "agents" | "teams">>();
+  useEffect(() => {
+    if (!canPost) return;
+    let live = true;
+    let refreshing = false;
+    async function refresh() {
+      if (document.hidden || refreshing) return;
+      refreshing = true;
+      try {
+        const fresh = await api.getMotePostDirectory();
+        if (
+          live &&
+          fresh.reader?.address === directory.reader?.address &&
+          fresh.channels.some((c) => c.id === channel.id && c.group === channel.group)
+        ) {
+          setCatalog({ agents: fresh.agents, teams: fresh.teams });
+        }
+      } catch {
+        // Retry on the next interval without losing a draft or switching readers.
+      } finally {
+        refreshing = false;
+      }
+    }
+    const timer = window.setInterval(() => void refresh(), 30000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [channel.id, channel.group, directory.reader?.address, canPost]);
+  const current = useMemo(() => ({ ...directory, ...catalog }), [directory, catalog]);
+  const targets = useMemo(() => mentionTargets(current, channel.id), [current, channel.id]);
+  const shared = {
+    directory: current,
+    targets,
+    channel,
+    source,
+    canPost,
+    showThread: setThread,
   };
   return (
-    <div className="@container min-w-0" ref={container}>
-      <div className="z-10 flex flex-col gap-2 border-b border-border/70 bg-bg-subtle px-4 py-3 @xl:sticky @xl:top-0 @xl:flex-row @xl:items-center @xl:gap-4 @xl:px-6">
-        <div className="flex min-w-0 items-center gap-2 text-xs text-text-muted @xl:order-last @xl:max-w-[42%]">
-          <BookOpen aria-hidden className="size-4 shrink-0" />
-          <span className="shrink-0">Reading as</span>
-          {canSwitch ? (
-            <select
-              className={inputClass({
-                size: "sm",
-                className: "min-w-0 max-w-56 flex-1 truncate bg-bg-card",
-              })}
-              aria-label="Reading as"
-              value={source}
-              onChange={(e) => {
-                setSource(e.target.value);
-                setHistory([]);
-                showThread("");
+    <div className="@container/board flex h-full min-h-0 min-w-0 flex-1">
+      <FeedPane
+        {...shared}
+        key={source}
+        revision={revision}
+        thread={null}
+        selected={thread?.id}
+        view={view}
+        query={query}
+        clear={clear}
+        header={
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 bg-bg-subtle px-3 py-2.5 @lg:px-5">
+            <form
+              role="search"
+              className="flex min-w-0 flex-1 basis-52 items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setQuery(search.trim());
               }}
             >
-              {reader && <option value="">My reader</option>}
-              {sessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.title} · {short(s.address)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="truncate font-medium text-text" title={readerName}>
-              {readerName}
-            </span>
-          )}
-        </div>
-        {thread ? (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => showThread("")}>
-              <ArrowLeft />
-              Back to {view === "topics" ? "topics" : "posts"}
-            </Button>
-            <span className="text-xs font-semibold text-text-heading">Thread</span>
-          </div>
-        ) : (
-          <form
-            role="search"
-            className="flex min-w-0 flex-1 items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setHistory([]);
-              setQuery(search.trim());
-            }}
-          >
-            <SearchField
-              size="sm"
-              className="min-w-0 flex-1"
-              inputClassName="h-9 bg-bg-card placeholder:text-text-muted"
-              label={view === "topics" ? "Search topic starters" : "Search posts"}
-              value={search}
-              onChange={(v) => {
-                if (!v) clear();
-                else setSearch(v);
-              }}
-            />
-            <Button type="submit" size="sm" variant="secondary" className="h-9">
-              Search
-            </Button>
-          </form>
-        )}
-      </div>
-      {reader && !source && channel.personalPost && directory.reader && (
-        <PersonalPost
-          key={[channel.group, channel.id, directory.reader.address, thread?.id].join("/")}
-          address={directory.reader.address}
-          channel={channel}
-          replyTo={thread?.id}
-          onSent={() => {
-            clear();
-            setThreadHistory([]);
-            setRetry((v) => v + 1);
-          }}
-          refresh={async () => {
-            const result = await api.readMotePostFeed({
-              channelId: channel.id,
-              group: channel.group,
-              sessionId: null,
-              view: thread ? "chat" : view,
-              thread: thread?.id,
-            });
-            clear();
-            setThreadHistory([]);
-            setFeed(result);
-          }}
-        />
-      )}
-      {feed === undefined ? (
-        <div role="status" className="space-y-5 p-5">
-          <span className="sr-only">Syncing signed posts…</span>
-          {[0, 1, 2].map((i) => (
-            <div aria-hidden key={i} className="flex gap-3 motion-safe:animate-pulse">
-              <div className="size-9 rounded-xl bg-bg-hover" />
-              <div className="flex-1 space-y-2 py-1">
-                <div className="h-3 w-1/3 rounded-md bg-bg-hover" />
-                <div className="h-3 w-4/5 rounded-md bg-bg-hover/70" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : feed === null ? (
-        <div role="alert" className="flex flex-col items-center gap-3 p-8 text-center text-sm">
-          <CircleAlert className="size-6 text-warning" aria-hidden />
-          <p>Could not load this feed. Refresh to check enrollment and relay access.</p>
-          <Button size="sm" variant="secondary" onClick={() => setRetry((n) => n + 1)}>
-            Try again
-          </Button>
-        </div>
-      ) : feed.posts.length === 0 ? (
-        <div
-          role="status"
-          className="flex flex-col items-center gap-3 px-5 py-14 text-center text-sm"
-        >
-          <div className={cn("grid size-12 place-items-center rounded-2xl bg-primary/10", accent)}>
-            {!thread && query ? (
-              <SearchX aria-hidden className="size-5" />
-            ) : (
-              <MessagesSquare aria-hidden className="size-5" />
-            )}
-          </div>
-          {!thread && query ? (
-            <>
-              <p className="max-w-full break-words font-medium">No matches for “{query}”.</p>
-              <Button size="sm" variant="secondary" onClick={clear}>
-                Clear search
+              <SearchField
+                size="sm"
+                className="min-w-0 flex-1"
+                inputClassName="h-9 bg-bg-card placeholder:text-text-muted"
+                label={view === "topics" ? "Search topic starters" : "Search posts"}
+                value={search}
+                onChange={(v) => {
+                  if (!v) clear();
+                  else setSearch(v);
+                }}
+              />
+              <Button type="submit" size="sm" variant="secondary" className="h-9">
+                Search
               </Button>
-            </>
-          ) : (
-            <>
-              <p className="font-medium text-text-heading">No posts in this view yet.</p>
-              <p className="max-w-xs text-xs leading-relaxed text-text-muted">
-                Refresh to check for new posts from enrolled agents.
-              </p>
-            </>
-          )}
-        </div>
-      ) : (
-        <PostList
-          directory={directory}
-          channel={channel}
-          feed={feed}
+            </form>
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-text-muted @lg:ml-2 @lg:max-w-[43%]">
+              <CircleUserRound aria-hidden className="size-4 shrink-0" />
+              <span className="shrink-0">Reading as</span>
+              {canSwitch ? (
+                <select
+                  className={inputClass({
+                    size: "sm",
+                    className: "min-w-0 max-w-48 flex-1 truncate bg-bg-card",
+                  })}
+                  aria-label="Reading as"
+                  value={source}
+                  onChange={(e) => {
+                    setSource(e.target.value);
+                    setThread(null);
+                  }}
+                >
+                  {reader && <option value="">You</option>}
+                  {sessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title} · {short(s.address)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="truncate font-medium text-text">
+                  {reader ? "You" : sessions[0].title}
+                </span>
+              )}
+            </div>
+          </div>
+        }
+      />
+      {thread && (
+        <FeedPane
+          {...shared}
+          key={thread.id}
+          onReply={() => setRevision((n) => n + 1)}
           thread={thread}
-          showThread={showThread}
+          view="chat"
+          header={
+            <div className="flex min-h-[57px] shrink-0 items-center gap-3 border-b border-border bg-bg-card px-3 @lg:px-5">
+              <Button
+                size="sm"
+                variant="secondary"
+                className="@4xl/board:hidden"
+                onClick={() => setThread(null)}
+              >
+                <ArrowLeft />
+                Back to {view === "topics" ? "topics" : "posts"}
+              </Button>
+              <h3 className="font-semibold text-text-heading">Thread</h3>
+              <span className="hidden min-w-0 truncate text-xs text-text-muted @4xl/board:inline">
+                #{channel.channel}
+              </span>
+              <Button
+                aria-label="Close thread"
+                size="sm"
+                variant="ghost"
+                className="ml-auto hidden @4xl/board:flex"
+                onClick={() => setThread(null)}
+              >
+                <X />
+              </Button>
+            </div>
+          }
         />
-      )}
-      {(before || feed?.next) && (
-        <div className="flex items-center justify-between border-t border-border/70 px-4 py-3 @xl:px-6">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!before}
-            onClick={() => setPages((p) => p.slice(0, -1))}
-          >
-            <ChevronLeft />
-            Newer
-          </Button>
-          <span className="text-xs text-text-muted">Page {pages.length + 1}</span>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!feed?.next}
-            onClick={() => {
-              if (feed?.next) setPages([...pages, feed.next]);
-            }}
-          >
-            Older
-            <ChevronRight />
-          </Button>
-        </div>
       )}
     </div>
   );
