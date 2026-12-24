@@ -11,7 +11,7 @@ import { HelpMenu } from "./help-menu";
 import { useTheme, type Theme } from "./theme-provider";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { displayableImageUrl } from "@/lib/offline-ui";
+import { AvatarImage } from "@/components/ui/avatar-image";
 
 const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: "light", label: "Light", icon: Sun },
@@ -53,7 +53,6 @@ export function UserMenu({
   // Render even before the user fetch resolves (or if it fails): the menu
   // holds the theme switch and sign-out, so it must never disappear.
   const displayName = user?.displayName ?? "Account";
-  const avatarUrl = displayableImageUrl(user?.avatarUrl);
   const email = user?.email ?? "";
 
   return (
@@ -81,13 +80,15 @@ export function UserMenu({
           open ? "bg-bg-hover text-text-heading" : "hover:bg-bg-hover",
         )}
       >
-        {avatarUrl ? (
-          <img src={avatarUrl} alt="" className="w-7 h-7 rounded-full shrink-0" />
-        ) : (
-          <div className="w-7 h-7 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
-            <User className="w-3.5 h-3.5 text-primary" />
-          </div>
-        )}
+        <AvatarImage
+          url={user?.avatarUrl}
+          className="w-7 h-7 rounded-full shrink-0"
+          fallback={
+            <div className="w-7 h-7 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
+              <User className="w-3.5 h-3.5 text-primary" />
+            </div>
+          }
+        />
         <div className="flex-1 min-w-0">
           <p className="text-xs font-medium truncate">{displayName}</p>
           {email && <p className="text-[10px] text-text-muted truncate">{email}</p>}
@@ -105,13 +106,15 @@ export function UserMenu({
           className="absolute z-[60] bottom-full left-0 mb-2 w-72 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-bg-card shadow-xl"
         >
           <div className="flex items-center gap-3 border-b border-border bg-bg-subtle/70 px-4 py-3">
-            {avatarUrl ? (
-              <img src={avatarUrl} alt="" className="h-9 w-9 shrink-0 rounded-xl" />
-            ) : (
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                <User className="h-4 w-4" />
-              </span>
-            )}
+            <AvatarImage
+              url={user?.avatarUrl}
+              className="h-9 w-9 shrink-0 rounded-xl"
+              fallback={
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <User className="h-4 w-4" />
+                </span>
+              }
+            />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-text-heading">{displayName}</p>
               <p className="truncate text-xs text-text-muted">{email || "Account preferences"}</p>

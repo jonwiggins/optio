@@ -35,6 +35,7 @@ const mockGetClaudeAuthToken = vi.fn<() => { available: boolean; token?: string;
 const mockInvalidateCredentialsCache = vi.fn();
 const mockInvalidateUsageCache = vi.fn();
 const mockListEnabledProviders = vi.fn().mockResolvedValue([]);
+const mockAccessDecision = vi.fn();
 let mockDomainDecision = "allowed";
 vi.mock("../services/auth-service.js", () => ({
   getClaudeAuthToken: () => mockGetClaudeAuthToken(),
@@ -74,7 +75,10 @@ vi.mock("../services/sign-in-config-service.js", () => ({
   SIGN_IN_PROVIDERS: ["google", "github", "gitlab", "oidc", "ldap"],
   completeSignIn: (...args: unknown[]) => mockCompleteSignIn(...args),
   domainDecision: () => mockDomainDecision,
-  accessDecision: () => mockDomainDecision,
+  accessDecision: (...args: unknown[]) => {
+    mockAccessDecision(...args);
+    return mockDomainDecision;
+  },
   isDeploymentAdmin: async () => deploymentAdmin,
   hasDeploymentAdmin: async () => designatedAdminExists,
   isFoundingWorkspaceAdmin: async () => foundingAdmin,
@@ -1216,6 +1220,23 @@ describe("remaining sign-in and credential access boundaries", () => {
     );
     const res = await app.inject({ url: "/api/auth/google/callback?state=domain-check&code=c" });
     expect(res.headers.location).toContain("error=unverified_email");
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+  it("checks the account against the saved domains and accounts", async () => {
+    mockDomainDecision = "email_not_allowed";
+    const saved = { allowedDomains: ["acme.test"], allowedEmails: ["me@gmail.com"] };
+    mockResolveProviderConfig.mockResolvedValue(saved);
+    redisStore.set(
+      "oauth_state:account-check",
+      JSON.stringify({ provider: "google", browserChallenge }),
+    );
+    const res = await app.inject({ url: "/api/auth/google/callback?state=account-check&code=c" });
+    mockResolveProviderConfig.mockResolvedValue(null);
+    expect(mockAccessDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ email: "attacker@elsewhere.test" }),
+      expect.objectContaining(saved),
+    );
+    expect(res.headers.location).toContain("error=email_not_allowed");
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
   it("only offers setup when authentication is enabled and no provider is configured", async () => {
