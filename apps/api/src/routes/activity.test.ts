@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -213,7 +213,9 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
     const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
     expect(params).toContain("ws-A");
     // Anyone can create a workspace and be its admin: that is not enough.
-    expect(text.toLowerCase()).not.toContain("workspace_id is null");
+    expect(text.toLowerCase()).toContain("oa.workspace_id = $");
+    expect(text.toLowerCase()).not.toContain("or oa.workspace_id is null");
+    expect(text.toLowerCase()).toContain("not (oa.workspace_id is null and");
   });
 
   it("lets a deployment admin additionally see the deployment's own actions", async () => {
@@ -231,7 +233,7 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
 
     const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
     expect(params).toContain("ws-A");
-    expect(text.toLowerCase()).toContain("workspace_id is null");
+    expect(text.toLowerCase()).toContain("or oa.workspace_id is null");
   });
 
   it("does not leak another workspace's data: bound workspace is the caller's", async () => {
@@ -249,6 +251,105 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
     // The only workspace ever bound is the caller's — workspace B is unreachable.
     expect(params).toContain("ws-A");
     expect(params).not.toContain("ws-B");
+  });
+
+  it("checks every action against the caller as viewer, admins included", async () => {
+    for (const workspaceRole of ["member", "admin"] as const) {
+      mockDbExecute.mockReset();
+      mockDbExecute
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ total: 0 }])
+        .mockResolvedValueOnce([]);
+      const app = await buildRouteTestApp(activityRoutes, {
+        user: { id: "u-A", workspaceId: "ws-A", workspaceRole },
+      });
+      const res = await app.inject({ method: "GET", url: "/api/activity?type=action" });
+      await app.close();
+      expect(res.statusCode).toBe(200);
+
+      // The rows, the total and the per-type stats all read the same scoped
+      // set: a private entry can't show up as a count either.
+      expect(mockDbExecute).toHaveBeenCalledTimes(3);
+      for (const [query] of mockDbExecute.mock.calls) {
+        const { text, params } = compile(query);
+        // Private Job and connection entries: the recorded audience and the
+        // resource's current owner, both bound to the caller.
+        expect(text).toContain(`"oa".audience IN ('shared', `);
+        expect(text).toContain("work_definitions");
+        expect(text).toContain("connections");
+        expect(params.filter((p) => p === "u-A")).toHaveLength(3);
+        expect(params).toContain("ws-A");
+      }
+    }
+  });
+
+  it("keeps the viewer check on the caller when a filter names another actor", async () => {
+    mockDbExecute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }])
+      .mockResolvedValueOnce([]);
+    const other = "550e8400-e29b-41d4-a716-446655440000";
+    const app = await buildRouteTestApp(activityRoutes, {
+      user: { id: "u-A", workspaceId: "ws-A", workspaceRole: "admin" },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: `/api/activity?type=action&userId=${other}`,
+    });
+    await app.close();
+    expect(res.statusCode).toBe(200);
+
+    const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
+    expect(text).toContain("oa.user_id = ");
+    // The filter adds one bound value; the three viewer checks stay the caller's.
+    expect(params.filter((p) => p === other)).toHaveLength(1);
+    expect(params.filter((p) => p === "u-A")).toHaveLength(3);
+  });
+
+  it("asks nothing of the database when a member requests only admin sources", async () => {
+    const app = await buildRouteTestApp(activityRoutes, {
+      user: { id: "u-A", workspaceId: "ws-A", workspaceRole: "member" },
+    });
+    for (const type of ["infra_event", "auth_event"]) {
+      const res = await app.inject({ method: "GET", url: `/api/activity?type=${type}` });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({
+        items: [],
+        total: 0,
+        stats: { actions: 0, taskEvents: 0, authEvents: 0, infraEvents: 0 },
+      });
+    }
+    await app.close();
+    expect(mockDbExecute).not.toHaveBeenCalled();
+  });
+
+  it("scopes a workspace admin's pod events to their workspace, a deployment admin's to it or none", async () => {
+    const podScope = async (deploymentAdmin: boolean) => {
+      mockDbExecute.mockReset();
+      mockDbExecute
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ total: 0 }])
+        .mockResolvedValueOnce([]);
+      mockIsDeploymentAdmin.mockResolvedValueOnce(deploymentAdmin);
+      const app = await buildRouteTestApp(activityRoutes, {
+        user: { id: "u-A", workspaceId: "ws-A", workspaceRole: "admin" },
+      });
+      const res = await app.inject({ method: "GET", url: "/api/activity?type=infra_event" });
+      await app.close();
+      expect(res.statusCode).toBe(200);
+      return compile(mockDbExecute.mock.calls[0][0]);
+    };
+
+    const workspaceAdmin = await podScope(false);
+    expect(workspaceAdmin.text).toContain("pod_health_events");
+    expect(workspaceAdmin.text).toContain("phe.workspace_id = ");
+    expect(workspaceAdmin.text.toLowerCase()).not.toContain("is null");
+    expect(workspaceAdmin.params).toContain("ws-A");
+
+    const deploymentAdmin = await podScope(true);
+    expect(deploymentAdmin.text).toContain("phe.workspace_id = ");
+    expect(deploymentAdmin.text.toLowerCase()).toContain("phe.workspace_id is null");
+    expect(deploymentAdmin.params).toContain("ws-A");
   });
 
   it("strips secret-bearing params from the response, keeping only allowlisted keys", async () => {
@@ -303,5 +404,54 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
     expect(res.statusCode).toBe(403);
     // Never touched the database.
     expect(mockDbExecute).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/activity — auth disabled (local development)", () => {
+  const dialect = new PgDialect();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.OPTIO_AUTH_DISABLED = "true";
+  });
+
+  afterEach(() => {
+    delete process.env.OPTIO_AUTH_DISABLED;
+  });
+
+  it("leaves the operator's feed unscoped and unfiltered by owner", async () => {
+    mockDbExecute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }])
+      .mockResolvedValueOnce([]);
+    const app = await buildRouteTestApp(activityRoutes, { user: null });
+    const res = await app.inject({ method: "GET", url: "/api/activity" });
+    await app.close();
+    expect(res.statusCode).toBe(200);
+
+    const q = dialect.sqlToQuery(mockDbExecute.mock.calls[0][0] as SQL);
+    // Every source, no workspace predicate, no audience predicate.
+    for (const table of ["optio_actions", "task_events", "auth_events", "pod_health_events"]) {
+      expect(q.sql).toContain(table);
+    }
+    expect(q.sql).not.toContain("workspace_id");
+    expect(q.sql).not.toContain("audience");
+  });
+
+  it("still scopes someone who is signed in", async () => {
+    mockDbExecute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }])
+      .mockResolvedValueOnce([]);
+    const app = await buildRouteTestApp(activityRoutes, {
+      user: { id: "u-A", workspaceId: "ws-A", workspaceRole: "member" },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/activity?type=action" });
+    await app.close();
+    expect(res.statusCode).toBe(200);
+
+    const q = dialect.sqlToQuery(mockDbExecute.mock.calls[0][0] as SQL);
+    expect(q.sql).toContain(`"oa".audience IN ('shared', `);
+    expect(q.params).toContain("u-A");
   });
 });

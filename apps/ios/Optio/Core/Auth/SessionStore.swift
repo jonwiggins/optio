@@ -66,7 +66,7 @@ final class SessionStore {
     /// App-wide `/ws/events` fan-out; started on sign-in, stopped on sign-out.
     let events: EventHub
 
-    private var verifyingToken = false
+    private var verifyingGeneration: Int?
 
     init() {
         events = EventHub(api: api)
@@ -79,16 +79,11 @@ final class SessionStore {
     }
 
     private func verifyTokenStillValid() async {
-        guard !verifyingToken, phase == .signedIn else { return }
-        verifyingToken = true
-        defer { verifyingToken = false }
-        do {
-            user = try await api.currentUser()
-        } catch let error as APIError where error.isUnauthorized {
-            if let id = activeServer?.id { removeServer(id) }
-        } catch {
-            // Network or other failure: keep the session.
-        }
+        guard phase == .signedIn, verifyingGeneration != generation else { return }
+        let current = generation
+        verifyingGeneration = current
+        defer { if verifyingGeneration == current { verifyingGeneration = nil } }
+        await refreshUser()
     }
 
     // MARK: - Restore
@@ -163,6 +158,7 @@ final class SessionStore {
     private func activate(_ profile: ServerProfile, token: String) {
         ServerRegistry.activeId = profile.id
         activeServer = profile
+        switching = false
         workspaceId = profile.workspaceId
         api.configure(baseURL: profile.url, token: token, workspaceId: profile.workspaceId)
         reloadRegistry()
@@ -206,20 +202,15 @@ final class SessionStore {
     /// Switches the whole app to another paired server. No-op for the active one.
     func switchTo(_ id: String) async {
         guard id != activeServer?.id, let profile = ServerRegistry.profile(id), let token = ServerRegistry.token(for: id) else { return }
-        switching = true
-        defer { switching = false }
         events.stop()
         user = nil
         activate(profile, token: token)
         generation += 1
         events.start()
-        do {
-            user = try await api.currentUser()
-        } catch let error as APIError where error.isUnauthorized {
-            removeServer(id)
-        } catch {
-            // Unreachable: stay on it; screens show their own retry.
-        }
+        switching = true
+        let current = generation
+        await refreshUser()
+        if generation == current { switching = false }
     }
 
     /// Renames / recolours a server, edits its address or workspace override. A new
@@ -257,6 +248,7 @@ final class SessionStore {
         } else {
             api.configure(baseURL: nil, token: nil, workspaceId: nil)
             activeServer = nil
+            switching = false
             workspaceId = nil
             phase = .signedOut
         }
@@ -273,7 +265,18 @@ final class SessionStore {
     }
 
     func refreshUser() async {
-        user = try? await api.currentUser()
+        // A late identity response belongs to the server that was queried.
+        // An old 401 must never remove the newly selected server.
+        guard let id = activeServer?.id else { return }
+        let current = generation
+        do {
+            let identity = try await api.currentUser()
+            if current == generation, id == activeServer?.id { user = identity }
+        } catch let error as APIError where error.isUnauthorized {
+            if current == generation, id == activeServer?.id { removeServer(id) }
+        } catch {
+            // Preserve the last known role during a temporary network failure.
+        }
     }
 
     /// A throwaway client for another paired server (notification actions, cross-server

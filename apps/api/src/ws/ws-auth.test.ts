@@ -387,7 +387,7 @@ describe("cookie auth and the upgrade's Origin (CSWSH)", () => {
     ["an allowed origin", "https://web.example.com"],
   ])("accepts the cookie from %s", async (_name, origin) => {
     const socket = createMockSocket();
-    expect(await authenticateWs(socket as any, req(origin))).toEqual(user);
+    expect(await authenticateWs(socket, req(origin))).toEqual(user);
     expect(mockValidateSession).toHaveBeenCalledWith("abc123");
   });
 
@@ -397,7 +397,7 @@ describe("cookie auth and the upgrade's Origin (CSWSH)", () => {
     ["an opaque Origin", "null"],
   ])("ignores the cookie from %s", async (_name, origin) => {
     const socket = createMockSocket();
-    expect(await authenticateWs(socket as any, req(origin))).toBeNull();
+    expect(await authenticateWs(socket, req(origin))).toBeNull();
     expect(mockValidateSession).not.toHaveBeenCalled();
     expect(socket.close).toHaveBeenCalledWith(4403, "Origin not allowed");
   });
@@ -405,7 +405,7 @@ describe("cookie auth and the upgrade's Origin (CSWSH)", () => {
   it("rejects a hostile Origin even with a protocol token", async () => {
     mockValidateWsToken.mockResolvedValue(user);
     const socket = createMockSocket();
-    expect(await authenticateWs(socket as any, req("https://evil.example.net", "t"))).toBeNull();
+    expect(await authenticateWs(socket, req("https://evil.example.net", "t"))).toBeNull();
     expect(mockValidateWsToken).not.toHaveBeenCalled();
     expect(socket.close).toHaveBeenCalledWith(4403, "Origin not allowed");
     expect(mockValidateSession).not.toHaveBeenCalled();

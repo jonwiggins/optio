@@ -47,7 +47,7 @@ export function linkAccountsByEmailEnabled(env: NodeJS.ProcessEnv = process.env)
  * The account a provider identity already belongs to: its own row, else the
  * account a linked identity (`user_identities`) points at — one query.
  */
-async function findAccountByIdentity(
+export async function findAccountByIdentity(
   provider: string,
   externalId: string,
 ): Promise<typeof users.$inferSelect | null> {
@@ -65,7 +65,7 @@ async function findAccountByIdentity(
 }
 
 /** Record that `provider`/`externalId` signs in to `userId` (idempotent). */
-async function linkIdentity(
+export async function linkIdentity(
   userId: string,
   provider: string,
   profile: Pick<OAuthUser, "externalId" | "email">,
@@ -95,10 +95,18 @@ async function linkIdentity(
 export async function createSession(
   provider: string,
   profile: OAuthUser,
-  opts: { linkByEmail?: boolean } = {},
+  opts: { linkByEmail?: boolean; claimAccount?: string | null } = {},
 ): Promise<{ token: string; user: SessionUser }> {
   const found = await findAccountByIdentity(provider, profile.externalId);
   let existing = found ? [found] : [];
+
+  if (existing.length === 0 && opts.claimAccount) {
+    const [claimed] = await db.select().from(users).where(eq(users.id, opts.claimAccount));
+    if (claimed) {
+      await linkIdentity(claimed.id, provider, profile);
+      existing = [claimed];
+    }
+  }
 
   const asserted = profile.emailVerifiedByProvider ?? profile.emailVerified;
   if (existing.length === 0 && opts.linkByEmail && asserted && profile.email) {
@@ -113,6 +121,7 @@ export async function createSession(
     }
   }
 
+  if (existing[0]?.disabledAt) throw new Error("Account is disabled");
   let user: (typeof existing)[0];
 
   if (existing.length > 0) {
@@ -226,6 +235,7 @@ export async function validateSession(token: string): Promise<SessionUser | null
       userId: users.id,
       provider: users.provider,
       email: users.email,
+      disabledAt: users.disabledAt,
       displayName: users.displayName,
       username: users.username,
       avatarUrl: users.avatarUrl,
@@ -239,6 +249,7 @@ export async function validateSession(token: string): Promise<SessionUser | null
   if (rows.length === 0) return null;
 
   const row = rows[0];
+  if (row.disabledAt) return null;
 
   // Constant-time comparison of token hash (defense-in-depth)
   if (!timingSafeEqual(Buffer.from(row.tokenHash), Buffer.from(tokenHash))) return null;
@@ -335,6 +346,7 @@ export async function validateWsToken(token: string): Promise<SessionUser | null
       userId: users.id,
       provider: users.provider,
       email: users.email,
+      disabledAt: users.disabledAt,
       displayName: users.displayName,
       username: users.username,
       avatarUrl: users.avatarUrl,
@@ -346,6 +358,7 @@ export async function validateWsToken(token: string): Promise<SessionUser | null
 
   if (rows.length === 0) return null;
 
+  if (rows[0].disabledAt) return null;
   const user = userFromLogin(rows[0]);
   if (entry.loginSessionId) logins.set(user, entry.loginSessionId);
   return user;

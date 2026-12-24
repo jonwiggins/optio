@@ -329,7 +329,7 @@ web:
           </thead>
           <tbody className="divide-y divide-border/50">
             {[
-              ["imagePreset", "auto-detect", "Agent image: node, python, go, rust, full"],
+              ["imagePreset", "auto-detect", "Agent image: node, python, go, rust, dotnet, full"],
               ["defaultBranch", "main", "Branch to create worktrees from"],
               ["autoMerge", "false", "Auto-merge PRs when CI passes and review is approved"],
               ["autoResume", "true", "Auto-resume agent when reviewer requests changes"],

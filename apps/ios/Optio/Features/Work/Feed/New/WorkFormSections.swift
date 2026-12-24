@@ -367,6 +367,7 @@ struct WhereSection: View {
             ) { withAnimation(.snappy) { state.setWhere(.local) } }
 
             if state.isLocal { machineRows } else { podRows }
+            if F.offersMotePost(state.draft) { MotePostAccessRow(state: state) }
         } header: {
             FormSectionHeader("Where", question: "A pod, or your machine?", anchor: .where)
         } footer: {

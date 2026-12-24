@@ -6,7 +6,7 @@ import type {
 } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, inOrder, parseAllLines } from "./types.js";
 
 /**
  * Gemini CLI (`gemini -p ... --output-format stream-json`) outputs NDJSON events.
@@ -126,8 +126,8 @@ export class GeminiAdapter implements AgentAdapter {
 
   createResultParser(): AgentResultParser {
     // Extract the PR URL from anywhere in the output (its first mention)
-    const pr = firstMatch(
-      /https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
+    const pr = firstPrMatch(
+      /^https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
     );
     const parsed = this.logParser();
     return {
@@ -320,11 +320,19 @@ function isRawTextError(line: string): boolean {
     return true;
   }
   // Model not found
-  if (/model.*not found|model_not_found|does not exist|invalid.*model/i.test(line)) {
+  if (
+    /model_not_found|does not exist/i.test(line) ||
+    inOrder(line, "model", "not found") ||
+    inOrder(line, "invalid", "model")
+  ) {
     return true;
   }
   // Turn limit exceeded (exit code 53)
-  if (/turn.?limit|max.*turns|session.*turns/i.test(line)) {
+  if (
+    /turn.?limit/i.test(line) ||
+    inOrder(line, "max", "turns") ||
+    inOrder(line, "session", "turns")
+  ) {
     return true;
   }
   // Server errors

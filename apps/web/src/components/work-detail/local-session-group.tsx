@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, type ComponentProps, useEffect, useState } from "react";
+import { type ReactNode, type ComponentProps, useEffect, useLayoutEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { terminalWorkHref } from "@/lib/work-href";
@@ -68,7 +68,9 @@ export function LocalSessionGroup({
   const valid = !requested || (checked?.id === requested && checked.valid);
   const { split, layout } = parseSplit(params, primary ?? undefined);
 
-  useEffect(() => {
+  // Keep the rail in sync with the pane on its first visible frame, including
+  // when the requested attempt has just finished validation.
+  useLayoutEffect(() => {
     useWorkSession.setState({
       pathname,
       local: true,

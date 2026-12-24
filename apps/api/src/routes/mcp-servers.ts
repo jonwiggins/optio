@@ -1,3 +1,4 @@
+import { mcpEndpoint, mcpHeaders, refineMcpTransport } from "../schemas/mcp-transport.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -25,10 +26,15 @@ const scopeQuerySchema = z
 const createMcpServerSchema = z
   .object({
     name: z.string().min(1),
-    command: z.string().min(1).describe("Executable command the MCP server runs"),
+    command: z.string().min(1).optional().describe("Executable command the MCP server runs"),
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).optional().describe("Environment variable bag"),
     installCommand: z.string().optional().describe("Optional install step to run once"),
+    transport: z.enum(["stdio", "http"]).optional(),
+    url: mcpEndpoint.optional().describe("Streamable-HTTP endpoint (transport: http)"),
+    headers: mcpHeaders
+      .optional()
+      .describe("HTTP headers; values may be `${{SECRET_NAME}}` references"),
     repoUrl: z.string().optional().describe("Optional repo scope; empty means global"),
     enabled: z.boolean().optional(),
     owner: z
@@ -38,6 +44,7 @@ const createMcpServerSchema = z
         "Who it belongs to: the organization (`workspace`, the default) or the caller (`me`)",
       ),
   })
+  .superRefine(refineMcpTransport)
   .describe("Body for creating an MCP server");
 
 const updateMcpServerSchema = z
@@ -47,6 +54,9 @@ const updateMcpServerSchema = z
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).nullable().optional(),
     installCommand: z.string().nullable().optional(),
+    transport: z.enum(["stdio", "http"]).nullable().optional(),
+    url: mcpEndpoint.nullable().optional(),
+    headers: mcpHeaders.nullable().optional(),
     enabled: z.boolean().optional(),
   })
   .describe("Partial update to an MCP server");
@@ -156,7 +166,7 @@ export async function mcpServerRoutes(rawApp: FastifyInstance) {
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "mcp_server.create",
-        params: { name: req.body.name, command: req.body.command },
+        params: { name: req.body.name, transport: server.transport },
         result: { id: server.id },
         success: true,
       }).catch(() => {});
@@ -176,7 +186,12 @@ export async function mcpServerRoutes(rawApp: FastifyInstance) {
         tags: ["Repos & Integrations"],
         params: IdParamsSchema,
         body: updateMcpServerSchema,
-        response: { 200: ServerResponseSchema, 403: ErrorResponseSchema, 404: ErrorResponseSchema },
+        response: {
+          200: ServerResponseSchema,
+          400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+        },
       },
     },
     async (req, reply) => {
@@ -187,12 +202,25 @@ export async function mcpServerRoutes(rawApp: FastifyInstance) {
       if (!canChange(existing.ownerUserId, actor, actor.isAdmin, "edit")) {
         return reply.status(403).send({ error: changeRefusal(existing.ownerUserId, "MCP server") });
       }
+      const http = existing.transport === "http" || !!existing.url;
+      if (
+        (req.body.transport !== undefined && (req.body.transport === "http") !== http) ||
+        (http
+          ? req.body.url === null ||
+            req.body.command !== undefined ||
+            req.body.args !== undefined ||
+            req.body.installCommand != null ||
+            req.body.env != null
+          : req.body.url != null || req.body.headers != null)
+      ) {
+        return reply.status(400).send({ error: "Create a new MCP server to switch transports" });
+      }
       const server = await mcpService.updateMcpServer(id, req.body);
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
         action: "mcp_server.update",
-        params: { mcpServerId: id, ...req.body },
+        params: { mcpServerId: id, fields: Object.keys(req.body) },
         result: { id },
         success: true,
       }).catch(() => {});

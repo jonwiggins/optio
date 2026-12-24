@@ -10,7 +10,7 @@ const GIT_PLATFORMS = ["github", "gitlab", "codecommit"] as const;
 export const repoAddCommand = new Command("add")
   .description("Add a repository")
   .argument("<url>", "Repository URL")
-  .option("--preset <preset>", "Image preset (node, python, go, rust, full)")
+  .option("--preset <preset>", "Image preset (node, python, go, rust, dotnet, full)")
   .option("--branch <branch>", "Default branch")
   .addOption(
     new Option(

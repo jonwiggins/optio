@@ -19,3 +19,16 @@ final class APIClientTests: XCTestCase {
         XCTAssertNoThrow(try api.decoder.decode(Row.self, from: plain))
     }
 }
+
+extension APIClientTests {
+    func testRequestsFromDismissedScreensCancelAfterSignOut() async {
+        let api = APIClient()
+        api.configure(baseURL: nil, token: nil, workspaceId: nil)
+        do {
+            _ = try await api.currentUser()
+            XCTFail("A signed out client cannot fetch an identity")
+        } catch {
+            XCTAssertTrue(ErrorText.isCancellation(error))
+        }
+    }
+}

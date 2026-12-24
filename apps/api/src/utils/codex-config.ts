@@ -59,11 +59,15 @@ export function tomlKey(key: string): string {
 
 /**
  * The `config.toml` fragment declaring these MCP servers to Codex, in the
- * order given. Empty when there are none.
+ * order given. Empty when there are none. Stdio tables only: an http server
+ * has no command for Codex to run.
  */
-export function codexMcpConfigToml(servers: Record<string, CodexMcpServer>): string {
+export function codexMcpConfigToml(
+  servers: Record<string, CodexMcpServer | { type: "http"; url: string }>,
+): string {
   const lines: string[] = [];
   for (const [name, server] of Object.entries(servers)) {
+    if (!("command" in server)) continue;
     lines.push(`[mcp_servers.${tomlKey(name)}]`);
     lines.push(`command = ${tomlString(server.command)}`);
     lines.push(`args = [${server.args.map(tomlString).join(", ")}]`);

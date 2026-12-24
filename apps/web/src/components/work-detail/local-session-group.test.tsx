@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { LocalSessionGroup } from "./local-session-group";
@@ -31,7 +32,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 describe.each(["taskId", "workflowRunId"] as const)("Local %s", (parent) => {
-  function show(attempt: string | null, valid = true) {
+  function show(attempt: string | null, valid = true, onRender: () => void = vi.fn()) {
     state.path = parent === "taskId" ? "/work/run" : "/jobs/job/runs/run";
     state.params = new URLSearchParams({ split: extra, layout: "rows" });
     if (attempt) state.params.set("session", attempt);
@@ -41,14 +42,16 @@ describe.each(["taskId", "workflowRunId"] as const)("Local %s", (parent) => {
     ];
     state.get.mockResolvedValue({ terminal: { [parent]: valid ? "run" : "other" } });
     return render(
-      <LocalSessionGroup parent={parent} id="run" current={current}>
-        {(pane, picker) => (
-          <>
-            {picker}
-            <p>Primary {pane?.terminalId}</p>
-          </>
-        )}
-      </LocalSessionGroup>,
+      <Profiler id="local" onRender={onRender}>
+        <LocalSessionGroup parent={parent} id="run" current={current}>
+          {(pane, picker) => (
+            <>
+              {picker}
+              <p>Primary {pane?.terminalId}</p>
+            </>
+          )}
+        </LocalSessionGroup>
+      </Profiler>,
     );
   }
   it("opens the latest attempt and preserves the panes when selecting another", () => {
@@ -60,10 +63,16 @@ describe.each(["taskId", "workflowRunId"] as const)("Local %s", (parent) => {
     );
   });
   it("validates a pinned attempt and marks it active in the session rail", async () => {
-    show(old);
+    const activeAtCommit: (string | null)[] = [];
+    show(old, true, () => {
+      if (document.body.textContent?.includes("Primary " + old)) {
+        activeAtCommit.push(useWorkSession.getState().terminalId);
+      }
+    });
     expect(await screen.findByText("Primary " + old)).toBeVisible();
     expect(screen.getByText("Split " + extra)).toBeVisible();
     expect(useWorkSession.getState().terminalId).toEqual(old);
+    expect(activeAtCommit[0]).toBe(old);
   });
   it("refuses a foreign attempt and recovers to the current session", async () => {
     show(old, false);

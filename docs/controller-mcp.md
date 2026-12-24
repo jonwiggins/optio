@@ -143,23 +143,25 @@ are not copied into the audit.
 
 ## Tools
 
-| Tool                                           | Purpose                                                                                             |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `optio_context`                                | Identity, workspace, access and usage instructions                                                  |
-| `optio_list_work` / `optio_get_work`           | Discover work; inspect configuration, state, results, PR checks and usage                           |
-| `optio_list_repos`                             | Find configured repositories and default branches                                                   |
-| `optio_create_work` / `optio_update_work`      | Create work or replace a recurring definition's attributes                                          |
-| `optio_run_work`                               | Start an enabled recurring definition with template parameters                                      |
-| `optio_set_work_enabled`                       | Pause or enable future runs; existing runs finish                                                   |
-| `optio_list_triggers`                          | Inspect triggers, secrets omitted                                                                   |
-| `optio_set_schedule` / `optio_delete_schedule` | Add, update, pause or remove a cron schedule                                                        |
-| `optio_list_runs`                              | Prior task/Job runs, persistent-agent turns or PR-review runs and results                           |
-| `optio_get_run_logs`                           | Bounded, paginated run logs with optional text/type filters                                         |
-| `optio_list_agents`                            | Discover persistent agents and active task/Job agents, including runtime, address and delivery mode |
-| `optio_send_message`                           | Queue a direct message; wake a persistent recipient or place it in an active run’s inbox            |
-| `optio_get_session_history`                    | Read recent saved messages from your pod or Local conversations (interactive operators only)        |
-| `optio_send_session_message`                   | Continue an existing interactive conversation through its chat input (interactive operators only)   |
-| `optio_read_inbox`                             | Read your own or another visible agent’s inbox, including reply addresses                           |
+| Tool                                           | Purpose                                                                                                         |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `optio_context`                                | Identity, workspace, access and usage instructions                                                              |
+| `optio_list_work` / `optio_get_work`           | Discover work; inspect configuration, state, results, PR checks and usage                                       |
+| `optio_list_repos`                             | Find configured repositories and default branches                                                               |
+| `optio_create_work` / `optio_update_work`      | Create work or replace a recurring definition's attributes                                                      |
+| `optio_run_work`                               | Start an enabled recurring definition with template parameters                                                  |
+| `optio_set_work_enabled`                       | Pause or enable future runs; existing runs finish                                                               |
+| `optio_list_triggers`                          | Inspect triggers, secrets omitted                                                                               |
+| `optio_set_schedule` / `optio_delete_schedule` | Add, update, pause or remove a cron schedule                                                                    |
+| `optio_list_runs`                              | Prior task/Job runs, persistent-agent turns or PR-review runs and results                                       |
+| `optio_get_run_logs`                           | Bounded, paginated run logs with optional text/type filters                                                     |
+| `optio_list_agents`                            | Discover persistent agents and active task/Job agents, including runtime, address and delivery mode             |
+| `optio_send_message`                           | Queue a direct message; wake a persistent recipient or place it in an active run’s inbox                        |
+| `optio_list_subagents`                         | List native children in your pod or Local session with parent IDs, status and reported usage                    |
+| `optio_get_subagent_history`                   | Read one child’s saved output using the session ID and agent ID. Pass `nextAfter` as `after` for the next page. |
+| `optio_get_session_history`                    | Read recent saved messages from your pod or Local conversations (interactive operators only)                    |
+| `optio_send_session_message`                   | Continue an existing interactive conversation through its chat input (interactive operators only)               |
+| `optio_read_inbox`                             | Read your own or another visible agent’s inbox, including reply addresses                                       |
 
 Lists accept `limit` (1–100, default 25) and `offset`; follow `nextOffset`.
 Log lines mark truncation after 8000 characters. Responses are capped at

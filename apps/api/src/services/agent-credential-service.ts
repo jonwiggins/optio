@@ -36,6 +36,7 @@ import {
   retrieveSecretWithFallback,
   storeSecret,
 } from "./secret-service.js";
+import { noteSecretUse } from "./run-credentials.js";
 
 /**
  * Agent credentials: the sign-ins a piece of pod work can run with. The Who
@@ -603,6 +604,8 @@ export async function resolveCredentialForWork(
   if (!spec) {
     throw new AgentCredentialError(`${row.name} isn't a credential ${use.agentType} takes`);
   }
+  // Inside a run: which credential signed its agent in (never the value).
+  noteSecretUse(row, value, { agentCredential: true });
   return {
     id: secretCredentialId(row.id),
     secretName: row.name,

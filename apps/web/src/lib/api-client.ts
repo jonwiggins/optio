@@ -5,6 +5,9 @@ import type {
   SignInProviderTestResult,
   PublicSignInProvider,
 } from "@optio/shared";
+import type { RepoPolicyView, WorkspacePolicyView } from "./agent-policy-api";
+
+import type { AuditPage, AuditSettings } from "./audit";
 /**
  * All API requests are routed through the Next.js BFF proxy at /api/[...path].
  * The proxy reads the HttpOnly session cookie server-side and forwards it as a
@@ -46,6 +49,9 @@ import type {
   WorkSource,
   WorkSpec,
   WorkEnvironmentOptions,
+  MotePostChannel,
+  MotePostDirectory,
+  MotePostFeed,
   WorkLinkStatus,
 } from "@optio/shared";
 import type { ConfigApplyResult, ConfigStatus, ExportedManifest } from "@optio/shared";
@@ -85,7 +91,7 @@ function forgetStaleWorkspace(wsId: string): void {
   window.location.reload();
 }
 
-async function request<T>(path: string, opts?: RequestInit): Promise<T> {
+export async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { ...(opts?.headers as Record<string, string>) };
   if (opts?.body) {
     headers["Content-Type"] = "application/json";
@@ -164,6 +170,37 @@ export interface SignInProviderView {
  * names the variable; the app can't change it).
  */
 type DeploymentSettingSource = "app" | "environment" | "config";
+/** What to look for in the record of run credentials (Settings → Access → Credential use). */
+export interface CredentialUseQuery {
+  /** A pasted value: matched by fingerprint on the server, never stored. */
+  value?: string;
+  fingerprint?: string;
+  name?: string;
+  credentialId?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}
+
+/** One credential a run was given: identities only, never a value. */
+export interface CredentialUse {
+  id: string;
+  runKind: "task" | "job-run" | "review" | "agent-turn" | "session" | string;
+  runId: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  userId: string | null;
+  userName: string | null;
+  userEmail: string | null;
+  repoUrl: string | null;
+  kind: string;
+  scope: string;
+  name: string;
+  credentialId: string | null;
+  host: string | null;
+  fingerprint: string | null;
+  usedAt: string;
+}
 
 /** An on / off deployment behaviour (Settings → Access). */
 interface DeploymentSwitch {
@@ -197,6 +234,15 @@ export interface AccountCredentials {
   apiKeys: ApiKeySummary[];
 }
 
+/** One shared git token allowlist entry: a workspace (by slug) and a repo pattern. */
+export interface SharedGitTokenRule {
+  workspace: string;
+  pattern: string;
+}
+
+/** The deployment's git token only for allowed repos (off by default), and the allowlist. */
+export type SharedGitTokenSettings = DeploymentSwitch & { repos: SharedGitTokenRule[] };
+
 export interface DeploymentSettings {
   remoteWorkspaces?: DeploymentSwitch;
   workspaceCreation: {
@@ -214,6 +260,8 @@ export interface DeploymentSettings {
   deploymentAdminsAllWorkspaces?: DeploymentSwitch;
   /** Days to keep logs, transcripts and prompts (null = keep forever). */
   runRetention?: DeploymentLimit;
+  /** Automatic merging needs the checkbox and a confirmation (off by default). */
+  mergeConfirmation?: DeploymentSwitch;
   canEdit: boolean;
   mayCreateWorkspace: boolean;
 }
@@ -226,6 +274,28 @@ export interface WorkspaceDeploymentAdminRow {
   avatarUrl: string | null;
   /** Their own membership role there; null when they aren't a member. */
   membershipRole: "admin" | "member" | "viewer" | null;
+}
+
+/** Whether a deployment admin has paused all agent work (Settings → Access → Agent work). */
+export interface AgentWorkPause {
+  paused: boolean;
+  reason: string | null;
+  pausedAt: string | null;
+  pausedBy: { id: string; name: string | null } | null;
+  /** The pause came with "Stop everything". */
+  stopped: boolean;
+  canEdit: boolean;
+}
+
+/** What "Stop everything" cancelled. */
+export interface AgentWorkStopCounts {
+  tasks: number;
+  jobRuns: number;
+  reviews: number;
+  agents: number;
+  sessions: number;
+  terminals: number;
+  skipped: number;
 }
 
 export interface DeploymentAdmin {
@@ -279,6 +349,7 @@ export const api = {
     cliKeyMaxDays?: number | null;
     deploymentAdminsAllWorkspaces?: boolean | null;
     runRetentionDays?: number | null;
+    mergeConfirmation?: boolean | null;
   }) =>
     request<DeploymentSettings>("/api/deployment-settings", {
       method: "PUT",
@@ -303,6 +374,61 @@ export const api = {
       `/api/admin/users/${encodeURIComponent(userId)}/api-keys/${encodeURIComponent(keyId)}`,
       { method: "DELETE" },
     ),
+
+  getAgentWorkPause: () => request<AgentWorkPause>("/api/agent-work/pause"),
+  setAgentWorkPause: (data: { paused: boolean; reason?: string }) =>
+    request<AgentWorkPause>("/api/agent-work/pause", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  stopAllAgentWork: (reason: string) =>
+    request<AgentWorkPause & { cancelled: AgentWorkStopCounts }>("/api/agent-work/stop", {
+      method: "POST",
+      body: JSON.stringify({ reason, confirmStop: true }),
+    }),
+  searchCredentialUse: (query: CredentialUseQuery) =>
+    request<{ rows: CredentialUse[]; truncated: boolean; fingerprint: string | null }>(
+      "/api/credential-use/search",
+      { method: "POST", body: JSON.stringify(query) },
+    ),
+  /** The same search as CSV text. */
+  exportCredentialUse: async (query: CredentialUseQuery): Promise<string> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const wsId = getWorkspaceId();
+    if (wsId) headers["x-workspace-id"] = wsId;
+    const res = await fetch("/api/credential-use/export", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(query),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `API error: ${res.status}`);
+    }
+    return res.text();
+  },
+  getSharedGitToken: () =>
+    request<SharedGitTokenSettings>("/api/deployment-settings/shared-git-token"),
+  updateSharedGitToken: (data: { restricted?: boolean | null; repos?: SharedGitTokenRule[] }) =>
+    request<SharedGitTokenSettings>("/api/deployment-settings/shared-git-token", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  // Agent policy (docs/agent-policy.md)
+  getAgentPolicy: () => request<WorkspacePolicyView>("/api/agent-policy"),
+  setAgentPolicy: (data: { builtInRules?: boolean; denyRules?: string[] }) =>
+    request<WorkspacePolicyView>("/api/agent-policy", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  getRepoAgentPolicy: (repoId: string) =>
+    request<RepoPolicyView>(`/api/repos/${encodeURIComponent(repoId)}/agent-policy`),
+  setRepoAgentPolicy: (repoId: string, data: { denyRules: string[] }) =>
+    request<RepoPolicyView>(`/api/repos/${encodeURIComponent(repoId)}/agent-policy`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
 
   // Tasks
   listTasks: (params?: { state?: string; limit?: number; offset?: number }) => {
@@ -1216,6 +1342,30 @@ export const api = {
       body: JSON.stringify(data),
     }),
   // OAuth / User Auth
+  listDiscoverableWorkspaces: () =>
+    request<{
+      workspaces: Array<{
+        id: string;
+        name: string;
+        slug: string;
+        description: string | null;
+        role: "member" | "viewer";
+      }>;
+    }>("/api/workspaces/discoverable"),
+
+  /** Join a discoverable workspace (the server checks the caller's groups). */
+  joinWorkspace: (id: string) =>
+    request<{ ok: boolean; role: "member" | "viewer" }>(`/api/workspaces/${id}/join`, {
+      method: "POST",
+    }),
+
+  /** The group pickers' search: the LDAP directory's groups and the ones seen. */
+  searchGroups: (q: string, limit = 50) =>
+    request<{
+      groups: Array<{ name: string; source: "ldap" | "seen" }>;
+      ldapError?: string;
+    }>(`/api/auth/groups?q=${encodeURIComponent(q)}&limit=${limit}`),
+
   getAuthProviders: () =>
     request<{
       providers: PublicSignInProvider[];
@@ -1437,13 +1587,21 @@ export const api = {
         autoJoinRole?: "member" | "viewer" | "admin";
         /** Pods get only the secrets a piece of work picks. */
         restrictPodSecrets?: boolean;
+        accessGroups?: string[];
+        accessGroupsRole?: "member" | "viewer";
         createdAt: string;
         updatedAt: string;
       };
       role: string;
     }>(`/api/workspaces/${id}`),
 
-  createWorkspace: (data: { name: string; slug: string; description?: string }) =>
+  createWorkspace: (data: {
+    name: string;
+    slug: string;
+    accessGroups?: string[];
+    accessGroupsRole?: "member" | "viewer";
+    description?: string;
+  }) =>
     request<{ workspace: any }>("/api/workspaces", {
       method: "POST",
       body: JSON.stringify(data),
@@ -1791,6 +1949,8 @@ export const api = {
     maxTurns?: number;
     defaultReviewAgentType?: string | null;
     defaultReviewModel?: string | null;
+    /** How deep a review goes on a repo that sets no depth of its own. */
+    reviewDepth?: "thorough" | "light";
   }) =>
     request<{ settings: any }>("/api/optio/settings", {
       method: "PUT",
@@ -2031,7 +2191,14 @@ export const api = {
 
   getWebhook: (id: string) => request<{ webhook: any }>(`/api/webhooks/${id}`),
 
-  createWebhook: (data: { url: string; events: string[]; secret?: string; description?: string }) =>
+  createWebhook: (data: {
+    url: string;
+    events: string[];
+    secret?: string;
+    description?: string;
+    /** generic or a chat service's format; null = by the URL (components/webhooks/webhook-format.tsx). */
+    format?: string | null;
+  }) =>
     request<{ webhook: any }>("/api/webhooks", {
       method: "POST",
       body: JSON.stringify(data),
@@ -2044,6 +2211,7 @@ export const api = {
       events?: string[];
       secret?: string | null;
       description?: string | null;
+      format?: string | null;
       active?: boolean;
     },
   ) =>
@@ -2164,6 +2332,33 @@ export const api = {
     }>(`/api/activity${query ? `?${query}` : ""}`);
   },
 
+  // ── Audit trail (docs/audit.md): workspace and deployment admins ──
+  listAudit: (query: string) => request<AuditPage>(`/api/audit${query ? `?${query}` : ""}`),
+  getAuditSettings: () => request<AuditSettings>("/api/audit/settings"),
+  setAuditRetention: (retentionDays: number | null) =>
+    request<AuditSettings>("/api/audit/settings", {
+      method: "PUT",
+      body: JSON.stringify({ retentionDays }),
+    }),
+  /** The export as a file (same filters as the list); the caller saves the blob. */
+  exportAudit: async (query: string): Promise<{ blob: Blob; filename: string }> => {
+    const headers: Record<string, string> = {};
+    const wsId = getWorkspaceId();
+    if (wsId) headers["x-workspace-id"] = wsId;
+    const res = await fetch(`/api/audit/export?${query}`, { headers });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(body.error ?? `API error: ${res.status}`), {
+        status: res.status,
+      });
+    }
+    const format = new URLSearchParams(query).get("format") ?? "csv";
+    return {
+      blob: await res.blob(),
+      filename: `optio-audit-${new Date().toISOString().slice(0, 10)}.${format}`,
+    };
+  },
+
   // ── Work: every kind of work as one resource ──
 
   /** The Work list: every kind of work the caller can see, needs-you first. */
@@ -2191,6 +2386,49 @@ export const api = {
     request<{ trigger: any }>(`/api/work/${id}/triggers/${triggerId}`, {
       method: "PATCH",
       body: JSON.stringify(data),
+    }),
+
+  getMotePostDirectory: () =>
+    request<MotePostDirectory>("/api/work/motepost/directory", { cache: "no-store" }),
+  setupMotePostReader: (input: { action: "create" } | { action: "join"; roster: string }) =>
+    request<{ address: string }>("/api/work/motepost/reader", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  publishMotePost: (input: {
+    channelId: string;
+    group: string;
+    address: string;
+    text: string;
+    replyTo?: string;
+  }) =>
+    request<{ id: string }>("/api/work/motepost/publish", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  readMotePostFeed: (input: {
+    channelId: string;
+    group: string;
+    sessionId: string | null;
+    view: "chat" | "topics";
+    search?: string;
+    thread?: string;
+    before?: string;
+  }) =>
+    request<MotePostFeed>("/api/work/motepost/feed", {
+      method: "POST",
+      body: JSON.stringify({ ...input, limit: 20 }),
+      cache: "no-store",
+    }),
+  getMotePostChannels: () => request<{ channels: MotePostChannel[] }>("/api/work/motepost"),
+  getMotePostEnrollment: (id: string) =>
+    request<{ channels: (MotePostChannel & { enrolled: boolean })[] | null }>(
+      `/api/work/${id}/motepost`,
+    ),
+  joinMotePostBoard: (id: string, roster: string) =>
+    request<{ joined: boolean }>(`/api/work/${id}/motepost`, {
+      method: "POST",
+      body: JSON.stringify({ roster }),
     }),
 
   /**

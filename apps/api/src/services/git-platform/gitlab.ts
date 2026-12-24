@@ -510,6 +510,7 @@ export class GitLabPlatform implements GitPlatform {
         at: Date.parse(note.created_at ?? "") || 0,
         review: {
           author: note.author?.username ?? "unknown",
+          ...(note.id != null ? { id: String(note.id) } : {}),
           state: requestsChanges ? "CHANGES_REQUESTED" : "COMMENTED",
           body: note.body ?? "",
         },
@@ -520,12 +521,24 @@ export class GitLabPlatform implements GitPlatform {
     reviews.push(...dated.map((d) => d.review));
 
     // GitLab 17+ reviewer state is authoritative and supersedes older notes.
+    // The reviewer entry itself has no review-event id or body; when a
+    // matching change-request note exists, carry its id and body so the review
+    // identity and resume prompt survive. Without one it stays a status-only
+    // edge in the reconciler.
     for (const r of reviewers ?? []) {
       if (r?.state !== "requested_changes") continue;
+      const author = r.user?.username ?? "unknown";
+      let note: Review | undefined;
+      for (const d of dated) {
+        if (d.review.author === author && d.review.state === "CHANGES_REQUESTED") {
+          note = d.review;
+        }
+      }
       reviews.push({
-        author: r.user?.username ?? "unknown",
+        author,
+        ...(note?.id != null ? { id: note.id } : {}),
         state: "CHANGES_REQUESTED",
-        body: "",
+        body: note?.body ?? "",
       });
     }
     if (incomplete) throw new Error("GitLab review state is incomplete");

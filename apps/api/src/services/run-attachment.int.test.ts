@@ -434,8 +434,18 @@ describe("run attachment, two instances on one database", () => {
   });
 
   it("(1) a force-redo of a running task resets it in one go, its logs gone, its agent stopped", async () => {
-    const { forceRedoTask } = await import("./task-service.js");
-    const run = await startedRun({ consumedBytes: 64, attachedBy: "live/1" });
+    const { forceRedoTask, getTask } = await import("./task-service.js");
+    const run = await startedRun({
+      consumedBytes: 64,
+      attachedBy: "live/1",
+      prUrl: "https://github.com/it-org/redo/pull/1",
+      prNumber: 1,
+      prState: "open",
+      prChecksStatus: "failing",
+      prReviewStatus: "changes_requested",
+      prReviewComments: "old review",
+      prReviewSeenId: "101",
+    });
     await db.insert(taskLogs).values({ taskId: run.id, content: "old attempt" });
     await forceRedoTask(run.id);
     expect(await row(run.id)).toMatchObject({
@@ -445,6 +455,15 @@ describe("run attachment, two instances on one database", () => {
       consumedBytes: 0,
       attachedBy: null,
       attachLeaseUntil: null,
+    });
+    expect(await getTask(run.id)).toMatchObject({
+      prUrl: null,
+      prNumber: null,
+      prState: null,
+      prChecksStatus: null,
+      prReviewStatus: null,
+      prReviewComments: null,
+      prReviewSeenId: null,
     });
     expect(await db.select().from(taskLogs).where(eq(taskLogs.taskId, run.id))).toEqual([]);
     await vi.waitFor(() =>

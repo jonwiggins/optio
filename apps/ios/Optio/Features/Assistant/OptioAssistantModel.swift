@@ -255,7 +255,15 @@ final class OptioAssistantModel {
 
     private func acknowledge(_ id: String) {
         guard let pendingSend, Self.sameRequest(pendingSend.requestId, id) else { return }
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == pendingSend.content { draft = "" }
+        // While waiting for the queue, the user may already be typing the
+        // next instruction. Remove only an unchanged submitted prefix.
+        let current = draft.drop(while: { $0.isWhitespace })
+        if current.hasPrefix(pendingSend.content) {
+            let suffix = current.dropFirst(pendingSend.content.count)
+            if suffix.isEmpty || suffix.first?.isWhitespace == true {
+                draft = String(suffix.drop(while: { $0.isWhitespace }))
+            }
+        }
         self.pendingSend = nil
         isSending = false
     }

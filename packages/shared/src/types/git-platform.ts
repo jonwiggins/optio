@@ -63,7 +63,8 @@ export interface PrCheckDetails {
 
 export interface Review {
   author: string;
-  /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+  /** Provider identifiers for the review itself, the reviewer and the commit they actually reviewed. */
+  id?: string;
   authorId?: string;
   commitId?: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED";
@@ -162,7 +163,7 @@ export interface GitPlatform {
     options?: { forMerge: boolean },
   ): Promise<CICheck[]>;
   canApprove?(ri: RepoIdentifier, review: Review): Promise<boolean>;
-  getReviews(ri: RepoIdentifier, prNumber: number): Promise<Review[]>;
+  getReviews(ri: RepoIdentifier, prNumber: number, opts?: { all?: boolean }): Promise<Review[]>;
   getInlineComments(ri: RepoIdentifier, prNumber: number): Promise<InlineComment[]>;
   getIssueComments(ri: RepoIdentifier, issueOrPrNumber: number): Promise<IssueComment[]>;
   /** One issue by number (on GitHub a PR answers here too, `isPullRequest`). Platforms without issues leave it out. */

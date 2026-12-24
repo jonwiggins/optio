@@ -45,10 +45,10 @@ final class LocalTranscriptModel {
             Task { [weak self] in await self?.fetchMore() }
             return true
         } catch {
-            // A transport failure can happen after input reached the terminal.
-            // Preserve the message, but never automatically submit it again.
-            outbox.settle(id, delivery: .uncertain)
-            return false
+            // Polling may already have confirmed the message while HTTP was
+            // pending. A lost response must not put it back in the composer.
+            let stillUncertain = outbox.settle(id, delivery: .uncertain)
+            return !stillUncertain
         }
     }
 
