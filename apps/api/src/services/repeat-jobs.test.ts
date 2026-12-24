@@ -1,3 +1,4 @@
+import { defaultRepeatStrategy, getNextMillis } from "bullmq";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../logger.js", () => ({
@@ -33,6 +34,15 @@ function fakeQueue(entries: Array<{ key: string }>) {
 }
 
 describe("repeat-jobs", () => {
+  // BullMQ 5 still calls the cron-parser 4 API without the compatibility patch.
+  it("computes zoned ticks with both BullMQ schedulers and the workspace cron-parser", () => {
+    const now = Date.UTC(2026, 11, 22, 14);
+    const opts = { pattern: "0 9 * * *", tz: "America/Denver" };
+    const expected = Date.UTC(2026, 11, 22, 16);
+    expect(defaultRepeatStrategy(now, opts)).toBe(expected);
+    expect(getNextMillis(now, opts)).toBe(expected);
+  });
+
   it("every scheduler id is `<queue>.<tick>` and names its job after the tick", () => {
     for (const queue of REPEAT_QUEUE_NAMES) {
       for (const id of REPEAT_SCHEDULERS[queue]) {

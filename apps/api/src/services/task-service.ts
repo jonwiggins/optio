@@ -23,6 +23,7 @@ import { enqueueWebhookEvent } from "../workers/webhook-worker.js";
 import type { WebhookEvent } from "./webhook-service.js";
 import { recordStateTransition } from "../telemetry/metrics.js";
 import { emitStateTransitionLog } from "../telemetry/logs.js";
+import { updatedAtMatches } from "../utils/pg-timestamp.js";
 
 /**
  * Thrown when a state transition fails because another worker changed the
@@ -62,6 +63,9 @@ export async function createTask(
     podSecrets?: string[] | null;
     /** What it changes about the repo's agent environment; null = the repo's. */
     settings?: WorkSettings | null;
+    /** When / by whom a person confirmed `autoMerge: true` (shared work/auto-merge.ts). */
+    autoMergeConfirmedAt?: Date | null;
+    autoMergeConfirmedBy?: string | null;
   },
 ) {
   if (input.id) {
@@ -99,6 +103,10 @@ export async function createTask(
       settings: input.settings ?? null,
       autoResume: input.autoResume ?? null,
       autoMerge: input.autoMerge ?? null,
+      // Kept only with merging on (the reconciler reads it while the
+      // deployment's merge confirmation is on).
+      autoMergeConfirmedAt: input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
+      autoMergeConfirmedBy: input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
       workId: input.workId ?? null,
     })
     .returning();
@@ -156,6 +164,8 @@ export async function submitTask(
     ownerUserId?: string | null;
     podSecrets?: string[] | null;
     settings?: WorkSettings | null;
+    autoMergeConfirmedAt?: Date | null;
+    autoMergeConfirmedBy?: string | null;
     dependsOn?: string[];
   },
   userId?: string,
@@ -398,15 +408,63 @@ export async function transitionTask(
   trigger: string,
   message?: string,
   userId?: string,
+  extraFields?: Record<string, unknown>,
+  expectedVersion?: Date,
 ) {
-  // Back to queued is a new attempt: the reset and the state write share a
-  // transaction (runLogService.resetRunAttempt).
-  const written =
-    toState === TaskState.QUEUED
-      ? await db.transaction((tx) => writeTransition(tx, id, toState, trigger, message, userId))
-      : await writeTransition(db, id, toState, trigger, message, userId);
+  // The state change, its extra fields, the event row and (back to queued)
+  // the attempt reset commit together. Extra fields or a version guard need
+  // the transaction even when the target is not queued.
+  const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
+  const run =
+    toState === TaskState.QUEUED || hasExtra || expectedVersion
+      ? db.transaction((tx) =>
+          writeTransition(
+            tx,
+            id,
+            toState,
+            trigger,
+            message,
+            userId,
+            hasExtra ? extraFields : undefined,
+            expectedVersion,
+          ),
+        )
+      : writeTransition(db, id, toState, trigger, message, userId, undefined, expectedVersion);
+  const written = await run;
   await announceTransition(written);
   return written.updatedTask;
+}
+
+/**
+ * NEEDS_ATTENTION then QUEUED in one transaction, so a failed or interrupted
+ * second step cannot leave the task stuck between them. The announcements run
+ * only after commit, in transition order.
+ */
+export async function transitionTaskThroughNeedsAttention(
+  id: string,
+  attention: { trigger: string; message?: string },
+  queuedTrigger: string,
+  extraFields?: Record<string, unknown>,
+  expectedVersion?: Date,
+) {
+  const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
+  const [first, second] = await db.transaction(async (tx) => {
+    const needsAttention = await writeTransition(
+      tx,
+      id,
+      TaskState.NEEDS_ATTENTION,
+      attention.trigger,
+      attention.message,
+      undefined,
+      hasExtra ? extraFields : undefined,
+      expectedVersion,
+    );
+    const queued = await writeTransition(tx, id, TaskState.QUEUED, queuedTrigger);
+    return [needsAttention, queued] as const;
+  });
+  await announceTransition(first);
+  await announceTransition(second);
+  return second.updatedTask;
 }
 
 /**
@@ -445,6 +503,8 @@ async function writeTransition(
   trigger: string,
   message?: string,
   userId?: string,
+  extraFields?: Record<string, unknown>,
+  expectedVersion?: Date,
 ) {
   const [task] = await exec.select().from(tasks).where(eq(tasks.id, id));
   if (!task) throw new Error(`Task not found: ${id}`);
@@ -517,12 +577,13 @@ async function writeTransition(
   const update = (extra: Record<string, unknown> = {}) =>
     exec
       .update(tasks)
-      .set({ ...updateFields, ...extra })
+      .set({ ...extraFields, ...updateFields, ...extra })
       .where(
         and(
           eq(tasks.id, id),
           eq(tasks.state, currentState as any),
           toState === TaskState.QUEUED ? notPruned : undefined,
+          expectedVersion ? updatedAtMatches(tasks.updatedAt, expectedVersion) : undefined,
         ),
       )
       .returning();
@@ -607,9 +668,19 @@ async function announceTransition(written: WrittenTransition) {
     (task.ticketSource === "github" || task.ticketSource === "gitlab") &&
     task.ticketExternalId
   ) {
-    closeIssue(task.repoUrl, task.ticketExternalId, task.prUrl).catch((err) =>
+    closeIssue(task.repoUrl, task.ticketExternalId, task.prUrl, task.workspaceId).catch((err) =>
       logger.warn({ err, taskId: id }, "Failed to close linked issue"),
     );
+  }
+
+  // The ticket round trip: the ticket hears how its work goes (ticket-writeback.ts;
+  // nothing unless the provider's round trip is on).
+  if (task.ticketSource && task.ticketExternalId) {
+    import("./ticket-writeback.js")
+      .then(({ onTicketWorkTransition }) =>
+        onTicketWorkTransition({ taskId: id, toState, trigger, at: updatedTask.updatedAt }),
+      )
+      .catch((err) => logger.warn({ err, taskId: id }, "Failed to write back to the ticket"));
   }
 
   // Dispatch webhook notifications for relevant state changes
@@ -650,6 +721,11 @@ async function announceTransition(written: WrittenTransition) {
   import("./glance-service.js")
     .then(({ onTaskTransition }) => onTaskTransition(updated[0], toState))
     .catch((err) => logger.warn({ err, taskId: id }, "Failed to send native push notification"));
+
+  // The result of work an @-mention started goes back to its thread (services/gitlab-bot/).
+  import("./gitlab-bot/outcome.js")
+    .then(({ onMentionedTaskTransition }) => onMentionedTaskTransition(id, toState))
+    .catch((err) => logger.warn({ err, taskId: id }, "Failed to post the run's result"));
 
   // Handle task dependency graph: unblock dependents on completion, cascade on failure
   if (toState === TaskState.COMPLETED) {
@@ -719,9 +795,17 @@ async function announceTransition(written: WrittenTransition) {
     .catch((err) => logger.warn({ err, taskId: id }, "Failed to enqueue reconcile"));
 }
 
-async function closeIssue(repoUrl: string, issueNumber: string, prUrl?: string | null) {
+async function closeIssue(
+  repoUrl: string,
+  issueNumber: string,
+  prUrl?: string | null,
+  workspaceId?: string | null,
+) {
   const { getGitPlatformForRepo } = await import("./git-token-service.js");
-  const { platform, ri } = await getGitPlatformForRepo(repoUrl, { server: true });
+  const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
+    server: true,
+    workspaceId: workspaceId ?? null,
+  });
 
   // Post completion comment
   const comment = prUrl
@@ -888,6 +972,7 @@ export async function forceRedoTask(id: string) {
             prChecksStatus: null,
             prReviewStatus: null,
             prReviewComments: null,
+            prReviewSeenId: null,
             resultSummary: null,
             costUsd: null,
             errorMessage: null,

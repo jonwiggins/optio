@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { gitlabTokenLink } from "./gitlab-link";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { SignInSetupForm, SignInStepIntro } from "@/components/settings/sign-in-settings";
@@ -15,7 +16,6 @@ import { OptioMark } from "@/components/optio-mark";
 import {
   Zap,
   Shield,
-  Github,
   Key,
   GitBranch,
   Ticket,
@@ -115,6 +115,7 @@ export default function SetupPage() {
   const [githubAppConfigured, setGithubAppConfigured] = useState(false);
   const [gitlabToken, setGitlabToken] = useState("");
   const [gitlabHost, setGitlabHost] = useState("gitlab.com");
+  const gitlabTokenUrl = gitlabTokenLink(gitlabHost, offline);
   const [gitlabUser, setGitlabUser] = useState<{ login: string; name: string } | null>(null);
   const [gitlabValidated, setGitlabValidated] = useState(false);
   const [gitlabError, setGitlabError] = useState("");
@@ -985,7 +986,7 @@ export default function SetupPage() {
                         : "border-border text-text-muted hover:bg-bg-hover",
                     )}
                   >
-                    <Github className="w-4 h-4" />
+                    <GitBranch className="w-4 h-4" />
                     GitHub
                   </button>
                 )}
@@ -1098,9 +1099,9 @@ export default function SetupPage() {
               {offersGit("gitlab") && gitlabEnabled && (
                 <>
                   {/* Offline, only a GitLab host someone typed in (gitlab.com is outside). */}
-                  {!(offline && (!gitlabHost || gitlabHost === "gitlab.com")) && (
+                  {gitlabTokenUrl && (
                     <a
-                      href={`https://${gitlabHost || "gitlab.com"}/-/user_settings/personal_access_tokens?name=Optio+Agent&scopes=api,read_user,read_repository,write_repository`}
+                      href={gitlabTokenUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className={buttonClass({ variant: "secondary" })}
@@ -2371,7 +2372,7 @@ export default function SetupPage() {
               repos.some((r) => isGitHubUrl(r.url)) ? (
                 <div className="p-4 rounded-md bg-bg border border-border">
                   <div className="flex items-center gap-2 mb-1">
-                    <Github className="w-4 h-4" />
+                    <GitBranch className="w-4 h-4" />
                     <h3 className="text-sm font-semibold">GitHub Issues</h3>
                   </div>
                   <p className="text-xs text-text-muted mb-3">

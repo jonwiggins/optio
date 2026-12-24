@@ -5,7 +5,7 @@ import {
   insecureIdentityProviderTlsAllowed,
 } from "../../utils/idp-url.js";
 import { createRemoteJWKSet, customFetch, decodeJwt, jwtVerify } from "jose";
-import type { OidcPreset, OidcSettings } from "@optio/shared";
+import { stripTrailingSlashes, type OidcPreset, type OidcSettings } from "@optio/shared";
 import type { OAuthFlowState, OAuthProvider, OAuthTokens, OAuthUser } from "./provider.js";
 import { getCallbackUrl } from "./provider.js";
 import { envConfig } from "../sign-in-env.js";
@@ -118,7 +118,7 @@ export function effectiveOidcSettings(
   const preset = oidcPresetDefaults(settings.preset);
   return {
     ...settings,
-    issuerUrl: settings.issuerUrl.trim().replace(/\/+$/, ""),
+    issuerUrl: stripTrailingSlashes(settings.issuerUrl.trim()),
     scopes: settings.scopes?.trim() || preset.scopes || "openid profile email",
     groupsClaim: settings.groupsClaim?.trim() || preset.groupsClaim || "groups",
     emailClaim: settings.emailClaim?.trim() || "email",
@@ -132,6 +132,17 @@ export function effectiveOidcSettings(
 }
 
 /** `a.b.c` into a claims object; an array of strings, a single string, or nothing. */
+/** Whether `path` (a claim name, or `a.b.c` into the claims) is there at all. */
+export function claimPresent(claims: Record<string, unknown>, path: string): boolean {
+  if (Object.hasOwn(claims, path)) return claims[path] !== undefined && claims[path] !== null;
+  let node: unknown = claims;
+  for (const part of path.split(".")) {
+    if (!node || typeof node !== "object" || !Object.hasOwn(node, part)) return false;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return node !== undefined && node !== null;
+}
+
 export function claimAsList(claims: Record<string, unknown>, path: string): string[] {
   let node: unknown = Object.hasOwn(claims, path) ? claims[path] : claims;
   for (const part of Object.hasOwn(claims, path) ? [] : path.split(".")) {
@@ -139,7 +150,11 @@ export function claimAsList(claims: Record<string, unknown>, path: string): stri
     node = (node as Record<string, unknown>)[part];
   }
   if (Array.isArray(node)) return node.filter((g): g is string => typeof g === "string");
-  if (typeof node === "string") return node.split(/[,\s]+/).filter(Boolean);
+  if (typeof node === "string")
+    return node
+      .split(",")
+      .map((group) => group.trim())
+      .filter(Boolean);
   if (path === "urn:zitadel:iam:org:project:roles" && node && typeof node === "object") {
     return Object.keys(node);
   }
@@ -163,12 +178,11 @@ function claimAsString(claims: Record<string, unknown>, path: string): string | 
 }
 
 /**
- * The fetch for this provider's requests: the global one, or — with a private
- * CA or verification turned off — an undici fetch bound to that TLS trust.
+ * Every provider request uses the outbound guard with its configured TLS trust.
  */
 export function oidcFetch(
   settings: Pick<OidcSettings, "caPem" | "insecureSkipVerify">,
-): ((input: string | URL, init?: RequestInit) => Promise<Response>) | null {
+): (input: string | URL, init?: RequestInit) => Promise<Response> {
   if (settings.insecureSkipVerify && !insecureIdentityProviderTlsAllowed()) {
     throw new Error("Insecure identity-provider TLS is disabled by deployment policy");
   }
@@ -186,14 +200,14 @@ export function oidcFetch(
 export async function discoverOidc(
   settings: Pick<OidcSettings, "issuerUrl" | "caPem" | "insecureSkipVerify">,
 ): Promise<OidcDiscoveryDocument> {
-  const issuer = settings.issuerUrl.trim().replace(/\/+$/, "");
+  const issuer = stripTrailingSlashes(settings.issuerUrl.trim());
   if (!secureIdentityProviderUrl(issuer))
     throw new Error("The issuer URL must start with https://");
   const tlsFetch = oidcFetch(settings);
   const url = `${issuer}/.well-known/openid-configuration`;
   let res: Response;
   try {
-    res = tlsFetch ? await tlsFetch(url) : await fetch(url);
+    res = await tlsFetch(url);
   } catch (err) {
     throw new Error(`Could not reach ${issuer}: ${describeFetchError(err)}`);
   }
@@ -265,7 +279,7 @@ export class GenericOIDCProvider implements OAuthProvider {
 
   async discover(): Promise<OidcDiscoveryDocument> {
     const { settings } = await this.config();
-    const issuer = settings.issuerUrl.trim().replace(/\/+$/, "");
+    const issuer = stripTrailingSlashes(settings.issuerUrl.trim());
     const now = Date.now();
     if (
       this.discoveryCache &&
@@ -328,7 +342,7 @@ export class GenericOIDCProvider implements OAuthProvider {
     const config = await this.config();
     const settings = effectiveOidcSettings(config.settings);
     const discovery = await this.discover();
-    const send = oidcFetch(settings) ?? fetch;
+    const send = oidcFetch(settings);
     const nonce = sendsNonce(config) ? flow?.nonce : undefined;
 
     const body = new URLSearchParams({
@@ -390,7 +404,7 @@ export class GenericOIDCProvider implements OAuthProvider {
     nonce: string | undefined,
   ): Promise<void> {
     if (!this.jwks || this.jwks.uri !== discovery.jwks_uri) {
-      const tlsFetch = oidcFetch(settings)!;
+      const tlsFetch = oidcFetch(settings);
       this.jwks = {
         uri: discovery.jwks_uri,
         getter: createRemoteJWKSet(
@@ -429,7 +443,7 @@ export class GenericOIDCProvider implements OAuthProvider {
     const idClaims: Record<string, unknown> = idToken ? decodeJwt(idToken) : {};
     let userinfo: Record<string, unknown> = {};
     if (discovery.userinfo_endpoint) {
-      const send = oidcFetch(settings) ?? fetch;
+      const send = oidcFetch(settings);
       let res: Response;
       try {
         res = await send(discovery.userinfo_endpoint, {
@@ -459,6 +473,9 @@ export class GenericOIDCProvider implements OAuthProvider {
         ...claimAsList(userinfo, settings.groupsClaim),
       ]),
     ];
+    const groupsClaimMissing =
+      !claimPresent(idClaims, settings.groupsClaim) &&
+      !claimPresent(userinfo, settings.groupsClaim);
     // `trustEmail` stands in for a missing claim, never for a "false" one.
     const verifiedClaim = claims.email_verified;
     const asserted = !!email && (verifiedClaim === true || verifiedClaim === "true");
@@ -473,6 +490,7 @@ export class GenericOIDCProvider implements OAuthProvider {
       emailVerified,
       emailVerifiedByProvider: asserted,
       groups,
+      ...(groupsClaimMissing ? { groupsClaimMissing } : {}),
     };
   }
 }

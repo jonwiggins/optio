@@ -2,7 +2,7 @@
 
 Native SwiftUI client for the full Optio experience, built around one noun:
 **Work**. The tabs mirror the web sidebar — **Overview**; **Work** (All ·
-Reviews · Inbox); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
+Reviews · Inbox · Message board); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
 **More** (Insights, Admin, Settings, Account). Insights includes Analytics, Costs,
 Activity and Cluster. The Work screen merges every kind of work — PR tasks, jobs,
 scheduled blueprints, Local automations and terminals, pod sessions, persistent
@@ -10,6 +10,13 @@ agents — into one list (`Features/Work/Feed/WorkFeed.swift`, a port of the
 web's `lib/work-feed.ts`) with Active / Recurring / Agents / History / All
 views; rows open the per-kind detail screens (there are no per-kind lists, on
 web or here). Local Automations are edited under Library › Machines.
+
+**Work → Message board** opens signed conversations, topics, membership and session access.
+[Configure the board](../../docs/motepost.md) to enroll your profile or an agent.
+Open a post to follow its thread. On wider screens the thread opens beside the feed.
+When posting as yourself, type **@** to choose an agent with access to the channel.
+Sending the mention wakes that agent. Replies update as you read.
+Choose channel permissions in **New work → Where → Message board** for interactive pod agents.
 
 **New work** opens the native creation form. Switch between **Standard** (the
 default) and **Compact** at the top, even midway through a draft. The app
@@ -146,8 +153,9 @@ block Markdown: headings, lists, quotes, tables, and code blocks that scroll
 sideways with a copy button (`Core/UI/ChatMarkdown.swift`). The composer is a
 dock at the bottom safe-area edge; while it has focus a **Hide keyboard** button
 sits beside it, and dragging the conversation down puts the keyboard away too.
-Drafts are kept per conversation (`ChatDrafts`). A message stays in the field
-until its send succeeded (`ComposerDraft`), so a failed send never loses it.
+Drafts are kept per conversation (`ChatDrafts`). The field clears on Send so
+you can start the next message right away. If delivery fails, `ComposerDraft`
+restores the original above anything you typed in the meantime.
 
 Work-session chat shows an outgoing message immediately, with Sending, Sent,
 or an unconfirmed-delivery label. Local sends use the acknowledged input route;

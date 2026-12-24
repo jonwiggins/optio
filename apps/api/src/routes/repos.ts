@@ -4,6 +4,10 @@ import {
   getGitToken,
   isTrustedGitHost,
 } from "../services/git-token-service.js";
+import {
+  isSharedGitTokenRefused,
+  repoAdmissionRefusal,
+} from "../services/shared-git-token-policy.js";
 import { createGitPlatform } from "../services/git-platform/index.js";
 import { retrieveSecretWithFallback } from "../services/secret-service.js";
 import type { FastifyInstance } from "fastify";
@@ -19,6 +23,8 @@ import {
   parseMemoryMi,
   parseRepoUrl,
   AGENT_TYPES,
+  autoMergeStamp,
+  requireAutoMergeConfirmation,
 } from "@optio/shared";
 import { modelBelongsToAgent } from "../services/agent-options-service.js";
 import { requireRole } from "../plugins/auth.js";
@@ -32,6 +38,8 @@ import { RepoSchema } from "../schemas/integration.js";
 import { resolveReviewConfig } from "../services/review-config.js";
 import * as optioSettingsService from "../services/optio-settings-service.js";
 import { withManagedBy } from "../services/config/managed.js";
+import { auditAutoMergeSetting } from "../services/audit.js";
+import { mergeConfirmationRequired } from "../services/deployment-settings.js";
 
 const createRepoSchema = z
   .object({
@@ -70,7 +78,17 @@ const updateRepoSchema = z
         "Admin commands for fresh default-branch worktrees. Reviews require explicit opt-in. Null clears setup.",
       ),
     customDockerfile: z.string().nullable().optional(),
-    autoMerge: z.boolean().optional(),
+    autoMerge: z
+      .boolean()
+      .optional()
+      .describe(
+        "Merge PRs by itself; with the deployment's merge confirmation on, turning it on " +
+          "needs `autoMergeConfirmed: true`",
+      ),
+    autoMergeConfirmed: z
+      .boolean()
+      .optional()
+      .describe("The person ticked the checkbox AND accepted the confirmation dialog"),
     cautiousMode: z.boolean().optional(),
     defaultAgentType: z
       .enum([...AGENT_TYPES] as [string, ...string[]])
@@ -116,6 +134,11 @@ const updateRepoSchema = z
     reviewEnabled: z.boolean().optional(),
     reviewTrigger: z.string().optional(),
     reviewPromptTemplate: z.string().nullable().optional(),
+    reviewDepth: z
+      .enum(["thorough", "light"])
+      .nullable()
+      .optional()
+      .describe("How deep a code review goes; null = the workspace's (thorough by default)"),
     testCommand: z.string().optional(),
     reviewAgentType: z
       .enum([...AGENT_TYPES] as [string, ...string[]])
@@ -307,6 +330,12 @@ const BranchesResponseSchema = z
   })
   .describe("Branches of a repository, the default branch first");
 
+/** The picker's answer when only the deployment's token could list repos and it may not. */
+const BROWSE_SHARED_TOKEN_REFUSED =
+  "The shared git token is only used for repositories a deployment admin allowed, so it " +
+  "can't list repositories. Add your own token as a private secret (Connections) to browse, " +
+  "or paste the repository URL.";
+
 export async function repoRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -332,13 +361,15 @@ export async function repoRoutes(rawApp: FastifyInstance) {
       let token: string;
       try {
         token = await getGitHubToken({ server: true, workspaceId: req.user?.workspaceId ?? null });
-      } catch {
+      } catch (err) {
         return reply.send({
           repos: [],
           page,
           perPage,
           hasMore: false,
-          error: "No GitHub credentials configured — add a GITHUB_TOKEN secret or a GitHub App.",
+          error: isSharedGitTokenRefused(err)
+            ? BROWSE_SHARED_TOKEN_REFUSED
+            : "No GitHub credentials configured — add a GITHUB_TOKEN secret or a GitHub App.",
         });
       }
       try {
@@ -417,7 +448,8 @@ export async function repoRoutes(rawApp: FastifyInstance) {
             ? { server: true, workspaceId }
             : { userId: req.user?.id, workspaceId, host: at.host },
         );
-      } catch {
+      } catch (err) {
+        if (isSharedGitTokenRefused(err)) return empty(BROWSE_SHARED_TOKEN_REFUSED);
         return empty(
           platform === "gitlab"
             ? "No GitLab token — add your own GITLAB_TOKEN under Settings, or ask an admin for the organization's."
@@ -498,6 +530,15 @@ export async function repoRoutes(rawApp: FastifyInstance) {
           defaultPodScope: defaultPodScope(),
           effectiveReviewAgentType: resolved.agentType,
           effectiveReviewModel: resolved.model,
+          // The depth a review takes when the repo sets none (review-defaults.ts).
+          workspaceReviewDepth: globalSettings?.reviewDepth ?? "thorough",
+          // "Confirmed on <date> by <name>" next to the auto-merge checkbox.
+          autoMergeConfirmedByName:
+            repo.autoMerge && repo.autoMergeConfirmedAt
+              ? await repoService
+                  .autoMergeConfirmerName(repo.autoMergeConfirmedBy)
+                  .catch(() => null)
+              : null,
         },
       });
     },
@@ -572,6 +613,7 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         response: {
           201: RepoResponseSchema,
           400: ErrorResponseSchema,
+          403: ErrorResponseSchema,
           409: ErrorResponseSchema,
         },
       },
@@ -589,6 +631,25 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         return reply.status(409).send({ error: "This repository has already been added" });
       }
 
+      // "Shared git token only for allowed repos": a repo only the
+      // deployment's token could open needs a deployment admin's allowance.
+      const notAllowed = await repoAdmissionRefusal(body.repoUrl, {
+        userId: req.user?.id,
+        workspaceId,
+        platformHint: body.gitPlatform ?? undefined,
+      });
+      if (notAllowed) {
+        logAction({
+          workspaceId,
+          userId: req.user?.id,
+          action: "repo.create",
+          params: { repoUrl: body.repoUrl, fullName: body.fullName },
+          result: { refused: "shared_git_token" },
+          success: false,
+        }).catch(() => {});
+        return reply.status(403).send({ error: notAllowed });
+      }
+
       const repo = await repoService.createRepo({
         ...body,
         workspaceId,
@@ -597,7 +658,10 @@ export async function repoRoutes(rawApp: FastifyInstance) {
       try {
         const { detectRepoConfig } = await import("../services/repo-detect-service.js");
         // The detector checks deployment-approved destinations before resolving credentials.
-        const detected = await detectRepoConfig(body.repoUrl);
+        const detected = await detectRepoConfig(body.repoUrl, {
+          workspaceId,
+          platformHint: body.gitPlatform ?? undefined,
+        });
         if (detected.imagePreset !== "base" || detected.testCommand) {
           await repoService.updateRepo(repo.id, {
             imagePreset: detected.imagePreset,
@@ -650,7 +714,16 @@ export async function repoRoutes(rawApp: FastifyInstance) {
       if (wsId && existing.workspaceId !== wsId) {
         return reply.status(404).send({ error: "Repo not found" });
       }
-      const body = req.body;
+      const { autoMergeConfirmed, ...body } = req.body;
+      // The checkbox AND the dialog, when the deployment asks for both
+      // (shared work/auto-merge.ts); saving it on again doesn't ask twice.
+      const mergeChange = { autoMerge: body.autoMerge, autoMergeConfirmed };
+      const unconfirmed = requireAutoMergeConfirmation(
+        mergeChange,
+        existing,
+        await mergeConfirmationRequired(),
+      );
+      if (unconfirmed) return reply.status(400).send({ error: unconfirmed });
 
       const resourceErrors: string[] = [];
       if (body.cpuRequest) {
@@ -704,8 +777,12 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         }
       }
 
-      const repo = await repoService.updateRepo(id, body);
+      const repo = await repoService.updateRepo(id, {
+        ...body,
+        ...autoMergeStamp(mergeChange, req.user?.id ?? null),
+      });
       if (!repo) return reply.status(404).send({ error: "Repo not found" });
+      void auditAutoMergeSetting(req, mergeChange, { type: "repo", id }, existing);
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -791,7 +868,10 @@ export async function repoRoutes(rawApp: FastifyInstance) {
 
       try {
         const { detectRepoConfig } = await import("../services/repo-detect-service.js");
-        const detected = await detectRepoConfig(repo.repoUrl);
+        const detected = await detectRepoConfig(repo.repoUrl, {
+          workspaceId: repo.workspaceId ?? null,
+          platformHint: (repo.gitPlatform as GitPlatformType | null) ?? undefined,
+        });
         await repoService.updateRepo(id, {
           imagePreset: detected.imagePreset,
           testCommand: detected.testCommand ?? undefined,

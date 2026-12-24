@@ -3,7 +3,12 @@ import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
 import { repoRunSecrets } from "../services/repo-run-secrets.js";
 import { piProviderSecrets } from "../services/pi-provider-secrets.js";
-import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
+import {
+  BUDGET_RETRY_MS,
+  runBudgetHold,
+  admissionHoldMessage,
+} from "../services/usage-budget-service.js";
+import { getAgentWorkPause, pauseMessage } from "../services/agent-work-pause.js";
 import { workCredentialProfile } from "../services/pod-isolation.js";
 import {
   credentialRuntime,
@@ -30,7 +35,9 @@ import {
   shellQuote,
   describeError,
   stripNul,
+  effectiveAutoMerge,
 } from "@optio/shared";
+import { mergeConfirmationRequired } from "../services/deployment-settings.js";
 import {
   checkCodexAuthMode,
   getAdapter,
@@ -53,6 +60,7 @@ import {
   resolvePodSecrets,
   retrieveSecretWithFallback,
 } from "../services/secret-service.js";
+import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
 import { getPromptTemplate } from "../services/prompt-template-service.js";
 import { podProviderRuntime, resolveProviderForWork } from "../services/model-provider-service.js";
 import * as podPool from "../services/agent-pod-pool.js";
@@ -106,12 +114,17 @@ import {
   EXPORT_OPENCODE_CONFIG,
   runHome,
 } from "../utils/harness-config.js";
-import { applyGitAccess, requiredGitTokenSecret } from "../services/git-access-env.js";
+import {
+  applyGitAccess,
+  requiredGitTokenSecret,
+  resolveGitTokenSecret,
+} from "../services/git-access-env.js";
 import {
   beginReviewProof,
   reviewDelivered,
   type ReviewProof,
 } from "../services/review-delivery.js";
+import { attributeRunCredentials } from "../services/run-credentials.js";
 import { activityFlusher } from "../services/activity-flush.js";
 import { watchRunQuietWork } from "../services/run-progress.js";
 import { stallLimits } from "../services/stall-settings.js";
@@ -152,6 +165,8 @@ export function startTaskWorker() {
           taskFilePath: string;
           claudeModel?: string;
           model?: string;
+          /** A light review's turn budget (review-defaults.ts); wins over the repo's. */
+          maxTurnsReview?: number;
         };
       };
       const log = logger.child({ taskId, jobId: job.id });
@@ -213,9 +228,7 @@ export function startTaskWorker() {
         await db
           .update(tasks)
           .set({ errorMessage: null })
-          .where(
-            and(eq(tasks.id, taskId), sql`${tasks.errorMessage} LIKE 'Usage budget reached:%'`),
-          );
+          .where(and(eq(tasks.id, taskId), admissionHoldMessage(tasks.errorMessage)));
 
         // ── Dependency check ──────────────────────────────────────────
         // If this task has unsatisfied dependencies, re-queue with a delay.
@@ -384,6 +397,14 @@ export function startTaskWorker() {
         // Personal work runs with its owner's secrets; organization work never
         // sees anyone's (see services/work-ownership.ts).
         const runOwnerUserId = task.ownerUserId ?? null;
+        // Record which credentials this run is given (run-credentials.ts).
+        attributeRunCredentials({
+          kind: "task",
+          id: task.id,
+          workspaceId: task.workspaceId ?? null,
+          userId: runOwnerUserId,
+          repoUrl: task.repoUrl,
+        });
         const claudeAuthMode = await claudeDefaultAuthMode(
           task.agentType,
           taskWorkspaceId,
@@ -473,8 +494,16 @@ export function startTaskWorker() {
           TASK_TITLE: shellSafeTitle(task.title),
           REPO_NAME: repoName,
           // The task's own follow-through wins over the repo's; cautious mode
-          // (draft PRs) never merges.
-          AUTO_MERGE: String(cautious ? false : (task.autoMerge ?? promptConfig.autoMerge)),
+          // (draft PRs) never merges, and with the deployment's merge
+          // confirmation on neither does a setting nobody confirmed, so the
+          // prompt doesn't promise it (shared work/auto-merge.ts).
+          AUTO_MERGE: String(
+            cautious
+              ? false
+              : (await mergeConfirmationRequired())
+                ? effectiveAutoMerge(task, repoConfig, true).autoMergeConfirmed
+                : (task.autoMerge ?? promptConfig.autoMerge),
+          ),
           DRAFT_PR: String(cautious),
           ISSUE_NUMBER: task.ticketExternalId ?? "",
           GIT_PLATFORM_GITLAB: isGitLab ? "true" : "",
@@ -583,7 +612,7 @@ export function startTaskWorker() {
             (opt("geminiApprovalMode") as "default" | "auto_edit" | "yolo" | undefined) ??
             undefined,
           maxTurnsCoding: repoConfig?.maxTurnsCoding ?? undefined,
-          maxTurnsReview: repoConfig?.maxTurnsReview ?? undefined,
+          maxTurnsReview: reviewOverride?.maxTurnsReview ?? repoConfig?.maxTurnsReview ?? undefined,
           googleCloudProject,
           googleCloudLocation,
           claudeVertexServiceAccountKey,
@@ -620,13 +649,19 @@ export function startTaskWorker() {
         ];
         const resolvedSecrets = await repoRunSecrets({
           agentType: task.agentType,
-          secretNames,
+          secretNames: secretNames.filter((n) => n !== gitToken),
           repoUrl: task.repoUrl,
           workspaceId: taskWorkspaceId,
           userId: runOwnerUserId,
           opencodeBaseUrl: opt("opencodeBaseUrl") ?? opencodeDefaultBaseUrl,
         });
         if (codexPick) resolvedSecrets[codexPick.secretName] = codexPick.value;
+        if (gitToken) {
+          Object.assign(
+            resolvedSecrets,
+            await resolveGitTokenSecret(gitToken, task.repoUrl, taskWorkspaceId, runOwnerUserId),
+          );
+        }
         if (task.agentType === "pi") {
           const pickedCredential = await resolveCredentialForWork({
             agentType: task.agentType,
@@ -655,19 +690,20 @@ export function startTaskWorker() {
         if (picked.missing.length > 0) {
           log.warn({ missing: picked.missing }, "Picked pod secrets not found");
         }
+        const connectionEnv = await connectionShellEnv({
+          repoUrl: task.repoUrl,
+          agentType: task.agentType,
+          workspaceId: taskWorkspaceId,
+          ownerUserId: runOwnerUserId,
+          settings: task.settings,
+        });
         const allEnv: Record<string, string> = {
           ...picked.env,
           ...agentConfig.env,
           ...resolvedSecrets,
           // A connection's shell env (its AWS keys, say) is this work's own
           // choice, so it beats the deployment's secrets of the same name.
-          ...(await connectionShellEnv({
-            repoUrl: task.repoUrl,
-            agentType: task.agentType,
-            workspaceId: taskWorkspaceId,
-            ownerUserId: runOwnerUserId,
-            settings: task.settings,
-          })),
+          ...connectionEnv,
         };
         Object.assign(allEnv, trace.env);
 
@@ -821,7 +857,7 @@ export function startTaskWorker() {
           resumePrompt,
           isReview: isReviewTask,
           maxTurnsCoding: repoConfig?.maxTurnsCoding ?? undefined,
-          maxTurnsReview: repoConfig?.maxTurnsReview ?? undefined,
+          maxTurnsReview: reviewOverride?.maxTurnsReview ?? repoConfig?.maxTurnsReview ?? undefined,
         });
 
         // Start the agent under the run protocol (docs/plans/scale-out.md §1):
@@ -836,9 +872,47 @@ export function startTaskWorker() {
           pod.id === previousPodId &&
           (task.retryCount > 0 ||
             (!isReviewTask && !restartFromBranch && (reuseWorktree === true || !!resumeSessionId)));
+
+        // Agent work paused since the claim (services/agent-work-pause.ts):
+        // the agent doesn't start. Back to the queue, held like any queued
+        // task, or cancelled when the pause came with "Stop everything".
+        const pause = await getAgentWorkPause();
+        if (pause) {
+          const message = pauseMessage(pause);
+          log.info({ stopped: pause.stopped }, "Agent work paused — not starting the agent");
+          await taskService.transitionTask(taskId, TaskState.QUEUED, "agent_work_paused", message);
+          if (pause.stopped) {
+            await taskService.transitionTask(
+              taskId,
+              TaskState.CANCELLED,
+              "agent_work_stopped",
+              message,
+            );
+          } else {
+            await db
+              .update(tasks)
+              .set({
+                errorMessage: message,
+                reconcileBackoffUntil: new Date(Date.now() + BUDGET_RETRY_MS),
+              })
+              .where(eq(tasks.id, taskId));
+            await taskQueue.add(job.name, job.data, {
+              jobId: `${taskId}-budget-${Date.now()}`,
+              delay: BUDGET_RETRY_MS,
+              removeOnComplete: true,
+            });
+          }
+          return;
+        }
+
         const runStartedAt = new Date();
         log.info("Starting agent in worktree");
         startAttempted = true;
+        // Its secrets, masked in its output wherever it is stored or shown.
+        await registerRunSecrets(
+          task.id,
+          runSecretValues(allEnv, [resolvedSecrets, picked.env, connectionEnv]),
+        );
         const started = await repoPool.startTaskInRepoPod(pod, task.id, agentCommand, allEnv, {
           worktreeSetup: trustedWorktreeSetup(repoConfig, isReviewTask),
           resetWorktree: shouldResetWorktree,
@@ -1287,7 +1361,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
     try {
       const branches = await repoPool.listTaskBranchesInPod(pod.id, taskId);
       const detection = await detectTaskPrs(
-        { id: taskId, repoUrl: task.repoUrl },
+        { id: taskId, repoUrl: task.repoUrl, workspaceId: task.workspaceId },
         { matches: prTracker.matches, runStartedAt, branches },
       );
       detectedPrUrl = detection.primaryUrl ?? detectedPrUrl;

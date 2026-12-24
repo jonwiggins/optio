@@ -369,7 +369,7 @@ struct ReviewActivityView: View {
                             HStack {
                                 Spacer(minLength: 40)
                                 VStack(alignment: .trailing, spacing: 2) {
-                                    Text(m.text)
+                                    Text(ChatKeywords.literal(m.text)).textSelection(.enabled)
                                         .padding(10)
                                         .background(AppTheme.accent.opacity(0.15), in: Radius.bubbleShape)
                                     if m.status != "sent" {

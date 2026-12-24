@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Session detail: the conversation (or the terminal) under a one-line bar.
 /// Identity, cost and PRs live behind the title; Chat ⇄ Terminal is one bar
-/// button. Both the chat and terminal sockets stay open while the screen is
+/// button. Chat and any opened terminal stay connected while the screen is
 /// visible so switching doesn't reset either. Mirrors
 /// `apps/web/src/app/sessions/[id]/page.tsx`.
 struct SessionDetailView: View {
@@ -13,6 +13,7 @@ struct SessionDetailView: View {
     @State private var session: InteractiveSession?
     @State private var modelConfig: SessionModelConfig?
     @State private var prs: [SessionPr] = []
+    @State private var loadAttempt = 0
     @State private var error: Error?
     @State private var actionError: Error?
     @State private var chat: SessionChatModel?
@@ -51,7 +52,7 @@ struct SessionDetailView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else if let error {
-                ErrorPage(error: error, what: "session") { Task { await load() } }
+                ErrorPage(error: error, what: "session") { loadAttempt += 1 }
             } else {
                 List { SkeletonRows() }.listStyle(.plain)
             }
@@ -123,16 +124,29 @@ struct SessionDetailView: View {
         } message: {
             Text("The worktree will be cleaned up. Any un-pushed commits or changes will be lost.")
         }
-        .task(id: sessionId) {
+        .task(id: loadAttempt) {
+            // Retry the entire connection, including chat and PR polling.
+            error = nil
             if chat == nil { chat = SessionChatModel(sessionId: sessionId, api: api) }
             if terminal == nil { terminal = SessionTerminalController(sessionId: sessionId, api: api) }
-            await load()
-            if isActive { await chat?.start() }
-            // PRs poll (web: 30s) while active.
-            while !Task.isCancelled, isActive {
-                try? await Task.sleep(for: .seconds(30))
-                prs = (try? await api.listSessionPrs(sessionId)) ?? prs
+            do {
+                let result = try await api.getSession(sessionId)
+                guard !Task.isCancelled else { return }
+                session = result.session
+                modelConfig = result.modelConfig
+            } catch {
+                if !Task.isCancelled { self.error = error }
+                return
             }
+            // A slow PR lookup must never hold up conversation replay.
+            if isActive { await chat?.start() }
+            repeat {
+                let result = try? await api.listSessionPrs(sessionId)
+                guard !Task.isCancelled else { return }
+                if let result { prs = result }
+                guard isActive else { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            } while isActive && !Task.isCancelled
         }
         .onDisappear {
             chat?.stop()
@@ -235,18 +249,6 @@ struct SessionDetailView: View {
         }
     }
 
-    private func load() async {
-        do {
-            let r = try await api.getSession(sessionId)
-            session = r.session
-            modelConfig = r.modelConfig
-            prs = (try? await api.listSessionPrs(sessionId)) ?? []
-            error = nil
-        } catch {
-            if !ErrorText.isCancellation(error) { self.error = error }
-        }
-    }
-
     private func end() async {
         ending = true
         defer { ending = false }
@@ -271,7 +273,7 @@ struct SessionChatView: View {
         AgentLogView(entries: chat.logEntries, foldSteps: true,
                      working: chat.isThinking, sendRevision: chat.sendRevision)
             .overlay {
-                if chat.rows.isEmpty {
+                if chat.rows.isEmpty, chat.historyLoaded {
                     ContentUnavailableView("Start a conversation", systemImage: "text.bubble",
                                            description: Text("Send a message to work with the agent in this session."))
                 }
@@ -285,6 +287,10 @@ struct SessionChatView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Spacing.l + 2).padding(.vertical, 4)
+                    }
+                    if let proposal = chat.pendingPosts.first {
+                        MotePostReviewButton(chat: chat, proposal: proposal)
+                            .id(proposal.id)
                     }
                     ChatActivityView(title: chat.activityTitle,
                                      active: chat.isThinking || chat.status == .connecting || (!chat.historyLoaded && chat.status != .disconnected),

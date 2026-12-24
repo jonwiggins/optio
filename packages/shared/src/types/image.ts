@@ -41,6 +41,12 @@ export const PRESET_IMAGES = {
     description: "Base + Dart SDK, dart_style.",
     languages: ["dart"],
   },
+  dotnet: {
+    tag: "optio-dotnet:latest",
+    label: ".NET",
+    description: "Base + .NET 10 (LTS) and .NET 11 SDKs.",
+    languages: ["csharp", "fsharp"],
+  },
   full: {
     tag: "optio-full:latest",
     label: "Full",

@@ -1,7 +1,7 @@
 # Releasing Optio for iOS
 
 TestFlight releases are internal for Jon, connected to his own server.
-The app and widget share version `0.25.0` and a build number. `project.yml` is the
+The app and widget share version `0.26.0` and a build number. `project.yml` is the
 source of truth; XcodeGen regenerates the plists and entitlements.
 
 ## Apple account setup
@@ -54,7 +54,7 @@ Duo; see "Wide screens" in the README):
 
 ```bash
 make test
-make archive BUILD_NUMBER=2
+make archive BUILD_NUMBER=14
 make export
 ```
 

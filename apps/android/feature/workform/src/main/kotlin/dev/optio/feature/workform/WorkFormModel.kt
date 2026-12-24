@@ -321,10 +321,8 @@ fun thenOptions(d: WorkDraft): List<Choice<Then>> {
         Choice(
             Then.WAITS_FOR_ME,
             when {
-                !local && !d.withRepo -> "A pod terminal is attached to a repo — pick a repository above."
+                !local && terminal && !d.withRepo -> "A pod terminal is attached to a repo — pick a repository above."
                 !local && isTriggered(d) -> "A pod terminal is opened by hand. On your machine, triggers can open one."
-                !local && !terminal && d.runtime != "claude-code" ->
-                    "A pod session chats with Claude Code — pick Terminal or Claude Code above."
                 else -> null
             },
         ),

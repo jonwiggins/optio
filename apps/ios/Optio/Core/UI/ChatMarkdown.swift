@@ -52,21 +52,28 @@ struct ChatMarkdown: View {
 /// string. Parsed once per source: a live transcript re-renders every few
 /// seconds and its replies don't change.
 enum ChatMarkdownInline {
-    private static let cache: NSCache<NSString, NSAttributedString> = {
-        let cache = NSCache<NSString, NSAttributedString>()
+    // Bridging through NSAttributedString loses SwiftUI's adaptive colors.
+    private final class Cached {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let cache: NSCache<NSString, Cached> = {
+        let cache = NSCache<NSString, Cached>()
         cache.countLimit = 2000
         return cache
     }()
 
     static func attributed(_ source: String) -> AttributedString {
         let key = source as NSString
-        if let hit = cache.object(forKey: key) { return AttributedString(hit) }
+        if let hit = cache.object(forKey: key) { return hit.value }
         let parsed = (try? AttributedString(
             markdown: source,
             options: .init(allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         )) ?? AttributedString(source)
-        cache.setObject(NSAttributedString(parsed), forKey: key)
-        return parsed
+        let styled = ChatKeywords.highlighted(parsed)
+        cache.setObject(Cached(styled), forKey: key)
+        return styled
     }
 }
 

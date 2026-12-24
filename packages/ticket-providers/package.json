@@ -17,12 +17,12 @@
     "@octokit/rest": "^21.1.1",
     "@optio/shared": "workspace:*",
     "jira.js": "^5.4.0",
-    "axios": "^1.21.1"
+    "axios": "^1.22.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.1",
+    "vitest": "^5.1.2",
     "vite": "^7.3.7"
   }
 }

@@ -286,3 +286,82 @@ extension WorkFeedTests {
         XCTAssertEqual(F.applyPin(rows, sourceId: "nope", pinned: true).map(\.pinned), [false, false])
     }
 }
+
+extension WorkFeedTests {
+    func testActiveTilesMatchTheirCountsIncludingQueuedTasksAndIdleAgents() {
+        var input = sources()
+        input.unified.append(.init(type: "repo-task", id: "q", state: "queued"))
+        let rows = F.collect(input)
+        let counts = F.count(rows)
+        XCTAssertEqual(rows.filter(WorkFocus.running.includes).map(\.sourceId), ["q"])
+        XCTAssertEqual(rows.filter(WorkFocus.needsYou.includes).count, counts.needsYou)
+        XCTAssertEqual(rows.filter(WorkFocus.running.includes).count, counts.running)
+        XCTAssertEqual(rows.filter(WorkFocus.waiting.includes).count, counts.waiting)
+        XCTAssertFalse(rows.filter(WorkFocus.waiting.includes).contains { $0.source == .persistentAgent })
+    }
+
+    @MainActor
+    func testOverviewAndNeedsYouLinksSelectOnlyTheRequestedFilter() throws {
+        let router = AppRouter()
+        router.openWork(.active, focus: .running)
+        XCTAssertEqual(router.pendingWorkFocus, .running)
+        XCTAssertTrue(router.handle(url: try XCTUnwrap(URL(string: "optio://needs-you"))))
+        XCTAssertEqual(router.pendingWorkFocus, .needsYou)
+        router.openWork(.recurring)
+        XCTAssertNil(router.pendingWorkFocus)
+    }
+
+    @MainActor
+    func testFeedRetainsOnlyTemporaryFailuresAndRecovers() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FeedProtocol.self]
+        let api = APIClient(session: URLSession(configuration: config))
+        api.configure(baseURL: URL(string: "https://example.invalid"), token: "dev", workspaceId: nil)
+        let model = WorkFeedModel(api: api)
+        FeedProtocol.status = 200
+        await model.refresh()
+        XCTAssertEqual(model.rows.count, 2)
+        let refreshed = model.lastRefreshed
+        XCTAssertNotNil(refreshed)
+
+        FeedProtocol.status = 503
+        await model.refresh()
+        XCTAssertEqual(model.missing, ["tasks and jobs"])
+        XCTAssertEqual(model.lastRefreshed, refreshed)
+        XCTAssertEqual(model.rows.map(\.sourceId), ["task"], "A successful empty list must replace its old data")
+
+        FeedProtocol.status = 403
+        await model.refresh()
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertNotNil(model.error)
+
+        FeedProtocol.status = 200
+        await model.refresh()
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.missing.isEmpty)
+        XCTAssertEqual(model.rows.count, 2)
+        api.workspaceId = "other"
+        FeedProtocol.status = 503
+        await model.refresh()
+        XCTAssertTrue(model.rows.isEmpty, "Never reuse a different workspace’s rows")
+    }
+}
+
+private final class FeedProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var status = 200
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        let status = url.path == "/api/tasks" ? Self.status : 200
+        let data = Data("""
+            {"tasks":[{"type":"repo-task","state":"running","id":"task"}],
+             "agents":\(Self.status == 200 ? #"[{"id":"agent","state":"running"}]"# : "[]"),
+             "blueprints":[],"terminals":[],"hosts":[],"sessions":[]}
+            """.utf8)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}

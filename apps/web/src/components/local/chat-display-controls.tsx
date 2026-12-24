@@ -1,8 +1,10 @@
 "use client";
 
+import { useEffect } from "react";
 import { AArrowDown, AArrowUp, FoldHorizontal, RotateCcw, UnfoldHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  CHAT_WIDTH_PX,
   CHAT_FONT_SIZES,
   CHAT_WIDTHS,
   CHAT_WIDTH_LABELS,
@@ -94,4 +96,23 @@ export function ChatDisplayControls({ className }: { className?: string }) {
       )}
     </div>
   );
+}
+
+export function useChatDisplay() {
+  const fontSize = useChatDisplayStore((s) => s.fontSize);
+  const width = useChatDisplayStore((s) => s.width);
+  useEffect(() => useChatDisplayStore.getState().hydrate(), []);
+
+  // ⌘/Ctrl + = / − / 0 while the chat has focus: font size, like a browser's zoom.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const store = useChatDisplayStore.getState();
+    if (e.key === "=" || e.key === "+") store.stepFontSize(1);
+    else if (e.key === "-") store.stepFontSize(-1);
+    else if (e.key === "0") store.setFontSize(DEFAULT_CHAT_FONT_SIZE);
+    else return;
+    e.preventDefault();
+  };
+
+  return { onKeyDown, style: { fontSize, maxWidth: CHAT_WIDTH_PX[width] ?? "none" } };
 }

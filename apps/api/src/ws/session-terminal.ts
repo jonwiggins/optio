@@ -18,6 +18,26 @@ import { requireWsRole } from "./ws-authz.js";
 import { acceptWs, serializeWsInput } from "./ws-connection.js";
 import { isMessageWithinSizeLimit, WS_CLOSE_MESSAGE_TOO_LARGE } from "./ws-limits.js";
 
+const terminalQuery = z.union([
+  z.object({ terminal: z.literal("agent"), turnId: z.string().uuid() }),
+  z.object({ terminal: z.enum(["1", "2"]).optional(), turnId: z.never().optional() }),
+]);
+
+// This client may interact with the CLI, never create a shell or join a
+// different turn. -N forbids starting a tmux server and -E keeps the agent's
+// environment intact. The supervisor disables bindings before publishing the
+// terminal. Repeat that on attach so the client has no tmux command prefix.
+function agentAttachCommand(turnId: string) {
+  return [
+    ["env", "TERM=xterm-256color", "COLORTERM=truecolor"],
+    ["tmux", "-L", `optio-agent-${turnId}`, "-N"],
+    ["set-option", "-g", "prefix", "None", ";"],
+    ["set-option", "-g", "prefix2", "None", ";"],
+    ["unbind-key", "-a", ";"],
+    ["attach-session", "-E", "-t", "=agent"],
+  ].flat();
+}
+
 export async function sessionTerminalWs(app: FastifyInstance) {
   app.get("/ws/sessions/:sessionId/terminal", { websocket: true }, async (socket, req) => {
     // Synchronously, before any await: the client's first resize and any
@@ -29,12 +49,12 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     if (!user) return conn.discard();
 
     const { sessionId } = z.object({ sessionId: z.string() }).parse(req.params);
-    const query = z.object({ terminal: z.enum(["1", "2"]).optional() }).safeParse(req.query ?? {});
+    const query = terminalQuery.safeParse(req.query ?? {});
     if (!query.success) {
       socket.close(4400, "Invalid terminal pane");
       return conn.discard();
     }
-    const terminal = query.data.terminal;
+    const { terminal, turnId } = query.data;
     const log = logger.child({ sessionId, terminal });
 
     const reject = (error: string) => {
@@ -63,6 +83,7 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     const agentShell = !!session.agentRuntime;
     if (
       session.assistant ||
+      (terminal === "agent" && !agentShell) ||
       (agentShell &&
         (!terminal ||
           !session.repoUrl ||
@@ -74,11 +95,75 @@ export async function sessionTerminalWs(app: FastifyInstance) {
     }
     if (!agentShell && !session.podId) return reject("Session has no pod assigned");
 
-    const mayInput = watchSessionAccess("pod", session, user, socket);
     if (conn.closed) return;
+    const checkAccess = watchSessionAccess("pod", session, user, socket);
+    let mayInput = checkAccess;
     const rt = getRuntime();
     let handle: ContainerHandle;
-    if (agentShell) {
+    if (terminal === "agent") {
+      // A non-null binding is essential: the ordinary checkout path can
+      // provision an unbound session. Never create a pod just to attach.
+      const { agentTerminalEnabled } = await import("../services/agent-terminal.js");
+      const { sessionRepo, sessionPod } = await import("../services/session-pod.js");
+      const { latestSessionTurn, subscribeSessionChat } =
+        await import("../services/session-turn-service.js");
+      if (!session.podId || !agentTerminalEnabled(session))
+        return reject("Agent terminal unavailable");
+      const checkTurn = async () => {
+        if (!(await checkAccess())) return false;
+        const [current, turn] = await Promise.all([
+          getSession(sessionId),
+          latestSessionTurn(sessionId),
+        ]);
+        if (
+          !current ||
+          current.state !== "active" ||
+          current.podId !== session.podId ||
+          current.userId !== session.userId ||
+          current.workspaceId !== session.workspaceId ||
+          current.repoUrl !== session.repoUrl ||
+          current.agentRuntime !== session.agentRuntime ||
+          !agentTerminalEnabled(current) ||
+          turn?.id !== turnId ||
+          turn.state !== "running" ||
+          turn.finishedAt
+        )
+          return false;
+        await sessionRepo(current);
+        return !conn.closed;
+      };
+      mayInput = async () => {
+        const valid = await checkTurn().catch(() => false);
+        if (!valid && !conn.closed) socket.close(4403, "Agent terminal unavailable");
+        return valid && !conn.closed;
+      };
+      try {
+        // The terminal path validates the existing pool, session key,
+        // workspace and credential isolation key on every new connection.
+        const pod = await sessionPod(session, await sessionRepo(session), "terminal");
+        if (!(await mayInput())) return;
+        handle = podHandle(pod);
+      } catch {
+        return reject("Agent terminal unavailable");
+      }
+      // Close idle viewers even if a turn ended on another API replica or
+      // a policy changed. Never move an existing stream to a new turn.
+      conn.onClose(
+        subscribeSessionChat(sessionId, (frame) => {
+          if (frame.type === "agent_terminal" && frame.turnId === turnId && frame.state === "ended")
+            socket.close();
+        }),
+      );
+      let timer: NodeJS.Timeout;
+      const recheck = () => {
+        timer = setTimeout(async () => {
+          if (await mayInput()) recheck();
+        }, 5000);
+        timer.unref();
+      };
+      recheck();
+      conn.onClose(() => clearTimeout(timer));
+    } else if (agentShell) {
       const { sessionRepo, sessionPod, prepareSessionShell, SessionRepoPolicyError } =
         await import("../services/session-pod.js");
       try {
@@ -165,12 +250,15 @@ export async function sessionTerminalWs(app: FastifyInstance) {
 
     let execSession: ExecSession | null = null;
     const detected = new Set<string>();
-    const scan = createPodLinkScanner(session.repoUrl);
+    // Raw PTY data can contain credentials. Never derive or persist links
+    // from this stream, not even on disconnect.
+    const scan = terminal === "agent" ? null : createPodLinkScanner(session.repoUrl);
     const decoder = new TextDecoder();
     let output = "";
     let scanTimer: ReturnType<typeof setTimeout> | undefined;
     let columns = 80;
     const flushLinks = (final = false) => {
+      if (!scan) return;
       clearTimeout(scanTimer);
       scanTimer = undefined;
       const links = scan(output, columns, final).filter(
@@ -190,13 +278,16 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       }
     };
     const scanForWorkLinks = (chunk: Buffer) => {
+      if (!scan) return;
       output = (output + decoder.decode(chunk, { stream: true })).slice(-65536);
       if (!scanTimer) scanTimer = setTimeout(flushLinks, 150);
     };
     conn.onClose(() => flushLinks(true));
 
     try {
-      execSession = await rt.exec(handle, ["bash", "-c", setupScript], { tty: true });
+      const command =
+        terminal === "agent" ? agentAttachCommand(turnId) : ["bash", "-c", setupScript];
+      execSession = await rt.exec(handle, command, { tty: true });
       // Registered before anything else so a client that left while the
       // shell was starting still gets it closed (right away, in that case).
       conn.onClose(() => {
@@ -205,6 +296,17 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       });
       if (conn.closed) return;
 
+      if (terminal === "agent") {
+        // Exec attachment can race revocation or completion. Do not expose
+        // even the initial redraw until the binding is validated again.
+        const close = () => {
+          if (!conn.closed) socket.close();
+        };
+        execSession.stdout.on("error", close);
+        execSession.stderr.on("error", close);
+        execSession.stdin.on("error", close);
+        if (!(await mayInput())) return;
+      }
       if (agentShell) socket.send(JSON.stringify({ type: "terminal_ready" }));
       // Pipe exec stdout → WebSocket + scan for PR URLs
       execSession.stdout.on("data", (chunk: Buffer) => {
@@ -231,7 +333,7 @@ export async function sessionTerminalWs(app: FastifyInstance) {
       // Pipe WebSocket → exec stdin, starting with what arrived during setup.
       conn.ready(
         serializeWsInput(socket, async (data: Buffer | string) => {
-          if (!(await mayInput())) return;
+          if (!(await mayInput()) || conn.closed) return;
           if (!isMessageWithinSizeLimit(data)) {
             socket.close(WS_CLOSE_MESSAGE_TOO_LARGE, "Message too large");
             return;

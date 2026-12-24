@@ -58,6 +58,7 @@ import {
   type trustedWorktreeSetup,
 } from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
+import { agentEgressAllowlistOn } from "../utils/agent-policy-env.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
 /** The run env a repo pod starts with: git sign-in and the repo's setup. */
@@ -996,6 +997,15 @@ function taskSetupLines(
     `flock 9`,
     `echo "[optio] Repo lock acquired"`,
     `cd /workspace/repo`,
+    // The fetch below is the run's first git network operation. A freshly
+    // cloned checkout carries no [credential] section and the exec user's
+    // (root's) global config has none either — repo init registers the
+    // helper for the agent user only. Configure the helper before the
+    // fetch, or the first task on a new pod dies at the username prompt.
+    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
+    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
+    `  echo "[optio] Credential helper configured before fetch"`,
+    `fi`,
     `git fetch origin`,
     `git checkout ${shellQuote(branch)} 2>/dev/null || true`,
     `git reset --hard ${shellQuote(`origin/${branch}`)}`,
@@ -1014,11 +1024,8 @@ function taskSetupLines(
       (file) => `rm -rf -- ${shellQuote(`/workspace/tasks/${taskId}/${file}`)}`,
     ),
     ...worktreeInstallLines(branch, opts.worktreeSetup),
-    // Configure git at worktree scope so concurrent tasks don't interfere
-    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
-    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
-    `  echo "[optio] Worktree credential helper configured"`,
-    `fi`,
+    // Git identity for the run's commits; the credential helper is already
+    // in the common config from before the fetch, so worktrees see it too.
     `git config --local user.name "${gitBotIdentity().name}"`,
     `git config --local user.email "${gitBotIdentity().email}"`,
     `echo "${runToken}" > /workspace/tasks/${taskId}/.optio-run-token`,
@@ -1326,7 +1333,8 @@ export async function listRepoPodsForRepo(repoUrl: string): Promise<RepoPod[]> {
 
 /**
  * Apply a restricted egress NetworkPolicy to a repo pod.
- * Allows cluster DNS, public HTTPS, and the Optio API port. Standard
+ * Allows cluster DNS, public HTTPS (unless the agent egress allowlist is on),
+ * and the Optio API port. Standard
  * NetworkPolicy is IP/port based; it cannot restrict destinations by domain.
  */
 async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
@@ -1338,6 +1346,8 @@ async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
     namespace,
     Number.parseInt(process.env.API_PORT ?? "4000", 10),
     JSON.parse(process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS ?? "[]"),
+    // The agent egress allowlist replaces public HTTPS (docs/agent-policy.md).
+    { publicHttps: !agentEgressAllowlistOn() },
   );
 
   const { execFile } = await import("node:child_process");

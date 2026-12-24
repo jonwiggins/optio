@@ -7,32 +7,54 @@ struct ToastModifier: ViewModifier {
     var tone: Tone = .working
     let dismiss: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottom) {
                 if let message {
-                    HStack(spacing: Spacing.s) {
-                        if tone == .danger {
-                            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-                        } else if tone == .success {
-                            Image(systemName: "checkmark.circle").foregroundStyle(.green)
+                    Button(action: dismiss) {
+                        HStack(spacing: Spacing.m) {
+                            if tone == .danger || tone == .success {
+                                Image(systemName: tone == .danger ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                                    .foregroundStyle(tone.textStyle)
+                            }
+                            Text(message)
+                                .font(.subheadline.weight(.medium))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
-                        Text(message).font(.footnote.weight(.medium)).lineLimit(2)
+                        .padding(.horizontal, Spacing.l)
+                        .padding(.vertical, Spacing.m)
+                        .frame(minHeight: 44)
+                        .contentShape(Radius.bubbleShape)
+                        .floatingGlass(in: Radius.bubbleShape)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .floatingGlass()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(message)
+                    .accessibilityHint("Dismiss message")
+                    .frame(maxWidth: 480)
                     .padding(.bottom, Spacing.m)
                     .padding(.horizontal, Spacing.l)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task {
-                        try? await Task.sleep(for: .seconds(tone == .danger ? 4 : 2.5))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .task(id: message) {
+                        // Changing messages cancels the old timer. A cancelled
+                        // sleep must never dismiss the replacement.
+                        if voiceOver {
+                            AccessibilityNotification.Announcement(message).post()
+                            return
+                        }
+                        try? await Task.sleep(for: .seconds(tone == .danger ? 6 : 2.5))
+                        guard !Task.isCancelled else { return }
                         dismiss()
                     }
-                    .onTapGesture(perform: dismiss)
                 }
             }
-            .animation(.snappy, value: message)
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy, value: message)
             .sensoryFeedback(tone == .danger ? .error : .success, trigger: message) { _, new in new != nil }
     }
 }
