@@ -14,7 +14,6 @@ const mockCreateConnection = vi.fn();
 const mockUpdateConnection = vi.fn();
 const mockDeleteConnection = vi.fn();
 const mockTestConnection = vi.fn();
-const mockListAssignments = vi.fn();
 const mockGetAssignment = vi.fn();
 const mockCreateAssignment = vi.fn();
 const mockUpdateAssignment = vi.fn();
@@ -23,6 +22,7 @@ const mockGetConnectionsForTask = vi.fn();
 const mockListConnectionsForRepo = vi.fn();
 
 vi.mock("../services/connection-service.js", () => ({
+  AssignmentRepoNotFoundError: class extends Error {},
   listProviders: (...args: unknown[]) => mockListProviders(...args),
   getProvider: (...args: unknown[]) => mockGetProvider(...args),
   getProviderBySlug: (...args: unknown[]) => mockGetProviderBySlug(...args),
@@ -33,7 +33,6 @@ vi.mock("../services/connection-service.js", () => ({
   updateConnection: (...args: unknown[]) => mockUpdateConnection(...args),
   deleteConnection: (...args: unknown[]) => mockDeleteConnection(...args),
   testConnection: (...args: unknown[]) => mockTestConnection(...args),
-  listAssignments: (...args: unknown[]) => mockListAssignments(...args),
   getAssignment: (...args: unknown[]) => mockGetAssignment(...args),
   createAssignment: (...args: unknown[]) => mockCreateAssignment(...args),
   updateAssignment: (...args: unknown[]) => mockUpdateAssignment(...args),
@@ -242,7 +241,7 @@ describe("PATCH /api/connections/:id", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(mockUpdateConnection).toHaveBeenCalledWith("conn-1", { enabled: false });
+    expect(mockUpdateConnection).toHaveBeenCalledWith("conn-1", { enabled: false }, "ws-1");
   });
 
   it("returns 404 when connection not found", async () => {
@@ -320,7 +319,7 @@ describe("POST /api/connections/:id/test", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().connection.status).toBe("connected");
-    expect(mockTestConnection).toHaveBeenCalledWith("conn-1");
+    expect(mockTestConnection).toHaveBeenCalledWith("conn-1", "ws-1");
   });
 
   it("returns 404 for a connection in another workspace (not tested)", async () => {
@@ -352,14 +351,17 @@ describe("GET /api/connections/:id/assignments", () => {
   });
 
   it("lists assignments for a connection", async () => {
-    mockGetConnection.mockResolvedValue({ id: "conn-1", workspaceId: "ws-1" });
-    mockListAssignments.mockResolvedValue([{ id: "asgn-1", connectionId: "conn-1" }]);
+    mockGetConnection.mockResolvedValue({
+      id: "conn-1",
+      workspaceId: "ws-1",
+      assignments: [{ id: "asgn-1", connectionId: "conn-1" }],
+    });
 
     const res = await app.inject({ method: "GET", url: "/api/connections/conn-1/assignments" });
 
     expect(res.statusCode).toBe(200);
     expect(res.json().assignments).toHaveLength(1);
-    expect(mockListAssignments).toHaveBeenCalledWith("conn-1");
+    expect(mockGetConnection).toHaveBeenCalledWith("conn-1", "ws-1");
   });
 
   it("returns 404 when connection not found", async () => {
@@ -379,11 +381,11 @@ describe("GET /api/connections/:id/assignments", () => {
     const res = await app.inject({ method: "GET", url: "/api/connections/conn-1/assignments" });
 
     expect(res.statusCode).toBe(404);
-    expect(mockListAssignments).not.toHaveBeenCalled();
   });
 });
 
 describe("POST /api/connections/:id/assignments", () => {
+  const repoId = "3d2fb8a2-2e9e-4694-bda8-702c4ea68aa8";
   let app: FastifyInstance;
 
   beforeEach(async () => {
@@ -396,19 +398,20 @@ describe("POST /api/connections/:id/assignments", () => {
     mockCreateAssignment.mockResolvedValue({
       id: "asgn-1",
       connectionId: "conn-1",
-      repoId: "repo-1",
+      repoId,
     });
 
     const res = await app.inject({
       method: "POST",
       url: "/api/connections/conn-1/assignments",
-      payload: { repoId: "repo-1", permission: "read" },
+      payload: { repoId, permission: "read" },
     });
 
     expect(res.statusCode).toBe(201);
     expect(mockCreateAssignment).toHaveBeenCalledWith(
       "conn-1",
-      expect.objectContaining({ repoId: "repo-1", permission: "read" }),
+      expect.objectContaining({ repoId, permission: "read" }),
+      "ws-1",
     );
   });
 
@@ -418,7 +421,7 @@ describe("POST /api/connections/:id/assignments", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/connections/nonexistent/assignments",
-      payload: { repoId: "repo-1" },
+      payload: { repoId },
     });
 
     expect(res.statusCode).toBe(404);
@@ -430,7 +433,7 @@ describe("POST /api/connections/:id/assignments", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/connections/conn-1/assignments",
-      payload: { repoId: "repo-1", permission: "read" },
+      payload: { repoId, permission: "read" },
     });
 
     expect(res.statusCode).toBe(404);
@@ -445,7 +448,7 @@ describe("POST /api/connections/:id/assignments", () => {
     const res = await viewerApp.inject({
       method: "POST",
       url: "/api/connections/conn-1/assignments",
-      payload: { repoId: "repo-1", permission: "read" },
+      payload: { repoId, permission: "read" },
     });
 
     expect(res.statusCode).toBe(403);
@@ -485,7 +488,7 @@ describe("POST /api/connections/:id/assignments", () => {
     const denied = await other.inject({
       method: "POST",
       url: "/api/connections/conn-1/assignments",
-      payload: { repoId: "repo-1" },
+      payload: { repoId },
     });
     expect(denied.statusCode).toBe(404);
     expect(mockCreateAssignment).not.toHaveBeenCalled();
@@ -493,7 +496,7 @@ describe("POST /api/connections/:id/assignments", () => {
     const allowed = await owner.inject({
       method: "POST",
       url: "/api/connections/conn-1/assignments",
-      payload: { repoId: "repo-1" },
+      payload: { repoId },
     });
     expect(allowed.statusCode).toBe(201);
   });
@@ -519,7 +522,7 @@ describe("PATCH /api/connection-assignments/:id", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(mockUpdateAssignment).toHaveBeenCalledWith("asgn-1", { permission: "write" });
+    expect(mockUpdateAssignment).toHaveBeenCalledWith("asgn-1", { permission: "write" }, "ws-1");
   });
 
   it("returns 404 when the assignment does not exist (no update)", async () => {

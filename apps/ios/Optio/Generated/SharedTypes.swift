@@ -1393,20 +1393,32 @@ public struct CreateConnectionInput: Codable, Hashable, Sendable {
 
 public struct UpdateConnectionInput: Codable, Hashable, Sendable {
     public struct Assignment: Codable, Hashable, Sendable {
+        public let id: String?
         public let repoId: String?
         public let agentTypes: [String]?
         public let permission: String?
+        public let enabled: Bool?
 
         private enum CodingKeys: String, CodingKey {
+            case id = "id"
             case repoId = "repoId"
             case agentTypes = "agentTypes"
             case permission = "permission"
+            case enabled = "enabled"
         }
 
-        public init(repoId: String? = nil, agentTypes: [String]? = nil, permission: String? = nil) {
+        public init(
+            id: String? = nil,
+            repoId: String? = nil,
+            agentTypes: [String]? = nil,
+            permission: String? = nil,
+            enabled: Bool? = nil
+        ) {
+            self.id = id
             self.repoId = repoId
             self.agentTypes = agentTypes
             self.permission = permission
+            self.enabled = enabled
         }
     }
 
@@ -1416,7 +1428,7 @@ public struct UpdateConnectionInput: Codable, Hashable, Sendable {
     public let config: [String: AnyCodable]?
     public let enabled: Bool?
     public let exportShellEnv: Bool?
-    /// When given, replaces every assignment.
+    /// When given, replaces global assignments and repo assignments in the current workspace.
     public let assignments: [Assignment]?
 
     private enum CodingKeys: String, CodingKey {
