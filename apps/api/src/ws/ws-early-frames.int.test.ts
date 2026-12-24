@@ -780,7 +780,9 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
         await first.next((f) => f.type === "terminal_ready");
         const tty = hoisted.shells[before];
         expect(tty.command.join(" ")).toContain(`tmux -L optio-agent-${turnId} -N`);
-        expect(tty.command.join(" ")).toContain("unbind-key -a -q ; attach-session -E -t =agent");
+        expect(tty.command.join(" ")).toContain("prefix2 None ; attach-session -E -t =agent");
+        // tmux fails this once the tables are gone, and the attach with it.
+        expect(tty.command.join(" ")).not.toContain("unbind-key");
         expect(tty.command.join(" ")).not.toMatch(/new-session|checkout|bash/);
         expect(hoisted.branches.length).toBe(checkouts);
         first.send({ type: "resize", cols: 120, rows: 40 });

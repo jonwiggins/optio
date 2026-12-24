@@ -25,16 +25,15 @@ const terminalQuery = z.union([
 
 // This client may interact with the CLI, never create a shell or join a
 // different turn. -N forbids starting a tmux server and -E keeps the agent's
-// environment intact. The supervisor disables bindings before publishing the
-// terminal. Repeat that on attach so the client has no tmux command prefix;
-// -q because tmux fails the whole sequence when the tables are already gone.
+// environment intact. The supervisor removes every binding before publishing the
+// terminal. Don't repeat unbind-key here: with the tables already gone tmux 3.4
+// fails it (-q only hides the message), which aborts the attach after it.
 function agentAttachCommand(turnId: string) {
   return [
     ["env", "TERM=xterm-256color", "COLORTERM=truecolor"],
     ["tmux", "-L", `optio-agent-${turnId}`, "-N"],
     ["set-option", "-g", "prefix", "None", ";"],
     ["set-option", "-g", "prefix2", "None", ";"],
-    ["unbind-key", "-a", "-q", ";"],
     ["attach-session", "-E", "-t", "=agent"],
   ].flat();
 }

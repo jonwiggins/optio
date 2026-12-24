@@ -286,8 +286,20 @@ function stopped(file) {
   const marker = open(file);
   try {
     const body = parse(fs.readFileSync(marker, "utf8"));
-    return body?.hook_event_name === "Stop" && body.session_id === rootId && body.transcript_path === transcript;
+    if (body?.hook_event_name !== "Stop" || body.session_id !== rootId || body.transcript_path !== transcript)
+      return false;
+    return { at: Date.now(), reply: String(body.last_assistant_message ?? "").trim() };
   } finally { fs.closeSync(marker); }
+}
+
+// Claude can run the Stop hook before it writes its last message to the
+// transcript. Wait briefly for the reply the hook names, or it would be lost.
+// Only compare the hook's text, never emit it.
+let ending;
+function drained() {
+  if (!readTranscript()) return false;
+  return !ending.reply || (lastReply.trim() && ending.reply.endsWith(lastReply.trim())) ||
+    Date.now() - ending.at > 5000;
 }
 
 async function run() {
@@ -314,7 +326,9 @@ async function run() {
     readTranscript();
     // Stop can already be present while a large tool result is still being
     // read. Require EOF on a read after Stop, including the last reply/usage.
-    if (complete || (!codex && stopped(stop) && readTranscript())) return finish(true);
+    if (!codex) ending ||= stopped(stop);
+    if (complete || (ending && drained())) return finish(true);
+    if (ending) continue;
     if (!tmux("-N", "has-session", "-t", "=agent")) return finish(false);
     if (fs.existsSync(blocked)) {
       fs.unlinkSync(blocked);
