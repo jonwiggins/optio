@@ -2483,6 +2483,8 @@ export const localTerminals = pgTable(
       model: string | null;
       costUsd: number | null;
       updatedAt: string;
+      // Each subagent's usage, kept when run retention deletes local_subagents.
+      subagents?: import("@optio/shared").LocalTerminalUsage[];
     } | null>(),
     costUsd: text("cost_usd"),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
