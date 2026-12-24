@@ -11,6 +11,10 @@ const message = (content: string) => ({
   timestamp: new Date().toISOString(),
 });
 
+/** Posts that started a turn, and posts only shown. */
+const fromBoard = (frame: { type?: string; origin?: string }) =>
+  frame.type === "board_message" || (frame.type === "user_message" && frame.origin === "board");
+
 /** One socket for the panel's lifetime. Never replay a write after a disconnect. */
 export function useOptioConnection(
   conversation: OptioConversationStore = useOptioChatStore,
@@ -69,7 +73,11 @@ export function useOptioConnection(
             } else {
               const next = {
                 ...message(content),
-                role: f.type === "user_message" ? ("user" as const) : ("assistant" as const),
+                ...(fromBoard(f)
+                  ? { fromBoard: true }
+                  : f.type === "user_message"
+                    ? { role: "user" as const }
+                    : {}),
                 isError: f.type === "error",
                 instanceUpdate: f.type === "action_result" ? f.instanceUpdate : undefined,
               };
@@ -83,7 +91,15 @@ export function useOptioConnection(
           break;
         case "user_message":
           if (typeof frame.content === "string")
-            s.addMessage({ ...message(frame.content), role: "user" });
+            s.addMessage({
+              ...message(frame.content),
+              ...(fromBoard(frame) ? { fromBoard: true } : { role: "user" as const }),
+            });
+          streamId.current = null;
+          break;
+        case "board_message":
+          if (typeof frame.content === "string")
+            s.addMessage({ ...message(frame.content), fromBoard: true });
           streamId.current = null;
           break;
         case "status":

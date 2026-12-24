@@ -2,7 +2,7 @@ import { readSlackSource, slackSources } from "./board-slack.js";
 import { boardMentions, muteBoardThread, reserveBoardReply } from "./board-delivery.js";
 import {
   boardAgentCards,
-  conversationReadBoard,
+  carriesBoardText,
   markBoardRead,
   mayPostWithoutAsking,
   postAsOptio,
@@ -198,6 +198,11 @@ export function createControllerMcp(
           if (optioBoard && !write && !BOARD_LISTINGS.has(name)) {
             await markBoardRead(principal.run!.id);
             result = untrustedBoard(result);
+          } else if (!write && principal.run?.sessionId) {
+            // Board text read second-hand is still board text.
+            for (const ref of [args.id, args.agent])
+              if (typeof ref === "string" && (await carriesBoardText(principal.actor, ref)))
+                await markBoardRead(principal.run.id);
           }
           if (name === "create_work") {
             // Resolve the Job's actual owner in the same insert as work.create.
@@ -827,9 +832,6 @@ export function createControllerMcp(
       false,
       async (input) => {
         const { controllerSessionHistory } = await import("./controller-sessions.js");
-        // Board text another conversation took in is still board text here.
-        if (principal.run && (await conversationReadBoard(input.id)))
-          await markBoardRead(principal.run.id);
         return controllerSessionHistory(principal, input.id, input.limit, input.beforeSeq);
       },
     );

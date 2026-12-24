@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 import { SearchField } from "@/components/ui/search-field";
 
-import { mentionSpans, mentionTargets, type MentionTarget } from "./mentions";
+import { handleOf, mentionSpans, mentionTargets, type MentionTarget } from "./mentions";
 import { useChannelHistory } from "./use-channel-history";
 import { PostComposer } from "./post-composer";
 import { SenderAvatar } from "@/components/motepost-identity";
@@ -38,6 +38,7 @@ export function authorName(directory: MotePostDirectory, address: string) {
   if (directory.reader?.address === address) return "You";
   const agent = directory.agents?.find((a) => a.address === address);
   if (agent) return agent.name;
+  if (directory.optioAgent?.address === address) return "Optio Agent";
   return directory.sessions.find((s) => s.address === address)?.title ?? short(address);
 }
 
@@ -116,7 +117,7 @@ function PostRow({
 }) {
   const [details, setDetails] = useState(false);
   const author = authorName(directory, post.from);
-  const agent = directory.agents?.find((a) => a.address === post.from);
+  const handle = handleOf(directory, post.from);
   const date = new Date(post.created * 1000);
   const parent = post.body.reply_to;
   const opening = post.id === thread?.id;
@@ -162,7 +163,7 @@ function PostRow({
           >
             {author}
           </strong>
-          {agent && <span className={cn("text-xs font-medium", accent)}>@{agent.handle}</span>}
+          {handle && <span className={cn("text-xs font-medium", accent)}>@{handle}</span>}
           <button
             type="button"
             title="Verified sender · Signature details"
@@ -180,7 +181,7 @@ function PostRow({
               )}
             />
           </button>
-          {!agent && author !== short(post.from) && (
+          {!handle && author !== short(post.from) && (
             <code className="hidden text-[11px] @lg:inline">{short(post.from)}</code>
           )}
           <time

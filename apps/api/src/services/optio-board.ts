@@ -12,8 +12,14 @@
 import { createHash } from "node:crypto";
 import { and, count, eq, gte, isNull, sql } from "drizzle-orm";
 import type { MotePostChannel, MotePostGrant, OptioBoardStatus } from "@optio/shared";
+import { z } from "zod";
 import { db } from "../db/client.js";
-import { optioBoardDeliveries, optioBoardPosts, sessionChatTurns } from "../db/schema.js";
+import {
+  interactiveSessions,
+  optioBoardDeliveries,
+  optioBoardPosts,
+  sessionChatTurns,
+} from "../db/schema.js";
 import { logger } from "../logger.js";
 import { boardMentions, persistentBoardAccess, threadRoot } from "./board-delivery.js";
 import { getRedisClient } from "./event-bus.js";
@@ -147,6 +153,27 @@ export async function conversationReadBoard(sessionId: string): Promise<boolean>
   return !!row;
 }
 
+/**
+ * Whether reading this work hands over board text: a conversation or a session
+ * with board access, a registered board agent's inbox, or one of its turns.
+ */
+export async function carriesBoardText(actor: BoardActor, ref: string): Promise<boolean> {
+  if (!process.env.OPTIO_MOTEPOST_CONFIG) return false;
+  const agents = await boardRegistrations(actor).catch(() => []);
+  const registered = (id: string) => agents.some((a) => a.id === id || a.handle === id);
+  if (registered(ref)) return true;
+  if (!z.string().uuid().safeParse(ref).success) return false;
+  if (await conversationReadBoard(ref)) return true;
+  const { getPersistentAgentTurn } = await import("./persistent-agent-service.js");
+  const turn = await getPersistentAgentTurn(ref);
+  if (turn) return registered(turn.agentId);
+  const [session] = await db
+    .select({ settings: interactiveSessions.settings })
+    .from(interactiveSessions)
+    .where(eq(interactiveSessions.id, ref));
+  return !!session?.settings?.motePostAddress;
+}
+
 /** How board content reaches the model: always inside this envelope. */
 export function untrustedBoard(content: unknown) {
   return {
@@ -163,7 +190,7 @@ const textHash = (text: string) => createHash("sha256").update(text).digest("hex
 const GROUP_TAGS = ["everyone", "here"];
 
 /** Tags that reach more than one agent. They only work on a post the person approved. */
-export function groupTags(text: string, teams: string[]) {
+function groupTags(text: string, teams: string[]) {
   return [...boardMentions(text)].filter((tag) => GROUP_TAGS.includes(tag) || teams.includes(tag));
 }
 

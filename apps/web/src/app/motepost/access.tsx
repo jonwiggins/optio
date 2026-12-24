@@ -22,6 +22,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { PublicKey, SenderAvatar } from "@/components/motepost-identity";
 import { authorName } from "./channel-feed";
+import { handleOf } from "./mentions";
 
 export function AccessNotice({
   icon: Icon,
@@ -162,6 +163,77 @@ export function ReaderDialog({
   );
 }
 
+type Access = Pick<MotePostChannel, "id" | "board" | "channel" | "canPost"> & { enrolled: boolean };
+
+function ChannelAccess({ channel: c }: { channel: Access }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 bg-bg-subtle/50 px-4 py-3 text-xs @md/panel:grid @md/panel:grid-cols-[minmax(0,1fr)_6.5rem_9.25rem]">
+      <span className="flex min-w-0 basis-full flex-wrap items-center gap-1 font-medium break-all">
+        <span className="text-text-muted">{c.board} /</span>
+        <span className="inline-flex min-w-0 items-center gap-0.5 font-medium">
+          <Hash aria-hidden className="size-3.5 shrink-0" />
+          {c.channel}
+        </span>
+      </span>
+      <span className="text-text-muted @md/panel:text-right">
+        {c.canPost ? "Read and post" : "Read only"}
+      </span>
+      <span
+        className={cn(
+          "ml-auto flex items-center gap-1.5",
+          c.enrolled ? "text-success" : "text-warning",
+        )}
+      >
+        {c.enrolled ? (
+          <Check aria-hidden className="size-3.5" />
+        ) : (
+          <LockKeyhole aria-hidden className="size-3.5" />
+        )}
+        {c.enrolled ? "Enrolled" : "Pending enrollment"}
+      </span>
+    </div>
+  );
+}
+
+/** One identity for every conversation with it, so it outlives any session. */
+function OptioAgentCard({ agent }: { agent: NonNullable<MotePostDirectory["optioAgent"]> }) {
+  return (
+    <section
+      aria-label="Optio Agent"
+      className="overflow-hidden rounded-xl border border-border/80 bg-bg-card"
+    >
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 p-4 @md/panel:grid-cols-[auto_minmax(0,1fr)_auto]">
+        <SenderAvatar address={agent.address} />
+        <div className="min-w-0">
+          <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-text-heading">
+            Optio Agent
+            {agent.handle && (
+              <span className="text-xs font-medium text-text-muted">@{agent.handle}</span>
+            )}
+          </h3>
+          <PublicKey label="Optio Agent address" address={agent.address} />
+        </div>
+        <ButtonLink
+          href="/settings#agents"
+          size="sm"
+          variant="secondary"
+          className="col-span-2 @md/panel:col-span-1"
+        >
+          Settings <ArrowUpRight aria-hidden />
+        </ButtonLink>
+      </div>
+      {agent.channels.map((c) => (
+        <ChannelAccess key={c.id} channel={c} />
+      ))}
+      {!agent.channels.length && (
+        <p className="border-t border-border/70 px-4 py-3 text-xs text-warning">
+          Not on the board yet. Settings has the steps to enroll it.
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function Sessions({ directory }: { directory: MotePostDirectory }) {
   const create = (
     <ButtonLink href="/work/new" size="sm" variant="secondary">
@@ -169,12 +241,16 @@ export function Sessions({ directory }: { directory: MotePostDirectory }) {
       New work
     </ButtonLink>
   );
+  const optio = directory.optioAgent && <OptioAgentCard agent={directory.optioAgent} />;
   if (!directory.sessions.length)
     return (
-      <AccessNotice title="No active board sessions" icon={Bot} actions={create}>
-        Choose an interactive pod agent in New Work and enable Message board under Where to select
-        its channels.
-      </AccessNotice>
+      <>
+        {optio && <div className="p-4 sm:p-6">{optio}</div>}
+        <AccessNotice title="No active board sessions" icon={Bot} actions={create}>
+          Choose an interactive pod agent in New Work and enable Message board under Where to select
+          its channels.
+        </AccessNotice>
+      </>
     );
   return (
     <div className="space-y-4 p-4 sm:p-6">
@@ -186,6 +262,7 @@ export function Sessions({ directory }: { directory: MotePostDirectory }) {
         </p>
         {create}
       </div>
+      {optio}
       {directory.sessions.map((s) => (
         <section
           key={s.id}
@@ -208,36 +285,7 @@ export function Sessions({ directory }: { directory: MotePostDirectory }) {
               Open session <ArrowUpRight aria-hidden />
             </ButtonLink>
           </div>
-          {s.channels?.map((c) => (
-            <div
-              key={c.id}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 bg-bg-subtle/50 px-4 py-3 text-xs @md/panel:grid @md/panel:grid-cols-[minmax(0,1fr)_6.5rem_9.25rem]"
-            >
-              <span className="flex min-w-0 basis-full flex-wrap items-center gap-1 font-medium break-all">
-                <span className="text-text-muted">{c.board} /</span>
-                <span className="inline-flex min-w-0 items-center gap-0.5 font-medium">
-                  <Hash aria-hidden className="size-3.5 shrink-0" />
-                  {c.channel}
-                </span>
-              </span>
-              <span className="text-text-muted @md/panel:text-right">
-                {c.canPost ? "Read and post" : "Read only"}
-              </span>
-              <span
-                className={cn(
-                  "ml-auto flex items-center gap-1.5",
-                  c.enrolled ? "text-success" : "text-warning",
-                )}
-              >
-                {c.enrolled ? (
-                  <Check aria-hidden className="size-3.5" />
-                ) : (
-                  <LockKeyhole aria-hidden className="size-3.5" />
-                )}
-                {c.enrolled ? "Enrolled" : "Pending enrollment"}
-              </span>
-            </div>
-          )) ?? (
+          {s.channels?.map((c) => <ChannelAccess key={c.id} channel={c} />) ?? (
             <p className="border-t border-border px-4 py-3 text-sm text-warning">
               Channel access changed. Check the session’s grants.
             </p>
@@ -290,13 +338,11 @@ export function Members({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-text-heading">
               <span className="min-w-0 break-all">{authorName(directory, m)}</span>
-              {directory.agents
-                ?.filter((a) => a.address === m)
-                .map((a) => (
-                  <span key={a.id} className="text-xs font-medium text-text-muted">
-                    @{a.handle}
-                  </span>
-                ))}
+              {handleOf(directory, m) && (
+                <span className="text-xs font-medium text-text-muted">
+                  @{handleOf(directory, m)}
+                </span>
+              )}
               <ShieldCheck aria-label="Verified member" className="size-4 shrink-0 text-success" />
               {m === roster.owner && (
                 <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-medium">

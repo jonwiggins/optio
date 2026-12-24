@@ -20,6 +20,7 @@ import {
   ArrowUpRight,
   AlertCircle,
   Anchor,
+  MessagesSquare,
 } from "lucide-react";
 import { useOptioChatStore, type OptioConversationStore } from "@/hooks/use-optio-chat";
 import { useOptioConnection } from "@/hooks/use-optio-connection";
@@ -353,7 +354,20 @@ export function OptioConversation({
           <div className="space-y-5" role="log" aria-label="Conversation">
             {messages.map((msg) => (
               <div key={msg.id} className={cn("min-w-0", msg.role === "user" && "ml-6")}>
-                {msg.role === "user" ? (
+                {msg.fromBoard ? (
+                  <section
+                    aria-label="Message board"
+                    className="rounded-xl border border-dashed border-border bg-bg-subtle/50 px-3.5 py-3"
+                  >
+                    <p className="mb-2 flex items-center gap-2 text-xs font-medium text-text-muted">
+                      <MessagesSquare aria-hidden className="h-3.5 w-3.5" />
+                      Not from you. Written on the message board.
+                    </p>
+                    <p className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed text-text">
+                      {msg.content}
+                    </p>
+                  </section>
+                ) : msg.role === "user" ? (
                   <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-border/60 bg-bg-card px-3.5 py-3 text-sm leading-relaxed text-text">
                     {msg.content}
                   </div>
