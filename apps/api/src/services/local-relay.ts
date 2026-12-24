@@ -93,6 +93,8 @@ export interface HostCapabilities {
   answersQueries: boolean;
   /** It looks up sessions started outside Optio to claim (`session-lookup`). */
   claimSessions: boolean;
+  /** It lists the sessions on the machine (`session-list`). */
+  listSessions: boolean;
 }
 
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
@@ -105,6 +107,7 @@ const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "refreshLimits",
   "answersQueries",
   "claimSessions",
+  "listSessions",
 ];
 
 function toCapabilities(
@@ -655,7 +658,8 @@ export type DaemonReply = Extract<
       | "dirs-result"
       | "limits-refresh-result"
       | "transcript-backfill"
-      | "session-lookup-result";
+      | "session-lookup-result"
+      | "session-list-result";
   }
 >;
 
@@ -669,6 +673,7 @@ const RELAYED_REQUEST_TYPES = new Set([
   "limits-refresh",
   "transcript-request",
   "session-lookup",
+  "session-list",
 ]);
 
 let forwardedReplyHandler: ((hostId: string, msg: DaemonReply) => Promise<void> | void) | null =

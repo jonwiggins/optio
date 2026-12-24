@@ -168,6 +168,12 @@ export async function confirmGrants(pair: Pairing, approve?: boolean) {
     process.stderr.write(
       "Shell access runs commands as you and can read files and credentials anywhere your account can, beyond the starting directory. Use a separate OS account for different trust levels.\n",
     );
+  if (pair.grants.execute)
+    process.stderr.write(
+      pair.grants.sessionTitles === false
+        ? "It can list the Claude Code and Codex sessions in the starting directories, without their titles.\n"
+        : "It can list the Claude Code and Codex sessions in the starting directories, with their titles. Pass --no-session-titles to keep titles on this machine.\n",
+    );
   if (pair.grants.remoteDirs)
     process.stderr.write(
       "The deployment can add and remove starting directories on this machine.\n",

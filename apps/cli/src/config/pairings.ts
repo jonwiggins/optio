@@ -18,6 +18,11 @@ export interface Grants {
   refreshClaude: boolean;
   /** Absent on existing pairings, denied unless explicitly true. */
   refreshCodex?: boolean;
+  /**
+   * List this machine's sessions with the agents' titles for them. Part of
+   * `execute`; absent means yes, false keeps the titles on the machine.
+   */
+  sessionTitles?: boolean;
 }
 
 export interface Pairing {

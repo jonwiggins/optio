@@ -11,6 +11,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  History,
   Import,
   Laptop,
   Merge,
@@ -41,6 +42,7 @@ import { PairMachineGuide } from "@/components/local/pair-machine";
 import { AddDirForm, HostDirList, dirsLockedReason } from "@/components/local/host-dirs";
 import { HostConcurrency } from "@/components/local/host-concurrency";
 import { ClaimSessionDialog, claimBlockedReason } from "@/components/local/claim-session";
+import { MachineSessionsList, sessionsBlockedReason } from "@/components/local/machine-sessions";
 import { RemoteWorkspaceBadge, StopRemoteWorkspace } from "@/components/remote-workspaces/machine";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
@@ -300,6 +302,8 @@ function MachineSection({
   const dirs: any[] = host.dirs ?? [];
   const [dirsOpen, setDirsOpen] = useState(dirs.length === 0);
   const [claiming, setClaiming] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const sessionsBlocked = sessionsBlockedReason(host);
   const summary = nowSummary(work);
   const claimBlocked = claimBlockedReason(host);
   return (
@@ -364,6 +368,39 @@ function MachineSection({
         <div className="h-12 skeleton-shimmer border-t border-border/60" />
       ) : (
         <PlaceRows work={work} whereLabel={machineWhere} />
+      )}
+
+      {online && (
+        <IfCanMutate>
+          <div className="px-4 py-2.5 border-t border-border/60 bg-bg-card/20">
+            <button
+              type="button"
+              onClick={() => setSessionsOpen(!sessionsOpen)}
+              aria-expanded={sessionsOpen}
+              className="flex items-center gap-1.5 text-xs text-text-muted hover:text-text transition-colors"
+            >
+              {sessionsOpen ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+              <History className="w-3.5 h-3.5" />
+              On this machine
+              <span className="text-text-muted/60">Claude Code and Codex sessions</span>
+            </button>
+            {sessionsOpen && (
+              <div className="mt-2">
+                {sessionsBlocked ? (
+                  <p className="text-xs text-text-muted">
+                    {host.name}: {sessionsBlocked}.
+                  </p>
+                ) : (
+                  <MachineSessionsList host={host} />
+                )}
+              </div>
+            )}
+          </div>
+        </IfCanMutate>
       )}
 
       <div className="px-4 py-2.5 border-t border-border/60 bg-bg-card/20">

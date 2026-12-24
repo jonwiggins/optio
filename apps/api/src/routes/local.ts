@@ -43,6 +43,7 @@ import * as terminalService from "../services/local-terminal-service.js";
 import * as blueprintService from "../services/local-blueprint-service.js";
 import { HostDirError, changeHostDir } from "../services/local-dirs-service.js";
 import { ClaimError, claimSession } from "../services/local-claim-service.js";
+import { SessionListError, listMachineSessions } from "../services/local-session-list-service.js";
 import * as triggerService from "../services/trigger-service.js";
 import {
   CreateTriggerBodySchema,
@@ -190,6 +191,41 @@ const ClaimResponse = z.object({
     .describe("The session was already open in Optio: that terminal, not a new one"),
   session: ClaimableSessionSchema.optional(),
 });
+const MachineSessionsResponse = z
+  .object({
+    sessions: z.array(
+      z.object({
+        agent: z.enum(["claude-code", "codex"]),
+        sessionId: z.string(),
+        dir: z.string().describe("The shared directory it last worked in"),
+        branch: z.string().optional(),
+        title: z
+          .string()
+          .optional()
+          .describe("The agent CLI's own title; absent when it has none or the machine hides them"),
+        lastActivityAt: z.string(),
+        open: z.boolean().describe("A process on the machine has it open now"),
+        live: z.string().optional().describe("Why it can't be resumed yet"),
+        scripted: z.boolean().optional().describe("A scripted run (`claude -p`, `codex exec`)"),
+        work: z
+          .object({
+            id: z.string().describe("The Local terminal that ran it (`/work/:id`)"),
+            title: z.string(),
+            state: z.enum(["pending", "launching", "running", "exited", "error"]),
+          })
+          .nullable()
+          .describe("Set when the session is already in Optio: open this instead of resuming"),
+      }),
+    ),
+    nextCursor: z
+      .string()
+      .nullable()
+      .describe("The next page's `cursor`. A page may be short, or empty, and still have one"),
+    hiddenCount: z.number().int().describe("Sessions in folders the machine doesn't share"),
+    missingCount: z.number().int().describe("Sessions in folders that are gone from the machine"),
+    titlesHidden: z.boolean().describe("The machine is set not to send titles"),
+  })
+  .describe("The Claude Code and Codex sessions on a machine, newest first");
 const ClaimErrorResponse = ErrorResponseSchema.extend({
   session: ClaimableSessionSchema.optional().describe(
     "What the machine found, when it found the session but can't open it (outside the allowlist, still open elsewhere)",
@@ -221,6 +257,7 @@ function withLiveCapabilities<T extends hostService.LocalHostRow>(host: T) {
     modelProviders: caps?.modelProviders === true,
     refreshLimits: caps?.refreshLimits === true,
     claimSessions: caps?.claimSessions === true,
+    listSessions: caps?.listSessions === true,
   };
 }
 
@@ -574,6 +611,72 @@ export async function localRoutes(rawApp: FastifyInstance) {
       } catch (err) {
         if (err instanceof HostDirError)
           return reply.status(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.get(
+    "/api/local/hosts/:id/sessions",
+    {
+      ...member,
+      schema: {
+        operationId: "listMachineSessions",
+        summary: "List the Claude Code and Codex sessions on a machine",
+        description:
+          "Asks the machine's daemon for the sessions in the agents' own files there, " +
+          "including ones started outside Optio, newest first. Only sessions that ran " +
+          "entirely in directories the machine shares with Optio are listed; the others are " +
+          "counted. Resume one with `POST /api/local/hosts/:id/claim`; one already in Optio " +
+          "names its `work`. 409 `offline` / `unsupported` when the machine can't be asked.",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        querystring: z.object({
+          search: z
+            .string()
+            .trim()
+            .max(200)
+            .optional()
+            .describe("Words that must all appear in the title, folder, branch, agent or id"),
+          agent: z.enum(["claude-code", "codex"]).optional(),
+          includeScripted: z
+            .enum(["true", "false"])
+            .optional()
+            .describe("Also list scripted runs (`claude -p`, `codex exec`)"),
+          cursor: z
+            .string()
+            .regex(/^\d{1,16}:[0-9a-f-]{36}$/)
+            .optional(),
+          limit: z.coerce.number().int().min(1).max(50).optional(),
+        }),
+        response: {
+          200: MachineSessionsResponse,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+          502: ErrorResponseSchema,
+          504: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const host = await hostService.getHost(req.params.id);
+      if (!host || !hostService.canAccessHost(host, req.user?.id)) {
+        return reply.status(404).send({ error: "Host not found" });
+      }
+      const { includeScripted, ...query } = req.query;
+      try {
+        return reply.send(
+          await listMachineSessions(host, req.user?.id ?? null, {
+            ...query,
+            includeScripted: includeScripted === "true",
+          }),
+        );
+      } catch (err) {
+        if (err instanceof SessionListError) {
+          return reply
+            .status(err.status)
+            .send({ error: err.message, ...(err.details ? { details: err.details } : {}) });
+        }
         throw err;
       }
     },

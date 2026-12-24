@@ -237,7 +237,7 @@ export function ClaimSessionButton() {
   );
 }
 
-function ClaimSessionWithHosts({ onClose }: { onClose: () => void }) {
+export function ClaimSessionWithHosts({ onClose }: { onClose: () => void }) {
   const { hosts, loading, replaceHost } = useLocalHosts();
   if (loading) return null;
   if (hosts.length === 0) {

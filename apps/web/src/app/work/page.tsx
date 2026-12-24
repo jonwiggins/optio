@@ -34,6 +34,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { ActiveWorkBoard } from "@/components/active-work-board";
 import { WorkRowView } from "@/components/work-row";
 import { ClaimSessionButton } from "@/components/local/claim-session";
+import { MachineSessionsButton } from "@/components/local/machine-sessions";
 import { WorkListSkeleton } from "@/components/skeleton";
 import { countByOwner, inOwnerFilter, parseOwnerFilter, type OwnerFilter } from "@/lib/owner";
 import {
@@ -233,6 +234,7 @@ function WorkList() {
                 )}
               </ButtonLink>
             )}
+            {canMutate && <MachineSessionsButton />}
             {canMutate && <ClaimSessionButton />}
             {canMutate && (
               <ButtonLink href="/work/new">

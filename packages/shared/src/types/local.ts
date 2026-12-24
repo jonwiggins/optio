@@ -135,6 +135,12 @@ export interface LocalHost {
    */
   claimSessions?: boolean;
   /**
+   * Whether the connected daemon can list the Claude Code and Codex sessions
+   * on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
+   * whenever the host is offline.
+   */
+  listSessions?: boolean;
+  /**
    * A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
    * when the machine is a workspace Optio started for a piece of work
    * (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -523,6 +529,8 @@ export type LocalDaemonMessage =
       refreshLimits?: boolean;
       /** The daemon answers `session-lookup` (finds a session to claim on the machine). */
       claimSessions?: boolean;
+      /** The daemon answers `session-list` (lists the sessions on the machine). */
+      listSessions?: boolean;
       /**
        * The daemon answers its terminals' queries (cursor position, device
        * attributes, colors) itself and drops the viewers' answers: a program
@@ -562,6 +570,13 @@ export type LocalDaemonMessage =
       session?: LocalClaimableSession;
       error?: string;
       code?: LocalSessionLookupError;
+    }
+  /** Answer to `session-list`: one page of the machine's sessions, or why not. */
+  | {
+      type: "session-list-result";
+      requestId: string;
+      page?: LocalMachineSessionPage;
+      error?: string;
     }
   /**
    * Answer to the server's `credentials` request: the machine's current
@@ -702,6 +717,12 @@ export type LocalServerMessage =
       sessionId: string;
       agent?: LocalClaimAgent;
     }
+  /**
+   * List the Claude Code and Codex sessions on the machine, newest first,
+   * from the agents' own files. Read-only. Only sent to daemons whose hello
+   * set `listSessions`; answered with `session-list-result`.
+   */
+  | { type: "session-list"; requestId: string; query: LocalMachineSessionQuery }
   | { type: "pong" };
 
 /** The agents whose sessions can be claimed: the two that resume by id. */
@@ -728,6 +749,83 @@ export interface LocalClaimableSession {
    * transcript.
    */
   live?: string;
+}
+
+/** What to list of a machine's sessions. */
+export interface LocalMachineSessionQuery {
+  /** Words that must all appear in the title, folder, branch, agent or id. */
+  search?: string;
+  agent?: LocalClaimAgent;
+  /** Also list scripted runs (`claude -p`, `codex exec`), left out by default. */
+  includeScripted?: boolean;
+  /** `nextCursor` of the page before. */
+  cursor?: string;
+  limit?: number;
+}
+
+/**
+ * A Claude Code or Codex session on a paired machine, as its daemon lists
+ * it. Every directory it recorded is inside the machine's shared folders.
+ */
+export interface LocalMachineSession {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  /** The directory it last worked in, spelled as the allowlist spells it. */
+  dir: string;
+  /** The git branch the agent recorded, when it did. */
+  branch?: string;
+  /**
+   * The agent CLI's own title for it. Absent when it has none, or the
+   * machine keeps titles to itself (`titlesHidden`). Never prompt text.
+   */
+  title?: string;
+  /** When the transcript was last written (ISO). */
+  lastActivityAt: string;
+  /** A process on the machine has it open now. */
+  open: boolean;
+  /** Why it can't be resumed yet (it is open, or was just written to). */
+  live?: string;
+  /** A scripted run (`claude -p`, `codex exec`). */
+  scripted?: boolean;
+}
+
+/** One page of a machine's sessions, newest first. */
+export interface LocalMachineSessionPage {
+  sessions: LocalMachineSession[];
+  /**
+   * Where the next page starts; null at the end. A page can hold fewer
+   * sessions than asked for, even none, and still have a next one: the
+   * daemon stops after a few seconds of checking long transcripts.
+   */
+  nextCursor: string | null;
+  /** How many more ran in a folder the machine doesn't share with Optio. */
+  hiddenCount: number;
+  /** How many more ran in a folder that is gone from the machine. */
+  missingCount: number;
+  /** The machine is set not to send titles (`--no-session-titles`). */
+  titlesHidden: boolean;
+}
+
+/** A listed session that is already in Optio: the work to open instead of resuming it again. */
+export interface LocalMachineSessionWork {
+  /** The Local terminal that ran it; its page is `/work/:id`. */
+  id: string;
+  title: string;
+  state: LocalTerminalState;
+}
+
+/** A row of `GET /api/local/hosts/:id/sessions`. */
+export interface LocalMachineSessionEntry extends LocalMachineSession {
+  work: LocalMachineSessionWork | null;
+}
+
+/** `GET /api/local/hosts/:id/sessions`. */
+export interface LocalMachineSessionsResponse {
+  sessions: LocalMachineSessionEntry[];
+  nextCursor: string | null;
+  hiddenCount: number;
+  missingCount: number;
+  titlesHidden: boolean;
 }
 
 /**

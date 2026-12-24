@@ -10,6 +10,10 @@ export const localUpCommand = new Command("up")
     "Don't let Optio add or remove this machine's directories (use `optio local add|remove` here)",
   )
   .option(
+    "--no-session-titles",
+    "List this machine's sessions in Optio without their titles, for this run",
+  )
+  .option(
     "--dir <path>",
     "Also offer this directory, for this run only (repeatable)",
     collectDir,
@@ -29,6 +33,7 @@ export const localUpCommand = new Command("up")
         connection: globals,
         pairing: opts.pairing,
         remoteDirs: opts.remoteDirs !== false,
+        sessionTitles: opts.sessionTitles !== false,
         dirs: opts.dir,
         name: opts.name,
       });

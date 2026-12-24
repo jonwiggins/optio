@@ -26,6 +26,8 @@ function approval(command: Command) {
     .option("--remote-dirs", "Allow remote directory changes")
     .option("--refresh-claude", "Share Claude access tokens with this deployment")
     .option("--refresh-codex", "Share Codex ChatGPT access tokens with this deployment")
+    .option("--session-titles", "List this machine's sessions with their titles (the default)")
+    .option("--no-session-titles", "List this machine's sessions without their titles")
     .option("--approve", "Explicitly approve this selection without an interactive prompt");
 }
 
@@ -35,6 +37,7 @@ function grants(opts: Partial<Grants>): Grants {
     remoteDirs: !!opts.remoteDirs,
     refreshClaude: !!opts.refreshClaude,
     ...(opts.refreshCodex ? { refreshCodex: true } : {}),
+    ...(opts.sessionTitles === false ? { sessionTitles: false } : {}),
   };
 }
 
@@ -70,7 +73,7 @@ export const listCommand = new Command("list")
       else
         for (const p of list) {
           const allowed = Object.entries(p.grants)
-            .filter(([, enabled]) => enabled)
+            .filter(([name, enabled]) => enabled && name !== "sessionTitles")
             .map(([name]) => name);
           process.stdout.write(
             [
@@ -82,6 +85,9 @@ export const listCommand = new Command("list")
                 "  Host " +
                 JSON.stringify(p.hostId ?? "pending"),
               "  Grants " + (allowed.join(", ") || "none"),
+              ...(p.grants.execute && p.grants.sessionTitles === false
+                ? ["  Session titles stay on this machine"]
+                : []),
               "",
             ].join("\n"),
           );
@@ -99,7 +105,9 @@ export const grantsCommand = approval(
   try {
     const pair = selectPairing(name)!;
     checkTarget(pair, cmd.optsWithGlobals());
-    const updated = { ...pair, grants: grants(opts) };
+    // Not a permission that omission revokes: leaving it out must never turn titles back on.
+    const sessionTitles = opts.sessionTitles ?? pair.grants.sessionTitles;
+    const updated = { ...pair, grants: grants({ ...opts, sessionTitles }) };
     await confirmGrants(updated, opts.approve);
     editPairing(pair, (current) => {
       current.grants = updated.grants;

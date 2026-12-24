@@ -1,4 +1,6 @@
 import type {
+  LocalMachineSessionQuery,
+  LocalMachineSessionsResponse,
   AnySignInSettings,
   InstanceUpdatePlan,
   PrCheckDetails,
@@ -2713,6 +2715,23 @@ export const api = {
       `/api/local/hosts/${hostId}/dirs?path=${encodeURIComponent(path)}`,
       { method: "DELETE" },
     ),
+
+  /**
+   * The Claude Code and Codex sessions on a machine, newest first, as its
+   * daemon lists them. `claimLocalSession` resumes one. Errors carry
+   * `details` (`offline`, `unsupported`).
+   */
+  listMachineSessions: (
+    hostId: string,
+    query: LocalMachineSessionQuery = {},
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value) qs.set(key, String(value));
+    return request<LocalMachineSessionsResponse>(`/api/local/hosts/${hostId}/sessions?${qs}`, {
+      signal,
+    });
+  },
 
   /**
    * Claim a Claude Code or Codex session started outside Optio on a machine:
