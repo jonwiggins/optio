@@ -41,6 +41,7 @@ import * as sessionService from "./interactive-session-service.js";
 import * as paService from "./persistent-agent-service.js";
 import { canAccessBlueprint, ownedBy } from "./local-blueprint-service.js";
 import { canSee, ownerNameFor, ownerNames, visibleOwner, type Actor } from "./ownership.js";
+import { startedBy } from "./agent-team-view.js";
 import { withManagedWork } from "./config/managed.js";
 import type { LocalTerminalRow } from "./local-terminal-service.js";
 import type { WorkDefinition } from "./work-definition-service.js";
@@ -136,14 +137,27 @@ export async function listWork(scope: WorkScope): Promise<WorkRow[]> {
       triggerIdsOf(runs),
     ),
   });
-  return nameOwners(rows);
+  return nameOwners(rows, scope.userId);
 }
 
 /** Private rows carry their owner's name (what an admin's list shows). */
-async function nameOwners(rows: WorkRow[]): Promise<WorkRow[]> {
-  const names = await ownerNames(rows.map((r) => r.ownerUserId));
+async function nameOwners(rows: WorkRow[], userId: string | null): Promise<WorkRow[]> {
+  const [names, starters] = await Promise.all([
+    ownerNames(rows.map((r) => r.ownerUserId)),
+    startedBy(
+      rows.map((r) => r.id),
+      userId,
+    ),
+  ]);
   return withManagedWork(
-    rows.map((r) => (r.ownerUserId ? { ...r, ownerName: ownerNameFor(r.ownerUserId, names) } : r)),
+    rows.map((r) => {
+      const by = starters.get(r.id);
+      return {
+        ...r,
+        ...(r.ownerUserId ? { ownerName: ownerNameFor(r.ownerUserId, names) } : {}),
+        ...(by ? { startedBy: by } : {}),
+      };
+    }),
   );
 }
 
@@ -583,7 +597,7 @@ export async function resolveWork(id: string, scope: WorkScope): Promise<Resolve
   const found = async (source: WorkSource, data: object, row: WorkRow): Promise<ResolvedWork> => ({
     source,
     data: data as Record<string, unknown>,
-    row: (await nameOwners([row]))[0],
+    row: (await nameOwners([row], scope.userId))[0],
   });
 
   const task = await taskService.getTask(id);

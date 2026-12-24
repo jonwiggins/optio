@@ -35,6 +35,10 @@ export interface ControllerPrincipal {
     instancePreview?: boolean;
     origin: TurnOrigin;
   };
+  /** Its open membership of an agent team, when an agent started it (agent-teams.ts). */
+  teamMemberId?: string;
+  /** Its credential reports to its team and reads its own inbox, and does nothing else. */
+  teamOnly?: boolean;
   run?: {
     kind: "work-run" | "turn" | "session-turn";
     sessionId?: string;
@@ -50,7 +54,7 @@ const Grant = z
     id: z.string().uuid(),
     workspaceId: z.string().uuid().nullable(),
     ownerUserId: z.string().uuid().nullable(),
-    access: z.enum(["read", "manage", "messages", "motepost"]),
+    access: z.enum(["read", "manage", "messages", "motepost", "team"]),
     nonce: z.string().uuid(),
     exp: z.number().int(),
   })
@@ -242,6 +246,11 @@ async function liveControllerPrincipal(
     }
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
+  let teamMemberId: string | undefined;
+  if (purpose === "mcp" && g.access !== "motepost") {
+    const { openMemberForRun } = await import("./agent-teams.js");
+    teamMemberId = (await openMemberForRun(g.kind, g.id))?.id;
+  }
   let motePost: ControllerPrincipal["motePost"];
   if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
     const agent = await getPersistentAgentUnscoped(run.agentId);
@@ -265,6 +274,8 @@ async function liveControllerPrincipal(
     );
     if (!allowed?.length) return null;
     motePost = { address: settings.motePostAddress, channels: allowed };
+  } else if (g.access === "team") {
+    if (!teamMemberId) return null;
   } else if (
     purpose === "mcp" &&
     settings?.controllerAccess !== "manage" &&
@@ -279,7 +290,9 @@ async function liveControllerPrincipal(
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
-    access: g.access === "read" || g.access === "motepost" ? "read" : "manage",
+    access: g.access === "manage" || g.access === "messages" ? "manage" : "read",
+    ...(teamMemberId ? { teamMemberId } : {}),
+    ...(g.access === "team" ? { teamOnly: true } : {}),
     ...(motePost ? { motePost } : {}),
     name,
     run,

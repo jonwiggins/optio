@@ -159,6 +159,8 @@ export async function resolveTaskAgent(input: {
  */
 export async function submitTask(
   input: Omit<CreateTaskInput, "agentType" | "dependsOn"> & {
+    /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+    id?: string;
     agentType?: string | null;
     workspaceId?: string | null;
     ownerUserId?: string | null;

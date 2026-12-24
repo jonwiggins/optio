@@ -4,7 +4,12 @@
  * HTTP, SQL, secrets, shell access, or workspace switching is exposed.
  */
 import { and, desc, eq, ilike, or, type Column } from "drizzle-orm";
-import type { WorkSpec, TriggerTargetType } from "@optio/shared";
+import {
+  kindOfSpec,
+  type TeamMemberLifetime,
+  type TriggerTargetType,
+  type WorkSpec,
+} from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   workRuns,
@@ -28,6 +33,8 @@ import { createWorkflowRun } from "./workflow-service.js";
 import { instantiateTask } from "./task-config-service.js";
 import { listLogs, type LogOwner } from "./run-log-service.js";
 import { transcriptRowToEntry } from "./local-terminal-service.js";
+import { startMembers } from "./agent-teams.js";
+import { inheritLimits } from "./agent-team-inheritance.js";
 
 import {
   ControllerError,
@@ -323,7 +330,7 @@ export async function listControllerRepos(p: ControllerPrincipal, limit: number,
   return { repos: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
 }
 
-function checkSpec(p: ControllerPrincipal, spec: WorkSpec) {
+export async function checkControllerSpec(p: ControllerPrincipal, spec: WorkSpec) {
   requireManage(p);
   if (spec.settings?.motePost?.length)
     throw new ControllerError(403, "Choose MotePost access in the session form.");
@@ -347,12 +354,51 @@ function checkSpec(p: ControllerPrincipal, spec: WorkSpec) {
       ...spec,
       owner: p.actor.userId ? "me" : "workspace",
     };
+    spec = await inheritLimits(p, spec);
   }
   return spec;
 }
 
-export async function createControllerWork(p: ControllerPrincipal, spec: WorkSpec) {
-  return workWrite.createWork(checkSpec(p, spec), p.actor);
+/** What an agent says about work it starts on its own (`optio_create_work`). */
+export interface CreateOptions {
+  keep?: boolean;
+  expiresInHours?: number;
+}
+
+/** How long the work an agent creates belongs to its team (agent-teams.ts). */
+function lifetimeOf(p: ControllerPrincipal, spec: WorkSpec, keep?: boolean): TeamMemberLifetime {
+  const triggered = spec.when.type !== "manual";
+  if (p.run?.sessionId) {
+    // In a conversation, the person asked for these to last.
+    if (spec.then === "waits-for-messages") return keep ? "kept" : "persistent";
+    return triggered || spec.then !== "exits" ? "kept" : "finite";
+  }
+  if (keep) throw new ControllerError(403, "Only the person's own conversation can keep work");
+  if (spec.then === "waits-for-messages") return "persistent";
+  return triggered ? "scheduled" : "finite";
+}
+
+export async function createControllerWork(
+  p: ControllerPrincipal,
+  input: WorkSpec,
+  opts: CreateOptions = {},
+) {
+  const spec = await checkControllerSpec(p, input);
+  // A person's token: nobody's agent started this.
+  if (!p.run) return workWrite.createWork(spec, p.actor);
+  const [started] = await startMembers(p, [
+    {
+      kind: kindOfSpec(spec),
+      name: spec.name,
+      goal: spec.what.prompt || spec.name,
+      runtime: spec.who.runtime,
+      lifetime: lifetimeOf(p, spec, opts.keep),
+      expiresInHours: opts.expiresInHours,
+      create: async (ids) => ({ result: await workWrite.createWork(spec, p.actor, ids) }),
+    },
+  ]);
+  if (!started.ok) throw started.error;
+  return started.result as Awaited<ReturnType<typeof workWrite.createWork>>;
 }
 export async function updateControllerWork(
   p: ControllerPrincipal,
@@ -368,7 +414,11 @@ export async function updateControllerWork(
     throw new ControllerError(403, "An agent may only edit definitions with its own owner");
   // An edit preserves an existing definition's controller grant. Delegated
   // access is chosen at creation, or changed by its human owner.
-  const checked = checkSpec(p, spec);
+  const checked = await checkControllerSpec(p, {
+    ...spec,
+    // Its saved access stays as it is, below; an edit can't ask for any.
+    ...(p.run ? { settings: { ...spec.settings, controllerAccess: "off" } } : {}),
+  });
   if (p.run)
     checked.settings = {
       ...checked.settings,
@@ -405,9 +455,30 @@ export async function runControllerWork(
     );
   if (!work.data.enabled)
     throw new ControllerError(409, "Work is disabled; enable it before running");
-  if (work.data.kind === "local-blueprint") {
+  if (!p.run) return startRun(work.data, params);
+  const [started] = await startMembers(p, [
+    {
+      kind: "run",
+      name: work.data.name,
+      goal: work.data.prompt,
+      runtime: work.data.agentType,
+      lifetime: "finite",
+      create: async ({ id: runId }) => ({ result: await startRun(work.data, params, runId) }),
+    },
+  ]);
+  if (!started.ok) throw started.error;
+  return started.result as Awaited<ReturnType<typeof startRun>>;
+}
+
+async function startRun(
+  definition: definitions.WorkDefinition,
+  params?: Record<string, unknown>,
+  runId?: string,
+) {
+  const { id } = definition;
+  if (definition.kind === "local-blueprint") {
     const { toLocalBlueprint, spawnFromBlueprint } = await import("./local-blueprint-service.js");
-    const terminal = await spawnFromBlueprint(toLocalBlueprint(work.data), { params });
+    const terminal = await spawnFromBlueprint(toLocalBlueprint(definition), { params, id: runId });
     return {
       workId: id,
       sessionId: terminal.id,
@@ -416,9 +487,9 @@ export async function runControllerWork(
     };
   }
   const run =
-    work.data.kind === "standalone"
-      ? await createWorkflowRun(id, { params })
-      : await instantiateTask(id, { params });
+    definition.kind === "standalone"
+      ? await createWorkflowRun(id, { params, id: runId })
+      : await instantiateTask(id, { params, id: runId });
   return { workId: id, runId: run.id, state: run.state };
 }
 

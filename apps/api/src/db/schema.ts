@@ -21,6 +21,13 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { TurnOrigin } from "../services/turn-origin.js";
+import type {
+  TeamChildKind,
+  TeamEndReason,
+  TeamMemberLifetime,
+  TeamMemberStatus,
+  TeamReportKind,
+} from "@optio/shared";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
   AgentPolicy,
@@ -1701,6 +1708,11 @@ export const optioSettings = pgTable(
     enabledTools: jsonb("enabled_tools").$type<string[]>().notNull().default([]), // empty = all enabled
     confirmWrites: boolean("confirm_writes").notNull().default(true),
     maxTurns: integer("max_turns").notNull().default(20),
+    // Agent team limits (services/agent-teams.ts), per team in this workspace.
+    teamMaxMembers: integer("team_max_members").notNull().default(10),
+    teamMaxDepth: integer("team_max_depth").notNull().default(2),
+    teamMaxSpendUsd: numeric("team_max_spend_usd").notNull().default("25"),
+    teamDefaultExpiryHours: integer("team_default_expiry_hours").notNull().default(24),
     // Review-agent defaults applied when a repo doesn't override them.
     // NULL means "fall back to repo's defaultAgentType / catalog default".
     defaultReviewAgentType: text("default_review_agent_type"),
@@ -2654,6 +2666,75 @@ export const sessionToolApprovals = pgTable(
   },
   (t) => [index("session_tool_approvals_session_idx").on(t.sessionId)],
 );
+
+/**
+ * Agent teams (services/agent-teams.ts, docs/agent-teams.md): the work an agent
+ * started, under the conversation, agent or run at the top.
+ */
+export const agentTeams = pgTable("agent_teams", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  rootKind: text("root_kind").$type<"session" | "agent" | "run">().notNull(),
+  rootId: uuid("root_id").notNull(),
+  workspaceId: uuid("workspace_id"),
+  ownerUserId: uuid("owner_user_id"),
+  // The person's own words when the team began, given verbatim to every member.
+  originalRequest: text("original_request"),
+  // A person stopped the team: turns that began before this start nothing more.
+  stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+});
+
+export const agentTeamMembers = pgTable("agent_team_members", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  teamId: uuid("team_id")
+    .notNull()
+    .references(() => agentTeams.id, { onDelete: "cascade" }),
+  parentMemberId: uuid("parent_member_id"),
+  parentKind: text("parent_kind").$type<"session" | "agent" | "run">().notNull(),
+  parentId: uuid("parent_id").notNull(),
+  // Chosen before the work is created, so the record always comes first.
+  childKind: text("child_kind").$type<TeamChildKind>().notNull(),
+  childId: uuid("child_id").notNull(),
+  // A Job started now: its run.
+  runId: uuid("run_id"),
+  name: text("name").notNull(),
+  role: text("role"),
+  goal: text("goal").notNull(),
+  acceptance: text("acceptance"),
+  runtime: text("runtime"),
+  depth: integer("depth").notNull(),
+  lifetime: text("lifetime").$type<TeamMemberLifetime>().notNull(),
+  status: text("status").$type<TeamMemberStatus>().notNull().default("creating"),
+  endReason: text("end_reason").$type<TeamEndReason>(),
+  result: text("result"),
+  // The last hold the parent was told about, so it is told once.
+  lastNotice: text("last_notice"),
+  // The instance ending it has until then before another one may try.
+  endingUntil: timestamp("ending_until", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const agentTeamReports = pgTable("agent_team_reports", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  seq: bigint("seq", { mode: "number" }).generatedByDefaultAsIdentity(),
+  teamId: uuid("team_id")
+    .notNull()
+    .references(() => agentTeams.id, { onDelete: "cascade" }),
+  memberId: uuid("member_id")
+    .notNull()
+    .references(() => agentTeamMembers.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<TeamReportKind>().notNull(),
+  body: text("body").notNull(),
+  // False: told with the next batch, but not worth a turn of its own.
+  wakes: boolean("wakes").notNull().default(true),
+  batchId: uuid("batch_id"),
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const userIdentities = pgTable(
   "user_identities",

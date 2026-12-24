@@ -5,6 +5,7 @@ import { controlTask, TaskControlError, type TaskControl } from "./task-control-
 import { deleteWork } from "./work-write-service.js";
 import { cancelWorkflowRun, retryWorkflowRun } from "./workflow-service.js";
 import { setControlIntent } from "./persistent-agent-service.js";
+import { readmit } from "./agent-teams.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
 
 export async function controlControllerRun(
@@ -18,6 +19,8 @@ export async function controlControllerRun(
   if (work.kind !== "run") throw new ControllerError(400, "Use a run id from list_runs");
   if (work.data.taskType === "review") requireReviewWorkspace(p);
   if (p.run?.id === id) throw new ControllerError(409, "Cannot control your own run");
+  // Running a finished team member again needs room in the team, like a new one.
+  if (action !== "cancel") await readmit(p, id);
   if (work.data.kind === "standalone") {
     if (action !== "cancel" && action !== "retry")
       throw new ControllerError(400, "Job runs support cancel or retry");

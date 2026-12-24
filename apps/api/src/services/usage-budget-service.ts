@@ -63,9 +63,13 @@ export async function runBudgetHold(kind: "task" | "job" | "agent" | "review", i
   if (!r) return null;
   if (r.budget_usd != null && Number(r.cost_usd ?? 0) >= Number(r.budget_usd))
     return "Usage budget reached: this run has reached its per-run cost limit. Increase the Job budget to allow another attempt.";
-  return usageBudgetHold({
+  const hold = await usageBudgetHold({
     workspaceId: r.workspace_id,
     ownerUserId: r.owner_user_id,
     workId: r.work_id,
   });
+  if (hold) return hold;
+  // An agent started it: its team has a limit of its own.
+  const { teamSpendHold } = await import("./agent-teams.js");
+  return teamSpendHold([id, r.work_id]);
 }

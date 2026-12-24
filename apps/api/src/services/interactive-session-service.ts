@@ -27,6 +27,8 @@ import { logger } from "../logger.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
+  /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+  id?: string;
   repoUrl?: string;
   repoBranch?: string | null;
   agentRuntime?: string | null;
@@ -41,7 +43,7 @@ export async function createSession(input: {
   title?: string | null;
 }) {
   const repoUrl = input.repoUrl ? normalizeRepoUrl(input.repoUrl) : "";
-  const sessionId = randomUUID();
+  const sessionId = input.id ?? randomUUID();
   if (input.agentRuntime) {
     const settings = input.settings?.motePost?.length
       ? {

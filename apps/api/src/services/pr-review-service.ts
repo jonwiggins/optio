@@ -346,6 +346,8 @@ interface LaunchPrReviewInput {
   prUrl: string;
   workspaceId?: string;
   createdBy?: string;
+  /** The id the review's first run gets (agent-teams.ts records it beforehand). */
+  runId?: string;
   origin?: PrReviewOrigin;
   /** Start in waiting_ci if the repo wants CI to clear first. */
   startInWaitingCi?: boolean;
@@ -543,6 +545,7 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
 
   // Otherwise enqueue the initial run immediately.
   const run = await enqueueReviewRun(review.id, "initial", {
+    id: input.runId,
     prompt: undefined,
     prContext,
     repoConfig,

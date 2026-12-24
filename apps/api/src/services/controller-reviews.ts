@@ -14,6 +14,7 @@ import {
   tenant,
 } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
+import { startMembers } from "./agent-teams.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
 import * as reviews from "./pr-review-service.js";
@@ -39,13 +40,33 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
     .from(repos)
     .where(and(eq(repos.repoUrl, repoUrl), tenant(repos.workspaceId, p.actor.workspaceId)));
   if (!repo) throw new ControllerError(404, "Repository not found in this workspace");
-  try {
-    const result = await reviews.launchPrReview({
+  const launch = (runId?: string) =>
+    reviews.launchPrReview({
       prUrl,
       workspaceId: p.actor.workspaceId ?? undefined,
       createdBy: p.actor.userId ?? undefined,
       expectedWorkspaceId: p.actor.workspaceId,
+      runId,
     });
+  try {
+    let result: Awaited<ReturnType<typeof launch>>;
+    if (p.run) {
+      const [started] = await startMembers(p, [
+        {
+          kind: "pr-review",
+          name: `Review of ${parsed.owner}/${parsed.repo}#${parsed.prNumber}`,
+          role: "Reviewer",
+          goal: `Review ${prUrl}`,
+          lifetime: "finite",
+          create: async ({ id }) => {
+            const made = await launch(id);
+            return { runId: made.review.id, result: made };
+          },
+        },
+      ]);
+      if (!started.ok) throw started.error;
+      result = started.result as typeof result;
+    } else result = await launch();
     return {
       id: result.review.id,
       state: result.review.state,

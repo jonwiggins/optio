@@ -19,6 +19,7 @@ import { ControllerError, requireChange, requireVisible, tenant } from "./contro
 import { canUse, visibleOwner } from "./ownership.js";
 import * as pa from "./persistent-agent-service.js";
 import { publishEvent } from "./event-bus.js";
+import { openMemberForRun } from "./agent-teams.js";
 
 const activeStates: Array<typeof workRuns.$inferSelect.state> = ["provisioning", "running"];
 const isUuid = (s: string) =>
@@ -79,7 +80,10 @@ async function participant(p: ControllerPrincipal, address: string) {
       .where(eq(workRuns.id, to));
     if (found) {
       requireVisible(p, found.row);
-      return { kind: "run" as const, ...found, ...effectiveRun(found.row, found.definition) };
+      const run = { kind: "run" as const, ...found, ...effectiveRun(found.row, found.definition) };
+      // A team member reads its inbox even when it has no other controller access.
+      if (run.access === "off" && (await openMemberForRun("work-run", to))) run.access = "read";
+      return run;
     }
   }
   const agent = isUuid(to)

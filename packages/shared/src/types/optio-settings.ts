@@ -13,6 +13,14 @@ export interface OptioSettings {
   enabledTools: string[];
   confirmWrites: boolean;
   maxTurns: number;
+  /** Agent teams: at most this many members working at once, per team. */
+  teamMaxMembers?: number;
+  /** How many levels of agents starting agents (1 = members start none). */
+  teamMaxDepth?: number;
+  /** Nothing new starts once a team has spent this much (USD). */
+  teamMaxSpendUsd?: number;
+  /** How long a member lasts when its plan doesn't say (hours). */
+  teamDefaultExpiryHours?: number;
   /**
    * Workspace-level review-agent fallback. When a repo doesn't set its own
    * `reviewAgentType` and `defaultAgentType`, the resolver in
@@ -34,6 +42,10 @@ export interface UpdateOptioSettingsInput {
   enabledTools?: string[];
   confirmWrites?: boolean;
   maxTurns?: number;
+  teamMaxMembers?: number;
+  teamMaxDepth?: number;
+  teamMaxSpendUsd?: number;
+  teamDefaultExpiryHours?: number;
   defaultReviewAgentType?: string | null;
   defaultReviewModel?: string | null;
 }

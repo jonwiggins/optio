@@ -499,7 +499,12 @@ function conflict(err: unknown, kind: WorkKind, spec: WorkSpec): never {
 export async function createWork(
   spec: WorkSpec,
   actor: Actor,
-  opts: { start?: boolean } = {},
+  opts: {
+    start?: boolean;
+    /** Ids chosen beforehand, so a record of who started the work can come first (agent-teams.ts). */
+    id?: string;
+    runId?: string;
+  } = {},
 ): Promise<WorkCreated> {
   const kind = kindOfSpec(spec);
   check(spec, kind);
@@ -518,6 +523,7 @@ export async function createWork(
       try {
         const task = await taskService.submitTask(
           {
+            id: opts.id,
             title: spec.name.trim(),
             prompt: spec.what.prompt.trim(),
             repoUrl: spec.where.repoUrl!,
@@ -566,6 +572,7 @@ export async function createWork(
             kind,
             {
               ...columns,
+              ...(opts.id ? { id: opts.id } : {}),
               name: columns.name!,
               prompt: columns.prompt!,
               workspaceId: actor.workspaceId,
@@ -588,7 +595,7 @@ export async function createWork(
         conflict(err, kind, spec);
       }
       if (kind === "standalone" && !trigger && opts.start !== false) {
-        const run = await workflowService.createWorkflowRun(definition.id);
+        const run = await workflowService.createWorkflowRun(definition.id, { id: opts.runId });
         return {
           ...made(definition.id),
           run: { id: run.id, href: `/jobs/${definition.id}/runs/${run.id}` },
@@ -622,6 +629,7 @@ export async function createWork(
         : { kind: "shell" };
       try {
         const terminal = await terminalService.createTerminal({
+          id: opts.id,
           host,
           userId: actor.userId,
           workspaceId: actor.workspaceId,
@@ -640,6 +648,7 @@ export async function createWork(
     case "pod-session": {
       // Agent sessions retain the harness, prompt and environment; terminals use the repo shell.
       const session = await sessionService.createSession({
+        id: opts.id,
         repoUrl: spec.where.repoUrl || undefined,
         repoBranch: spec.where.repoBranch,
         agentRuntime: spec.who.runtime,
@@ -662,6 +671,7 @@ export async function createWork(
           const row = await paService.createPersistentAgent(
             {
               ...columns,
+              id: opts.id,
               workspaceId: actor.workspaceId,
               createdBy: actor.userId,
               ...owned,

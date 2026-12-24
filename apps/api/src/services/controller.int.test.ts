@@ -14,6 +14,7 @@ import {
   workDefinitions,
   workRuns,
   taskMessages,
+  workflowRuns,
 } from "../db/schema.js";
 import {
   insertRepo,
@@ -577,8 +578,17 @@ describe("controller MCP against Postgres and Redis", () => {
   });
 
   it("delegated creation inherits ownership, defaults to no controller, and permits explicit delegation", async () => {
-    const { p } = await world();
-    const principal = { ...p, run: { kind: "work-run" as const, id: randomUUID() } };
+    const { p, ws } = await world();
+    const parent = await insertWorkflow({
+      workspaceId: ws.id,
+      ownerUserId: p.actor.userId,
+      settings: { controllerAccess: "manage" },
+    });
+    const [run] = await db
+      .insert(workflowRuns)
+      .values({ workflowId: parent.id, state: "running" })
+      .returning();
+    const principal = { ...p, run: { kind: "work-run" as const, id: run.id } };
     const created = await controller.createControllerWork(principal, {
       ...spec(),
       owner: "workspace",

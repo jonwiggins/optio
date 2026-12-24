@@ -225,12 +225,24 @@ export async function controlControllerSession(
         "Only a finished session can be resumed. Message it with send_session_message while it runs.",
       );
     const { resumeTerminal } = await import("./local-terminal-service.js");
-    let resumed: Awaited<ReturnType<typeof resumeTerminal>>;
-    try {
-      resumed = await resumeTerminal(target.row);
-    } catch (err) {
-      throw new ControllerError(409, err instanceof Error ? err.message : "Unable to resume");
-    }
+    const { startMembers } = await import("./agent-teams.js");
+    const [started] = await startMembers(p, [
+      {
+        kind: "local-terminal",
+        name: target.row.title || "Resumed session",
+        goal: "Continue the conversation",
+        runtime: String((target.row.spec as { agent?: string }).agent ?? "") || null,
+        lifetime: "kept",
+        create: async () => {
+          const made = await resumeTerminal(target.row).catch((err) => {
+            throw new ControllerError(409, err instanceof Error ? err.message : "Unable to resume");
+          });
+          return { id: made.terminal.id, result: made };
+        },
+      },
+    ]);
+    if (!started.ok) throw started.error;
+    const resumed = started.result as Awaited<ReturnType<typeof resumeTerminal>>;
     return {
       id,
       action,

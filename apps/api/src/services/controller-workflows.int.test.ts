@@ -10,6 +10,7 @@ import {
   persistentAgents,
   prReviews,
   localHosts,
+  interactiveSessions,
   mcpServers,
   sessionToolApprovals,
   optioActions,
@@ -232,9 +233,19 @@ describe("Controller workflow and library parity", () => {
 
   it("supports Local definitions for their interactive owner without granting machines to background agents", async () => {
     const { p, other } = await setup();
+    const [session] = await db
+      .insert(interactiveSessions)
+      .values({
+        repoUrl: "",
+        branch: "",
+        userId: p.actor.userId,
+        workspaceId: p.actor.workspaceId,
+        assistant: true,
+      })
+      .returning();
     const interactive = {
       ...p,
-      run: { kind: "session-turn" as const, id: randomUUID(), sessionId: randomUUID() },
+      run: { kind: "session-turn" as const, id: randomUUID(), sessionId: session.id },
     };
     const [host] = await db
       .insert(localHosts)
