@@ -218,6 +218,14 @@ describe("Google verified identity and stored client", () => {
     expect(params.get("client_id")).toBe("first");
     expect(params.get("hd")).toBe("acme.test");
     resolveConfig.mockResolvedValueOnce({
+      clientId: "first",
+      clientSecret: "first-secret",
+      allowedDomains: ["acme.test"],
+      allowedEmails: ["me@gmail.com"],
+    });
+    await provider.prepare();
+    expect(new URL(provider.authorizeUrl("s")).searchParams.has("hd")).toBe(false);
+    resolveConfig.mockResolvedValueOnce({
       clientId: "second",
       clientSecret: "rotated",
       allowedDomains: ["a.test", "b.test"],

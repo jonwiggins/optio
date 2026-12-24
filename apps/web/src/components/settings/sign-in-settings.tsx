@@ -113,6 +113,19 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** Who the saved Google settings let in, in a line. */
+function whoMaySignIn(google: SignInProviderView): string {
+  const accounts = google.allowedEmailCount ?? 0;
+  const allowed = [
+    ...google.allowedDomains,
+    ...(accounts > 0 ? [`${accounts} named account${accounts === 1 ? "" : "s"}`] : []),
+  ];
+  if (allowed.length > 0) return `Only ${allowed.join(", ")}`;
+  return google.enabled
+    ? "Anyone with a Google account"
+    : "The organization's Google Workspace sign-in";
+}
+
 /** The Google form: client, allowed domains, and — while bootstrapping — the organization. */
 function GoogleForm({
   provider,
@@ -133,7 +146,8 @@ function GoogleForm({
   const { user } = useCurrentUser();
   const [emails, setEmails] = useState((provider.allowedEmails ?? []).join(", "));
   const [byDomain, setByDomain] = useState(provider.allowedDomains.length > 0 || config.bootstrap);
-  const [byEmail, setByEmail] = useState((provider.allowedEmails ?? []).length > 0);
+  const [byEmail, setByEmail] = useState((provider.allowedEmailCount ?? 0) > 0);
+  const savedAccounts = provider.allowedEmailCount ?? 0;
   const anyone = !byDomain && !byEmail;
   const [organizationName, setOrganizationName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -142,18 +156,33 @@ function GoogleForm({
 
   const save = async (thenSignIn: boolean) => {
     const allowedDomains = byDomain ? parseDomains(domains) : [];
-    const allowedEmails = byEmail ? parseDomains(emails) : [];
+    // The addresses aren't shown before the setup token is checked: leave them
+    // as they are unless new ones were typed.
+    const keepHidden = byEmail && !emails.trim() && !provider.allowedEmails && savedAccounts > 0;
+    const allowedEmails = keepHidden ? undefined : byEmail ? parseDomains(emails) : [];
     if (byDomain && allowedDomains.length === 0) {
       toast.error("Add at least one domain, or untick it");
       return;
     }
-    if (byEmail && allowedEmails.length === 0) {
+    if (byEmail && allowedEmails?.length === 0) {
       toast.error("Add at least one account, or untick it");
       return;
     }
     if (bootstrap && !setupToken.trim()) {
       toast.error("The setup token is required while nobody can sign in yet");
       return;
+    }
+    if (allowedEmails && allowedEmails.length > 0) {
+      const mine = user?.email?.toLowerCase();
+      const domainOk = !!mine && allowedDomains.includes(mine.split("@")[1]);
+      if (bootstrap && allowedDomains.length === 0) {
+        const who = allowedEmails.join(", ");
+        const ask = `Only ${who} will be able to sign in. A typo here locks everyone out. Is it right?`;
+        if (!confirm(ask)) return;
+      } else if (mine && !allowedEmails.includes(mine) && !domainOk) {
+        const ask = `Your own account (${mine}) isn't on this list, so you couldn't sign in with Google again. Save anyway?`;
+        if (!confirm(ask)) return;
+      }
     }
     setSaving(true);
     try {
@@ -163,7 +192,7 @@ function GoogleForm({
           clientId: clientId.trim(),
           ...(clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
           allowedDomains,
-          allowedEmails,
+          ...(allowedEmails ? { allowedEmails } : {}),
           enabled: true,
           ...(bootstrap && organizationName.trim()
             ? { organizationName: organizationName.trim() }
@@ -597,13 +626,7 @@ export function SignInSetupForm({
             </span>
             <div className="min-w-0">
               <p className="text-sm font-medium">Google</p>
-              <p className="text-[11px] text-text-muted">
-                {google.allowedDomains.length > 0
-                  ? `Only ${google.allowedDomains.join(", ")}`
-                  : google.enabled
-                    ? "Anyone with a Google account"
-                    : "The organization's Google Workspace sign-in"}
-              </p>
+              <p className="text-[11px] text-text-muted">{whoMaySignIn(google)}</p>
             </div>
           </div>
           <Status p={google} />

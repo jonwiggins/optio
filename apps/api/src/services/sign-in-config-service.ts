@@ -111,8 +111,10 @@ export interface SignInProviderView {
   clientId: string | null;
   hasClientSecret: boolean;
   allowedDomains: string[];
-  /** Google: the accounts that may sign in whatever their domain. */
-  allowedEmails: string[];
+  /** Google: the accounts that may sign in whatever their domain. Only for who may edit it. */
+  allowedEmails?: string[];
+  /** How many accounts that list names. */
+  allowedEmailCount: number;
   /** The redirect URI to register with the provider. */
   callbackUrl: string | null;
   metadataUrl?: string | null;
@@ -179,11 +181,14 @@ function normalizeAllowedEmails(emails: string[]): string[] {
   for (const raw of emails) {
     const email = raw.trim().toLowerCase();
     if (!email) continue;
-    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) {
+    const [name, domain, ...rest] = email.split("@");
+    if (!name || rest.length > 0 || /[\s,;]/.test(email) || !domain?.slice(1, -1).includes(".")) {
       throw new SignInConfigError(`"${raw}" isn't an email address`);
     }
     out.add(email);
   }
+  // Blanks alone are a mistake, not a request to let everyone in.
+  if (emails.length > 0 && out.size === 0) throw new SignInConfigError("Name at least one account");
   if (out.size > MAX_ALLOWED_EMAILS) {
     throw new SignInConfigError(`At most ${MAX_ALLOWED_EMAILS} accounts`);
   }
@@ -245,6 +250,7 @@ export async function listSignInProviders(): Promise<SignInProviderView[]> {
         fromDb || (stored && !env) ? !!stored.encryptedClientSecret : !!env?.clientSecret,
       allowedDomains: stored?.allowedDomains ?? [],
       allowedEmails: storedEmails(stored),
+      allowedEmailCount: storedEmails(stored).length,
       callbackUrl: provider === "ldap" ? null : getCallbackUrl(provider),
       metadataUrl: provider === "saml" ? publicApiOrigin() + "/api/auth/saml/metadata" : null,
       settings: hasSettings(provider)
@@ -742,6 +748,8 @@ export interface BootstrapClaim {
   organizationName: string | null;
   /** Its domains: they auto-join that workspace as members. */
   domains: string[];
+  /** Accounts named beside the domains: they may complete the setup too. */
+  emails?: string[];
   provider: string;
 }
 
@@ -789,7 +797,8 @@ async function completeSignInBootstrap(user: {
   if (
     user.provider !== claim.provider ||
     !(user.emailVerified || user.directoryEmail) ||
-    domainDecision(user, claim.domains) !== "allowed"
+    accessDecision(user, { allowedDomains: claim.domains, allowedEmails: claim.emails }) !==
+      "allowed"
   )
     return { deploymentAdmin, bootstrapped: false };
   if (await hasDeploymentAdmin()) {

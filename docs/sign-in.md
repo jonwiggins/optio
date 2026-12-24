@@ -31,7 +31,8 @@ hint when exactly one domain is allowed.
 
 Google sign-in can also name accounts by email (`allowedEmails`, "These Google
 accounts" in Settings → Access → Sign-in), personal Gmail addresses included. A
-listed account needs a verified email and gets in whatever its domain. With
+listed account needs a verified email and gets in whatever its domain. Only
+people who may change the list see it; others see how many accounts it names. With
 accounts and no domains, nobody else gets in
 (`/login?error=email_not_allowed`); with both, either is enough. Only new
 sign-ins are checked: taking someone off the list doesn't end the sessions they

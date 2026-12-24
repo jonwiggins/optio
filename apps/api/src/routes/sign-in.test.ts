@@ -108,6 +108,18 @@ describe("sign-in configuration visibility", () => {
     expect(res.json()).not.toHaveProperty("deploymentAdmins");
     expect(mocks.admins).not.toHaveBeenCalled();
   });
+  it("gives the allowed accounts only to who may change them, others the count", async () => {
+    const google = { provider: "google", allowedEmails: ["me@gmail.com"], allowedEmailCount: 1 };
+    mocks.providers.mockResolvedValue([google]);
+    const read = async (signedIn = true) =>
+      (await (await app(signedIn)).inject({ url: "/api/auth/sign-in" })).json().providers;
+    const hidden = [{ provider: "google", allowedEmailCount: 1 }];
+    expect(await read()).toEqual(hidden);
+    mocks.bootstrap = true;
+    expect(await read(false)).toEqual(hidden);
+    mocks.admin = true;
+    expect(await read()).toEqual([google]);
+  });
   it("shows a claim option only to an authenticated person when no deployment admin exists", async () => {
     mocks.hasAdmin = false;
     mocks.bootstrap = true;

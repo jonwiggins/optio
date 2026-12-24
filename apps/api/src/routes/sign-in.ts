@@ -143,7 +143,8 @@ export async function signInRoutes(rawApp: FastifyInstance) {
         summary: "How people sign in",
         description:
           "Every OAuth provider — stored in the app or from the environment — with its " +
-          "redirect URI and allowed domains (never a secret), whether the deployment is in " +
+          "redirect URI, allowed domains and how many accounts are allowed by email (the list " +
+          "itself only for who may change it; never a secret), whether the deployment is in " +
           "bootstrap mode (nobody can sign in yet), whether the caller may change it, whether " +
           "LDAP must use TLS (`ldapRequireTls`), and the " +
           "deployment admins (deployment admins only). Public while in bootstrap mode.",
@@ -158,13 +159,15 @@ export async function signInRoutes(rawApp: FastifyInstance) {
       const canEdit = admin || tokenOk;
       // A signed-in person with no deployment admin anywhere can claim the role with the token.
       const canClaim = !!req.user && !admin && !(await hasDeploymentAdmin());
+      const providers = await listSignInProviders();
       reply.send({
         bootstrap,
         canEdit,
         canClaim,
         publicUrl: process.env.PUBLIC_URL ?? null,
         ldapRequireTls: ldapTlsRequired(),
-        providers: await listSignInProviders(),
+        // People's addresses are for who may change them; everyone else gets the count.
+        providers: canEdit ? providers : providers.map((p) => ({ ...p, allowedEmails: undefined })),
         deploymentAdmins: admin ? await listDeploymentAdmins() : undefined,
       });
     },
@@ -201,6 +204,7 @@ export async function signInRoutes(rawApp: FastifyInstance) {
             provider,
             organizationName: organizationName?.trim() || null,
             domains: "domains" in domains ? domains.domains : [],
+            emails: view.allowedEmails?.length ? view.allowedEmails : undefined,
           });
         }
         logAction({
@@ -209,8 +213,8 @@ export async function signInRoutes(rawApp: FastifyInstance) {
           params: {
             provider,
             allowedDomains: input.allowedDomains,
-            allowedEmails: input.allowedEmails,
             enabled: input.enabled,
+            fields: Object.keys(input),
           },
           result: { provider },
           success: true,
