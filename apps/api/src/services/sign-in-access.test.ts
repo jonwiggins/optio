@@ -52,6 +52,21 @@ describe("accessDecision — required groups, then the allowed domains", () => {
     ).toBe("group_not_allowed");
   });
 
+  it("lets in only the named accounts, by verified email", () => {
+    const only = { allowedDomains: [] as string[], allowedEmails: ["me@gmail.com"] };
+    const decide = (email: string, emailVerified = true, config = only) =>
+      accessDecision({ email, emailVerified }, config);
+    expect(decide("Me@Gmail.com")).toBe("allowed");
+    expect(decide("other@gmail.com")).toBe("email_not_allowed");
+    expect(decide("me@gmail.com.evil.com")).toBe("email_not_allowed");
+    expect(decide("me@gmail.com", false)).toBe("unverified_email");
+    // With domains too, either is enough.
+    const both = { ...only, allowedDomains: acme };
+    expect(decide("me@gmail.com", true, both)).toBe("allowed");
+    expect(decide("a@acme.com", true, both)).toBe("allowed");
+    expect(decide("other@gmail.com", true, both)).toBe("domain_not_allowed");
+  });
+
   it("ignores groups for a provider with no group settings (the account providers)", () => {
     expect(
       accessDecision(
