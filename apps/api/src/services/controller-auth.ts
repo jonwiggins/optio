@@ -5,6 +5,7 @@
  * the previous attempt even if that run is resumed within the expiry window.
  */
 import type { MotePostChannel, WorkSettings } from "@optio/shared";
+import { persistentBoardAccess } from "./board-delivery.js";
 import { enrollmentStatus } from "./motepost.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -234,7 +235,13 @@ async function liveControllerPrincipal(
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
   let motePost: ControllerPrincipal["motePost"];
-  if (g.access === "motepost") {
+  if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
+    const agent = await getPersistentAgentUnscoped(run.agentId);
+    if (!agent || agent.workspaceId !== workspace || agent.ownerUserId !== owner) return null;
+    const access = await persistentBoardAccess(agent);
+    if (!access) return null;
+    motePost = access;
+  } else if (g.access === "motepost") {
     if (
       g.kind !== "session-turn" ||
       !run.sessionId ||

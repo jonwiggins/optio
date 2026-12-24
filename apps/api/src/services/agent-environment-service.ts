@@ -439,7 +439,7 @@ export async function buildAgentEnvironment(
     agentType &&
     input.connectionSecrets !== false &&
     !input.controllerOnly &&
-    controllerRunKind === "session-turn" &&
+    (controllerRunKind === "session-turn" || controllerRunKind === "turn") &&
     runId &&
     input.settings?.motePost?.length;
   checkMcpNames(

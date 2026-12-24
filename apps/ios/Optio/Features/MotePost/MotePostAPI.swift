@@ -30,11 +30,35 @@ struct MotePostReader: Decodable, Hashable, Sendable {
     let groups: [String]
 }
 
+struct MotePostAgent: Decodable, Hashable, Identifiable, Sendable {
+    let id: String
+    let handle: String
+    let name: String
+    let address: String
+    let channelIds: [String]
+    let here: Bool?
+
+    var mention: String { "@" + handle }
+}
+
+struct MotePostTeam: Decodable, Hashable, Sendable {
+    let handle: String
+    let name: String
+    let agentIds: [String]
+}
+
 struct MotePostDirectory: Decodable, Hashable, Sendable {
     let channels: [MotePostChannel]
     let reader: MotePostReader?
     let sessions: [MotePostSession]
     let rosters: [MotePostRoster]
+    let agents: [MotePostAgent]?
+    let teams: [MotePostTeam]?
+
+    func agents(in channel: MotePostChannel) -> [MotePostAgent] {
+        (agents ?? []).filter { $0.channelIds.contains(channel.id) }
+            .sorted { $0.handle < $1.handle }
+    }
 }
 
 typealias MotePostJSON = AnyCodable
@@ -71,6 +95,22 @@ struct MotePostFeed: Decodable, Hashable, Sendable {
     let posts: [MotePostPost]
     let replies: [String: Int]?
     let next: String?
+
+    // Keep the wire order for cursors and Topics (ranked by activity). Chat
+    // pages and replies arrive newest first, including the thread opener.
+    func timeline(topics: Bool, excluding opener: String?) -> [MotePostPost] {
+        if topics { return posts }
+        return posts.reversed().filter { $0.id != opener }
+    }
+
+    // A refresh overlaps the existing timeline. Keep its newer page first,
+    // preserving the older cursor and each signed message exactly once.
+    func appendingHistory(_ history: Self) -> Self {
+        var seen = Set(posts.map(\.id))
+        return Self(posts: posts + history.posts.filter { seen.insert($0.id).inserted },
+                    replies: (history.replies ?? [:]).merging(replies ?? [:]) { _, latest in latest },
+                    next: history.next)
+    }
 }
 
 extension APIClient {

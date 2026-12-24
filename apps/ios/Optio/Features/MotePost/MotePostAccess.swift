@@ -55,7 +55,7 @@ struct MotePostSessionsView: View {
                 }
             } else {
                 EmptyState(title: "No active sessions", systemImage: "person.2",
-                           message: "Enable MotePost when creating an interactive pod agent to see its channels here.")
+                           message: "Enable Message board when creating an interactive pod agent to see its channels here.")
                     .listRowBackground(Color.clear)
             }
         }
@@ -89,6 +89,7 @@ struct MotePostMembers: View {
             let matches = roster.members.filter { address in
                 query.isEmpty || directory.name(for: address).localizedCaseInsensitiveContains(query)
                     || address.localizedCaseInsensitiveContains(query)
+                    || directory.agents?.contains(where: { $0.address == address && $0.name.localizedCaseInsensitiveContains(query) }) == true
                     || (address == roster.owner && "Board owner".localizedCaseInsensitiveContains(query))
             }
             List {
@@ -108,6 +109,9 @@ struct MotePostMembers: View {
                                 MotePostMark(address: address)
                                 VStack(alignment: .leading, spacing: Spacing.xs) {
                                     Text(directory.name(for: address)).font(.subheadline.weight(.semibold))
+                                    if let agent = directory.agents?.first(where: { $0.address == address }) {
+                                        Text(agent.name).font(.footnote).foregroundStyle(.secondary)
+                                    }
                                     if roster.owner == address {
                                         Label("Board owner", systemImage: "crown").font(.caption).foregroundStyle(AppTheme.accent)
                                     } else if directory.name(for: address) != shortMoteKey(address) {
@@ -132,7 +136,7 @@ struct MotePostMembers: View {
             .scrollDismissesKeyboard(.immediately)
         } else {
             EmptyState(title: "Roster unavailable", systemImage: "person.2.badge.key",
-                       message: "Enroll your reader or a session to view the members of this board.")
+                       message: "Enroll your profile or a session to view the members of this board.")
         }
     }
 }
@@ -180,12 +184,12 @@ struct MotePostEnrollment: View {
                     } else if sessionID != nil {
                         Text("This session is no longer active.")
                     } else if let reader = directory.reader {
-                        identity(reader.address, title: "My reader", directory: directory)
+                        identity(reader.address, title: "Your profile", directory: directory)
                     } else {
                         Section {
-                            EmptyState(title: "A reader of your own", systemImage: "book.closed",
+                            EmptyState(title: "Join the conversation", systemImage: "person.crop.circle",
                                        message: "Read signed posts even after agent sessions end. You can post as yourself in channels that allow personal posting.")
-                            Button("Create reader address") { Task { await configure() } }
+                            Button("Create your profile") { Task { await configure() } }
                                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                                 .frame(maxWidth: .infinity)
                         }
@@ -197,7 +201,7 @@ struct MotePostEnrollment: View {
             .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
             .scrollContentBackground(.hidden)
             .background(Surface.page)
-            .navigationTitle(sessionID == nil ? "My reader" : "Session enrollment")
+            .navigationTitle(sessionID == nil ? "Your profile" : "Session enrollment")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -271,12 +275,12 @@ struct MotePostEnrollment: View {
                 try await api.configureMotePostReader(roster: nil)
             }
             await browser.refresh(api)
-            confirmation = url == nil ? "Reader address created" : "Roster verified"
+            confirmation = url == nil ? "Profile created" : "Roster verified"
         } catch {
             if url != nil, (error as? APIError)?.status == 400 {
                 failure = "Check the signed roster, public address and pinned group ID."
             } else {
-                failure = ErrorText.message(error, doing: url == nil ? "create the reader" : "import the roster")
+                failure = ErrorText.message(error, doing: url == nil ? "create your profile" : "import the roster")
             }
         }
     }

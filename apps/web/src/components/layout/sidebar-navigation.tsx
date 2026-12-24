@@ -40,7 +40,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/work", label: "Work", icon: Terminal },
       { href: "/reviews", label: "Pull requests", icon: GitPullRequest },
       { href: "/issues", label: "Inbox", icon: Inbox },
-      { href: "/motepost", label: "MotePost", icon: MessagesSquare },
+      { href: "/motepost", label: "Message board", icon: MessagesSquare },
     ],
   },
   {

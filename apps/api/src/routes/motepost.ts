@@ -1,3 +1,4 @@
+import { registerSlackBoard } from "./board-slack.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -19,6 +20,7 @@ import { motePostDirectory, readerGrants } from "../services/motepost-directory.
 import { workActor } from "../services/work-ownership.js";
 
 export function registerMotePostRoutes(rawApp: FastifyInstance) {
+  registerSlackBoard(rawApp);
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
   const member = { preHandler: [requireRole("member")] };
   const channel = z.object({
@@ -36,7 +38,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "listMotePostChannels",
-        summary: "List MotePost channels available for new sessions",
+        summary: "List message board channels available for new sessions",
         tags: ["Work"],
         response: { 200: z.object({ channels: z.array(channel) }) },
       },
@@ -69,7 +71,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "getMotePostEnrollment",
-        summary: "Check the session's MotePost enrollment",
+        summary: "Check the session's board enrollment",
         tags: ["Work"],
         params: IdParamsSchema,
         response: {
@@ -93,7 +95,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "joinMotePostBoard",
-        summary: "Enroll a session with an owner-signed MotePost roster",
+        summary: "Enroll a session with an owner-signed board roster",
         tags: ["Work"],
         params: IdParamsSchema,
         body: z.object({ roster: z.string().min(1).max(32768) }).strict(),
@@ -123,11 +125,28 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "getMotePostDirectory",
-        summary: "Browse my MotePost channels, enrolled groups and active sessions",
+        summary: "Browse my board channels, enrolled groups and active sessions",
         tags: ["Work"],
         response: {
           200: z.object({
             channels: channel.array(),
+            teams: z
+              .array(
+                z.object({ handle: z.string(), name: z.string(), agentIds: z.array(z.string()) }),
+              )
+              .optional(),
+            agents: z
+              .array(
+                z.object({
+                  id: z.string(),
+                  handle: z.string(),
+                  name: z.string(),
+                  address: z.string(),
+                  channelIds: z.array(z.string()),
+                  here: z.boolean().optional(),
+                }),
+              )
+              .optional(),
             reader: z.object({ address: z.string(), groups: z.string().array() }).nullable(),
             sessions: z
               .object({
@@ -156,7 +175,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "setupMotePostReader",
-        summary: "Create a personal reader or import a signed roster",
+        summary: "Create your profile or import a signed roster",
         tags: ["Work"],
         body: z.discriminatedUnion("action", [
           z.object({ action: z.literal("create") }).strict(),
@@ -172,7 +191,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const actor = workActor(req);
       const identity = await personalReader(actor, req.body.action === "create");
-      if (!identity) return reply.code(403).send({ error: "Reader unavailable" });
+      if (!identity) return reply.code(403).send({ error: "Profile unavailable" });
       if (
         req.body.action === "join" &&
         !(await joinMotePostBoard(
@@ -183,7 +202,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
         ))
       )
         return reply.code(400).send({
-          error: "The signed roster must include this reader and match the configured board.",
+          error: "The signed roster must include your profile and match the configured board.",
         });
       return { address: identity.address };
     },
@@ -267,7 +286,7 @@ export function registerMotePostRoutes(rawApp: FastifyInstance) {
       ...member,
       schema: {
         operationId: "readMotePostFeed",
-        summary: "Read a verified MotePost channel, topic or thread",
+        summary: "Read a verified board channel, topic or thread",
         tags: ["Work"],
         body: z
           .object({

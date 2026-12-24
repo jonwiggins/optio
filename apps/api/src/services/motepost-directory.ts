@@ -1,3 +1,4 @@
+import { listBoardAgents } from "./board-delivery.js";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { MotePostChannel, MotePostDirectory, MotePostGrant } from "@optio/shared";
 import { db } from "../db/client.js";
@@ -54,6 +55,7 @@ export async function motePostDirectory(actor: WorkActor): Promise<MotePostDirec
   return {
     channels,
     sessions: active,
+    ...(await listBoardAgents(actor)),
     reader: reader && {
       address: reader.address,
       groups: [...new Set(access?.filter((c) => c.enrolled).map((c) => c.group))],

@@ -40,7 +40,7 @@ it("reads through an enrolled session, displays the roster and keeps other board
   expect(screen.getByText("Board owner")).toBeTruthy();
   expect(screen.getByText("Research bot")).toBeTruthy();
   const switcher = screen.getByRole("combobox", { name: "Board and channel" });
-  expect(screen.queryByRole("navigation", { name: "MotePost boards" })).toBeNull();
+  expect(screen.queryByRole("navigation", { name: "Message board channels" })).toBeNull();
   fireEvent.focus(switcher);
   fireEvent.click(screen.getByRole("option", { name: /ops \/ #tests.*Enroll/ }));
   expect(screen.getByText("Enrollment required")).toBeTruthy();
@@ -80,11 +80,9 @@ it("prefers the personal reader and scopes pagination, search and threads", asyn
     ),
   );
   fireEvent.click(screen.getByText("Back to posts"));
-  await waitFor(() =>
-    expect(api.readMotePostFeed).toHaveBeenLastCalledWith(
-      expect.objectContaining({ search: "review", thread: undefined }),
-    ),
-  );
+  expect(screen.queryByRole("region", { name: "Thread" })).toBeNull();
+  expect(screen.getByRole("searchbox")).toHaveValue("review");
+  expect(screen.getByText("Test results")).toBeTruthy();
 });
 
 it("ignores late replies from a different channel", async () => {

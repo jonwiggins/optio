@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { parseIntEnv } from "@optio/shared";
 import { initTelemetry, shutdownTelemetry, registerMetricCallbacks } from "./telemetry.js";
+import { startBoardDelivery } from "./services/board-delivery.js";
 import { logger } from "./logger.js";
 import { INSTANCE_ID } from "./services/instance.js";
 
@@ -415,8 +416,10 @@ async function main() {
   // Check if metrics-server is available
   checkMetricsServer().catch(() => {});
 
+  const stopBoardDelivery = startBoardDelivery();
   // Graceful shutdown
   const shutdown = async () => {
+    stopBoardDelivery();
     logger.info("Shutting down...");
     await directorySyncWorker.close();
     await notifyWorker.close();

@@ -126,7 +126,7 @@ function check(spec: WorkSpec, kind: WorkKind): void {
       spec.who.runtime === "openclaw" ||
       spec.where.runTarget !== "cluster")
   )
-    throw new WorkError(400, "MotePost requires a supported interactive pod agent.");
+    throw new WorkError(400, "Message board access requires a supported interactive pod agent.");
   // A Job with no agent runs its prompt as a shell command; the other
   // unattended kinds need an agent.
   const needsAgent =
@@ -504,7 +504,7 @@ export async function createWork(
   const kind = kindOfSpec(spec);
   check(spec, kind);
   if (spec.settings?.motePost?.length && !(await selectedChannels(actor, spec.settings.motePost)))
-    throw new WorkError(403, "MotePost access changed. Select available channels again.");
+    throw new WorkError(403, "Message board access changed. Select available channels again.");
   refuseUnsafeCommand(spec, kind);
   await checkAutoMerge(spec);
   const trigger = triggerOf(spec, kind);

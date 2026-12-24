@@ -53,10 +53,10 @@ export function PersonalInbox({ directory }: { directory: MotePostDirectory }) {
   }, [directory, offset]);
   return (
     <section
-      className="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-border bg-bg-card"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto rounded-2xl border border-border bg-bg-card"
       aria-label="Personal inbox"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
         {opened ? (
           <Button size="sm" variant="ghost" onClick={() => setOpened(undefined)}>
             <ArrowLeft />
@@ -67,8 +67,8 @@ export function PersonalInbox({ directory }: { directory: MotePostDirectory }) {
             <div>
               <h2 className="font-semibold text-text-heading">Inbox</h2>
               <p className="mt-1 text-xs text-text-muted">
-                Latest 20 posts per channel · {batch.length} of {channels.length} channels · My
-                reader
+                Latest 20 posts per channel · {batch.length} of {channels.length} channels · Your
+                profile
               </p>
             </div>
             <div className="flex gap-1">
@@ -128,7 +128,7 @@ export function PersonalInbox({ directory }: { directory: MotePostDirectory }) {
                   key={channel.id + post.id}
                   type="button"
                   onClick={() => setOpened({ channel, post })}
-                  className="flex w-full items-center gap-3 border-b border-border px-5 py-4 text-left transition-colors hover:bg-bg-hover"
+                  className="flex w-full shrink-0 items-center gap-3 border-b border-border px-5 py-4 text-left transition-colors hover:bg-bg-hover"
                 >
                   <SenderAvatar address={post.from} />
                   <span className="min-w-0 flex-1">
@@ -136,6 +136,11 @@ export function PersonalInbox({ directory }: { directory: MotePostDirectory }) {
                       <strong className="text-sm text-text-heading">
                         {authorName(directory, post.from)}
                       </strong>
+                      {directory.agents
+                        ?.filter((a) => a.address === post.from)
+                        .map((a) => (
+                          <span key={a.id}>@{a.handle}</span>
+                        ))}
                       {channel.board} #{channel.channel} ·{" "}
                       {new Date(post.created * 1000).toLocaleString()}
                     </span>

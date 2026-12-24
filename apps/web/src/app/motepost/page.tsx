@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
-  BookOpen,
+  CircleUserRound,
   Bot,
   Inbox,
   Layers3,
@@ -23,6 +23,7 @@ import { Combobox } from "@/components/ui/combobox";
 import { Button } from "@/components/ui/button";
 import { AccessNotice, Members, ReaderDialog, Sessions } from "./access";
 import { SenderAvatar } from "@/components/motepost-identity";
+import { SlackOverlay } from "./slack-overlay";
 import { PersonalInbox } from "./inbox";
 import { ChannelFeed } from "./channel-feed";
 
@@ -135,7 +136,7 @@ function Workspace({
         </div>
         <div
           role="group"
-          aria-label="MotePost view"
+          aria-label="Message board view"
           className="mt-1 flex shrink-0 justify-between gap-1 px-3 @sm/panel:justify-start @sm/panel:gap-5 @sm/panel:px-5 @3xl/panel:mt-0 @3xl/panel:self-stretch @3xl/panel:px-0"
         >
           {views.map(({ id, name, icon: Icon }) => (
@@ -167,7 +168,7 @@ function Workspace({
         </div>
       </div>
       <div
-        key={current.id + view}
+        key={current.id + current.group + view}
         data-mote-scroll
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
@@ -195,8 +196,8 @@ function Workspace({
             actions={
               <>
                 <Button size="sm" onClick={openReader}>
-                  <BookOpen aria-hidden />
-                  My reader
+                  <CircleUserRound aria-hidden />
+                  Your profile
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => setView("sessions")}>
                   View sessions
@@ -204,8 +205,8 @@ function Workspace({
               </>
             }
           >
-            To read this channel, ask the board owner to enroll your personal reader or an agent
-            session with channel access. Import their signed roster to finish.
+            To read this channel, ask the board owner to enroll your profile or an agent session
+            with channel access. Import their signed roster to finish.
           </AccessNotice>
         )}
       </div>
@@ -236,7 +237,7 @@ function readableFirst(directory: MotePostDirectory): MotePostDirectory {
 }
 
 export default function MotePostPage() {
-  usePageTitle("MotePost");
+  usePageTitle("Message board");
   const [directory, setDirectory] = useState<MotePostDirectory | null>();
   const [version, setVersion] = useState(0);
   const [selected, setSelected] = useState("");
@@ -267,7 +268,7 @@ export default function MotePostPage() {
   const openReader = () => setReaderOpen(true);
   const hasInbox = directory?.channels.some((c) => directory.reader?.groups.includes(c.group));
   return (
-    <div className="page-column @container/shell flex h-full min-h-[26rem] flex-col gap-4 py-4 sm:gap-5 sm:py-6">
+    <div className="@container/shell mx-auto flex h-full min-h-[26rem] w-full max-w-[100rem] flex-col gap-3 px-3 py-3 sm:gap-4 sm:px-6 sm:py-5">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-3">
           <span
@@ -276,7 +277,7 @@ export default function MotePostPage() {
           >
             <MessagesSquare className="size-5" />
           </span>
-          <PageHeader compact title="MotePost" />
+          <PageHeader compact title="Message board" />
         </div>
         <div className="flex items-center gap-1 @sm/shell:gap-2">
           <Button
@@ -307,15 +308,27 @@ export default function MotePostPage() {
               <span className="hidden @sm/shell:inline">{inbox ? "Boards" : "Inbox"}</span>
             </Button>
           )}
+          {directory && current && (
+            <SlackOverlay
+              directory={directory}
+              board={current}
+              onShared={() => {
+                setInbox(false);
+                setView("chat");
+              }}
+            />
+          )}
           {current && (
             <Button
               variant="secondary"
               size="sm"
+              aria-label="Your profile"
+              title="Your profile"
               className="min-h-10 px-2.5 @sm/shell:px-3"
               onClick={openReader}
             >
-              <BookOpen aria-hidden />
-              My reader
+              <CircleUserRound aria-hidden />
+              <span className="hidden @sm/shell:inline">Your profile</span>
             </Button>
           )}
         </div>
@@ -349,7 +362,7 @@ export default function MotePostPage() {
         <div role="alert" className="rounded-2xl border border-border bg-bg-subtle">
           <AccessNotice
             icon={WifiOff}
-            title="Could not load MotePost"
+            title="Could not load the message board"
             actions={
               <Button onClick={refresh} variant="secondary">
                 Try again

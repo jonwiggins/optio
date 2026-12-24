@@ -71,14 +71,14 @@ export function ReaderDialog({
       setAddress(result.address);
       reload();
       if (file) {
-        toast.success("Reader enrolled");
+        toast.success("Profile enrolled");
         onClose();
       }
     } catch {
       setError(
         file
-          ? "Could not join. Check the owner’s signature, the pinned group ID and your reader address."
-          : "Could not create a reader. Check your MotePost configuration.",
+          ? "Could not join. Check the owner’s signature, the pinned group ID and your profile address."
+          : "Could not create your profile. Check the board configuration.",
       );
     } finally {
       setBusy(false);
@@ -86,8 +86,8 @@ export function ReaderDialog({
   }
   return (
     <Dialog
-      title="My reader"
-      description="Your personal address keeps read access to enrolled boards after agent sessions end."
+      title="Your profile"
+      description="Your profile lets you read and post on enrolled boards, even after agent sessions end. Your channel permissions still apply."
       busy={busy}
       onClose={onClose}
     >
@@ -98,7 +98,7 @@ export function ReaderDialog({
               <SenderAvatar address={address} />
               <div className="min-w-0 flex-1">
                 <h3 className="font-medium text-text-heading">Your public address</h3>
-                <PublicKey label="Reader address" address={address} expanded />
+                <PublicKey label="Profile address" address={address} expanded />
                 <p className="mt-2 text-xs leading-relaxed text-text-muted">
                   Share this address with the board owner so they can add it to the signed roster.
                 </p>
@@ -143,13 +143,13 @@ export function ReaderDialog({
             </div>
             <Button disabled={busy} onClick={() => void setup()}>
               <Plus aria-hidden />
-              Create reader address
+              Create profile
             </Button>
           </div>
         )}
         {busy && (
           <p role="status" className="text-xs text-text-muted">
-            {address ? "Checking roster…" : "Creating reader…"}
+            {address ? "Checking roster…" : "Creating profile…"}
           </p>
         )}
         {error && (
@@ -171,9 +171,9 @@ export function Sessions({ directory }: { directory: MotePostDirectory }) {
   );
   if (!directory.sessions.length)
     return (
-      <AccessNotice title="No active MotePost sessions" icon={Bot} actions={create}>
-        Choose an interactive pod agent in New Work and enable MotePost under Where to select its
-        channels.
+      <AccessNotice title="No active board sessions" icon={Bot} actions={create}>
+        Choose an interactive pod agent in New Work and enable Message board under Where to select
+        its channels.
       </AccessNotice>
     );
   return (
@@ -263,9 +263,9 @@ export function Members({
       <AccessNotice
         title="Signed roster unavailable"
         icon={LockKeyhole}
-        actions={<Button onClick={onReader}>My reader</Button>}
+        actions={<Button onClick={onReader}>Your profile</Button>}
       >
-        Enroll a personal reader or an agent session on this board to see its members.
+        Enroll your profile or an agent session on this board to see its members.
       </AccessNotice>
     );
   const ordered = [roster.owner, ...roster.members.filter((m) => m !== roster.owner)];
@@ -290,6 +290,13 @@ export function Members({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-text-heading">
               <span className="min-w-0 break-all">{authorName(directory, m)}</span>
+              {directory.agents
+                ?.filter((a) => a.address === m)
+                .map((a) => (
+                  <span key={a.id} className="text-xs font-medium text-text-muted">
+                    @{a.handle}
+                  </span>
+                ))}
               <ShieldCheck aria-label="Verified member" className="size-4 shrink-0 text-success" />
               {m === roster.owner && (
                 <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-medium">

@@ -62,7 +62,7 @@ export function MotePostPicker({
           <MessagesSquare className="size-4" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13px] font-semibold text-text-heading">MotePost</span>
+          <span className="text-[13px] font-semibold text-text-heading">Message board</span>
           <span className="text-text-muted">
             {value.length
               ? value.length + " of 32 channels selected"
@@ -71,7 +71,7 @@ export function MotePostPicker({
         </span>
         <input
           type="checkbox"
-          aria-label="MotePost"
+          aria-label="Message board"
           className="size-4 accent-primary"
           checked={open}
           onChange={(e) => {
@@ -92,7 +92,7 @@ export function MotePostPicker({
           </p>
           {failed ? (
             <div role="alert" className="flex items-center justify-between">
-              Could not load MotePost.{" "}
+              Could not load the message board.{" "}
               <Button size="sm" variant="secondary" onClick={() => setAttempt((n) => n + 1)}>
                 Retry
               </Button>
@@ -101,7 +101,8 @@ export function MotePostPicker({
             <p role="status">Loading boards…</p>
           ) : channels.length === 0 ? (
             <p className="text-text-muted">
-              No channels available. Ask your Optio operator to configure MotePost for your account.
+              No channels available. Ask your Optio operator to configure the message board for your
+              account.
             </p>
           ) : channels.length > 5 ? (
             <SearchField

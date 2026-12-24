@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isAbsolute, join } from "node:path";
-import { readFile, mkdir, lstat } from "node:fs/promises";
+import { readFile, mkdir, lstat, rmdir } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { MotePostChannel, MotePostGrant } from "@optio/shared";
@@ -11,6 +11,10 @@ import { z } from "zod";
 type Owner = { workspaceId: string | null; userId: string | null };
 const path = z.string().min(1).refine(isAbsolute);
 const address = z.string().regex(/^mp1_[A-Za-z0-9_-]{86}$/);
+const handle = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,47}$/)
+  .refine((value) => !["everyone", "here"].includes(value));
 const binding = z
   .object({
     workspaceId: z.string().uuid().nullable(),
@@ -21,6 +25,20 @@ const binding = z
     origin: z.string().url(),
     viewToken: path,
     rosterFile: path.optional(),
+    agents: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            handle,
+            teams: z.array(handle).max(32).optional(),
+            address,
+            channels: z.array(z.string()).min(1),
+          })
+          .strict(),
+      )
+      .max(24)
+      .optional(),
     indexed: z.boolean().optional(),
     transport: z.enum(["mailbox", "stream"]).optional(),
     writeToken: path.optional(),
@@ -42,6 +60,18 @@ const config = z.object({ binary: path, homes: path, boards: z.array(binding).ma
 
 // This file and all MotePost homes stay on the API host. A missing scope
 // is never a wildcard. Re-read the policy for each request and after approval.
+export async function boardScopes(): Promise<Owner[]> {
+  const file = process.env.OPTIO_MOTEPOST_CONFIG;
+  if (!file) return [];
+  const scopes = new Map<string, Owner>();
+  for (const { workspaceId, userId, agents } of config.parse(
+    JSON.parse(await readFile(file, "utf8")),
+  ).boards) {
+    if (agents?.length) scopes.set(JSON.stringify([workspaceId, userId]), { workspaceId, userId });
+  }
+  return [...scopes.values()];
+}
+
 async function bindings(actor: Owner) {
   const file = process.env.OPTIO_MOTEPOST_CONFIG;
   if (!file) return [];
@@ -80,6 +110,46 @@ async function bindings(actor: Owner) {
   }
 }
 
+// A handle is a routing hint only. Match the immutable agent UUID and
+// operator-pinned signing address in addition to the authenticated owner.
+export async function boardRegistrations(actor: Owner) {
+  const registrations = new Map<
+    string,
+    { id: string; handle: string; address: string; teams: string[]; channels: MotePostChannel[] }
+  >();
+  const handles = new Map<string, string>();
+  const addresses = new Map<string, string>();
+  const teams = new Set<string>();
+  for (const { b, channel } of await bindings(actor)) {
+    for (const entry of b.agents ?? []) {
+      if (!entry.channels.includes(channel.channel)) continue;
+      const prev = registrations.get(entry.id);
+      const names = [...new Set(entry.teams ?? [])].sort();
+      for (const team of names) teams.add(team);
+      if (
+        (prev && names.join(",") !== prev.teams.join(",")) ||
+        !channel.indexed ||
+        !channel.canPost ||
+        (prev && (prev.handle !== entry.handle || prev.address !== entry.address)) ||
+        (handles.has(entry.handle) && handles.get(entry.handle) !== entry.id) ||
+        (addresses.has(entry.address) && addresses.get(entry.address) !== entry.id) ||
+        prev?.channels.some((c) => c.id === channel.id)
+      )
+        throw new Error("Invalid board agent configuration");
+      handles.set(entry.handle, entry.id);
+      addresses.set(entry.address, entry.id);
+      registrations.set(entry.id, {
+        ...entry,
+        teams: names,
+        channels: [...(prev?.channels ?? []), channel],
+      });
+    }
+  }
+  if ([...teams].some((name) => handles.has(name)))
+    throw new Error("Team handle conflicts with an agent");
+  return [...registrations.values()];
+}
+
 export async function motePostCatalog(actor: Owner): Promise<MotePostChannel[]> {
   return (await bindings(actor)).map((x) => x.channel);
 }
@@ -98,7 +168,11 @@ export async function selectedChannels(actor: Owner, grants: MotePostGrant[]) {
 type SessionIdentity = { sessionId: string; address: string };
 const run = promisify(execFile);
 type Target = Awaited<ReturnType<typeof bindings>>[number];
-const homeName = z.union([z.string().uuid(), z.string().regex(/^reader-[a-f0-9]{64}$/)]);
+const homeName = z.union([
+  z.string().uuid(),
+  z.string().regex(/^agent-[a-f0-9-]{36}$/),
+  z.string().regex(/^reader-[a-f0-9]{64}$/),
+]);
 const homeOf = (t: Target, id: string) => join(t.homes, homeName.parse(id));
 
 // A personal reader is bound to the authenticated workspace and account.
@@ -420,3 +494,40 @@ export async function callMotePost(
 }
 
 export class MotePostSyncPending extends Error {}
+
+// Keep mute preferences with the persistent identity so a Redis restart cannot
+// silently re-enable notifications. Never use an untrusted post as a path.
+export async function boardThreadMuted(
+  actor: Owner,
+  identity: SessionIdentity,
+  channel: MotePostChannel,
+  root: string,
+  muted?: boolean,
+) {
+  const target = (await bindings(actor)).find(
+    (t) => t.channel.id === channel.id && t.b.group === channel.group,
+  );
+  if (
+    !target ||
+    !identity.sessionId.startsWith("agent-") ||
+    !target.b.agents?.some(
+      (a) =>
+        "agent-" + a.id === identity.sessionId &&
+        a.address === identity.address &&
+        a.channels.includes(channel.channel),
+    )
+  )
+    throw new MotePostAccessError("Board agent unavailable");
+  const key = createHash("sha256")
+    .update(JSON.stringify([channel.group, channel.id, identity.address, root]))
+    .digest("hex");
+  const marker = join(homeOf(target, identity.sessionId), ".muted-" + key);
+  try {
+    if (muted === true) await mkdir(marker, { mode: 0o700, recursive: true });
+    if (muted === false) await rmdir(marker);
+    return muted ?? (await lstat(marker)).isDirectory();
+  } catch (err) {
+    if (muted !== true && (err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new MotePostAccessError("Thread preference unavailable");
+  }
+}

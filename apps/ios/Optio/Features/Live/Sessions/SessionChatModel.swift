@@ -55,7 +55,7 @@ final class SessionChatModel {
         case .thinking: return "Thinking…"
         case .executing: return "Working…"
         case .waitingForApproval:
-            return pendingPosts.isEmpty ? "Waiting for approval · open this session on the web" : "Review a MotePost message"
+            return pendingPosts.isEmpty ? "Waiting for approval · open this session on the web" : "Review a board post"
         case .ready, .idle: return "Ready for your next message"
         case .connecting: return "Connecting…"
         case .disconnected: return "Disconnected · reconnecting…"

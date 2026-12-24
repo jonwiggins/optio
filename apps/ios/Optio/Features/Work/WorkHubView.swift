@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The "Work" tab: All · Reviews · Inbox · MotePost, matching the web's top-level Work /
+/// The "Work" tab: All · Reviews · Inbox · Message board, matching the web's top-level Work /
 /// Reviews / Inbox entries. One title; the section switcher lives under it and
 /// each section owns its own list → detail flow. The per-kind detail screens
 /// (task, job run, agent, local terminal, pod session) are destinations of
@@ -76,7 +76,7 @@ struct WorkHubView: View {
     private var hub: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox"), (.motePost, "MotePost")], selection: $section)
+                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox"), (.motePost, "Message board")], selection: $section)
                 Group {
                     switch section {
                     case .all:
