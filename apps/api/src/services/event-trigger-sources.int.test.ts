@@ -241,7 +241,7 @@ describe("self-secret triggers (Alertmanager, Datadog)", () => {
         continue;
       }
       expect(JSON.stringify(stored)).not.toContain(secret);
-      expect(verifyTriggerSecret(secret, stored?.config?.secret)).toBe(true);
+      expect(await verifyTriggerSecret(secret, stored?.config?.secret)).toBe(true);
       expect(triggerService.publicTrigger(stored!).config).toEqual({
         path: "keep",
         hasSecret: true,
@@ -261,7 +261,7 @@ describe("self-secret triggers (Alertmanager, Datadog)", () => {
       const config = row.config as Record<string, unknown>;
       expect(config.secret).toMatch(/^[A-Za-z0-9_-]{32}$/);
       const stored = await triggerService.getTrigger(row.id);
-      expect(verifyTriggerSecret(config.secret as string, stored?.config?.secret)).toBe(true);
+      expect(await verifyTriggerSecret(config.secret as string, stored?.config?.secret)).toBe(true);
       expect(triggerService.publicTrigger(stored!).config).toEqual({
         events: config.events,
         hasSecret: true,

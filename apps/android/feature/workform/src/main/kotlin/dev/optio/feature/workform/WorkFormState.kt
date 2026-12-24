@@ -948,7 +948,7 @@ class WorkFormState(
 
     /** The hint under the parameters: shown while they are your last settings, unchanged. */
     val showsRememberedHint: Boolean
-        get() = usingRemembered && edit == null && !isTerminal && kind != WorkKind.POD_SESSION
+        get() = usingRemembered && edit == null && !isTerminal
 
     // endregion
 
@@ -998,7 +998,7 @@ class WorkFormState(
     val repoDefaultsHint: String?
         get() {
             val d = draft
-            if (showsRememberedHint || isTerminal || kind == WorkKind.POD_SESSION || !repoDefaultsApply(d)) return null
+            if (showsRememberedHint || isTerminal || !repoDefaultsApply(d)) return null
             val repo = repoRow ?: return null
             val same = d.runtime == repoRuntime(repo.raw) &&
                 sameOptions(d.agentOptions, optionsFromRepo(d.runtime, repo.raw, optionKeys(d.runtime)))

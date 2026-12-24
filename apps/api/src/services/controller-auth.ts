@@ -4,6 +4,9 @@
  * Redis keeps the current grant per attempt, so issuing a new one invalidates
  * the previous attempt even if that run is resumed within the expiry window.
  */
+import type { MotePostChannel, WorkSettings } from "@optio/shared";
+import { persistentBoardAccess } from "./board-delivery.js";
+import { enrollmentStatus } from "./motepost.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -20,6 +23,8 @@ import type { Actor } from "./ownership.js";
 
 export interface ControllerPrincipal {
   actor: Actor;
+  /** When present this credential can ONLY use these MotePost channels. */
+  motePost?: { address: string; channels: (MotePostChannel & { enrolled: boolean })[] };
   access: "read" | "manage";
   name: string;
   sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
@@ -38,7 +43,7 @@ const Grant = z
     id: z.string().uuid(),
     workspaceId: z.string().uuid().nullable(),
     ownerUserId: z.string().uuid().nullable(),
-    access: z.enum(["read", "manage", "messages"]),
+    access: z.enum(["read", "manage", "messages", "motepost"]),
     nonce: z.string().uuid(),
     exp: z.number().int(),
   })
@@ -48,7 +53,7 @@ const TTL = 24 * 60 * 60;
 const PREFIX = "optio_run_";
 /** The Redis key holding a run's current grant nonce: the newest issue is the only valid one. */
 export const controllerGrantKey = (g: Pick<Grant, "kind" | "id" | "access">) =>
-  `optio:controller-grant:${g.kind}:${g.id}:${g.access === "messages" ? "messages" : "mcp"}`;
+  `optio:controller-grant:${g.kind}:${g.id}:${g.access === "messages" || g.access === "motepost" ? g.access : "mcp"}`;
 const key = controllerGrantKey;
 
 function signature(body: string): Buffer {
@@ -88,9 +93,77 @@ export async function validateControllerToken(
   const g = parseControllerToken(token);
   if (!g || (g.access === "messages") !== (purpose === "messages")) return null;
   if ((await getRedisClient().get(key(g))) !== g.nonce) return null;
+  const principal = await liveControllerPrincipal(g, purpose);
+  if (principal && g.access === "manage" && !g.ownerUserId && g.workspaceId)
+    organizationRuns.set(principal, g);
+  return principal;
+}
+
+// A workspace-scoped run may post to an organization review without acting as
+// a user. Only retain the authenticated attempt for the life of this principal.
+// Never put a bearer token or its Redis nonce into a review or queue payload.
+const organizationRuns = new WeakMap<ControllerPrincipal, Grant>();
+const ReviewControllerGrant = z
+  .object({
+    kind: z.literal("organization-run"),
+    runKind: Grant.shape.kind,
+    runId: Grant.shape.id,
+    workspaceId: z.string().uuid(),
+    exp: Grant.shape.exp,
+    proof: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+export type ReviewControllerGrant = z.infer<typeof ReviewControllerGrant>;
+
+function reviewProof(g: Grant) {
+  return signature(
+    "review-chat:v1:" + JSON.stringify([g.kind, g.id, g.workspaceId, g.exp, g.nonce]),
+  );
+}
+
+export function reviewControllerGrant(p: ControllerPrincipal): ReviewControllerGrant | undefined {
+  const g = organizationRuns.get(p);
+  if (
+    !g?.workspaceId ||
+    g.workspaceId !== p.actor.workspaceId ||
+    p.actor.userId !== null ||
+    p.run?.kind !== g.kind ||
+    p.run.id !== g.id ||
+    p.access !== "manage" ||
+    isAuthDisabled()
+  )
+    return undefined;
+  return {
+    kind: "organization-run",
+    runKind: g.kind,
+    runId: g.id,
+    workspaceId: g.workspaceId,
+    exp: g.exp,
+    proof: reviewProof(g).toString("hex"),
+  };
+}
+
+/** Recheck both the attempt and its live permission, including on dispatch. */
+export async function liveReviewControllerGrant(raw: unknown, workspaceId: string | null) {
+  const parsed = ReviewControllerGrant.safeParse(raw);
+  if (!parsed.success || isAuthDisabled()) return false;
+  const { runKind: kind, runId: id, workspaceId: scope, exp, proof } = parsed.data;
+  if (scope !== workspaceId || exp <= Math.floor(Date.now() / 1000)) return false;
+  const access = "manage";
+  const nonce = await getRedisClient().get(key({ kind, id, access }));
+  if (!nonce) return false;
+  const grant: Grant = { kind, id, workspaceId, exp, ownerUserId: null, access, nonce };
+  if (!timingSafeEqual(reviewProof(grant), Buffer.from(proof, "hex"))) return false;
+  return !!(await liveControllerPrincipal(grant, "mcp"));
+}
+
+async function liveControllerPrincipal(
+  g: Grant,
+  purpose: "mcp" | "messages",
+): Promise<ControllerPrincipal | null> {
   let owner: string | null;
   let workspace: string | null;
-  let settings: { controllerAccess?: string } | null;
+  let settings: WorkSettings | null;
   let name: string;
   let previewOrigin: PreviewOrigin | undefined;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
@@ -161,7 +234,30 @@ export async function validateControllerToken(
     }
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
-  if (
+  let motePost: ControllerPrincipal["motePost"];
+  if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
+    const agent = await getPersistentAgentUnscoped(run.agentId);
+    if (!agent || agent.workspaceId !== workspace || agent.ownerUserId !== owner) return null;
+    const access = await persistentBoardAccess(agent);
+    if (!access) return null;
+    motePost = access;
+  } else if (g.access === "motepost") {
+    if (
+      g.kind !== "session-turn" ||
+      !run.sessionId ||
+      !settings?.motePost?.length ||
+      !settings.motePostAddress ||
+      previewOrigin
+    )
+      return null;
+    const allowed = await enrollmentStatus(
+      { userId: owner, workspaceId: workspace },
+      { sessionId: run.sessionId, address: settings.motePostAddress },
+      settings.motePost,
+    );
+    if (!allowed?.length) return null;
+    motePost = { address: settings.motePostAddress, channels: allowed };
+  } else if (
     purpose === "mcp" &&
     settings?.controllerAccess !== "manage" &&
     settings?.controllerAccess !== g.access
@@ -175,7 +271,8 @@ export async function validateControllerToken(
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
-    access: g.access === "read" ? "read" : "manage",
+    access: g.access === "read" || g.access === "motepost" ? "read" : "manage",
+    ...(motePost ? { motePost } : {}),
     name,
     run,
     sessionPolicy,

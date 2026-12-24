@@ -1,5 +1,7 @@
+import { githubRepoApiUrl } from "../services/git-platform/github-url.js";
 import { parseRepoUrl as parsePlatformRepoUrl, resolveRepoPlatform } from "@optio/shared";
 import { getGitToken, isTrustedGitHost } from "../services/git-token-service.js";
+import { scopeToRepo } from "../services/shared-git-token-policy.js";
 import { createGitPlatform } from "../services/git-platform/index.js";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -715,11 +717,17 @@ export async function setupRoutes(rawApp: FastifyInstance) {
                   "A deployment operator must list this host in GITHUB_HOSTS / GITLAB_HOSTS before using stored credentials.",
               });
             }
-            platformToken = await getGitToken(ri.platform, {
-              userId: req.user?.id,
-              workspaceId: req.user?.workspaceId ?? null,
-              host: ri.host,
-            }).catch(() => null);
+            platformToken = await getGitToken(
+              ri.platform,
+              await scopeToRepo(
+                {
+                  userId: req.user?.id,
+                  workspaceId: req.user?.workspaceId ?? null,
+                  host: ri.host,
+                },
+                repoUrl,
+              ),
+            ).catch(() => null);
           }
           if (!platformToken) {
             return reply.send({ valid: false, error: `No ${ri.platform} token configured` });
@@ -743,7 +751,12 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         if (!parsed || parsed.host !== "github.com") {
           return reply.send({ valid: false, error: "Could not parse GitHub repo from URL" });
         }
-        const { owner, repo } = parsed;
+        let metadataUrl: string;
+        try {
+          metadataUrl = githubRepoApiUrl(parsed);
+        } catch {
+          return reply.send({ valid: false, error: "Invalid GitHub repository name" });
+        }
         const headers: Record<string, string> = { "User-Agent": "Optio" };
         let repoToken: string | null = token ?? null;
         if (!repoToken) repoToken = await retrieveSecret("GITHUB_TOKEN").catch(() => null);
@@ -752,7 +765,7 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         }
         if (repoToken) headers["Authorization"] = `Bearer ${repoToken}`;
 
-        const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, { headers });
+        const res = await fetch(metadataUrl, { headers, redirect: "error" });
         if (res.ok) {
           const data = (await res.json()) as {
             full_name: string;

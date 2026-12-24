@@ -20,6 +20,23 @@ final class TranscriptScrollTests: XCTestCase {
         XCTAssertTrue(scroll(offset: 2620, content: 3000, bottom: 420).atEnd)
     }
 
+    func testDragWinsWhenKeyboardAndOutputChangeTogether() {
+        let before = scroll(offset: 2620, content: 3000, bottom: 420)
+        let dragged = scroll(offset: 2210, content: 3020)
+        XCTAssertFalse(dragged.pinDuringGesture(from: before, pinned: true))
+        let more = scroll(offset: 2210, content: 3120)
+        XCTAssertFalse(more.pinDuringGesture(from: dragged, pinned: false))
+        let returned = scroll(offset: 2440, content: 3120)
+        XCTAssertTrue(returned.pinDuringGesture(from: more, pinned: false))
+    }
+
+    func testResizeAloneDoesNotRecaptureReaderDuringGesture() {
+        let before = scroll(offset: 2320, content: 3000, bottom: 420)
+        let resized = scroll(offset: 2320, content: 3000)
+        XCTAssertFalse(resized.pinDuringGesture(from: before, pinned: false))
+        XCTAssertTrue(before.pinDuringGesture(from: resized, pinned: true))
+    }
+
     func testAShortConversationIsAlwaysAtItsEnd() {
         XCTAssertTrue(scroll(offset: -100, content: 200).atEnd)
     }

@@ -106,6 +106,14 @@ final class WorkFormSpecTests: XCTestCase {
         XCTAssertNil(s["podSecrets"])
     }
 
+    func testPodAgentDropsHiddenPromptAndDeselectedRepo() {
+        let d = with(empty) { $0.withRepo = false; $0.runtime = "codex"; $0.then = .waitsForMe; $0.prompt = " hello " }
+        let s = F.specFor(d, repoUrl: "https://github.com/example/stale", name: "Chat")
+        XCTAssertEqual(part(s, "where")["repoUrl"], .null)
+        XCTAssertEqual(part(s, "who")["runtime"], .string("codex"))
+        XCTAssertEqual(part(s, "what")["prompt"], .string(""))
+    }
+
     func testCommandRunsItsCommand() {
         let onMachine = local(with(empty) { $0.withRepo = false; $0.runtime = F.terminal; $0.then = .exits; $0.prompt = "make check" })
         XCTAssertEqual(part(spec(onMachine), "what")["prompt"], .string("make check"))
@@ -134,7 +142,7 @@ final class WorkFormSpecTests: XCTestCase {
         XCTAssertEqual(s["then"], .string("waits-for-messages"))
     }
 
-    func testPodSessionAlwaysNamesItsRepo() {
+    func testPodSessionIncludesSelectedRepo() {
         let d = with(empty) { $0.then = .waitsForMe; $0.repoUrl = repo }
         let s = spec(d, repoUrl: repo)
         XCTAssertEqual(part(s, "where")["repoUrl"], .string(repo))

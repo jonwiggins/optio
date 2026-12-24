@@ -111,7 +111,7 @@ variables:
 
 components:
   - name: agent-presets
-    description: Language preset agent images (node, python, go, rust, full) for repos that pick a preset
+    description: Language preset agent images (node, python, go, rust, dotnet, full) for repos that pick a preset
     default: true
     only:
       flavor: presets
@@ -121,6 +121,7 @@ components:
       - optio.local/optio-agent-python:0.1.0
       - optio.local/optio-agent-go:0.1.0
       - optio.local/optio-agent-rust:0.1.0
+      - optio.local/optio-agent-dotnet:0.1.0
       - optio.local/optio-agent-full:0.1.0
   - name: optio
     description: Optio API + web UI, the agent base and Docker-in-Docker images, and the built-in PostgreSQL and Redis

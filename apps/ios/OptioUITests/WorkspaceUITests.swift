@@ -17,6 +17,31 @@ final class WorkspaceUITests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
+    func testWorkRowOpensSessionAtTimestamp() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["OPTIO_UITEST_SERVER_URL"], let title = env["OPTIO_UITEST_ROW_A"] else {
+            throw XCTSkip("set OPTIO_UITEST_SERVER_URL / _ROW_A")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--optio-ui-test-server=\(server)"]
+        app.launch()
+
+        let work = app.buttons["Work"].firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 15))
+        work.tap()
+        let placeholder = app.descendants(matching: .any)["workspace-placeholder"].firstMatch
+        guard placeholder.waitForExistence(timeout: 5) else {
+            throw XCTSkip("this simulator is too narrow for the workspace")
+        }
+        _ = try row(title, in: app)
+        // An ordinary tap on the age, outside the old title button.
+        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        cell.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.25)).tap()
+        let transcript = app.scrollViews["agent-transcript"].firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10))
+    }
+
     func testTwoSessionsSideBySide() throws {
         let env = ProcessInfo.processInfo.environment
         guard let server = env["OPTIO_UITEST_SERVER_URL"], let first = env["OPTIO_UITEST_ROW_A"], let second = env["OPTIO_UITEST_ROW_B"] else {

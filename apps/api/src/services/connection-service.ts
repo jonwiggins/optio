@@ -131,8 +131,8 @@ export const BUILT_IN_PROVIDERS: BuiltInProvider[] = [
     },
     requiredSecrets: ["LINEAR_API_KEY"],
     mcpConfig: {
-      command: "npx",
-      args: ["-y", "mcp-linear"],
+      command: "node",
+      args: ["/opt/optio/controller-mcp.js", "--linear"],
       envMapping: { LINEAR_API_KEY: "LINEAR_API_KEY" },
     },
     capabilities: ["list_issues", "read_issue", "create_issue", "update_issue", "list_projects"],

@@ -6,7 +6,13 @@ import {
 } from "./git-platform/gitlab.js";
 import { loadResumeFacts, type ResumeFacts } from "./resume-facts.js";
 import { ciFailurePrompt, rebaseTarget } from "./resume-prompts.js";
-import { hasHeadApproval, matchesGitHubTarget, pullRequestBlocker } from "./auto-merge-guard.js";
+import {
+  autoMergeSettingBlocker,
+  hasHeadApproval,
+  matchesGitHubTarget,
+  pullRequestBlocker,
+} from "./auto-merge-guard.js";
+import { auditAutoMerge } from "./audit.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { db } from "../db/client.js";
@@ -202,9 +208,9 @@ async function applyRepoTransition(
   const id = snapshot.run.ref.id;
   const version = snapshot.run.status.updatedAt;
 
-  // Apply any supporting status fields first, CAS-gated on version. If the
-  // CAS fails, we bail before issuing the transition so we don't emit events
-  // based on stale decisions. Default to clearing backoff + intent on a
+  // Supporting status fields go in the same UPDATE as the state change, under
+  // the snapshot's version, so a stale decision writes nothing and the event
+  // row commits with the transition. Default to clearing backoff + intent on a
   // transition; the decision function can override by setting
   // reconcileBackoffUntil in its statusPatch.
   const patch: Record<string, unknown> = {
@@ -215,15 +221,19 @@ async function applyRepoTransition(
   if (action.clearControlIntent) {
     patch.controlIntent = null;
   }
-  const casResult = await casUpdate("tasks", id, version, patch);
-  if (casResult === "stale") {
-    return { status: "stale", reason: "cas_failed_pre_transition" };
-  }
 
   // Delegate the state transition to the existing service so all downstream
   // fan-out (events, webhooks, Slack, issue close, dependency cascade) runs.
   try {
-    await taskService.transitionTask(id, action.to, action.trigger, action.reason);
+    await taskService.transitionTask(
+      id,
+      action.to,
+      action.trigger,
+      action.reason,
+      undefined,
+      patch,
+      version,
+    );
     await scheduleBackoffReconcile(snapshot.run.ref, patch.reconcileBackoffUntil);
     return { status: "applied", reason: `transition:${action.to}` };
   } catch (err) {
@@ -231,11 +241,7 @@ async function applyRepoTransition(
     // invalid transition, a run the retention emptied included
     // (RunPrunedError, services/pruned-run.ts, whose message is its reason).
     const msg = err instanceof Error ? err.message : String(err);
-    if (
-      msg.includes("StateRace") ||
-      msg.includes("Invalid state transition") ||
-      (err instanceof Error && err.name === "InvalidTransitionError")
-    ) {
+    if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
     return { status: "error", reason: msg, error: err };
@@ -435,43 +441,50 @@ async function applyResumeAgent(
   // They take seconds to read: a task that moved on meanwhile (another pass
   // already resumed it) is stale, not resumed twice.
   const facts = await loadResumeFacts(snapshot, action.resumeReason);
-  // A CI resume records the failure it acts on in that same check, so one
-  // failure is resumed once: the resumed task is back in pr_opened as soon
-  // as its agent starts, the PR still failing until the agent pushes, and a
-  // row that still said "pending" would resume it again on every pass.
+  // A CI resume records the failure it acts on, and a review resume its
+  // change request (action.statusPatch), atomically with the transition that
+  // leaves the current state, under the snapshot's version, so one failure or
+  // change request is resumed once: the resumed task is back in pr_opened as
+  // soon as its agent starts, the PR still failing or requesting changes until
+  // the agent pushes, and a row that still said "pending" or "none" would
+  // resume it again on every pass. A failed transition writes nothing.
   const consumed = action.resumeReason === "ci_failure" ? CI_FAILING : null;
-  if (!(await versionStillMatches("tasks", taskId, status.updatedAt, consumed))) {
-    return { status: "stale", reason: "cas_failed_resume" };
-  }
+  const patch: Record<string, unknown> = { ...(consumed ?? {}), ...(action.statusPatch ?? {}) };
+  const extraFields = Object.keys(patch).length > 0 ? patch : undefined;
   const { prompt, trigger, jobSuffix, freshSession } = buildResumeContext(action.resumeReason, {
     prLabel,
-    reviewComments: status.prReviewComments ?? "",
+    reviewComments: snapshot.pr
+      ? (snapshot.pr.latestReviewComments ?? "")
+      : (status.prReviewComments ?? ""),
     ...facts,
   });
 
   // Two-step transition matches the existing pr-watcher behavior so the UI
   // briefly sees NEEDS_ATTENTION (signaling the auto-resume) before QUEUED.
+  // Both steps commit together so a failed queue step cannot eat the resume.
   try {
     if (status.state !== TaskState.NEEDS_ATTENTION) {
+      await taskService.transitionTaskThroughNeedsAttention(
+        taskId,
+        { trigger, message: prompt.slice(0, 200) },
+        `auto_resume_${jobSuffix}`,
+        extraFields,
+        status.updatedAt,
+      );
+    } else {
       await taskService.transitionTask(
         taskId,
-        TaskState.NEEDS_ATTENTION,
-        trigger,
-        prompt.slice(0, 200),
+        TaskState.QUEUED,
+        `auto_resume_${jobSuffix}`,
+        undefined,
+        undefined,
+        extraFields,
+        status.updatedAt,
       );
     }
-    await taskService.transitionTask(taskId, TaskState.QUEUED, `auto_resume_${jobSuffix}`);
   } catch (err) {
-    // Nothing was resumed. If the row is still as this pass left it, the
-    // failure goes back to unseen so the next pass acts on it; if a
-    // transition did land (needs_attention), the row keeps saying why.
-    if (consumed) {
-      await versionStillMatches("tasks", taskId, status.updatedAt, {
-        prChecksStatus: status.prChecksStatus,
-      }).catch(() => false);
-    }
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Invalid state transition") || msg.includes("StateRace")) {
+    if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
     return { status: "error", reason: msg, error: err };
@@ -515,6 +528,11 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
   const taskId = snapshot.run.ref.id;
   const status = snapshot.run.status;
   const spec = snapshot.run.spec;
+  // With the deployment's merge confirmation on, only a setting a person
+  // confirmed merges by itself (auto-merge-guard.ts).
+  const guarded = snapshot.settings.mergeConfirmationRequired === true;
+  const notConfirmed = guarded ? autoMergeSettingBlocker(snapshot) : null;
+  if (notConfirmed) return { status: "skipped", reason: notConfirmed };
   if (!status.prUrl) {
     return { status: "skipped", reason: "no_pr_url" };
   }
@@ -556,10 +574,18 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     if (mergeStatusPending(pr.mergeStatus)) {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
     }
-    const reviews = await platform.getReviews(ri, parsed.prNumber);
+    const reviews = await platform.getReviews(
+      ri,
+      parsed.prNumber,
+      guarded ? { all: true } : undefined,
+    );
     const blocker = pullRequestBlocker(pr, reviews);
     if (blocker === "pr_not_mergeable" && platform.type === "gitlab") {
       return await autoMergeNotReady(snapshot, parsed.prNumber, pr.mergeStatus);
+    }
+    if (guarded && blocker === "pr_changes_requested") {
+      const label = `${parsed.platform === "gitlab" ? "MR !" : "PR #"}${parsed.prNumber}`;
+      return await reviewerStillAsksForChanges(snapshot, label);
     }
     if (blocker) return { status: "skipped", reason: blocker };
     const { determineCheckStatus } = await import("../workers/pr-watcher-worker.js");
@@ -617,6 +643,8 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     return { status: "error", reason: `merge_failed:${msg}`, error: err };
   }
 
+  void auditAutoMerge({ taskId, prUrl: status.prUrl, prNumber: parsed.prNumber });
+
   // Persist PR state then transition. CAS guards both writes.
   const version = status.updatedAt;
   const casResult = await casUpdate("tasks", taskId, version, {
@@ -634,7 +662,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     return { status: "applied", reason: "auto_merged" };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Invalid state transition") || msg.includes("StateRace")) {
+    if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
     return { status: "error", reason: msg, error: err };
@@ -868,6 +896,18 @@ async function applyRequeueRun(
   }
 }
 
+/** A transition lost the race or was invalid against the row's current state. */
+function isStaleTransitionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes("StateRace") ||
+    msg.includes("State race:") ||
+    msg.includes("Invalid state transition") ||
+    (err instanceof Error &&
+      (err.name === "StateRaceError" || err.name === "InvalidTransitionError"))
+  );
+}
+
 /** The run's row is still at the snapshot's version (a CAS that writes nothing). */
 const CI_FAILING = { prChecksStatus: "failing" } as const;
 
@@ -1013,6 +1053,35 @@ function githubCooldownDeadlineMs(
         untilMs: nowMs + parseIntEnv("OPTIO_GITHUB_AUTH_COOLDOWN_MS", 60 * 60_000),
         incrementAttempts: false,
       };
+  }
+}
+
+/**
+ * The guarded merge found a reviewer whose latest review still requests
+ * changes, while the snapshot's review status (the latest review overall)
+ * let the merge through: a later approval by someone else. That disagreement
+ * doesn't clear by itself, so rather than skip the merge on every pass, the
+ * task goes to a person (needs attention) with the reason.
+ */
+async function reviewerStillAsksForChanges(
+  snapshot: WorldSnapshot,
+  label: string,
+): Promise<ExecuteOutcome> {
+  // Only an open task is handed over; a failed one just doesn't merge.
+  if (snapshot.run.kind !== "repo" || snapshot.run.status.state !== TaskState.PR_OPENED) {
+    return { status: "skipped", reason: "pr_changes_requested" };
+  }
+  try {
+    await taskService.transitionTask(
+      snapshot.run.ref.id,
+      TaskState.NEEDS_ATTENTION,
+      "auto_merge_changes_requested",
+      `Not merging ${label} automatically: a reviewer still requests changes (a later approval by someone else doesn't clear it)`,
+    );
+    return { status: "applied", reason: "auto_merge_changes_requested" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { status: "stale", reason: msg };
   }
 }
 

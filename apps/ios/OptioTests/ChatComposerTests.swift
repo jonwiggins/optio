@@ -1,9 +1,7 @@
 import XCTest
 @testable import Optio
 
-/// The shared composer (`ChatComposer` / `ComposerDraft`) keeps the message
-/// until the send succeeded: a failed send (network error, 4xx/5xx, closed
-/// socket) must never lose what was typed.
+/// Clear immediately but retain a recoverable copy until delivery succeeds.
 @MainActor
 final class ChatComposerTests: XCTestCase {
     func testSuccessfulSendClearsTheText() async {
@@ -27,26 +25,38 @@ final class ChatComposerTests: XCTestCase {
         XCTAssertTrue(draft.canSend(), "The kept message can be sent again")
     }
 
-    func testTextStaysInTheFieldWhileTheSendIsInFlight() async {
+    func testFieldIsEmptyWhileTheSendIsInFlight() async {
         let draft = ComposerDraft()
         draft.text = "Fix the login bug"
         var during: String?
         await draft.send { _ in during = draft.text; return true }
-        XCTAssertEqual(during, "Fix the login bug")
+        XCTAssertEqual(during, "")
     }
 
-    /// Typed while the send was in flight: a success removes only what was sent,
-    /// a failure leaves the field exactly as it is.
     func testTextTypedDuringTheSendSurvivesEitherOutcome() async {
         let ok = ComposerDraft()
         ok.text = "First"
-        await ok.send { _ in ok.text += "\nSecond"; return true }
+        await ok.send { _ in ok.text = "Second"; return true }
         XCTAssertEqual(ok.text, "Second")
 
         let failed = ComposerDraft()
         failed.text = "First"
-        await failed.send { _ in failed.text += "\nSecond"; return false }
+        await failed.send { _ in failed.text = "Second"; return false }
         XCTAssertEqual(failed.text, "First\nSecond")
+    }
+
+    func testNewDraftWithTheSamePrefixIsKeptIntact() async {
+        let draft = ComposerDraft()
+        draft.text = "Fix"
+        await draft.send { _ in draft.text = "Fix that too"; return true }
+        XCTAssertEqual(draft.text, "Fix that too")
+    }
+
+    func testFailureRestoresUntrimmedTextWithoutAnExtraLineBreak() async {
+        let draft = ComposerDraft()
+        draft.text = "  First\n"
+        await draft.send { _ in draft.text = "Second"; return false }
+        XCTAssertEqual(draft.text, "  First\nSecond")
     }
 
     func testEditsToTheSentWordsAreNeverRemoved() async {
@@ -90,15 +100,20 @@ final class ChatComposerTests: XCTestCase {
         XCTAssertEqual(draft.text, "Hello")
     }
 
-    /// A composer rebuilt mid-send gets the same draft back, so it sees the
-    /// text (and its spinner) and the clear once the send succeeds.
+    /// A composer rebuilt mid-send sees the same spinner and next draft.
     func testKeyedDraftOutlivesTheComposer() async {
         let key = "test:\(UUID().uuidString)"
         let draft = ChatDrafts.shared.draft(for: key)
         draft.text = "Hello"
         XCTAssertTrue(ChatDrafts.shared.draft(for: key) === draft)
-        await draft.send { _ in true }
-        XCTAssertEqual(ChatDrafts.shared.draft(for: key).text, "")
+        await draft.send { _ in
+            let rebuilt = ChatDrafts.shared.draft(for: key)
+            XCTAssertTrue(rebuilt.sending)
+            XCTAssertEqual(rebuilt.text, "")
+            rebuilt.text = "Next"
+            return true
+        }
+        XCTAssertEqual(ChatDrafts.shared.draft(for: key).text, "Next")
     }
 
     // MARK: Each chat reports whether its send succeeded

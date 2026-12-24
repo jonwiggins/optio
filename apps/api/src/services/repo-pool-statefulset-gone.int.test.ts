@@ -11,15 +11,21 @@
  * the row is kept and its workspace retained for recovery.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentPods } from "../db/schema.js";
+import { agentPods, tasks } from "../db/schema.js";
 
 const cluster = vi.hoisted(() => ({
   /** StatefulSet name → replicas. */
   sets: new Map<string, number>(),
   /** Names of the pods that are running. */
   running: new Set<string>(),
+  /** Run-only PVC retention policies reaching the API server. */
+  policies: new Map<string, unknown>(),
+  dropPolicy: false,
+  holdDelete: false,
+  beforeDelete: null as null | (() => Promise<void>),
   /** Every ensureStatefulSet call that reached the cluster. */
   ensured: [] as string[],
   /** How many times the StatefulSet's existence was asked about. */
@@ -55,11 +61,22 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
   const real = Object.assign(Object.create(original.K8sWorkloadManager.prototype), {
     namespace: "optio",
     appsApi: {
+      deleteNamespacedStatefulSet: async ({ name }: { name: string }) => {
+        await cluster.beforeDelete?.();
+        if (!cluster.holdDelete) cluster.sets.delete(name);
+      },
       readNamespacedStatefulSet: async ({ name }: { name: string }) => {
         if (!cluster.sets.has(name)) throw status(404, "statefulsets not found");
         return { spec: { replicas: cluster.sets.get(name), template: undefined } };
       },
-      createNamespacedStatefulSet: async ({ body }: { body: { metadata: { name: string } } }) => {
+      createNamespacedStatefulSet: async ({
+        body,
+      }: {
+        body: {
+          metadata: { name: string };
+          spec: { replicas: number; persistentVolumeClaimRetentionPolicy?: unknown };
+        };
+      }) => {
         if (cluster.atCreate) await cluster.atCreate();
         if (cluster.sets.has(body.metadata.name)) {
           cluster.conflicts++;
@@ -67,7 +84,10 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
         }
         cluster.creates++;
         cluster.ensured.push(body.metadata.name);
-        cluster.sets.set(body.metadata.name, 1);
+        cluster.sets.set(body.metadata.name, body.spec.replicas);
+        if (cluster.dropPolicy) delete body.spec.persistentVolumeClaimRetentionPolicy;
+        cluster.policies.set(body.metadata.name, body.spec.persistentVolumeClaimRetentionPolicy);
+        return body;
       },
       replaceNamespacedStatefulSet: async () => {},
       readNamespacedStatefulSetScale: async ({ name }: { name: string }) => {
@@ -85,6 +105,7 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
       },
     },
     coreApi: {
+      deleteNamespacedService: async () => ({}),
       readNamespacedService: async () => ({}),
       // The controller starts every replica the StatefulSet asks for.
       readNamespacedPodStatus: async ({ name }: { name: string }) => {
@@ -128,6 +149,12 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
     getWorkloadManager: () => (cluster.realManager ? real : fake),
   };
 });
+// The idle reaper also deletes network policies and config maps. Never let
+// its kubectl calls reach the developer's cluster.
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: vi.fn((_bin: string, _args: string[], cb: () => void) => cb()),
+}));
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
     status: async (h: { name: string }) => {
@@ -157,7 +184,11 @@ vi.mock("./zombie-cleanup-service.js", () => ({
 vi.mock("./session-service.js", () => ({ cleanupExpiredSessions: async () => 0 }));
 
 import * as podPool from "./agent-pod-pool.js";
-import { getOrCreateRepoPod, listRepoPodsForRepo } from "./repo-pool-service.js";
+import {
+  cleanupIdleRepoPods,
+  getOrCreateRepoPod,
+  listRepoPodsForRepo,
+} from "./repo-pool-service.js";
 import { repoCleanupQueue, sweepPods } from "../workers/repo-cleanup-worker.js";
 
 const RECOVERING = "Pod is recovering; its persistent workspace is retained";
@@ -290,6 +321,9 @@ function betweenPoolReads(between: () => Promise<void>) {
 
 beforeEach(() => {
   cluster.ensured.length = 0;
+  cluster.dropPolicy = false;
+  cluster.beforeDelete = null;
+  cluster.holdDelete = false;
   cluster.asked = 0;
   cluster.apiDown = false;
   cluster.beforeEnsure = null;
@@ -303,6 +337,164 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
   await repoCleanupQueue.close();
+});
+
+describe("run-scoped StatefulSets", () => {
+  it("isolates tasks and reviews, keeps a retry in its boundary, and releases only idle runs", async () => {
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const first = await pick(repo, { run: { id: "a", podScope: "run" } });
+    const second = await pick(repo, {
+      run: { id: "b", podScope: "run" },
+      preferredPodId: first.id,
+    });
+    const review = await pick(repo, {
+      run: { id: "a", podScope: "run" },
+      isolationPurpose: "review",
+    });
+    const shared = await pick(repo, { run: { id: "c", podScope: "repo" } });
+    expect(new Set([first, second, review, shared].map((p) => p.statefulSetName)).size).toBe(4);
+    for (const pod of [first, second, review]) {
+      expect(cluster.policies.get(pod.statefulSetName!)).toEqual({
+        whenDeleted: "Delete",
+        whenScaled: "Delete",
+      });
+    }
+    expect(cluster.policies.get(shared.statefulSetName!)).toBeUndefined();
+
+    // An admin changes the repo setting between attempts. The old worktree
+    // still belongs to this run, only while its permission boundary matches.
+    const retry = { run: { id: "a", podScope: "repo" as const }, preferredPodId: first.id };
+    expect((await pick(repo, retry)).id).toBe(first.id);
+    expect((await pick(repo, { ...retry, credentialProfile: ["changed"] })).id).not.toBe(first.id);
+    expect(
+      (await pick(repo, { run: { id: "c", podScope: "run" }, preferredPodId: shared.id })).id,
+    ).toBe(shared.id);
+
+    await db.insert(tasks).values({
+      title: "unmerged",
+      prompt: "work",
+      repoUrl: repo,
+      agentType: "claude-code",
+      lastPodId: first.id,
+      state: "pr_opened",
+      worktreeState: "preserved",
+    });
+    const idle = async () =>
+      (await podPool.idlePods("repo", new Date(Date.now() + 60000))).map((p) => p.id);
+    expect(await idle()).toContain(second.id);
+    expect(await idle()).not.toContain(first.id);
+    await db.update(tasks).set({ state: "completed" }).where(eq(tasks.lastPodId, first.id));
+    expect(await idle()).toContain(first.id);
+  });
+
+  it("keeps the pod and its claims if a retry reserves after the idle scan", async () => {
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const run = { id: randomUUID(), podScope: "run" as const };
+    const first = await pick(repo, { run });
+    const old = new Date(Date.now() - 86_400_000);
+    await db.update(agentPods).set({ updatedAt: old }).where(eq(agentPods.id, first.id));
+    await db.insert(tasks).values({
+      id: run.id,
+      title: "retry",
+      prompt: "work",
+      repoUrl: repo,
+      agentType: "claude-code",
+      lastPodId: first.id,
+      state: "failed",
+      worktreeState: "removed",
+      updatedAt: old,
+    });
+    const original = podPool.idlePods;
+    vi.spyOn(podPool, "idlePods").mockImplementationOnce(async (pool, cutoff) => {
+      const rows = await original(pool, cutoff);
+      expect(rows.map((p) => p.id)).toContain(first.id);
+      await db.update(tasks).set({ state: "provisioning" }).where(eq(tasks.id, run.id));
+      const retry = await pick(repo, { run, preferredPodId: first.id, reserveSlot: true });
+      expect(retry).toMatchObject({ id: first.id, activeCount: 1 });
+      return rows;
+    });
+    await cleanupIdleRepoPods();
+    expect(await podPool.getPod(first.id)).toMatchObject({ state: "ready", activeCount: 1 });
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(true);
+  });
+
+  it("fences a claimed pod through a failed delete and retries cleanup before allowing a fresh pick", async () => {
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const run = { id: randomUUID(), podScope: "run" as const };
+    const first = await pick(repo, { run });
+    await db
+      .update(agentPods)
+      .set({ updatedAt: new Date(Date.now() - 86_400_000) })
+      .where(eq(agentPods.id, first.id));
+    const retry = () =>
+      pick(repo, { run, preferredPodId: first.id, reserveSlot: true, maxPodInstances: 3 });
+    let during: unknown;
+    cluster.beforeDelete = async () => {
+      during = await retry().catch((err: unknown) => err);
+      throw new Error("temporary cluster failure");
+    };
+    await cleanupIdleRepoPods();
+    expect(during).toBeInstanceOf(Error);
+    expect(await podPool.getPod(first.id)).toMatchObject({ state: "terminating", activeCount: 0 });
+    expect(await podPool.acquireSlot(first.id)).toBeNull();
+    expect(await podPool.markPodProvisioning(first.id)).toBeNull();
+    await expect(retry()).rejects.toThrow(/retired/);
+    expect(cluster.creates).toBe(1);
+    cluster.beforeDelete = null;
+    cluster.holdDelete = true;
+    await cleanupIdleRepoPods();
+    await expect(retry()).rejects.toThrow(/retired/);
+    cluster.holdDelete = false;
+    await cleanupIdleRepoPods();
+    expect(await podPool.getPod(first.id)).toBeNull();
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(false);
+    const fresh = await retry();
+    expect(fresh.id).not.toBe(first.id);
+    expect(fresh.activeCount).toBe(1);
+  });
+
+  it("cannot scale across a new ordinal published after choosing the tail", async () => {
+    cluster.realManager = true;
+    const repo = nextRepo();
+    const run = { id: "shared", podScope: "repo" as const };
+    const first = await pick(repo, { run });
+    await db
+      .update(agentPods)
+      .set({ updatedAt: new Date(Date.now() - 86_400_000) })
+      .where(eq(agentPods.id, first.id));
+    const original = podPool.retireIdleRepoPods;
+    let published: string | undefined;
+    vi.spyOn(podPool, "retireIdleRepoPods").mockImplementationOnce(async (...args) => {
+      const next = await podPool.insertPod({
+        pool: "repo",
+        poolKey: first.poolKey,
+        managedBy: "statefulset",
+        instanceIndex: 1,
+        statefulSetName: first.statefulSetName,
+        isolationKey: first.isolationKey,
+      });
+      published = next.id;
+      return original(...args);
+    });
+    await cleanupIdleRepoPods();
+    expect(published).toBeDefined();
+    expect(cluster.sets.has(first.statefulSetName!)).toBe(true);
+    expect(await podPool.getPod(first.id)).toMatchObject({ state: "ready" });
+  });
+
+  it("starts no replicas if the cluster silently drops the retention policy", async () => {
+    cluster.realManager = true;
+    cluster.dropPolicy = true;
+    await expect(pick(nextRepo(), { run: { id: "a", podScope: "run" } })).rejects.toThrow(
+      "PVC retention policy",
+    );
+    expect(cluster.ensured).toHaveLength(1);
+    expect(cluster.sets.has(cluster.ensured[0])).toBe(false);
+    expect(cluster.running.has(`${cluster.ensured[0]}-0`)).toBe(false);
+  });
 });
 
 describe("a repo pod whose StatefulSet no longer exists is provisioned again under its row", () => {
@@ -753,4 +945,128 @@ describe("when the cluster can't say whether the StatefulSet exists, the row is 
     expect((await waiting).id).toBe(first.id);
     expect(cluster.ensured).toEqual([first.statefulSetName]);
   }, 30_000);
+});
+
+describe("a row whose creator went away before naming it", () => {
+  /**
+   * The creator inserts its row, creates the StatefulSet and dies while it
+   * waits for the pod (an API rollout mid-create): the row stays
+   * provisioning with no pod name, and the pod comes up without it.
+   */
+  async function creatorDiesWaitingForThePod(repo: string) {
+    let release!: () => void;
+    cluster.podWait = () => new Promise<void>((resolve) => (release = resolve));
+    const creator = pick(repo);
+    creator.catch(() => {});
+    const row = await waitForRow(repo);
+    await until(() => cluster.sets.has(row.statefulSetName!), "the StatefulSet was never created");
+    await until(() => release !== undefined, "the creator never waited for its pod");
+    cluster.podWait = null;
+    controllerStartsReplicas(row.statefulSetName!);
+    return { row, creator, release: () => release() };
+  }
+
+  /** Nobody has touched the row for `ms`. */
+  async function untouched(podId: string, ms: number) {
+    const then = new Date(Date.now() - ms);
+    await db
+      .update(agentPods)
+      .set({ createdAt: then, updatedAt: then })
+      .where(eq(agentPods.id, podId));
+  }
+
+  it("is provisioned again under the same row once it is stale, and takes the running pod", async () => {
+    const repo = nextRepo();
+    const { row } = await creatorDiesWaitingForThePod(repo);
+    expect(await onlyRow(repo)).toMatchObject({
+      id: row.id,
+      state: "provisioning",
+      podName: null,
+    });
+    await untouched(row.id, podPool.STALE_PROVISIONING_MS + 60_000);
+
+    const started = Date.now();
+    const picked = await pick(repo);
+
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(picked).toMatchObject({
+      id: row.id,
+      state: "ready",
+      podName: `${row.statefulSetName}-0`,
+    });
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+    expect((await onlyRow(repo)).id).toBe(row.id);
+  }, 20_000);
+
+  it("a takeover the cluster refuses is tried again by the next pick, and takes the running pod", async () => {
+    const repo = nextRepo();
+    const { row } = await creatorDiesWaitingForThePod(repo);
+    await untouched(row.id, podPool.STALE_PROVISIONING_MS + 60_000);
+    cluster.ensured.length = 0;
+    // The Kubernetes API is down for the first takeover.
+    cluster.beforeEnsure = async () => {
+      throw Object.assign(new Error("Service Unavailable"), { code: 503 });
+    };
+
+    await expect(pick(repo)).rejects.toThrow("Service Unavailable");
+    // The row is as the takeover found it: abandoned, to be taken over again.
+    const abandoned = { id: row.id, state: "provisioning", podName: null };
+    expect(await onlyRow(repo)).toMatchObject(abandoned);
+    expect(podPool.statefulSetCreationAbandoned(await onlyRow(repo))).toBe(true);
+    // The StatefulSet and its pod are untouched by the failed takeover.
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+
+    // Still down: the next pick tries, fails the same way and leaves it so.
+    await expect(pick(repo)).rejects.toThrow("Service Unavailable");
+    expect(await onlyRow(repo)).toMatchObject(abandoned);
+    expect(cluster.ensured).toEqual([]);
+
+    cluster.beforeEnsure = null;
+    const picked = await pick(repo);
+
+    expect(picked).toMatchObject({
+      id: row.id,
+      state: "ready",
+      podName: `${row.statefulSetName}-0`,
+      errorMessage: null,
+    });
+    expect(cluster.ensured).toEqual([row.statefulSetName]);
+    expect(cluster.sets.get(row.statefulSetName!)).toBe(1);
+    expect((await onlyRow(repo)).id).toBe(row.id);
+  }, 20_000);
+
+  it("is waited on while its creator may still be waiting for the pod", async () => {
+    const repo = nextRepo();
+    const { row, creator, release } = await creatorDiesWaitingForThePod(repo);
+    // Younger than STALE_PROVISIONING_MS: a live creator's wait can still end.
+    await untouched(row.id, 60_000);
+    cluster.ensured.length = 0;
+
+    const second = pick(repo);
+    expect(await stillWaiting(second)).toBe(true);
+    expect(cluster.ensured).toEqual([]);
+
+    release();
+    expect((await creator).id).toBe(row.id);
+    expect((await second).id).toBe(row.id);
+    expect(cluster.ensured).toEqual([]);
+  }, 30_000);
+
+  it("only a never-named StatefulSet row counts as abandoned", () => {
+    const old = new Date(Date.now() - podPool.STALE_PROVISIONING_MS - 1_000);
+    const row = {
+      state: "provisioning",
+      managedBy: "statefulset",
+      podName: null,
+      updatedAt: old,
+    } as const;
+    expect(podPool.statefulSetCreationAbandoned(row)).toBe(true);
+    // A named row is the health sweep's to put back in service.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, podName: "optio-repo-x-0" })).toBe(false);
+    // A recreate under way touched the row just now.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, updatedAt: new Date() })).toBe(false);
+    expect(podPool.statefulSetCreationAbandoned({ ...row, state: "error" })).toBe(false);
+    // A bare pod's row has its own rule (provisioningAbandoned): removed, not remade.
+    expect(podPool.statefulSetCreationAbandoned({ ...row, managedBy: "bare-pod" })).toBe(false);
+  });
 });

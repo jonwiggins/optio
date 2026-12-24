@@ -63,6 +63,7 @@ export async function controlTask(
       opts.userId,
     );
     if (task.prUrl) data = { ...data, restartFromBranch: true };
+    else if (task.lastPodId) data = { ...data, reuseWorktree: true };
   } else if (action === "resume") {
     await taskService.transitionTask(id, TaskState.QUEUED, "user_resume", opts.prompt);
     data = {

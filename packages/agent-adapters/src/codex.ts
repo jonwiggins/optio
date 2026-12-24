@@ -11,7 +11,7 @@ import {
   CODEX_AUTH_MODE_ERROR,
 } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, inOrder, parseAllLines } from "./types.js";
 
 /**
  * Codex CLI (codex exec --dangerously-bypass-approvals-and-sandbox --json) outputs NDJSON events.
@@ -123,7 +123,7 @@ export class CodexAdapter implements AgentAdapter {
 
   createResultParser(): AgentResultParser {
     // Extract the PR URL from anywhere in the output (its first mention)
-    const pr = firstMatch(/https:\/\/github\.com\/[^\s"]+\/pull\/\d+/);
+    const pr = firstPrMatch(/^https:\/\/github\.com\/[^\s"]+\/pull\/\d+/);
     const parsed = this.logParser();
     return {
       push(line) {
@@ -330,7 +330,11 @@ function isRawTextError(line: string): boolean {
     return true;
   }
   // Model not found
-  if (/model.*not found|model_not_found|does not exist|invalid.*model/i.test(line)) {
+  if (
+    /model_not_found|does not exist/i.test(line) ||
+    inOrder(line, "model", "not found") ||
+    inOrder(line, "invalid", "model")
+  ) {
     return true;
   }
   // Context length exceeded

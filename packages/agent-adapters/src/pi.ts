@@ -1,7 +1,7 @@
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
-import { firstMatch, parseAllLines } from "./types.js";
+import { firstPrMatch, parseAllLines } from "./types.js";
 
 /** API-key providers supported by Optio's Pi credential picker. */
 export const PI_PROVIDER_KEYS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"] as const;
@@ -42,8 +42,8 @@ export class PiAdapter implements AgentAdapter {
   }
 
   createResultParser(): AgentResultParser {
-    const pr = firstMatch(
-      /https:\/\/(?![\w.-]+\/api\/)[^\s"\\]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
+    const pr = firstPrMatch(
+      /^https:\/\/(?![\w.-]+\/api\/)[^\s"\\]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
     );
     let summary: string | undefined;
     let error: string | undefined;

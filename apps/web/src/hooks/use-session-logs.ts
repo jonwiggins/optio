@@ -9,6 +9,11 @@ import type { UserMessage } from "@/components/log-viewer";
 
 export type SessionStatus = "connecting" | "ready" | "thinking" | "idle" | "error" | "disconnected";
 
+interface AgentTerminal {
+  turnId: string | null;
+  state: "starting" | "working" | "needs_input" | "stalled" | "ended";
+}
+
 interface ChatEventWire {
   taskId: string;
   timestamp: string;
@@ -26,19 +31,13 @@ interface UseSessionLogsOpts {
 const HISTORICAL_LIMIT = 5000;
 
 /**
- * Adapter hook: opens the session chat WebSocket, normalizes its events into
- * the same { logs, connected, capped, clear } shape that LogViewer's
- * externalLogs prop expects, plus exposes the session-specific affordances
- * (sendMessage, interrupt, status, model, cost, userMessages) that the
- * surrounding chat shell needs.
+ * Supplies session history and live events to the shared conversation, and
+ * owns pod-specific controls such as approvals, queuing and interruption.
  *
  * Loads persisted chat history from `GET /api/sessions/:id/chat` first, then
  * connects the WebSocket for live tail. Live events that arrive before
  * history resolves are buffered and deduplicated against history on merge —
  * mirrors the pattern used by `useLogs` and `useWorkflowRunLogs`.
- *
- * One ChatEvent maps to one LogEntry, so LogViewer's full grouping / search /
- * filter / time-gap rendering works for sessions with no special-casing.
  */
 export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {}) {
   const [queuedMessages, setQueuedMessages] = useState<{ requestId: string; content: string }[]>(
@@ -49,6 +48,12 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
   const [approvals, setApprovals] = useState<OptioPendingAction[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [userMessages, setUserMessages] = useState<(UserMessage & { requestId?: string })[]>([]);
+  const [agentTerminal, setAgentTerminal] = useState<AgentTerminal | null>(null);
+  const [savedPrompt, setSavedPrompt] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [recoverStart, setRecoverStart] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [blocked, setBlocked] = useState<"credentials" | "error" | null>(null);
   const [status, setStatus] = useState<SessionStatus>("connecting");
   const [model, setModelState] = useState<string>("sonnet");
   const [costUsd, setCostUsd] = useState(0);
@@ -72,6 +77,12 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     setStatus("connecting");
+    setAgentTerminal(null);
+    setSavedPrompt("");
+    setStarting(false);
+    setRecoverStart(false);
+    setProvisioning(false);
+    setBlocked(null);
 
     const ws = opts.readOnly
       ? null
@@ -103,12 +114,14 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
       ws.onclose = (event) => {
         if (disposed) return;
         setStatus("disconnected");
+        setAgentTerminal(null);
         if (event.code !== 4403 && event.code !== 4401)
           reconnectTimer = setTimeout(() => setConnectionAttempt((n) => n + 1), 2000);
       };
       ws.onerror = () => setStatus("error");
 
       ws.onmessage = (raw) => {
+        if (disposed) return;
         let msg: any;
         try {
           msg = JSON.parse(raw.data);
@@ -116,6 +129,14 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
           return;
         }
         switch (msg.type) {
+          case "agent_terminal":
+            // Ignore a delayed end notification for an earlier turn.
+            setAgentTerminal((current) =>
+              msg.state === "ended" && msg.turnId && current && current.turnId !== msg.turnId
+                ? current
+                : { state: msg.state, turnId: msg.turnId },
+            );
+            break;
           case "history":
             if (Array.isArray(msg.frames) && msg.frames.length === 0) {
               pendingLive.length = 0;
@@ -149,9 +170,21 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
             });
             break;
           case "queue":
-            if (Array.isArray(msg.messages)) setQueuedMessages(msg.messages);
+            if (Array.isArray(msg.messages)) {
+              setQueuedMessages(msg.messages);
+              setStarting(false);
+              if (msg.cancelledStart) setRecoverStart(true);
+              if (msg.messages.length) setSavedPrompt("");
+            }
             break;
           case "status":
+            setSavedPrompt(typeof msg.savedPrompt === "string" ? msg.savedPrompt : "");
+            setStarting(false);
+            setRecoverStart(!!msg.recoverStart);
+            setProvisioning(!!msg.provisioning);
+            setBlocked(
+              msg.blocked === "credentials" || msg.blocked === "error" ? msg.blocked : null,
+            );
             if (typeof msg.runtime === "string") {
               queueSupported.current = true;
               setCanQueue(true);
@@ -214,6 +247,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
             }
             break;
           case "error":
+            setStarting(false);
             appendLive({
               content: msg.message ?? "Unknown error",
               stream: "stderr",
@@ -328,6 +362,17 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
     setStatus("thinking");
   }, []);
   return {
+    agentTerminal,
+    savedPrompt,
+    recoverStart,
+    starting,
+    provisioning,
+    blocked,
+    start: () => {
+      if (!savedPrompt || starting || wsRef.current?.readyState !== WebSocket.OPEN) return;
+      setStarting(true);
+      wsRef.current.send(JSON.stringify({ type: "start" }));
+    },
     queuedMessages,
     canQueue,
     cancelQueued: (requestId: string) =>

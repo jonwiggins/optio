@@ -1,3 +1,4 @@
+import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
@@ -33,6 +34,7 @@ export async function attachHarnessChat(
   sessionId: string,
   mayInput: () => Promise<boolean>,
   panel?: { owner: string | null; workspace: string | null; origin: PreviewOrigin },
+  isSessionOwner = false,
 ) {
   // The conversation belongs to a user, but any number of their sessions,
   // PATs and delegated clients can share it. Authorize each recipient.
@@ -48,6 +50,7 @@ export async function attachHarnessChat(
   }
   const send = (frame: Record<string, unknown>) => {
     if (conn.closed || socket.readyState !== 1) return;
+    if (frame.type === "action_proposal" && frame.ownerOnly && !isSessionOwner) return;
     if (!panel && frame.type === "subagent") {
       socket.send(
         JSON.stringify({
@@ -63,7 +66,7 @@ export async function attachHarnessChat(
       );
       return;
     }
-    if (!panel && ["text", "error"].includes(String(frame.type))) {
+    if (!panel && ["text", "error", "tool_use", "tool_result"].includes(String(frame.type))) {
       socket.send(
         JSON.stringify({
           type: "chat_event",
@@ -115,8 +118,10 @@ export async function attachHarnessChat(
       });
     send({ type: "history_done", count: history.length });
   }
+  let terminalUpdate = false;
   conn.onClose(
     subscribeSessionChat(sessionId, (frame) => {
+      if (frame.type === "agent_terminal") terminalUpdate = true;
       if (!frame.instanceUpdate) return send(frame);
       void previewAccess()
         .then((enabled) => {
@@ -132,9 +137,23 @@ export async function attachHarnessChat(
       and(eq(sessionToolApprovals.sessionId, sessionId), eq(sessionToolApprovals.state, "pending")),
     );
   for (const row of pending) send(approvalFrame(row));
+  const queue = await queuedSessionMessages(sessionId);
   const latest = await latestSessionTurn(sessionId);
   const session = await getSession(sessionId);
+  const repoChat = !panel && session?.repoUrl && !session.assistant;
+  const lastFrame = history.at(-1)?.metadata?.frame as Record<string, unknown> | undefined;
+  const recoverStart =
+    !!repoChat && latest?.state === "interrupted" && latest.requestId === session.id;
   send({
+    recoverStart,
+    savedPrompt: repoChat && !latest && !queue.length ? session.initialPrompt.trim() : undefined,
+    provisioning: repoChat && latest?.state === "running" && !session.podId,
+    blocked:
+      repoChat && latest?.state === "interrupted" && !(recoverStart && !history.length)
+        ? lastFrame?.requestId === latest.requestId && lastFrame.blocked === "credentials"
+          ? "credentials"
+          : "error"
+        : undefined,
     type: "status",
     status: pending.length
       ? "waiting_for_approval"
@@ -151,7 +170,18 @@ export async function attachHarnessChat(
         )
       : undefined,
   });
-  send({ type: "queue", messages: await queuedSessionMessages(sessionId) });
+  if (
+    !panel &&
+    session &&
+    agentTerminalEnabled(session) &&
+    latest?.state === "running" &&
+    !latest.finishedAt
+  ) {
+    const state = await terminalState(latest.id);
+    // Never overwrite a live state transition received during this snapshot.
+    if (!terminalUpdate) send({ type: "agent_terminal", turnId: latest.id, state });
+  }
+  send({ type: "queue", messages: queue });
   conn.ready(
     serializeWsInput(socket, async (data) => {
       let requestId: string | undefined;
@@ -161,7 +191,9 @@ export async function attachHarnessChat(
         if (!session || session.state !== "active") throw new Error("Session has ended");
         const msg = JSON.parse(String(data));
         if (typeof msg.requestId === "string") requestId = msg.requestId;
-        if (msg.type === "message") {
+        if (msg.type === "start" && !panel) {
+          await enqueueSessionMessage(sessionId, sessionId, session.initialPrompt.trim());
+        } else if (msg.type === "message") {
           if (typeof msg.content !== "string" || !msg.content.trim())
             throw new Error("Empty message");
           const requestId =
@@ -184,6 +216,7 @@ export async function attachHarnessChat(
               msg.actionId,
               msg.type === "approve",
               msg.feedback,
+              isSessionOwner,
             ))
           )
             throw new Error("No pending action to decide");

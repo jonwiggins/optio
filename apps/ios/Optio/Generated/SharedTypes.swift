@@ -1783,6 +1783,9 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
     public let nodeSelector: [String: String]?
     /// Kubernetes tolerations for pod scheduling (raw V1Toleration objects).
     public let tolerations: [AnyCodable]?
+    /// The Kubernetes RuntimeClass the pod runs under (gVisor, Kata); unset =
+    /// the cluster's default runtime (docs/agent-policy.md).
+    public let runtimeClassName: String?
     /// Pod annotations (e.g. karpenter.sh/do-not-disrupt).
     public let annotations: [String: String]?
     /// Override the default termination grace period (seconds).
@@ -1823,6 +1826,7 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         case extraVolumeMounts = "extraVolumeMounts"
         case nodeSelector = "nodeSelector"
         case tolerations = "tolerations"
+        case runtimeClassName = "runtimeClassName"
         case annotations = "annotations"
         case terminationGracePeriodSeconds = "terminationGracePeriodSeconds"
         case preStop = "preStop"
@@ -1855,6 +1859,7 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         extraVolumeMounts: [ExtraVolumeMount]? = nil,
         nodeSelector: [String: String]? = nil,
         tolerations: [AnyCodable]? = nil,
+        runtimeClassName: String? = nil,
         annotations: [String: String]? = nil,
         terminationGracePeriodSeconds: Double? = nil,
         preStop: [String]? = nil,
@@ -1885,6 +1890,7 @@ public struct ContainerSpec: Codable, Hashable, Sendable {
         self.extraVolumeMounts = extraVolumeMounts
         self.nodeSelector = nodeSelector
         self.tolerations = tolerations
+        self.runtimeClassName = runtimeClassName
         self.annotations = annotations
         self.terminationGracePeriodSeconds = terminationGracePeriodSeconds
         self.preStop = preStop
@@ -3533,7 +3539,8 @@ public struct Review: Codable, Hashable, Sendable {
     }
 
     public let author: String
-    /// Provider identifiers for the reviewer and the commit they actually reviewed.
+    /// Provider identifiers for the review itself, the reviewer and the commit they actually reviewed.
+    public let id: String?
     public let authorId: String?
     public let commitId: String?
     public let state: State
@@ -3541,6 +3548,7 @@ public struct Review: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case author = "author"
+        case id = "id"
         case authorId = "authorId"
         case commitId = "commitId"
         case state = "state"
@@ -3549,12 +3557,14 @@ public struct Review: Codable, Hashable, Sendable {
 
     public init(
         author: String,
+        id: String? = nil,
         authorId: String? = nil,
         commitId: String? = nil,
         state: State,
         body: String
     ) {
         self.author = author
+        self.id = id
         self.authorId = authorId
         self.commitId = commitId
         self.state = state
@@ -3799,6 +3809,7 @@ public enum PresetImageId: String, Codable, Hashable, Sendable, CaseIterable {
     case base = "base"
     case dart = "dart"
     case dind = "dind"
+    case dotnet = "dotnet"
     case full = "full"
     case go = "go"
     case node = "node"
@@ -3808,7 +3819,7 @@ public enum PresetImageId: String, Codable, Hashable, Sendable, CaseIterable {
     /// Fallback for raw values this client does not know about yet.
     case unknown = "__unknown__"
 
-    public static let allCases: [PresetImageId] = [.base, .dart, .dind, .full, .go, .node, .python, .ruby, .rust]
+    public static let allCases: [PresetImageId] = [.base, .dart, .dind, .dotnet, .full, .go, .node, .python, .ruby, .rust]
 
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -6307,13 +6318,30 @@ public struct LocalChangedEvent: Codable, Hashable, Sendable {
 
 // MARK: - mcp.ts
 
+public enum McpServerTransport: String, Codable, Hashable, Sendable, CaseIterable {
+    case stdio = "stdio"
+    case http = "http"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [McpServerTransport] = [.stdio, .http]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = McpServerTransport(rawValue: raw) ?? .unknown
+    }
+}
+
 public struct McpServerConfig: Codable, Hashable, Sendable {
     public let id: String
     public let name: String
-    public let command: String
+    public let command: String?
     public let args: [String]
     public let env: [String: String]?
     public let installCommand: String?
+    public let transport: McpServerTransport?
+    public let url: String?
+    public let headers: [String: String]?
     /// "global" or repo URL
     public let scope: String
     public let repoUrl: String?
@@ -6336,6 +6364,9 @@ public struct McpServerConfig: Codable, Hashable, Sendable {
         case args = "args"
         case env = "env"
         case installCommand = "installCommand"
+        case transport = "transport"
+        case url = "url"
+        case headers = "headers"
         case scope = "scope"
         case repoUrl = "repoUrl"
         case workspaceId = "workspaceId"
@@ -6350,10 +6381,13 @@ public struct McpServerConfig: Codable, Hashable, Sendable {
     public init(
         id: String,
         name: String,
-        command: String,
+        command: String? = nil,
         args: [String],
         env: [String: String]? = nil,
         installCommand: String? = nil,
+        transport: McpServerTransport? = nil,
+        url: String? = nil,
+        headers: [String: String]? = nil,
         scope: String,
         repoUrl: String? = nil,
         workspaceId: String? = nil,
@@ -6370,6 +6404,9 @@ public struct McpServerConfig: Codable, Hashable, Sendable {
         self.args = args
         self.env = env
         self.installCommand = installCommand
+        self.transport = transport
+        self.url = url
+        self.headers = headers
         self.scope = scope
         self.repoUrl = repoUrl
         self.workspaceId = workspaceId
@@ -6386,10 +6423,13 @@ public struct CreateMcpServerInput: Codable, Hashable, Sendable {
     public let name: String
     /// `me` makes it the caller's private server; the organization's (default) need an admin.
     public let owner: ResourceOwner?
-    public let command: String
+    public let command: String?
     public let args: [String]?
     public let env: [String: String]?
     public let installCommand: String?
+    public let transport: McpServerTransport?
+    public let url: String?
+    public let headers: [String: String]?
     public let repoUrl: String?
     public let enabled: Bool?
 
@@ -6400,6 +6440,9 @@ public struct CreateMcpServerInput: Codable, Hashable, Sendable {
         case args = "args"
         case env = "env"
         case installCommand = "installCommand"
+        case transport = "transport"
+        case url = "url"
+        case headers = "headers"
         case repoUrl = "repoUrl"
         case enabled = "enabled"
     }
@@ -6407,10 +6450,13 @@ public struct CreateMcpServerInput: Codable, Hashable, Sendable {
     public init(
         name: String,
         owner: ResourceOwner? = nil,
-        command: String,
+        command: String? = nil,
         args: [String]? = nil,
         env: [String: String]? = nil,
         installCommand: String? = nil,
+        transport: McpServerTransport? = nil,
+        url: String? = nil,
+        headers: [String: String]? = nil,
         repoUrl: String? = nil,
         enabled: Bool? = nil
     ) {
@@ -6420,6 +6466,9 @@ public struct CreateMcpServerInput: Codable, Hashable, Sendable {
         self.args = args
         self.env = env
         self.installCommand = installCommand
+        self.transport = transport
+        self.url = url
+        self.headers = headers
         self.repoUrl = repoUrl
         self.enabled = enabled
     }
@@ -6431,6 +6480,9 @@ public struct UpdateMcpServerInput: Codable, Hashable, Sendable {
     public let args: [String]?
     public let env: [String: String]?
     public let installCommand: String?
+    public let transport: McpServerTransport?
+    public let url: String?
+    public let headers: [String: String]?
     public let enabled: Bool?
 
     private enum CodingKeys: String, CodingKey {
@@ -6439,6 +6491,9 @@ public struct UpdateMcpServerInput: Codable, Hashable, Sendable {
         case args = "args"
         case env = "env"
         case installCommand = "installCommand"
+        case transport = "transport"
+        case url = "url"
+        case headers = "headers"
         case enabled = "enabled"
     }
 
@@ -6448,6 +6503,9 @@ public struct UpdateMcpServerInput: Codable, Hashable, Sendable {
         args: [String]? = nil,
         env: [String: String]? = nil,
         installCommand: String? = nil,
+        transport: McpServerTransport? = nil,
+        url: String? = nil,
+        headers: [String: String]? = nil,
         enabled: Bool? = nil
     ) {
         self.name = name
@@ -6455,6 +6513,9 @@ public struct UpdateMcpServerInput: Codable, Hashable, Sendable {
         self.args = args
         self.env = env
         self.installCommand = installCommand
+        self.transport = transport
+        self.url = url
+        self.headers = headers
         self.enabled = enabled
     }
 }
@@ -9034,6 +9095,26 @@ public struct SessionChatEvent: Codable, Hashable, Sendable {
 
 // MARK: - sign-in.ts
 
+public enum SignInProviderName: String, Codable, Hashable, Sendable, CaseIterable {
+    case bitbucket = "bitbucket"
+    case gitea = "gitea"
+    case github = "github"
+    case gitlab = "gitlab"
+    case google = "google"
+    case ldap = "ldap"
+    case oidc = "oidc"
+    case saml = "saml"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [SignInProviderName] = [.bitbucket, .gitea, .github, .gitlab, .google, .ldap, .oidc, .saml]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = SignInProviderName(rawValue: raw) ?? .unknown
+    }
+}
+
 public enum OidcPreset: String, Codable, Hashable, Sendable, CaseIterable {
     case adfs = "adfs"
     case auth0 = "auth0"
@@ -9055,7 +9136,74 @@ public enum OidcPreset: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
+/// What every provider shares: who gets in, and what they become.
+public struct SignInAccessSettings: Codable, Hashable, Sendable {
+    public enum DefaultRole: String, Codable, Hashable, Sendable, CaseIterable {
+        case member = "member"
+        case viewer = "viewer"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [DefaultRole] = [.member, .viewer]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = DefaultRole(rawValue: raw) ?? .unknown
+        }
+    }
+
+    /// Groups (as the provider names them) whose members become deployment
+    /// admins and admins of the organization workspace. Empty: only the
+    /// person who completed setup, and whoever they add.
+    public let adminGroups: [String]?
+    /// Only members of one of these groups may sign in. Empty: everyone the provider knows.
+    public let requiredGroups: [String]?
+    /// Everyone who signs in joins the organization workspace (default off:
+    /// each person gets a workspace of their own, as without this setting).
+    public let autoJoinOrganization: Bool?
+    /// The workspace role people get when they auto-join (default member).
+    public let defaultRole: DefaultRole?
+    /// Link only a unique, provider-verified email; disabled by default.
+    public let linkByEmail: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case adminGroups = "adminGroups"
+        case requiredGroups = "requiredGroups"
+        case autoJoinOrganization = "autoJoinOrganization"
+        case defaultRole = "defaultRole"
+        case linkByEmail = "linkByEmail"
+    }
+
+    public init(
+        adminGroups: [String]? = nil,
+        requiredGroups: [String]? = nil,
+        autoJoinOrganization: Bool? = nil,
+        defaultRole: DefaultRole? = nil,
+        linkByEmail: Bool? = nil
+    ) {
+        self.adminGroups = adminGroups
+        self.requiredGroups = requiredGroups
+        self.autoJoinOrganization = autoJoinOrganization
+        self.defaultRole = defaultRole
+        self.linkByEmail = linkByEmail
+    }
+}
+
 public struct OidcSettings: Codable, Hashable, Sendable {
+    public enum DefaultRole: String, Codable, Hashable, Sendable, CaseIterable {
+        case member = "member"
+        case viewer = "viewer"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [DefaultRole] = [.member, .viewer]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = DefaultRole(rawValue: raw) ?? .unknown
+        }
+    }
+
     public enum TokenAuthMethod: String, Codable, Hashable, Sendable, CaseIterable {
         case clientSecretPost = "client_secret_post"
         case clientSecretBasic = "client_secret_basic"
@@ -9070,6 +9218,17 @@ public struct OidcSettings: Codable, Hashable, Sendable {
         }
     }
 
+    /// Groups (as the provider names them) whose members become deployment
+    /// admins and admins of the organization workspace. Empty: only the
+    /// person who completed setup, and whoever they add.
+    public let adminGroups: [String]?
+    /// Only members of one of these groups may sign in. Empty: everyone the provider knows.
+    public let requiredGroups: [String]?
+    /// Everyone who signs in joins the organization workspace (default off:
+    /// each person gets a workspace of their own, as without this setting).
+    public let autoJoinOrganization: Bool?
+    /// The workspace role people get when they auto-join (default member).
+    public let defaultRole: DefaultRole?
     /// Link only a unique, provider-verified email; disabled by default.
     public let linkByEmail: Bool?
     public let preset: OidcPreset?
@@ -9099,6 +9258,10 @@ public struct OidcSettings: Codable, Hashable, Sendable {
     public let insecureSkipVerify: Bool?
 
     private enum CodingKeys: String, CodingKey {
+        case adminGroups = "adminGroups"
+        case requiredGroups = "requiredGroups"
+        case autoJoinOrganization = "autoJoinOrganization"
+        case defaultRole = "defaultRole"
         case linkByEmail = "linkByEmail"
         case preset = "preset"
         case issuerUrl = "issuerUrl"
@@ -9115,6 +9278,10 @@ public struct OidcSettings: Codable, Hashable, Sendable {
     }
 
     public init(
+        adminGroups: [String]? = nil,
+        requiredGroups: [String]? = nil,
+        autoJoinOrganization: Bool? = nil,
+        defaultRole: DefaultRole? = nil,
         linkByEmail: Bool? = nil,
         preset: OidcPreset? = nil,
         issuerUrl: String,
@@ -9129,6 +9296,10 @@ public struct OidcSettings: Codable, Hashable, Sendable {
         caPem: String? = nil,
         insecureSkipVerify: Bool? = nil
     ) {
+        self.adminGroups = adminGroups
+        self.requiredGroups = requiredGroups
+        self.autoJoinOrganization = autoJoinOrganization
+        self.defaultRole = defaultRole
         self.linkByEmail = linkByEmail
         self.preset = preset
         self.issuerUrl = issuerUrl
@@ -9326,6 +9497,20 @@ public struct SignInProviderTestResult: Codable, Hashable, Sendable {
 }
 
 public struct LdapSignInSettings: Codable, Hashable, Sendable {
+    public enum DefaultRole: String, Codable, Hashable, Sendable, CaseIterable {
+        case member = "member"
+        case viewer = "viewer"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [DefaultRole] = [.member, .viewer]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = DefaultRole(rawValue: raw) ?? .unknown
+        }
+    }
+
     public enum GroupMode: String, Codable, Hashable, Sendable, CaseIterable {
         case memberOf = "memberOf"
         case search = "search"
@@ -9340,7 +9525,18 @@ public struct LdapSignInSettings: Codable, Hashable, Sendable {
         }
     }
 
-    /// A provider-verified unique email may link to an existing account; disabled by default.
+    /// Groups (as the provider names them) whose members become deployment
+    /// admins and admins of the organization workspace. Empty: only the
+    /// person who completed setup, and whoever they add.
+    public let adminGroups: [String]?
+    /// Only members of one of these groups may sign in. Empty: everyone the provider knows.
+    public let requiredGroups: [String]?
+    /// Everyone who signs in joins the organization workspace (default off:
+    /// each person gets a workspace of their own, as without this setting).
+    public let autoJoinOrganization: Bool?
+    /// The workspace role people get when they auto-join (default member).
+    public let defaultRole: DefaultRole?
+    /// Link only a unique, provider-verified email; disabled by default.
     public let linkByEmail: Bool?
     /// ldap:// or ldaps:// URL, e.g. ldaps://ad.example.com:636
     public let url: String
@@ -9372,6 +9568,10 @@ public struct LdapSignInSettings: Codable, Hashable, Sendable {
     public let trustEmail: Bool?
 
     private enum CodingKeys: String, CodingKey {
+        case adminGroups = "adminGroups"
+        case requiredGroups = "requiredGroups"
+        case autoJoinOrganization = "autoJoinOrganization"
+        case defaultRole = "defaultRole"
         case linkByEmail = "linkByEmail"
         case url = "url"
         case startTls = "startTls"
@@ -9391,6 +9591,10 @@ public struct LdapSignInSettings: Codable, Hashable, Sendable {
     }
 
     public init(
+        adminGroups: [String]? = nil,
+        requiredGroups: [String]? = nil,
+        autoJoinOrganization: Bool? = nil,
+        defaultRole: DefaultRole? = nil,
         linkByEmail: Bool? = nil,
         url: String,
         startTls: Bool? = nil,
@@ -9408,6 +9612,10 @@ public struct LdapSignInSettings: Codable, Hashable, Sendable {
         usernameLabel: String? = nil,
         trustEmail: Bool? = nil
     ) {
+        self.adminGroups = adminGroups
+        self.requiredGroups = requiredGroups
+        self.autoJoinOrganization = autoJoinOrganization
+        self.defaultRole = defaultRole
         self.linkByEmail = linkByEmail
         self.url = url
         self.startTls = startTls
@@ -9484,22 +9692,33 @@ public struct PublicSignInProvider: Codable, Hashable, Sendable {
     }
 }
 
-/// Common account linking; group admission is a later split.
-public struct SignInAccessSettings: Codable, Hashable, Sendable {
-    /// A provider-verified unique email may link to an existing account; disabled by default.
-    public let linkByEmail: Bool?
-
-    private enum CodingKeys: String, CodingKey {
-        case linkByEmail = "linkByEmail"
-    }
-
-    public init(linkByEmail: Bool? = nil) {
-        self.linkByEmail = linkByEmail
-    }
-}
-
 public struct SamlSettings: Codable, Hashable, Sendable {
-    /// A provider-verified unique email may link to an existing account; disabled by default.
+    public enum DefaultRole: String, Codable, Hashable, Sendable, CaseIterable {
+        case member = "member"
+        case viewer = "viewer"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [DefaultRole] = [.member, .viewer]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = DefaultRole(rawValue: raw) ?? .unknown
+        }
+    }
+
+    /// Groups (as the provider names them) whose members become deployment
+    /// admins and admins of the organization workspace. Empty: only the
+    /// person who completed setup, and whoever they add.
+    public let adminGroups: [String]?
+    /// Only members of one of these groups may sign in. Empty: everyone the provider knows.
+    public let requiredGroups: [String]?
+    /// Everyone who signs in joins the organization workspace (default off:
+    /// each person gets a workspace of their own, as without this setting).
+    public let autoJoinOrganization: Bool?
+    /// The workspace role people get when they auto-join (default member).
+    public let defaultRole: DefaultRole?
+    /// Link only a unique, provider-verified email; disabled by default.
     public let linkByEmail: Bool?
     /// The identity provider's metadata URL (entry point, entity ID, certificates).
     public let metadataUrl: String?
@@ -9537,6 +9756,10 @@ public struct SamlSettings: Codable, Hashable, Sendable {
     public let trustEmail: Bool?
 
     private enum CodingKeys: String, CodingKey {
+        case adminGroups = "adminGroups"
+        case requiredGroups = "requiredGroups"
+        case autoJoinOrganization = "autoJoinOrganization"
+        case defaultRole = "defaultRole"
         case linkByEmail = "linkByEmail"
         case metadataUrl = "metadataUrl"
         case metadataXml = "metadataXml"
@@ -9558,6 +9781,10 @@ public struct SamlSettings: Codable, Hashable, Sendable {
     }
 
     public init(
+        adminGroups: [String]? = nil,
+        requiredGroups: [String]? = nil,
+        autoJoinOrganization: Bool? = nil,
+        defaultRole: DefaultRole? = nil,
         linkByEmail: Bool? = nil,
         metadataUrl: String? = nil,
         metadataXml: String? = nil,
@@ -9577,6 +9804,10 @@ public struct SamlSettings: Codable, Hashable, Sendable {
         insecureSkipVerify: Bool? = nil,
         trustEmail: Bool? = nil
     ) {
+        self.adminGroups = adminGroups
+        self.requiredGroups = requiredGroups
+        self.autoJoinOrganization = autoJoinOrganization
+        self.defaultRole = defaultRole
         self.linkByEmail = linkByEmail
         self.metadataUrl = metadataUrl
         self.metadataXml = metadataXml
@@ -9600,7 +9831,32 @@ public struct SamlSettings: Codable, Hashable, Sendable {
 
 /// A self-hosted Gitea or Forgejo: an OAuth2 application on it (OpenID Connect underneath).
 public struct GiteaSettings: Codable, Hashable, Sendable {
-    /// A provider-verified unique email may link to an existing account; disabled by default.
+    public enum DefaultRole: String, Codable, Hashable, Sendable, CaseIterable {
+        case member = "member"
+        case viewer = "viewer"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [DefaultRole] = [.member, .viewer]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = DefaultRole(rawValue: raw) ?? .unknown
+        }
+    }
+
+    /// Groups (as the provider names them) whose members become deployment
+    /// admins and admins of the organization workspace. Empty: only the
+    /// person who completed setup, and whoever they add.
+    public let adminGroups: [String]?
+    /// Only members of one of these groups may sign in. Empty: everyone the provider knows.
+    public let requiredGroups: [String]?
+    /// Everyone who signs in joins the organization workspace (default off:
+    /// each person gets a workspace of their own, as without this setting).
+    public let autoJoinOrganization: Bool?
+    /// The workspace role people get when they auto-join (default member).
+    public let defaultRole: DefaultRole?
+    /// Link only a unique, provider-verified email; disabled by default.
     public let linkByEmail: Bool?
     /// The server's URL, e.g. https://git.example.com
     public let baseUrl: String
@@ -9611,6 +9867,10 @@ public struct GiteaSettings: Codable, Hashable, Sendable {
     public let insecureSkipVerify: Bool?
 
     private enum CodingKeys: String, CodingKey {
+        case adminGroups = "adminGroups"
+        case requiredGroups = "requiredGroups"
+        case autoJoinOrganization = "autoJoinOrganization"
+        case defaultRole = "defaultRole"
         case linkByEmail = "linkByEmail"
         case baseUrl = "baseUrl"
         case scopes = "scopes"
@@ -9619,12 +9879,20 @@ public struct GiteaSettings: Codable, Hashable, Sendable {
     }
 
     public init(
+        adminGroups: [String]? = nil,
+        requiredGroups: [String]? = nil,
+        autoJoinOrganization: Bool? = nil,
+        defaultRole: DefaultRole? = nil,
         linkByEmail: Bool? = nil,
         baseUrl: String,
         scopes: String? = nil,
         caPem: String? = nil,
         insecureSkipVerify: Bool? = nil
     ) {
+        self.adminGroups = adminGroups
+        self.requiredGroups = requiredGroups
+        self.autoJoinOrganization = autoJoinOrganization
+        self.defaultRole = defaultRole
         self.linkByEmail = linkByEmail
         self.baseUrl = baseUrl
         self.scopes = scopes
@@ -10461,6 +10729,44 @@ public struct Ticket: Codable, Hashable, Sendable {
 }
 
 public typealias TicketProviderConfig = [String: AnyCodable]
+
+/// What a provider's connection test (the "Test" button) found.
+public struct TicketConnectionTest: Codable, Hashable, Sendable {
+    public let ok: Bool
+    /// Why not, for people: never a token or a response body.
+    public let error: String?
+    public let serverTitle: String?
+    public let version: String?
+    /// What the server says it is (`Cloud`, `Server`, `DataCenter`).
+    public let deploymentType: String?
+    /// Display name of the account the credentials belong to.
+    public let user: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok = "ok"
+        case error = "error"
+        case serverTitle = "serverTitle"
+        case version = "version"
+        case deploymentType = "deploymentType"
+        case user = "user"
+    }
+
+    public init(
+        ok: Bool,
+        error: String? = nil,
+        serverTitle: String? = nil,
+        version: String? = nil,
+        deploymentType: String? = nil,
+        user: String? = nil
+    ) {
+        self.ok = ok
+        self.error = error
+        self.serverTitle = serverTitle
+        self.version = version
+        self.deploymentType = deploymentType
+        self.user = user
+    }
+}
 
 // MARK: - triggers.ts
 
@@ -12734,6 +13040,9 @@ public struct Workspace: Codable, Hashable, Sendable {
     public let slug: String
     public let description: String?
     public let createdBy: String?
+    public let organization: Bool?
+    public let accessGroups: [String]?
+    public let accessGroupsRole: WorkspaceRole?
     public let allowDockerInDocker: Bool
     /// Email domains whose people join this workspace when they sign in
     /// (verified email only), e.g. `["acme.com"]`.
@@ -12752,6 +13061,9 @@ public struct Workspace: Codable, Hashable, Sendable {
         case slug = "slug"
         case description = "description"
         case createdBy = "createdBy"
+        case organization = "organization"
+        case accessGroups = "accessGroups"
+        case accessGroupsRole = "accessGroupsRole"
         case allowDockerInDocker = "allowDockerInDocker"
         case autoJoinDomains = "autoJoinDomains"
         case autoJoinRole = "autoJoinRole"
@@ -12766,6 +13078,9 @@ public struct Workspace: Codable, Hashable, Sendable {
         slug: String,
         description: String? = nil,
         createdBy: String? = nil,
+        organization: Bool? = nil,
+        accessGroups: [String]? = nil,
+        accessGroupsRole: WorkspaceRole? = nil,
         allowDockerInDocker: Bool,
         autoJoinDomains: [String]? = nil,
         autoJoinRole: WorkspaceRole? = nil,
@@ -12778,6 +13093,9 @@ public struct Workspace: Codable, Hashable, Sendable {
         self.slug = slug
         self.description = description
         self.createdBy = createdBy
+        self.organization = organization
+        self.accessGroups = accessGroups
+        self.accessGroupsRole = accessGroupsRole
         self.allowDockerInDocker = allowDockerInDocker
         self.autoJoinDomains = autoJoinDomains
         self.autoJoinRole = autoJoinRole

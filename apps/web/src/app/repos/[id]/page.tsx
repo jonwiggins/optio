@@ -34,6 +34,7 @@ import type { AgentType } from "@optio/shared";
 import { DetailHeader } from "@/components/detail-header";
 import { AgentIcon } from "@/components/brand-icon";
 import { SectionCard } from "@/components/ui/section-card";
+import { RepoAgentPolicy } from "@/components/repos/repo-agent-policy";
 import { ConnectedByDefault } from "@/components/connections/connected-by-default";
 import { Segmented } from "@/components/ui/segmented";
 import { RepoSetupFields, type WorktreeSetup } from "@/components/repo-setup-fields";
@@ -48,6 +49,7 @@ import {
 } from "@/components/agent-choice-model";
 import { ManagedBanner } from "@/components/ui/managed-banner";
 import { ManagedChip } from "@/components/ui/managed-chip";
+import { AutoMergeConfirmedNote, useAutoMergeConfirm } from "@/components/ui/auto-merge-confirm";
 
 const INPUT = inputClass();
 
@@ -91,6 +93,13 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
   const [showResources, setShowResources] = useState(false);
   const [showEgress, setShowEgress] = useState(false);
   const [autoMerge, setAutoMerge] = useState(false);
+  // "Merge automatically?" was accepted in this edit (sent as autoMergeConfirmed).
+  const [autoMergeConfirmed, setAutoMergeConfirmed] = useState(false);
+  const mergeConfirm = useAutoMergeConfirm((on, confirmed) => {
+    setAutoMerge(on);
+    setAutoMergeConfirmed(confirmed);
+  });
+  const [reviewDepth, setReviewDepth] = useState<"thorough" | "light" | null>(null);
   const [cautiousMode, setCautiousMode] = useState(false);
   const [defaultAgentType, setDefaultAgentType] = useState("claude-code");
   const [promptOverride, setPromptOverride] = useState("");
@@ -105,6 +114,8 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
   const [maxConcurrentTasks, setMaxConcurrentTasks] = useState(2);
   const [maxPodInstances, setMaxPodInstances] = useState(1);
   const [maxAgentsPerPod, setMaxAgentsPerPod] = useState(2);
+  // null = the deployment's default (OPTIO_POD_SCOPE).
+  const [podScope, setPodScope] = useState<"repo" | "run" | null>(null);
   const [networkPolicy, setNetworkPolicy] = useState("unrestricted");
   const [secretProxy, setSecretProxy] = useState(false);
   const [offPeakOnly, setOffPeakOnly] = useState(false);
@@ -170,6 +181,10 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         setCustomDockerfile(r.customDockerfile ?? "");
         if (r.setupCommands || r.worktreeSetup || r.customDockerfile) setShowAdvanced(true);
         setAutoMerge(r.autoMerge);
+        setAutoMergeConfirmed(false);
+        setReviewDepth(
+          r.reviewDepth === "thorough" || r.reviewDepth === "light" ? r.reviewDepth : null,
+        );
         setCautiousMode(r.cautiousMode ?? false);
         setDefaultAgentType(r.defaultAgentType ?? "claude-code");
         setAutoResume(r.autoResume ?? false);
@@ -177,10 +192,16 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         setMaxConcurrentTasks(r.maxConcurrentTasks ?? 2);
         setMaxPodInstances(r.maxPodInstances ?? 1);
         setMaxAgentsPerPod(r.maxAgentsPerPod ?? 2);
+        setPodScope(r.podScope === "repo" || r.podScope === "run" ? r.podScope : null);
         setNetworkPolicy(r.networkPolicy ?? "unrestricted");
         setSecretProxy(r.secretProxy ?? false);
         // Sub-groups someone has set start open.
-        setShowScaling((r.maxPodInstances ?? 1) > 1 || (r.maxAgentsPerPod ?? 2) !== 2);
+        setShowScaling(
+          (r.maxPodInstances ?? 1) > 1 ||
+            (r.maxAgentsPerPod ?? 2) !== 2 ||
+            !!r.podScope ||
+            r.defaultPodScope === "run",
+        );
         setShowResources(!!(r.cpuRequest || r.cpuLimit || r.memoryRequest || r.memoryLimit));
         setShowEgress(r.networkPolicy === "restricted" || !!r.secretProxy);
         setOffPeakOnly(r.offPeakOnly ?? false);
@@ -259,12 +280,14 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         worktreeSetup: worktreeSetup?.commands.trim() ? worktreeSetup : null,
         customDockerfile: customDockerfile || null,
         autoMerge: cautiousMode ? false : autoMerge,
+        ...(!cautiousMode && autoMerge && autoMergeConfirmed ? { autoMergeConfirmed: true } : {}),
         cautiousMode,
         autoResume,
         planningModeEnabled,
         maxConcurrentTasks,
         maxPodInstances,
         maxAgentsPerPod,
+        podScope,
         networkPolicy,
         secretProxy,
         offPeakOnly,
@@ -276,6 +299,7 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
         maxTurnsReview,
         reviewEnabled,
         reviewTrigger,
+        reviewDepth,
         testCommand,
         reviewAgentType,
         reviewModel: reviewModel || undefined,
@@ -352,9 +376,16 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
   };
 
   const agentLine = agentSummary(defaultAgentType, agentValues);
+  const perRun = (podScope ?? repo.defaultPodScope) === "run";
+  const invalidScope = podScope === null && repo.defaultPodScope === null;
+  const capacity = Math.min(maxConcurrentTasks, maxPodInstances * maxAgentsPerPod);
   const podsLine = [
-    `${maxPodInstances} ${maxPodInstances === 1 ? "pod" : "pods"}`,
-    `${maxAgentsPerPod} agents each`,
+    invalidScope
+      ? "Invalid deployment pod scope"
+      : perRun
+        ? `One pod per run · up to ${capacity} concurrent tasks`
+        : `${maxPodInstances} ${maxPodInstances === 1 ? "pod" : "pods"}`,
+    perRun || invalidScope ? null : `${maxAgentsPerPod} agents each`,
     cpuLimit || cpuRequest ? `${cpuLimit || cpuRequest} CPU` : null,
     memoryLimit || memoryRequest ? `${memoryLimit || memoryRequest} memory` : null,
   ]
@@ -525,10 +556,28 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
               onToggle={() => setShowScaling(!showScaling)}
               label="Pod scaling"
             >
-              <p className="text-[10px] text-text-muted/60 mb-3">
-                Control how many pod replicas are created for this repo and how many agents run per
-                pod.
-              </p>
+              <div className="mb-4">
+                <label className="block text-xs text-text-muted mb-1">Pod scope</label>
+                <Segmented
+                  aria-label="Pod scope"
+                  wrap
+                  value={podScope ?? "default"}
+                  onChange={(v) => setPodScope(v === "default" ? null : v)}
+                  options={[
+                    { value: "default", label: "Deployment default", testId: "pod-scope-default" },
+                    { value: "repo", label: "Shared", testId: "pod-scope-repo" },
+                    { value: "run", label: "One per run", testId: "pod-scope-run" },
+                  ]}
+                />
+                <p className="text-[10px] text-text-muted/60 mt-1">
+                  {invalidScope
+                    ? "New work is blocked. Set OPTIO_POD_SCOPE to repo or run, or choose a scope for this repository."
+                    : perRun
+                      ? "Each new task and PR review gets a fresh clone in its own pod. Startup takes longer and shared caches are unavailable. Preserved work keeps its pod."
+                      : "Runs with the same owner, purpose and access settings share a clone in separate worktrees."}{" "}
+                  Retries keep the previous pod when available and access allows.
+                </p>
+              </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs text-text-muted mb-1">Max pod instances</label>
@@ -540,8 +589,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                     fallback={1}
                   />
                   <p className="text-[10px] text-text-muted/60 mt-1">
-                    Pod replicas for this repo. Extra pods are created when demand exceeds
-                    single-pod capacity.
+                    {perRun
+                      ? "Multiplied by the adjacent limit to set task capacity. Preserved pods can exceed this count."
+                      : "Optio adds replicas as demand grows."}
                   </p>
                 </div>
                 <div>
@@ -554,7 +604,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                     fallback={2}
                   />
                   <p className="text-[10px] text-text-muted/60 mt-1">
-                    Max concurrent agents (worktrees) in a single pod.
+                    {perRun
+                      ? "This scales task capacity. Each pod still handles one run."
+                      : "Maximum simultaneous worktrees in one pod."}
                   </p>
                 </div>
               </div>
@@ -748,6 +800,9 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
             </div>
           </SectionCard>
 
+          {/* Deny rules for agents in this repo (docs/agent-policy.md). */}
+          <RepoAgentPolicy repoId={id} />
+
           <SectionCard
             label="Coding agent"
             hint="New work on this repo starts from these"
@@ -884,6 +939,27 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                     </div>
                   </div>
 
+                  <div>
+                    <label className="block text-xs text-text-muted mb-1">Depth</label>
+                    <Segmented
+                      value={reviewDepth ?? "workspace"}
+                      onChange={(v) => setReviewDepth(v === "workspace" ? null : v)}
+                      aria-label="Review depth"
+                      options={[
+                        { value: "thorough", label: "Thorough" },
+                        { value: "light", label: "Light" },
+                        {
+                          value: "workspace",
+                          label: `Workspace default (${repo?.workspaceReviewDepth === "light" ? "light" : "thorough"})`,
+                        },
+                      ]}
+                    />
+                    <p className="text-[10px] text-text-muted/60 mt-1">
+                      Light reads the diff only: no test command, half the turns, the top findings.
+                      It also applies to reviews of PRs Optio didn&apos;t open.
+                    </p>
+                  </div>
+
                   <ReviewAgentChoice
                     agentType={reviewAgentType}
                     model={reviewModel}
@@ -1007,12 +1083,20 @@ export default function RepoDetailPage({ params }: { params: Promise<{ id: strin
                 <input
                   type="checkbox"
                   checked={autoMerge}
-                  onChange={(e) => setAutoMerge(e.target.checked)}
+                  onChange={(e) => mergeConfirm.request(e.target.checked)}
                   disabled={cautiousMode}
                   className="w-4 h-4 rounded"
                 />
                 <span className="text-sm">Auto-merge PR when checks pass and review completes</span>
               </label>
+              {mergeConfirm.dialog}
+              {autoMerge && !autoMergeConfirmed && (
+                <AutoMergeConfirmedNote
+                  at={repo?.autoMergeConfirmedAt}
+                  by={repo?.autoMergeConfirmedByName}
+                  unconfirmedHint
+                />
+              )}
               {cautiousMode && (
                 <p className="text-xs text-amber-500 mt-1">
                   Disabled by Cautious Mode — PRs are opened as drafts and require manual merge.

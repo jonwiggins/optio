@@ -4,7 +4,7 @@ import type { LocalHostDir } from "@optio/shared";
 import { localConfigPath } from "./paths.js";
 
 /**
- * Persistent config for the `optio local` daemon: the directory allowlist
+ * Before the first Local approval (migration source only): the directory allowlist
  * plus the host id assigned by each server we have registered with.
  * Lives next to the CLI config (see paths.ts), e.g. ~/.config/optio/local.json.
  */
@@ -31,14 +31,4 @@ export function saveLocalConfig(config: LocalConfig): void {
   const p = localConfigPath();
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, JSON.stringify(config, null, 2) + "\n", "utf-8");
-}
-
-export function getHostIdForServer(config: LocalConfig, serverUrl: string): string | undefined {
-  return config.hostIds[serverUrl];
-}
-
-export function setHostIdForServer(serverUrl: string, hostId: string): void {
-  const config = loadLocalConfig();
-  config.hostIds[serverUrl] = hostId;
-  saveLocalConfig(config);
 }

@@ -7,7 +7,13 @@ import { eq, and, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentPods, tasks, interactiveSessions, prReviewRuns, workspaces } from "../db/schema.js";
 import * as podPool from "./agent-pod-pool.js";
-import { podIsolationKey, isolatedPodResource, type PodIsolation } from "./pod-isolation.js";
+import {
+  podRunId,
+  runPodIsolationKey,
+  isolatedPodResource,
+  type PodIsolation,
+  type PodScope,
+} from "./pod-isolation.js";
 import { getRuntime } from "./container-service.js";
 import type { ContainerHandle, ContainerSpec, RepoImageConfig } from "@optio/shared";
 import type { RunStartResult } from "@optio/container-runtime";
@@ -51,6 +57,7 @@ import {
   type trustedWorktreeSetup,
 } from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
+import { agentEgressAllowlistOn } from "../utils/agent-policy-env.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
 /** The run env a repo pod starts with: git sign-in and the repo's setup. */
@@ -166,6 +173,7 @@ export async function getOrCreateRepoPod(
   imageConfig?: RepoImageConfig,
   opts?: {
     preferredPodId?: string;
+    requirePreferredPod?: boolean;
     maxAgentsPerPod?: number;
     maxPodInstances?: number;
     networkPolicy?: string;
@@ -184,6 +192,8 @@ export async function getOrCreateRepoPod(
      * the caller starts its run with `slotReserved` and gives the slot back.
      */
     reserveSlot?: boolean;
+    /** Tasks and reviews only. Interactive sessions have their own boundary. */
+    run?: { id: string; podScope?: PodScope | null };
   },
 ): Promise<RepoPod> {
   // The legacy CONNECT sidecar does not terminate client TLS or keep per-run
@@ -197,6 +207,16 @@ export async function getOrCreateRepoPod(
   }
   return withSpan("k8s.pod.get_or_create", { "k8s.repo_url": rawRepoUrl }, async () => {
     const repoUrl = normalizeRepoUrl(rawRepoUrl);
+    const isolation: PodIsolation = { ...opts };
+    if (opts?.run) {
+      const prior = opts.preferredPodId ? await podPool.getPod(opts.preferredPodId) : null;
+      isolation.runId = podRunId(
+        opts.run.podScope,
+        opts.run.id,
+        isolation,
+        prior?.pool === "repo" && prior.poolKey === repoUrl ? prior.isolationKey : null,
+      );
+    }
     const statefulSets = isStatefulSetEnabled();
     const createFn = statefulSets ? createRepoPodViaStatefulSet : createRepoPod;
     const createArgs = (instanceIndex: number) =>
@@ -216,11 +236,12 @@ export async function getOrCreateRepoPod(
         opts?.dockerInDocker,
         opts?.secretProxy,
         opts?.workspaceId,
-        opts,
+        isolation,
       ] as const;
     return podPool.pickPod("repo", repoUrl, {
-      isolationKey: podIsolationKey(opts ?? {}),
+      isolationKey: runPodIsolationKey(isolation),
       preferredPodId: opts?.preferredPodId,
+      requirePreferredPod: opts?.requirePreferredPod,
       maxAgentsPerPod: opts?.maxAgentsPerPod ?? 2,
       maxPodInstances: opts?.maxPodInstances ?? 1,
       reserveSlot: opts?.reserveSlot,
@@ -291,7 +312,7 @@ async function createRepoPod(
     }
   }
 
-  const isolationKey = podIsolationKey({ ...isolation, workspaceId });
+  const isolationKey = runPodIsolationKey({ ...isolation, workspaceId });
   const record = await podPool.insertPod({
     isolationKey,
     workspaceId,
@@ -311,7 +332,8 @@ async function createRepoPod(
   // PVCs only exist for the kubernetes runtime. In docker/fake mode the
   // kubectl shell-out would target whatever cluster the local kubeconfig
   // points at — creating real PVCs from dev/test runs.
-  if (process.env.OPTIO_RUNTIME === "kubernetes") {
+  // A run's own pod keeps nothing: its home is the pod's ephemeral storage.
+  if (process.env.OPTIO_RUNTIME === "kubernetes" && !isolation.runId) {
     try {
       const { execFile } = await import("node:child_process");
       const { promisify } = await import("node:util");
@@ -357,7 +379,10 @@ spec:
   try {
     const { getSharedDirectoriesForRepo, ensureCachePvcForPod } =
       await import("./shared-directory-service.js");
-    const sharedDirs = await getSharedDirectoriesForRepo(repoUrl, workspaceId);
+    // Cache volumes are per pod: one made for a single run would never be reused.
+    const sharedDirs = isolation.runId
+      ? []
+      : await getSharedDirectoriesForRepo(repoUrl, workspaceId);
     if (sharedDirs.length > 0) {
       cacheInfo = await ensureCachePvcForPod(repoUrl, instanceIndex, sharedDirs, isolationKey);
       if (cacheInfo) {
@@ -377,7 +402,11 @@ spec:
 
   let podNameForCleanup: string | undefined;
   try {
-    const podName = generateRepoPodName(repoUrl);
+    // A busy repo may keep many preserved runs. Give each bare pod a name
+    // tied to its unique row, so a failed create cannot clean up another run.
+    const podName = isolation.runId
+      ? isolatedPodResource("optio-repo", record.id, isolationKey)
+      : generateRepoPodName(repoUrl);
     podNameForCleanup = podName;
     const volumes = pvcReady
       ? [{ persistentVolumeClaim: pvcName, mountPath: "/home/agent" }]
@@ -595,7 +624,7 @@ async function createRepoPodViaStatefulSet(
     }
   }
 
-  const isolationKey = podIsolationKey({ ...isolation, workspaceId });
+  const isolationKey = runPodIsolationKey({ ...isolation, workspaceId });
   const stsName = isolatedPodResource("optio-repo", repoUrl, isolationKey);
   const podName = K8sWorkloadManager.podNameForOrdinal(stsName, instanceIndex);
 
@@ -723,7 +752,10 @@ async function createRepoPodViaStatefulSet(
     try {
       const { getSharedDirectoriesForRepo, ensureCachePvcForPod } =
         await import("./shared-directory-service.js");
-      const sharedDirs = await getSharedDirectoriesForRepo(repoUrl, workspaceId);
+      // Cache volumes are per pod: one made for a single run would never be reused.
+      const sharedDirs = isolation.runId
+        ? []
+        : await getSharedDirectoriesForRepo(repoUrl, workspaceId);
       if (sharedDirs.length > 0) {
         cacheInfo = await ensureCachePvcForPod(repoUrl, instanceIndex, sharedDirs, isolationKey);
         if (cacheInfo) {
@@ -777,9 +809,11 @@ async function createRepoPodViaStatefulSet(
       spec,
       homePvcSize,
       homePvcStorageClass,
+      // A run's own pod: its home and workspace volumes go when it does.
+      deleteVolumesWithPods: !!isolation.runId,
     });
 
-    // Scale up if needed. A StatefulSet made again starts at one replica:
+    // Scale up if needed. A recreated StatefulSet starts at zero or one replica.
     // bring it back to cover every row it still has (the highest index held),
     // or the pods above this one would never return.
     let replicas = instanceIndex + 1;
@@ -822,7 +856,6 @@ async function createRepoPodViaStatefulSet(
     }
 
     const ready = await podPool.markPodReady(record.id, { podName, podId });
-    if (existing && !ready) throw new Error(`Pod record ${record.id} disappeared`);
 
     logger.info(
       {
@@ -963,6 +996,15 @@ function taskSetupLines(
     `flock 9`,
     `echo "[optio] Repo lock acquired"`,
     `cd /workspace/repo`,
+    // The fetch below is the run's first git network operation. A freshly
+    // cloned checkout carries no [credential] section and the exec user's
+    // (root's) global config has none either — repo init registers the
+    // helper for the agent user only. Configure the helper before the
+    // fetch, or the first task on a new pod dies at the username prompt.
+    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
+    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
+    `  echo "[optio] Credential helper configured before fetch"`,
+    `fi`,
     `git fetch origin`,
     `git checkout ${shellQuote(branch)} 2>/dev/null || true`,
     `git reset --hard ${shellQuote(`origin/${branch}`)}`,
@@ -981,11 +1023,8 @@ function taskSetupLines(
       (file) => `rm -rf -- ${shellQuote(`/workspace/tasks/${taskId}/${file}`)}`,
     ),
     ...worktreeInstallLines(branch, opts.worktreeSetup),
-    // Configure git at worktree scope so concurrent tasks don't interfere
-    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
-    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
-    `  echo "[optio] Worktree credential helper configured"`,
-    `fi`,
+    // Git identity for the run's commits; the credential helper is already
+    // in the common config from before the fetch, so worktrees see it too.
     `git config --local user.name "${gitBotIdentity().name}"`,
     `git config --local user.email "${gitBotIdentity().email}"`,
     `echo "${runToken}" > /workspace/tasks/${taskId}/.optio-run-token`,
@@ -1057,7 +1096,8 @@ export async function startTaskInRepoPod(
       const handle: ContainerHandle = { id: pod.podId ?? pod.podName!, name: pod.podName! };
 
       // Take a slot on the pod; given back if the start fails.
-      if (!opts.slotReserved) await podPool.acquireSlot(pod.id);
+      if (!opts.slotReserved && !(await podPool.acquireSlot(pod.id)))
+        throw new Error("Pod no longer available to start a run");
       try {
         // Mark pod as non-disruptable while tasks are running (Karpenter)
         if (isStatefulSetEnabled() && pod.podName) {
@@ -1201,29 +1241,32 @@ export async function cleanupIdleRepoPods(): Promise<number> {
           const removable = cleanable.filter((p) => p.instanceIndex >= targetReplicas);
           if (!removable.length) continue;
 
-          if (targetReplicas === 0) {
-            // No more pods needed — delete StatefulSet entirely
-            await manager.deleteStatefulSet(stsName);
-          } else {
-            await manager.scale(stsName, targetReplicas);
-          }
-
-          // Clean up DB records and associated K8s resources
-          for (const pod of removable) {
-            if (pod.podName) {
-              await deleteNetworkPolicy(pod.podName).catch(() => {});
-            }
-            await podPool.deletePod(pod.id);
+          const retired = await podPool.retireIdleRepoPods(
+            removable,
+            cutoff,
+            async () => {
+              if (targetReplicas === 0) {
+                await manager.deleteStatefulSet(stsName);
+                // Foreground deletion may still be draining pods. Keep their
+                // ordinals fenced until a sweep observes a definitive 404.
+                if (!(await manager.statefulSetGone(stsName))) return false;
+                await deleteEnvoyConfigMap(`envoy-config-${stsName}`).catch(() => {});
+              } else {
+                await manager.scale(stsName, targetReplicas);
+              }
+              for (const pod of removable) {
+                if (pod.podName) await deleteNetworkPolicy(pod.podName).catch(() => {});
+              }
+              return true;
+            },
+            targetReplicas,
+          );
+          if (retired) {
             logger.info(
-              { repoUrl, podName: pod.podName, instanceIndex: pod.instanceIndex },
-              "Cleaned up idle repo pod (StatefulSet scale-down)",
+              { repoUrl, stsName, targetReplicas },
+              "Cleaned up idle repo pods (StatefulSet scale-down)",
             );
-            cleaned++;
-          }
-
-          // Clean up Envoy ConfigMap (one per StatefulSet)
-          if (targetReplicas === 0) {
-            await deleteEnvoyConfigMap(`envoy-config-${stsName}`).catch(() => {});
+            cleaned += removable.length;
           }
         } catch (err) {
           logger.warn(
@@ -1250,12 +1293,15 @@ export async function cleanupIdleRepoPods(): Promise<number> {
       }
 
       try {
-        if (pod.podName) {
-          await deleteNetworkPolicy(pod.podName).catch(() => {});
-          await deleteEnvoyConfigMap(pod.podName).catch(() => {});
-          await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
-        }
-        await podPool.deletePod(pod.id);
+        const retired = await podPool.retireIdleRepoPods([pod], cutoff, async () => {
+          if (pod.podName) {
+            await deleteNetworkPolicy(pod.podName).catch(() => {});
+            await deleteEnvoyConfigMap(pod.podName).catch(() => {});
+            await rt.destroy({ id: pod.podId ?? pod.podName, name: pod.podName });
+          }
+          return true;
+        });
+        if (!retired) continue;
         logger.info(
           { repoUrl: pod.poolKey, podName: pod.podName, instanceIndex: pod.instanceIndex },
           "Cleaned up idle repo pod",
@@ -1286,7 +1332,8 @@ export async function listRepoPodsForRepo(repoUrl: string): Promise<RepoPod[]> {
 
 /**
  * Apply a restricted egress NetworkPolicy to a repo pod.
- * Allows cluster DNS, public HTTPS, and the Optio API port. Standard
+ * Allows cluster DNS, public HTTPS (unless the agent egress allowlist is on),
+ * and the Optio API port. Standard
  * NetworkPolicy is IP/port based; it cannot restrict destinations by domain.
  */
 async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
@@ -1298,6 +1345,8 @@ async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
     namespace,
     Number.parseInt(process.env.API_PORT ?? "4000", 10),
     JSON.parse(process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS ?? "[]"),
+    // The agent egress allowlist replaces public HTTPS (docs/agent-policy.md).
+    { publicHttps: !agentEgressAllowlistOn() },
   );
 
   const { execFile } = await import("node:child_process");

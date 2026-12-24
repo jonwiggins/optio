@@ -1,6 +1,7 @@
 import { SubagentTracker, subagentFrames } from "./subagent-tracker.js";
 import { listAwsProfiles } from "./aws-profiles.js";
-import { dirname, join } from "node:path";
+import { CLAIM_SESSION_ID_RE } from "@optio/shared";
+import { basename, dirname, join } from "node:path";
 import WebSocket from "ws";
 import type {
   LocalAttentionState,
@@ -15,18 +16,15 @@ import type {
 import type { ApiClient } from "../api/client.js";
 import { CLI_VERSION } from "../version.js";
 import { claudeHookSettingsPath } from "../config/paths.js";
-import {
-  getHostIdForServer,
-  loadLocalConfig,
-  saveLocalConfig,
-  setHostIdForServer,
-} from "../config/local-store.js";
+import { audit, editPairing, setStatus } from "../config/pairings.js";
+import { verifiedClient, challenge, verifyIdentity, IdentityError } from "./pairing.js";
+import type { Connection } from "./supervisor.js";
 import { dim, green, red, yellow } from "../output/colors.js";
 import { AttentionTracker } from "./attention.js";
 import { DirAllowlistError, addAllowedDir, removeAllowedDir } from "./dir-allowlist.js";
 import { detectRepoUrl } from "./git-remote.js";
 import { resolveFlagDirs, withFlagDirs } from "./flag-dirs.js";
-import { hostIdentity } from "./host-identity.js";
+import { hostname } from "node:os";
 import {
   startHookServer,
   writeClaudeHookSettings,
@@ -41,22 +39,10 @@ import { readSessionTranscript } from "./transcript-backfill.js";
 import { lookupSession } from "./session-lookup.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
-import {
-  freshClaudeCredentials,
-  hasClaudeCredentials,
-  renewClaudeLogin,
-} from "./claude-credentials.js";
+import { freshClaudeCredentials, hasClaudeCredentials } from "./claude-credentials.js";
 import { TerminalManager, ensureSpawnHelperExecutable } from "./terminal-manager.js";
 
-/**
- * The `optio local up` daemon: registers this machine as a host, keeps one
- * outbound WebSocket to /ws/local/daemon, and serves the protocol
- * (spawn/input/resize/kill/attach/detach). Reconnects forever with
- * exponential backoff; on each reconnect it re-registers (dirs may have
- * changed) and re-sends hello with the current terminals so the server can
- * reconcile. See docs/optio-local.md.
- */
-
+/** One pairing's WebSocket and everything it may address. */
 const PING_INTERVAL_MS = 30_000;
 const AGENT_LIMITS_INTERVAL_MS = 3 * 60_000;
 // A turn that just ended wrote its rate limits to Codex's session log; read
@@ -76,7 +62,6 @@ const TRANSCRIPT_POLL_MS = 3000;
 // Entries per `transcript` frame — keeps each frame far under the server's
 // 1 MB limit even when every entry is at its text cap.
 const TRANSCRIPT_BATCH = 40;
-const SHUTDOWN_FLUSH_MS = 200;
 
 interface RememberedAttention {
   state: LocalAttentionState;
@@ -85,28 +70,42 @@ interface RememberedAttention {
   acked: boolean;
 }
 
-export async function runDaemon(opts: {
-  client: ApiClient;
-  /** Optio may add / remove allowlisted directories (`--no-remote-dirs` turns it off). */
-  remoteDirs?: boolean;
-  /** `--dir`: directories offered for this run only, not written to local.json. */
-  dirs?: string[];
-  /** `--name`: the machine's name in Optio. */
-  name?: string;
-}): Promise<void> {
-  const { client } = opts;
-  const remoteDirs = opts.remoteDirs !== false;
-  // The `--dir` directories as last resolved (refreshDirs).
+export async function servePairing(opts: Connection): Promise<void> {
+  const { execute } = opts.pair.grants;
+  const { owners } = opts;
+  const owner = opts.pair.id;
+  let pair = opts.pair;
+  let shuttingDown = false;
+  let verified = false;
+  let ws: WebSocket | null = null;
+  let wake: (() => void) | undefined;
+  let backoff = BACKOFF_INITIAL_MS;
+  const grants = () => ({ ...pair.grants, remoteDirs: pair.grants.remoteDirs && opts.remoteDirs });
+  const active = () => !shuttingDown && !pair.paused && opts.current()?.revision === pair.revision;
+  const connected = (socket: WebSocket) =>
+    socket === ws && verified && socket.readyState === WebSocket.OPEN && active();
+  const state = (value: Parameters<typeof setStatus>[1]) => {
+    try {
+      if (!opts.provisioned) setStatus(pair, value, grants());
+    } catch {
+      status(yellow("Could not write local connection status"));
+    }
+  };
+  const status = (line: string) => {
+    const ts = new Date().toTimeString().slice(0, 8);
+    process.stdout.write(dim("[" + ts + " " + pair.name + "] ") + line + "\n");
+  };
   let flagDirs: LocalHostDir[] = [];
-  const allowedDirs = (): LocalHostDir[] => withFlagDirs(loadLocalConfig().dirs, flagDirs);
+  const allowedDirs = () => withFlagDirs(opts.current()?.dirs ?? [], flagDirs);
 
   const hookSettingsPath = claudeHookSettingsPath();
-  writeClaudeHookSettings(hookSettingsPath);
-  const shimDir = writeClaudeShim(join(dirname(hookSettingsPath), "bin"));
-  const zdotDir = writeZshDotDir(join(dirname(hookSettingsPath), "zsh"));
-  ensureSpawnHelperExecutable();
-
-  let ws: WebSocket | null = null;
+  const runtime = dirname(hookSettingsPath);
+  if (execute) {
+    writeClaudeHookSettings(hookSettingsPath);
+    ensureSpawnHelperExecutable();
+  }
+  const shimDir = execute ? writeClaudeShim(join(runtime, "bin")) : undefined;
+  const zdotDir = execute ? writeZshDotDir(join(runtime, "zsh")) : undefined;
   let pingTimer: NodeJS.Timeout | null = null;
   let limitsTimer: NodeJS.Timeout | null = null;
   let lastLimitsKey = "";
@@ -138,8 +137,6 @@ export async function runDaemon(opts: {
   const refreshClaudeCaps = async () => {
     claudeCaps = (await probeClaudeCli().catch(() => null)) ?? claudeCaps;
   };
-  void refreshClaudeCaps();
-  setInterval(() => void refreshClaudeCaps(), CLAUDE_PROBE_INTERVAL_MS).unref();
 
   // The models this machine's Codex offers, for Optio's model and effort
   // pickers. Read once at start and every few hours; re-sent on reconnect.
@@ -160,18 +157,10 @@ export async function runDaemon(opts: {
     });
     return modelsProbe;
   };
-  void refreshAgentModels();
-  setInterval(() => void refreshAgentModels(), AGENT_MODELS_INTERVAL_MS).unref();
-  let shuttingDown = false;
-  let backoff = BACKOFF_INITIAL_MS;
+  const probes: NodeJS.Timeout[] = [];
 
   /** Last attention per terminal, re-emitted after reconnect if unacked. */
   const attentionByTerminal = new Map<string, RememberedAttention>();
-
-  const status = (line: string): void => {
-    const ts = new Date().toTimeString().slice(0, 8);
-    process.stdout.write(`${dim(`[${ts}]`)} ${line}\n`);
-  };
 
   const usage = new UsageTracker();
   const pendingUsage = new Map<string, Extract<LocalDaemonMessage, { type: "usage" }>>();
@@ -184,7 +173,7 @@ export async function runDaemon(opts: {
   });
 
   const sendRaw = (msg: LocalDaemonMessage): boolean => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!ws || !connected(ws)) return false;
     try {
       ws.send(JSON.stringify(msg));
       return true;
@@ -230,6 +219,24 @@ export async function runDaemon(opts: {
       });
     } else if (msg.type === "exit") {
       attentionByTerminal.delete(msg.terminalId);
+      // A revoked host will never reconnect to reconcile its running rows.
+      // On the old, already verified socket only, finalize the terminal
+      // without any output, transcript, status details or new credentials.
+      if (!active()) {
+        const current = opts.current();
+        if (
+          (!current || !current.grants.execute) &&
+          verified &&
+          ws?.readyState === WebSocket.OPEN
+        ) {
+          try {
+            ws.send(JSON.stringify({ type: "exit", terminalId: msg.terminalId, exitCode: null }));
+          } catch {
+            /* transport already gone */
+          }
+        }
+        return;
+      }
       // The last turn's lines land in the transcript right before the
       // process exits; read them once more so the stored conversation is
       // complete, ahead of the `exit` on the same socket.
@@ -273,50 +280,97 @@ export async function runDaemon(opts: {
     hookSettingsPath,
     shimDir,
     zdotDir,
-    getHookServerPort: () => hookServer.port,
+    getHookServerPort: () => hookServer!.port,
     getClaudeCaps: () => claudeCaps,
-    onStatus: status,
+    onStatus: (line) => status(JSON.stringify(line)),
   });
 
   // Agent session ids already reported, so each terminal sends its id once.
   const reportedSessions = new Map<string, string>();
   const reportSession = (terminalId: string, agentSessionId: string) => {
-    if (reportedSessions.get(terminalId) === agentSessionId) return;
+    if (!CLAIM_SESSION_ID_RE.test(agentSessionId)) return false;
+    if (reportedSessions.get(terminalId) === agentSessionId) return true;
+    try {
+      if (!owners.bind(owner, agentSessionId, terminalId)) return false;
+    } catch {
+      status(yellow("Cannot record session ownership. Transcript withheld."));
+      return false;
+    }
     reportedSessions.set(terminalId, agentSessionId);
     send({ type: "session", terminalId, agentSessionId });
+    return true;
   };
 
-  const hookServer = await startHookServer(
-    (id) => manager.hookTokenFor(id),
-    (terminalId, eventName, payload) => {
-      // A hook from a terminal whose process just exited (the final Stop) still
-      // carries its session id, usage and transcript, sent ahead of its `exit`;
-      // attention is over for it.
-      if (manager.isLive(terminalId)) attention.hookEvent(terminalId, eventName);
-      // The agent's own session id makes the run resumable (`claude --resume`).
-      if (payload.sessionId) reportSession(terminalId, payload.sessionId);
-      // Every hook names the transcript; Stop is when a turn's usage is
-      // complete, but folding on each event keeps the header fresh mid-turn too.
-      if (payload.transcriptPath) {
-        const next = usage.update(terminalId, payload.transcriptPath);
-        if (next) send({ type: "usage", terminalId, usage: next });
-        sendTranscript(terminalId, transcript.update(terminalId, payload.transcriptPath));
-      }
-    },
-  );
+  let hookServer: Awaited<ReturnType<typeof startHookServer>> | undefined;
+  opts.reconnect = () => {
+    verified = false;
+    manager.cancelPendingClaims();
+    ws?.terminate();
+    backoff = BACKOFF_INITIAL_MS;
+    wake?.();
+  };
+  opts.stop = () => {
+    manager.killAll();
+    shuttingDown = true;
+    verified = false;
+    wake?.();
+    if (ws?.readyState === WebSocket.OPEN) {
+      // Flush the exit frames in order, but never wait on a non-responsive peer.
+      const socket = ws;
+      socket.close(1000, "Local pairing stopped");
+      const deadline = setTimeout(() => socket.terminate(), 1000);
+      socket.once("close", () => clearTimeout(deadline));
+    } else ws?.terminate();
+    for (const timer of probes) clearInterval(timer);
+    if (limitsSoon) clearTimeout(limitsSoon);
+    void hookServer?.close();
+    state("stopped");
+  };
+
+  if (execute)
+    hookServer = await startHookServer(
+      (id) => manager.hookTokenFor(id),
+      (terminalId, eventName, payload) => {
+        // A hook from a terminal whose process just exited (the final Stop) still
+        // carries its session id, usage and transcript, sent ahead of its `exit`;
+        // attention is over for it.
+        if (manager.isLive(terminalId)) attention.hookEvent(terminalId, eventName);
+        // The agent's own session id makes the run resumable (`claude --resume`).
+        if (!payload.sessionId || !reportSession(terminalId, payload.sessionId)) return;
+        // Every hook names the transcript; Stop is when a turn's usage is
+        // complete, but folding on each event keeps the header fresh mid-turn too.
+        if (
+          payload.transcriptPath &&
+          basename(payload.transcriptPath) === payload.sessionId + ".jsonl"
+        ) {
+          const next = usage.update(terminalId, payload.transcriptPath);
+          if (next) send({ type: "usage", terminalId, usage: next });
+          sendTranscript(terminalId, transcript.update(terminalId, payload.transcriptPath));
+        }
+      },
+    );
+
+  if (shuttingDown) {
+    void hookServer?.close();
+    return;
+  }
 
   // Codex has no hooks Optio can use without asking the person to trust them;
   // its session is the rollout file its process holds open (codex-sessions.ts).
   const codexSessions = new CodexSessionFinder();
   const followCodex = async () => {
     const found = await codexSessions
-      .scan(manager.livePids())
+      // A directory/time guess can select another deployment's rollout.
+      // Use only process-owned or explicitly claimed sessions when shared.
+      .scan(
+        manager.livePids().map((t) => ({ ...t, dir: opts.canInferRollout() ? t.dir : undefined })),
+      )
       .catch(() => new Map<string, string>());
     for (const [terminalId, path] of found) {
       if (!manager.has(terminalId)) continue;
       const threadId = codexThreadIdFromPath(path);
       // The thread id makes the session resumable (`codex resume <id>`).
-      if (threadId) reportSession(terminalId, threadId);
+      if (!threadId || !reportSession(terminalId, threadId)) continue;
       if (transcript.pathOf(terminalId) !== path) {
         sendTranscript(terminalId, transcript.update(terminalId, path, "codex"));
       }
@@ -326,29 +380,97 @@ export async function runDaemon(opts: {
   };
 
   // Between hooks, keep the conversation view current for live sessions.
-  const transcriptTimer = setInterval(() => {
-    void followCodex().finally(() => {
-      for (const [terminalId] of transcript.paths()) {
-        if (!manager.has(terminalId)) {
-          subagents.delete(terminalId);
-          transcript.remove(terminalId);
-          continue;
-        }
-        flushTranscript(terminalId);
-      }
-    });
-  }, TRANSCRIPT_POLL_MS);
-  transcriptTimer.unref();
+  if (execute) {
+    void refreshClaudeCaps();
+    void refreshAgentModels();
+    probes.push(
+      setInterval(() => void refreshClaudeCaps(), CLAUDE_PROBE_INTERVAL_MS),
+      setInterval(() => void refreshAgentModels(), AGENT_MODELS_INTERVAL_MS),
+      setInterval(() => {
+        void followCodex().finally(() => {
+          for (const [terminalId] of transcript.paths()) {
+            if (!manager.has(terminalId)) {
+              subagents.delete(terminalId);
+              transcript.remove(terminalId);
+              continue;
+            }
+            flushTranscript(terminalId);
+          }
+        });
+      }, TRANSCRIPT_POLL_MS),
+    );
+  }
 
-  function handleServerMessage(msg: LocalServerMessage): void {
+  async function handleServerMessage(msg: LocalServerMessage, socket: WebSocket): Promise<void> {
+    const valid = () => connected(socket);
+    if (msg.type === "credentials") return answerCredentials(msg.requestId, valid);
+    if (msg.type === "dirs") return answerDirsRequest(msg, valid);
+    if (!execute) {
+      const error = "Local execution is disabled for this deployment";
+      switch (msg.type) {
+        case "spawn":
+          sendRaw({ type: "spawn-error", terminalId: msg.terminalId, message: error });
+          break;
+        case "attach":
+          sendRaw({
+            type: "attach-error",
+            terminalId: msg.terminalId,
+            attachId: msg.attachId,
+            message: error,
+          });
+          break;
+        case "session-lookup":
+          sendRaw({
+            type: "session-lookup-result",
+            requestId: msg.requestId,
+            error,
+            code: "not_found",
+          });
+          break;
+        case "transcript-request":
+          sendRaw({
+            type: "transcript-backfill",
+            requestId: msg.requestId,
+            terminalId: msg.terminalId,
+            entries: [],
+            done: true,
+            error,
+          });
+          break;
+        case "limits-refresh":
+          sendRaw({ type: "limits-refresh-result", requestId: msg.requestId, error });
+          break;
+      }
+      return;
+    }
     switch (msg.type) {
       case "spawn":
+        if (
+          msg.spec.kind === "agent" &&
+          msg.spec.resumeSessionId &&
+          !owners.available(owner, msg.spec.resumeSessionId)
+        ) {
+          sendRaw({
+            type: "spawn-error",
+            terminalId: msg.terminalId,
+            message: "Session unavailable",
+          });
+          return;
+        }
         // The session's first turn is this prompt, not something typed into it.
         transcript.setLaunchPrompt(
           msg.terminalId,
           msg.spec.kind === "agent" ? msg.spec.prompt : undefined,
         );
-        void manager.spawn(msg);
+        await manager.spawn(msg, () => {
+          if (!valid()) return false;
+          if (msg.spec.kind !== "agent" || !msg.spec.resumeSessionId) return true;
+          const id = msg.spec.resumeSessionId;
+          return (
+            (msg.spec.claimSession || owners.owns(owner, id)) &&
+            owners.bind(owner, id, msg.terminalId)
+          );
+        });
         return;
       case "input":
         manager.input(msg.terminalId, msg.dataB64);
@@ -365,21 +487,12 @@ export async function runDaemon(opts: {
       case "detach":
         manager.detach(msg.terminalId);
         return;
-      case "credentials":
-        void answerCredentials(msg.requestId);
-        return;
       case "transcript-request":
-        void answerTranscriptRequest(msg);
-        return;
-      case "dirs":
-        void answerDirsRequest(msg);
-        return;
+        return answerTranscriptRequest(msg, valid);
       case "limits-refresh":
-        void answerLimitsRefresh(msg.requestId);
-        return;
+        return answerLimitsRefresh(msg.requestId, valid);
       case "session-lookup":
-        void answerSessionLookup(msg);
-        return;
+        return answerSessionLookup(msg, valid);
       case "pong":
         return;
     }
@@ -392,13 +505,21 @@ export async function runDaemon(opts: {
    */
   async function answerSessionLookup(
     msg: Extract<LocalServerMessage, { type: "session-lookup" }>,
+    valid: () => boolean,
   ): Promise<void> {
     try {
+      if (!owners.available(owner, msg.sessionId)) throw new Error("Unavailable");
       const result = await lookupSession({
         sessionId: msg.sessionId,
         agent: msg.agent,
         allowedDirs: allowedDirs().map((d) => d.path),
       });
+      if (!valid()) return;
+      if (
+        !owners.available(owner, msg.sessionId) ||
+        (result.code === "outside_allowlist" && !opts.canInferRollout())
+      )
+        throw new Error("Unavailable");
       // The local transcript path is only for the daemon's tracker.
       sendRaw({
         type: "session-lookup-result",
@@ -407,16 +528,12 @@ export async function runDaemon(opts: {
         error: result.error,
         code: result.code,
       });
-      status(
-        result.error !== undefined
-          ? dim(`session ${msg.sessionId.slice(0, 8)} can't be claimed: ${result.error}`)
-          : `found session ${msg.sessionId.slice(0, 8)} to claim in ${result.session.dir}`,
-      );
-    } catch (err) {
+    } catch {
+      if (!valid()) return;
       sendRaw({
         type: "session-lookup-result",
         requestId: msg.requestId,
-        error: err instanceof Error ? err.message : String(err),
+        error: "Session unavailable",
         code: "not_found",
       });
     }
@@ -427,18 +544,20 @@ export async function runDaemon(opts: {
    * Codex's usage pill): ask Codex directly, report them like the periodic
    * read does, and answer with them — or with why Codex couldn't say.
    */
-  async function answerLimitsRefresh(requestId: string): Promise<void> {
+  async function answerLimitsRefresh(requestId: string, valid: () => boolean): Promise<void> {
     try {
       const codex = await fetchCodexLimitsLive();
+      if (!valid()) return;
       const limits: LocalHostAgentLimits = codex ? { codex } : readAgentLimits();
       lastLimitsKey = JSON.stringify(limits);
       send({ type: "agent-limits", limits });
       send({ type: "limits-refresh-result", requestId, limits });
-    } catch (err) {
+    } catch {
+      if (!valid()) return;
       send({
         type: "limits-refresh-result",
         requestId,
-        error: err instanceof Error ? err.message : String(err),
+        error: "Could not read agent limits",
       });
     }
   }
@@ -450,34 +569,33 @@ export async function runDaemon(opts: {
    */
   async function answerDirsRequest(
     msg: Extract<LocalServerMessage, { type: "dirs" }>,
+    valid: () => boolean,
   ): Promise<void> {
     const { requestId, op, path } = msg;
-    if (!remoteDirs) {
+    if (!grants().remoteDirs || !["add", "remove"].includes(op)) {
       sendRaw({
         type: "dirs-result",
         requestId,
         error:
-          "This machine's daemon runs with --no-remote-dirs — use `optio local add|remove` on it",
+          "Remote directories are disabled for this pairing — use `optio local add|remove` on it",
       });
       return;
     }
     try {
       const change =
         op === "add"
-          ? await addAllowedDir(path, { remote: true })
-          : removeAllowedDir(path, { remote: true });
+          ? await addAllowedDir(path, { remote: true, pairing: pair, active: valid })
+          : removeAllowedDir(path, { remote: true, pairing: pair, active: valid });
+      if (!valid()) return;
       sendRaw({
         type: "dirs-result",
         requestId,
         dirs: withFlagDirs(change.dirs, flagDirs),
         path: change.path,
       });
-      status(
-        op === "add"
-          ? `${change.alreadyAdded ? "refreshed" : "added"} ${change.path} (asked by Optio)`
-          : `removed ${change.path} (asked by Optio)`,
-      );
+      status("Remote directory " + op + " " + JSON.stringify(change.path));
     } catch (err) {
+      if (!valid()) return;
       const message =
         err instanceof DirAllowlistError
           ? err.message
@@ -493,7 +611,19 @@ export async function runDaemon(opts: {
    */
   async function answerTranscriptRequest(
     msg: Extract<LocalServerMessage, { type: "transcript-request" }>,
+    valid: () => boolean,
   ): Promise<void> {
+    if (!owners.owns(owner, msg.agentSessionId, msg.terminalId)) {
+      sendRaw({
+        type: "transcript-backfill",
+        requestId: msg.requestId,
+        terminalId: msg.terminalId,
+        entries: [],
+        done: true,
+        error: "Session unavailable for this deployment",
+      });
+      return;
+    }
     if (msg.claimSession) {
       // An external CLI may have continued this conversation elsewhere
       // after our PTY exited. Do not import that history automatically.
@@ -505,6 +635,7 @@ export async function runDaemon(opts: {
           sessionId: msg.agentSessionId,
           allowedDirs: dirs,
         }).catch(() => null));
+      if (!valid()) return;
       if (
         !verified ||
         verified.error !== undefined ||
@@ -561,90 +692,106 @@ export async function runDaemon(opts: {
         ...(done && error ? { error } : {}),
       });
     });
-    status(
-      error
-        ? dim(`no conversation to send for terminal ${msg.terminalId}: ${error}`)
-        : `sent the conversation of terminal ${msg.terminalId} (${entries.length} entries)`,
-    );
   }
 
   /** Re-detect git remotes for every allowlisted dir (persisting changes). */
   async function refreshDirs(): Promise<LocalHostDir[]> {
-    const config = loadLocalConfig();
+    if (!execute && !grants().remoteDirs) return [];
     const dirs: LocalHostDir[] = [];
-    let changed = false;
-    for (const entry of config.dirs) {
+    for (const entry of opts.current()?.dirs ?? []) {
+      if (!active()) return [];
       const repoUrl = await detectRepoUrl(entry.path);
-      if (repoUrl !== entry.repoUrl) {
-        if (repoUrl) entry.repoUrl = repoUrl;
-        else delete entry.repoUrl;
-        changed = true;
-      }
       dirs.push(repoUrl ? { path: entry.path, repoUrl } : { path: entry.path });
     }
-    if (changed) saveLocalConfig(config);
+    if (!active()) return [];
+    if (!opts.provisioned && JSON.stringify(dirs) !== JSON.stringify(opts.current()?.dirs)) {
+      editPairing(pair, (p) => {
+        for (const entry of p.dirs) {
+          const detected = dirs.find((d) => d.path === entry.path);
+          if (detected) entry.repoUrl = detected.repoUrl;
+        }
+      });
+    }
     const { paths, missing } = resolveFlagDirs(opts.dirs ?? []);
     for (const path of missing) status(yellow(`--dir ${path}: no such directory here (yet)`));
     const extra: LocalHostDir[] = [];
     for (const path of paths) {
+      if (!active()) return [];
       if (dirs.some((d) => d.path === path)) continue;
       const repoUrl = await detectRepoUrl(path);
       extra.push(repoUrl ? { path, repoUrl } : { path });
     }
     flagDirs = extra;
-    return [...dirs, ...extra];
+    return allowedDirs();
   }
 
-  async function register(dirs: LocalHostDir[]): Promise<LocalHost> {
+  async function register(client: ApiClient) {
     const { host } = await client.post<{ host: LocalHost }>("/api/local/hosts/register", {
-      // The id this server gave us last time: the machine keeps its host
-      // (terminals, automations) when its hostname changes. A remote
-      // workspace is told its pre-registered row (OPTIO_LOCAL_HOST_ID).
-      ...hostIdentity({
-        savedHostId: getHostIdForServer(loadLocalConfig(), client.serverUrl),
-        name: opts.name,
-      }),
+      hostId: pair.hostId,
+      hostname: pair.hostname,
+      name: opts.name ?? (!pair.hostId ? hostname().slice(0, 100) : undefined),
       platform: process.platform,
       arch: process.arch,
       daemonVersion: CLI_VERSION,
-      dirs,
+      // Advertise directories in hello after verifying this specific socket.
+      dirs: [],
     });
-    setHostIdForServer(client.serverUrl, host.id);
+    if (
+      !active() ||
+      !host.id ||
+      host.userId !== pair.userId ||
+      host.workspaceId !== pair.workspaceId ||
+      (pair.hostId && pair.hostId !== host.id)
+    )
+      throw new IdentityError("Registered host changed");
+    if (!pair.hostId) {
+      editPairing(pair, (p) => {
+        p.hostId = host.id;
+      });
+      pair.hostId = host.id;
+    }
     return host;
   }
 
-  /**
-   * The server asked for this machine's Claude login (to refresh the
-   * cluster's token). Only the access token is sent; a machine that isn't
-   * logged in answers with the reason.
-   */
-  async function answerCredentials(requestId: string): Promise<void> {
-    const { creds, renewed, error } = await freshClaudeCredentials({
-      renew: async () => {
-        status("the Claude login here has expired — running `claude` once to renew it");
-        return renewClaudeLogin();
-      },
-    });
-    if (!creds || error) {
-      send({ type: "credentials-result", requestId, error: error ?? "No Claude Code login" });
-      if (error) status(yellow(error));
+  async function answerCredentials(requestId: string, valid: () => boolean) {
+    const request = pair;
+    status("Claude access token requested");
+    if (!request.grants.refreshClaude) {
+      audit(request, "refresh", "denied");
+      sendRaw({
+        type: "credentials-result",
+        requestId,
+        error: "Claude refresh disabled for this pairing",
+      });
       return;
     }
-    send({
+    const result = await freshClaudeCredentials().catch(() => null);
+    if (!valid()) {
+      audit(request, "refresh", "cancelled");
+      return;
+    }
+    if (!result?.creds || result.error) {
+      audit(request, "refresh", "failed");
+      sendRaw({
+        type: "credentials-result",
+        requestId,
+        error: "No fresh Claude login. Sign in on this machine.",
+      });
+      return;
+    }
+    const sent = sendRaw({
       type: "credentials-result",
       requestId,
-      token: creds.accessToken,
-      expiresAt: creds.expiresAt,
+      token: result.creds.accessToken,
+      expiresAt: result.creds.expiresAt,
     });
-    status(
-      renewed
-        ? "renewed the Claude login and sent its OAuth token to refresh the server's"
-        : "sent the Claude OAuth token from this machine to refresh the server's",
-    );
+    audit(request, "refresh", sent ? "sent" : "failed");
+    status(sent ? "Claude access token sent" : "Could not send Claude access token");
   }
 
   /** One connection lifetime; resolves when the socket closes. */
   function connectOnce(
+    client: ApiClient,
     host: LocalHost,
     dirs: LocalHostDir[],
     claudeCredentials: boolean,
@@ -653,10 +800,21 @@ export async function runDaemon(opts: {
       const protocols = ["optio-ws-v1"];
       const token = client.getToken();
       if (token) protocols.push(`optio-auth-${token}`);
-      const socket = new WebSocket(client.getWsUrl("/ws/local/daemon"), protocols);
+      const nonce = challenge();
+      const socket = new WebSocket(client.getWsUrl("/ws/local/daemon"), protocols, {
+        headers: { "x-optio-local-challenge": nonce, "x-optio-local-host": host.id },
+        rejectUnauthorized: true,
+        followRedirects: false,
+        handshakeTimeout: 10000,
+        maxPayload: 1024 * 1024,
+      });
       ws = socket;
-
-      socket.on("open", () => {
+      const timeout = setTimeout(() => socket.terminate(), 15000);
+      let mismatch = false;
+      let awaitingPong = false;
+      const helloOnce = () => {
+        clearTimeout(timeout);
+        verified = true;
         backoff = BACKOFF_INITIAL_MS;
         // A fresh connection has no viewers: the server dropped all relay
         // subscriptions when the old socket died (without sending detach).
@@ -669,16 +827,17 @@ export async function runDaemon(opts: {
           dirs,
           terminals: manager.terminalsSync(),
           claudeCredentials,
-          transcriptBackfill: true,
-          subagentBackfill: true,
-          manageDirs: remoteDirs,
-          modelProviders: true,
-          refreshLimits: true,
-          claimSessions: true,
-          answersQueries: true,
-          awsProfiles: listAwsProfiles(),
+          transcriptBackfill: execute,
+          subagentBackfill: execute,
+          manageDirs: grants().remoteDirs,
+          modelProviders: execute,
+          refreshLimits: execute,
+          claimSessions: execute,
+          answersQueries: execute,
+          awsProfiles: execute ? listAwsProfiles() : [],
         };
-        socket.send(JSON.stringify(hello));
+        if (!sendRaw(hello)) return socket.terminate();
+        state("connected");
         // Usage snapshots replace totals on the server, so resending is safe.
         for (const msg of pendingUsage.values()) send(msg);
         subagents.clear(); // Replay child rows after reconnect; their per-agent seqs are stable.
@@ -686,14 +845,19 @@ export async function runDaemon(opts: {
           const current = usage.current(terminalId);
           if (current) send({ type: "usage", terminalId, usage: current });
         }
-        status(green(`connected to ${client.serverUrl} as host "${host.name}" (${host.id})`));
+        status(green("connected to " + pair.server + " as host " + JSON.stringify(host.id)));
         // Attention that changed while offline: bring the server up to date.
         for (const [terminalId, entry] of attentionByTerminal) {
           if (!entry.acked) {
             send({ type: "attention", terminalId, state: entry.state, reason: entry.reason });
           }
         }
-        pingTimer = setInterval(() => send({ type: "ping" }), PING_INTERVAL_MS);
+        pingTimer = setInterval(() => {
+          if (awaitingPong) return socket.terminate();
+          awaitingPong = true;
+          send({ type: "ping" });
+        }, PING_INTERVAL_MS);
+        if (!execute) return;
         // Agent subscription limits read off this machine (Codex session
         // logs). Once on connect, then every few minutes; the reader only
         // touches file tails so this is cheap.
@@ -701,27 +865,36 @@ export async function runDaemon(opts: {
         limitsTimer = setInterval(sendAgentLimits, AGENT_LIMITS_INTERVAL_MS);
         // The server keeps the last catalog per host; a reconnect re-sends it.
         sendAgentModels();
-      });
+      };
 
       socket.on("message", (raw) => {
-        let msg: LocalServerMessage;
+        // Reject requests immediately. Leave the verified transport alive
+        // for the supervisor to flush exit-only frames on an online unpair.
+        if (ws !== socket || !active()) return;
         try {
-          msg = JSON.parse(raw.toString()) as LocalServerMessage;
+          const msg = JSON.parse(raw.toString());
+          if (!verified) {
+            if (msg?.type !== "identity") throw new IdentityError("Expected server proof");
+            verifyIdentity(msg, nonce, [host.id, pair.userId, pair.workspaceId], pair.publicKey);
+            helloOnce();
+            return;
+          }
+          if (msg?.type === "pong") awaitingPong = false;
+          if (typeof msg?.type !== "string") return;
+          void handleServerMessage(msg, socket).catch(() =>
+            status(red("Could not handle Local request")),
+          );
         } catch {
-          return;
-        }
-        try {
-          handleServerMessage(msg);
-        } catch (err) {
-          status(red(`failed to handle ${msg.type}: ${err instanceof Error ? err.message : err}`));
+          mismatch = !verified;
+          socket.terminate();
         }
       });
-
-      socket.on("error", (err) => {
-        if (!shuttingDown) status(red(`connection error: ${err.message}`));
+      socket.on("error", () => {
+        if (!shuttingDown) status(red("WebSocket connection failed"));
       });
-
-      socket.on("close", (code, reason) => {
+      socket.on("close", (code) => {
+        clearTimeout(timeout);
+        verified = false;
         if (limitsTimer) {
           clearInterval(limitsTimer);
           limitsTimer = null;
@@ -735,57 +908,61 @@ export async function runDaemon(opts: {
           ws = null;
         }
         if (!shuttingDown) {
-          const why = reason.toString() || `code ${code}`;
-          status(yellow(`disconnected (${why})`));
+          state(mismatch ? "identity mismatch" : "disconnected");
+          status(yellow(mismatch ? "Server identity mismatch" : "Disconnected (" + code + ")"));
         }
         resolve();
       });
     });
   }
 
-  const shutdown = (): void => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    clearInterval(transcriptTimer);
-    status(yellow("shutting down — killing terminals"));
-    manager.killAll();
-    try {
-      ws?.close(1000, "daemon shutting down");
-    } catch {
-      // ignore
-    }
-    void hookServer.close();
-    setTimeout(() => process.exit(0), SHUTDOWN_FLUSH_MS);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  function wait(ms?: number) {
+    return new Promise<void>((resolve) => {
+      const timer = ms === undefined ? undefined : setTimeout(() => wake?.(), ms);
+      wake = () => {
+        clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      };
+    });
+  }
 
-  status(`optio local daemon v${CLI_VERSION} — hook server on 127.0.0.1:${hookServer.port}`);
-
+  status("Optio Local v" + CLI_VERSION + " for " + pair.server);
   while (!shuttingDown) {
+    pair = opts.pair;
+    if (!active()) {
+      await wait();
+      continue;
+    }
     try {
+      state("connecting");
+      const client = await verifiedClient(pair, active);
+      if (!active()) continue;
       const dirs = await refreshDirs();
-      if (dirs.length === 0) {
-        status(
-          yellow("no directories in the allowlist — run `optio local add <dir>` (or pass --dir)"),
-        );
-      }
-      const host = await register(dirs);
-      // Re-probed per connection: a `claude login` since the last one counts.
-      const claudeCredentials = await hasClaudeCredentials().catch(() => false);
-      await connectOnce(host, dirs, claudeCredentials);
+      if (!active()) continue;
+      if (execute && !dirs.length)
+        status(yellow("No starting directories. Use optio local add <dir> --pairing " + pair.name));
+      const host = await register(client);
+      const credentials =
+        pair.grants.refreshClaude && (await hasClaudeCredentials().catch(() => false));
+      if (!active()) continue;
+      await connectOnce(client, host, dirs, credentials);
     } catch (err) {
       if (!shuttingDown) {
-        status(red(err instanceof Error ? err.message : String(err)));
+        state(err instanceof IdentityError ? "identity mismatch" : "disconnected");
+        status(
+          red(
+            err instanceof IdentityError
+              ? err.message
+              : "Connection failed. Check server, TLS and login.",
+          ),
+        );
       }
     }
     if (shuttingDown) break;
-    status(dim(`reconnecting in ${Math.round(backoff / 1000)}s`));
-    await sleep(backoff);
+    if (pair.revision !== opts.pair.revision) continue;
+    status(dim("Reconnecting in " + Math.round(backoff / 1000) + "s"));
+    await wait(backoff);
     backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

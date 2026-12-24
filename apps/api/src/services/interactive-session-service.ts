@@ -1,3 +1,4 @@
+import { createMotePostIdentity } from "./motepost.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, desc, gte, isNull, lt, lte, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -23,6 +24,7 @@ import {
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
+import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
   repoUrl?: string;
@@ -41,6 +43,16 @@ export async function createSession(input: {
   const repoUrl = input.repoUrl ? normalizeRepoUrl(input.repoUrl) : "";
   const sessionId = randomUUID();
   if (input.agentRuntime) {
+    const settings = input.settings?.motePost?.length
+      ? {
+          ...input.settings,
+          motePostAddress: await createMotePostIdentity(
+            { workspaceId: input.workspaceId ?? null, userId: input.userId ?? null },
+            sessionId,
+            input.settings.motePost,
+          ),
+        }
+      : input.settings;
     const [session] = await db
       .insert(interactiveSessions)
       .values({
@@ -56,7 +68,7 @@ export async function createSession(input: {
         agentOptions: input.agentOptions,
         initialPrompt: input.initialPrompt ?? "",
         links: extractWorkLinks(input.initialPrompt ?? "", { repoUrl, wrapWidth: Infinity }),
-        settings: input.settings,
+        settings,
         assistant: input.assistant ?? false,
         assistantDefault: input.assistantDefault ?? false,
       })
@@ -91,10 +103,20 @@ export async function createSession(input: {
   };
 
   const { applyGitAccess } = await import("./git-access-env.js");
-  await applyGitAccess(env, {
-    workspaceId: input.workspaceId ?? null,
-    ownerUserId: input.userId,
-    repoUrl,
+  // Record which credentials the session is given (run-credentials.ts).
+  await withRunCredentials(async () => {
+    attributeRunCredentials({
+      kind: "session",
+      id: sessionId,
+      workspaceId: input.workspaceId ?? null,
+      userId: input.userId ?? null,
+      repoUrl,
+    });
+    await applyGitAccess(env, {
+      workspaceId: input.workspaceId ?? null,
+      ownerUserId: input.userId,
+      repoUrl,
+    });
   });
 
   const imageConfig = repoConfig
@@ -242,21 +264,31 @@ export async function endSession(id: string) {
   const { interruptSessionChat } = await import("./session-turn-service.js");
   await closeSessionStreams("pod", id);
   await interruptSessionChat(id);
-  if (session.podId) {
+  if (updated.podId) {
     try {
       const { getRuntime } = await import("./container-service.js");
       const { podHandle } = await import("./agent-pod-pool.js");
-      const pod = await getPod(session.podId);
+      const pod = await getPod(updated.podId);
       if (pod?.podName) {
         const exec = await getRuntime().exec(podHandle(pod), [
           "bash",
           "-c",
-          ["", "-terminal-1", "-terminal-2"]
-            .map(
+          [
+            ...(session.agentRuntime &&
+            session.repoUrl &&
+            pod.pool === "standalone" &&
+            pod.poolKey === session.id
+              ? [
+                  "exec 9>/workspace/.session-shell.lock",
+                  "flock 9",
+                  "touch /workspace/.session-ended",
+                ]
+              : []),
+            ...["", "-terminal-1", "-terminal-2"].map(
               (suffix) =>
-                `tmux -L optio kill-session -t ${shellQuote(`session-${id}${suffix}`)} 2>/dev/null || true`,
-            )
-            .join("\n"),
+                `tmux -L optio kill-session -t ${shellQuote(`session-${session.id}${suffix}`)} 2>/dev/null || true`,
+            ),
+          ].join("\n"),
         ]);
         exec.stdout.resume();
         exec.stderr.resume();

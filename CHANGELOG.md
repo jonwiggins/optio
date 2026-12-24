@@ -7,6 +7,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.
+- A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
+- `agent.pvc.singleVolume` keeps a repo pod's home and workspace on one claim instead of two, so a node that can attach few disks fits more repo pods. Off by default; existing StatefulSets keep the claims they were created with.
+
+### Fixed
+
+- On iOS, sending clears the composer and preserves follow-up typing, including when delivery fails. Work keeps the last available rows during temporary outages and identifies sources that failed to refresh. Late sign-in responses no longer affect a different server.
+- A repo pod whose creator went away while it waited for the pod (an API restart or rollout mid-create) no longer keeps every run of the repo in `provisioning` forever, retrying "Timed out waiting for pod" every two minutes while the pod runs unused. Its pod record, still provisioning and never named after `OPTIO_STALE_PROVISIONING_MS` (10 min), is provisioned again under the same id: the StatefulSet and its running pod are found again and the record is marked ready. The record is not removed, so the pod's workspace is kept as before. If the cluster refuses that attempt before the pod is waited for (a 503 from the Kubernetes API, for example), the record is left as it was found and the next run of the repo tries again.
+
+## [0.30.0] - 2026-12-20
+
+### Added
+
+- Inspect native subagents from Optio Agent, including nested status, reported usage and saved child transcripts.
+- Configure Streamable HTTP MCP servers and use Linear’s official service with existing Linear connections. Update agent images alongside the API.
+- Map sign-in groups to workspace roles and optionally provision people with LDAP directory sync or SCIM. Automatic organization joining and directory sync start off.
+- Choose email or chat webhook notifications with retries. SMTP requires a verified TLS connection. Opt in to ticket updates and GitHub or GitLab bot mentions. Configure comment delivery and a bot account before enabling mentions.
+- Set review depth and optionally require auto-merge confirmation. Filter and export audit events. History pruning requires an explicit retention setting.
+- Pause new work across a deployment or confirm a separate stop that cancels queued work and ends running sessions. Configure pod policies, shared Git credential scope, credential-use recording and log redaction.
+
+### Upgrade notes
+
+- Configure GitHub Enterprise hosts using `GITHUB_HOSTS` or `OPTIO_GITHUB_HOSTS`. GitHub.com needs no extra configuration.
+- GitHub comment filters use RE2 syntax. Update existing `bodyMatches` expressions that depend on JavaScript-only features such as lookahead.
+- New and rotated self-secret webhook tokens use salted scrypt verification. Existing tokens continue to work until rotated.
+
+### Fixed
+
+- Choose **Wait for me** on iOS and Android for manual pod chats across supported runtimes with or without a repository. Send the first message after opening the session.
+- Skip zero averages when checking analytics for cost anomalies.
+
+## [0.29.3] - 2026-12-18
+
+### Security
+
+- Updated Node.js to 26.15.1 across service images, agent images, development, CI and the offline kit. Rebuild or upgrade images and replace running pods to pick up the patched runtime.
+- Updated the GitLab CLI bundled in agent images from 1.91.0 to 1.140.0.
+
+## [0.29.2] - 2026-12-18
+
+### Changed
+
+- The web and iOS subagent pickers show each agent’s status, model, tool calls, token counts, activity span and estimated cost when available. Parent links make it easier to follow nested work, and the web sidebar uses a more compact layout (#1048).
+
+### Fixed
+
+- On iOS, tapping anywhere on a session row in Work, including the timestamp, opens the session. Closing one pane in Duo keeps navigation controls available in the remaining session (#1041).
+
+### Security
+
+- Updated the workspace Vite override to 7.3.8 to address GHSA-p4f5-76q4-ffq7 (#1041).
+
+## [0.29.1] - 2026-12-16
+
+### Added
+
+- Switch between Chat and the live Codex or Claude Code terminal during interactive repository pod turns. Deployments can enable this with `OPTIO_AGENT_TERMINAL=true`. Chat flags native input requests and stalled turns (#1024).
+
+### Changed
+
+- Web sessions now share navigation, pane controls and a workspace layout across work types. Pod conversations use the same chat view as Local sessions (#1019, #1021, #1022).
+- Session rows include subagent counts (#1016).
+- Updated Node.js in the operations assistant image (#996), OpenTelemetry packages (#999), the Android Kotlin and Compose toolchain and Roborazzi (#1004), and the Node.js setup action in CI (#998).
+
+### Fixed
+
+- Fresh repo pods configure the Git credential helper before the first task fetches from origin (#1012).
+- Release verification accepts Helm manifests that omit the optional top-level `mediaType` field and still checks their signed digest (#1009).
+
+### Security
+
+- Updated semver to 7.8.6 in the workspace and the Pi and OpenClaw images to fix a denial of service in version range parsing ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), #1027).
+
+## [0.29.0] - 2026-12-14
+
+### Added
+
+- Open a terminal beside chat in a repository-backed pod session. Split the view or reconnect to the same checkout. Choose **Start** to send the saved prompt once. If a budget hold or cancellation interrupts startup, copy the prompt back to the draft (#1007).
+- Pair one [Optio Local](docs/optio-local.md) daemon with several deployments at once. Give each deployment separate permissions to run commands, manage starting directories or refresh a Claude access token. Pause or disconnect one without stopping work on the others. Existing users approve the `default` pairing on the next `optio local up` after upgrading the CLI (#1008).
+- The subagent picker in Work shows each agent’s status, model, parent, tool calls and token usage. The picker supports keyboard navigation and returning to the main session (#981).
+- Workspace admins can give each new repository task and PR review a [dedicated pod](docs/pod-scope.md). Choose **One per run** under **Pods → Pod scaling** or set the deployment default with Helm `agent.podScope` or `OPTIO_POD_SCOPE`. Shared pods remain the default (#803).
+- Admins can [run setup commands in fresh worktrees](docs/tasks.md) on the default branch. Review worktrees require separate opt-in. A retry that reuses a checkout keeps files such as local dependencies (#989).
+- Overview and Ask Optio can [preview an update](docs/update-manifest.md) and explain what still needs attention. Installing updates remains a manual operation (#982).
+- Stable releases include a signed manifest for verifying the Helm chart and API and web images. A separate [operation journal](docs/update-operation.md) records approval and recovery state for future assisted upgrades (#985, #988).
+
+### Security
+
+- Repository-backed pod agent sessions refuse to start a shell or an agent when they cannot enforce a repository’s network policy or legacy secret proxy. Chat shows tool activity summaries to keep raw tool inputs and results out of history (#1007).
+- When a review is required, auto-merge checks for an eligible reviewer’s explicit approval of the current commit and reads both GitHub checks and external statuses. Review-required GitLab merges stay manual (#983).
+- Changing budgets and using MCP to manage reviews require sign-in. You can still inspect accessible reviews and pull request checks with sign-in disabled (#987).
+- PR review follow-ups verify who can use the original session and credentials. Choose **Re-review** if Optio cannot verify an older session (#803).
+
+### Changed
+
+- Codex pods no longer offer app-server sign-in. [Migrate saved settings](docs/model-providers.md#migrating-codex-sign-in) to an OpenAI API key or configured provider, or run Codex on a paired machine. Optio stops on unreadable settings. Codex setup and runs no longer require Claude credentials (#992).
+- A task or review warns if Claude Code stays open and silent for a minute after a successful result. Automatic stopping is opt-in with `OPTIO_CLAUDE_RESULT_STOP_MS` (#990).
+
+### Fixed
+
+- Expand the [CI badge](docs/pull-requests.md#inspect-individual-ci-checks) on connected GitHub sessions and the primary PR in a coding task to see individual checks. With sign-in disabled, this also works for a private repository that the session knows about even if it is absent from the workspace’s repository list (#984, #986).
+- Conflicting MCP server names now stop setup with a clear error that keeps private identifiers out of logs. Resolve the conflict and retry manually (#991).
+- When two workspaces register the same repository URL, Work and pod setup use the connections assigned in the selected workspace (#993).
+
 ## [0.28.0] - 2026-12-13
 
 ### Security

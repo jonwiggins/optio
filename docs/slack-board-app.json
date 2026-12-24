@@ -1,0 +1,17 @@
+{
+  "display_information": {
+    "name": "Optio Board",
+    "description": "Read selected Slack conversations in the Optio message board."
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "Optio Board",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": ["channels:read", "channels:history"]
+    }
+  }
+}

@@ -54,6 +54,13 @@ vi.mock("../services/git-token-service.js", () => ({
   getGitPlatformForRepo: (...args: unknown[]) => mockGetGitPlatformForRepo(...args),
 }));
 
+// The merge confirmation switch reads the database; the unit job has none.
+const mockMergeConfirmationRequired = vi.fn(async () => false);
+vi.mock("../services/deployment-settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/deployment-settings.js")>()),
+  mergeConfirmationRequired: () => mockMergeConfirmationRequired(),
+}));
+
 import { repoRoutes } from "./repos.js";
 
 // ─── Helpers ───
@@ -325,6 +332,20 @@ describe("PATCH /api/repos/:id", () => {
     app = await buildTestApp();
   });
 
+  it("rejects invalid pod scopes and keeps changes admin-only", async () => {
+    mockGetRepo.mockResolvedValue(mockRepoData);
+    const url = "/api/repos/repo-1";
+    const invalid = await app.inject({ method: "PATCH", url, payload: { podScope: "typo" } });
+    expect(invalid.statusCode).toBe(400);
+    const member = await buildRouteTestApp(repoRoutes, {
+      user: { id: "m", workspaceId: "ws-1", workspaceRole: "member" },
+    });
+    const denied = await member.inject({ method: "PATCH", url, payload: { podScope: "run" } });
+    expect(denied.statusCode).toBe(403);
+    expect(mockUpdateRepo).not.toHaveBeenCalled();
+    await member.close();
+  });
+
   it("accepts and clears admin worktree commands without logging their contents", async () => {
     mockGetRepo.mockResolvedValue(mockRepoData);
     mockUpdateRepo.mockResolvedValue(mockRepoData);
@@ -375,6 +396,18 @@ describe("PATCH /api/repos/:id", () => {
       method: "PATCH",
       url: "/api/repos/repo-1",
       payload: { secretProxy: true },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(mockUpdateRepo).not.toHaveBeenCalled();
+  });
+
+  it("asks for the confirmation before turning auto-merge on while the switch is on", async () => {
+    mockGetRepo.mockResolvedValue(mockRepoData);
+    mockMergeConfirmationRequired.mockResolvedValueOnce(true);
+    const res = await app.inject({
+      method: "PATCH",
+      url: "/api/repos/repo-1",
+      payload: { autoMerge: true },
     });
     expect(res.statusCode).toBe(400);
     expect(mockUpdateRepo).not.toHaveBeenCalled();

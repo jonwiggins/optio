@@ -8,7 +8,7 @@ import { isPodNotFound } from "../utils/pod-status.js";
  * workflow-pool-service: Jobs; persistent-agent-pool-service: warm windows);
  * picking a pod, the row's lifecycle, slots, and count repair live here.
  */
-import { and, asc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { parseIntEnv, type ContainerHandle } from "@optio/shared";
 import { db } from "../db/client.js";
 import { agentPods } from "../db/schema.js";
@@ -46,6 +46,50 @@ export function provisioningAbandoned(
     pod.managedBy !== "statefulset" &&
     now - pod.createdAt.getTime() > STALE_PROVISIONING_MS
   );
+}
+
+/**
+ * Whether a StatefulSet pod's row is a creation its creator abandoned: still
+ * `provisioning`, never named, and untouched for STALE_PROVISIONING_MS. A
+ * live creator names the row once its wait for the pod ends (ready when the
+ * pod runs, failed when the wait times out, OPTIO_POD_READY_TIMEOUT_MS); one
+ * that died in between — an API restart mid-create — leaves it like this for
+ * good, and every pick would wait on it and time out. Unlike a bare pod's,
+ * the row is not removed (its workspace outlives the pod): it is provisioned
+ * again under the same id (`restore.recreate`), which finds the StatefulSet
+ * and its running pod. Measured from `updatedAt`, so a recreate that is
+ * itself still waiting is not second-guessed.
+ */
+export function statefulSetCreationAbandoned(
+  pod: Pick<AgentPod, "state" | "updatedAt" | "managedBy" | "podName">,
+  now = Date.now(),
+): boolean {
+  return (
+    pod.state === "provisioning" &&
+    pod.managedBy === "statefulset" &&
+    !pod.podName &&
+    now - pod.updatedAt.getTime() > STALE_PROVISIONING_MS
+  );
+}
+
+/**
+ * After a takeover of an abandoned row (`statefulSetCreationAbandoned`) that
+ * failed before its pod was waited for — the Kubernetes API answered 503,
+ * say: the row is put back as it was found, so the next pick takes it over
+ * again. The failed create left it `error` with no name, and nothing returns
+ * to such a row while its StatefulSet exists (it is not `workloadGone`, and
+ * the health sweep skips rows without a name). A takeover that got as far as
+ * the pod wait named the row and is the sweep's; a row someone else changed
+ * meanwhile is theirs. The error stays on the row to be read.
+ */
+async function abandonAgain(pod: AgentPod): Promise<void> {
+  await db
+    .update(agentPods)
+    .set({ state: "provisioning", updatedAt: pod.updatedAt })
+    .where(and(eq(agentPods.id, pod.id), eq(agentPods.state, "error"), isNull(agentPods.podName)))
+    .catch((err: unknown) =>
+      logger.warn({ err, podId: pod.id }, "Could not put a failed takeover's row back"),
+    );
 }
 
 /**
@@ -92,6 +136,8 @@ export interface PickPodOpts {
   isolationKey: string;
   /** Same-pod retry affinity: the pod the previous attempt ran on. */
   preferredPodId?: string;
+  /** A conversation cannot continue in a different or newly created home. */
+  requirePreferredPod?: boolean;
   maxAgentsPerPod: number;
   maxPodInstances: number;
   /**
@@ -162,8 +208,22 @@ export async function pickPod(
   const pickAgain = () => pickPod(pool, poolKey, opts, 0);
   // The pod again, under the same row, when its StatefulSet no longer exists;
   // null (nothing done) when it exists, can't be checked, or is being created.
+  // Also when its creator went away before naming the row: the StatefulSet
+  // may well exist then, its pod running, but nobody will ever mark it ready.
   const restoreIfGone = async (pod: AgentPod): Promise<AgentPod | null> => {
     if (!opts.restore || pod.managedBy !== "statefulset") return null;
+    if (statefulSetCreationAbandoned(pod)) {
+      logger.warn(
+        { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
+        "Pod's creator went away before naming it; provisioning it again under the same row",
+      );
+      try {
+        return await opts.restore.recreate(pod);
+      } catch (err) {
+        await abandonAgain(pod);
+        throw err;
+      }
+    }
     const beingCreated =
       pod.state === "provisioning" &&
       !pod.podName &&
@@ -198,6 +258,9 @@ export async function pickPod(
     }
   }
 
+  if (opts.requirePreferredPod)
+    throw new Error("The original review pod is busy or unavailable. Retry or start a new review.");
+
   const pods = await db
     .select()
     .from(agentPods)
@@ -210,6 +273,9 @@ export async function pickPod(
     )
     .orderBy(asc(agentPods.activeCount));
 
+  // The reaper owns its ordinals until the cluster operation succeeds.
+  // In particular, do not create a higher ordinal under a shrinking set.
+  if (pods.some((p) => p.state === "terminating")) throw new Error(RETIRING);
   for (const pod of pods) {
     if (pod.state === "ready" && pod.podName && pod.activeCount < opts.maxAgentsPerPod) {
       if (await isRunning(pod)) {
@@ -255,6 +321,7 @@ export async function pickPod(
       ),
     )
     .orderBy(asc(agentPods.activeCount));
+  if (live.some((p) => p.state === "terminating")) throw new Error(RETIRING);
   if (live.length >= opts.maxPodInstances) {
     const busy = live.find((p) => p.state === "ready");
     const coming = live.find((p) => p.state === "provisioning");
@@ -315,15 +382,31 @@ async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<Agen
 
 // ── The row's lifecycle ─────────────────────────────────────────────────────
 
+const RETIRING = "Repo pod is being retired. Retry once cleanup has finished.";
+
 /** Record a pod being provisioned. */
 export async function insertPod(
   values: Omit<typeof agentPods.$inferInsert, "state">,
 ): Promise<AgentPod> {
-  const [row] = await db
-    .insert(agentPods)
-    .values({ ...values, state: "provisioning" })
-    .returning();
-  return row;
+  const insert = (client: Pick<typeof db, "insert">) =>
+    client
+      .insert(agentPods)
+      .values({ ...values, state: "provisioning" })
+      .returning();
+  const name = values.statefulSetName;
+  if (!name || values.pool !== "repo") return (await insert(db))[0];
+  // Serialize publishing a new ordinal with the reaper checking the tail.
+  // Never hold the advisory lock while talking to Kubernetes.
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${name}))`);
+    const [retiring] = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(and(eq(agentPods.statefulSetName, name), eq(agentPods.state, "terminating")))
+      .limit(1);
+    if (retiring) throw new Error(RETIRING);
+    return (await insert(tx))[0];
+  });
 }
 
 /** The pod is up: record where it lives. */
@@ -334,8 +417,9 @@ export async function markPodReady(
   const [row] = await db
     .update(agentPods)
     .set({ podName: where.podName, podId: where.podId, state: "ready", updatedAt: new Date() })
-    .where(eq(agentPods.id, podId))
+    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")))
     .returning();
+  if (!row) throw new Error(`Pod record ${podId} disappeared`);
   return row;
 }
 
@@ -344,7 +428,7 @@ export async function markPodProvisioning(podId: string): Promise<AgentPod | nul
   const [row] = await db
     .update(agentPods)
     .set({ state: "provisioning", errorMessage: null, updatedAt: new Date() })
-    .where(eq(agentPods.id, podId))
+    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")))
     .returning();
   return row ?? null;
 }
@@ -354,7 +438,7 @@ export async function markPodError(podId: string, err: unknown): Promise<void> {
   await db
     .update(agentPods)
     .set({ state: "error", errorMessage: String(err), updatedAt: new Date() })
-    .where(eq(agentPods.id, podId));
+    .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")));
 }
 
 export async function getPod(id: string): Promise<AgentPod | null> {
@@ -375,7 +459,7 @@ export async function listPods(pool?: PodPool, poolKey?: string): Promise<AgentP
 }
 
 export async function deletePod(id: string): Promise<void> {
-  await db.delete(agentPods).where(eq(agentPods.id, id));
+  await db.delete(agentPods).where(and(eq(agentPods.id, id), ne(agentPods.state, "terminating")));
 }
 
 // ── Slots ───────────────────────────────────────────────────────────────────
@@ -389,7 +473,7 @@ export async function acquireSlot(podId: string): Promise<AgentPod | null> {
       lastUsedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(agentPods.id, podId))
+    .where(and(eq(agentPods.id, podId), eq(agentPods.state, "ready")))
     .returning();
   return row ?? null;
 }
@@ -434,8 +518,7 @@ export async function releaseSlot(podId: string): Promise<AgentPod | null> {
   return row ?? null;
 }
 
-/** Ready pods with nothing running and no use since `cutoff` — candidates for the idle reaper. */
-export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]> {
+function idleCandidate(pool: PodPool, cutoff: Date) {
   // With OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
   // task's preserved worktree stops holding its pod once the task has not
   // been touched for that long (off by default: it holds it indefinitely).
@@ -445,27 +528,93 @@ export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]>
       ? sql`AND NOT (t.state IN ('cancelled', 'failed')
             AND t.updated_at < ${new Date(Date.now() - retentionMs).toISOString()}::timestamptz)`
       : sql``;
-  return db
-    .select()
-    .from(agentPods)
-    .where(
-      and(
-        eq(agentPods.pool, pool),
-        eq(agentPods.activeCount, 0),
-        eq(agentPods.state, "ready"),
-        lt(agentPods.updatedAt, cutoff),
-        // Keep uncertain work reachable, including ephemeral Job/bare-pod files.
-        // A preserved worktree holds its pod only while the task can still
-        // use it: `completed` is final (a merged PR), so nothing resumes there.
-        sql`NOT EXISTS (SELECT 1 FROM tasks t
+  return and(
+    eq(agentPods.pool, pool),
+    eq(agentPods.activeCount, 0),
+    or(
+      and(eq(agentPods.state, "ready"), lt(agentPods.updatedAt, cutoff)),
+      pool === "repo" ? eq(agentPods.state, "terminating") : undefined,
+    ),
+    // Keep uncertain work reachable, including ephemeral Job/bare-pod files.
+    // A preserved worktree holds its pod only while the task can still
+    // use it: `completed` is final (a merged PR), so nothing resumes there.
+    sql`NOT EXISTS (SELECT 1 FROM tasks t
           WHERE (t.last_pod_id = ${agentPods.id} OR t.pod_id = ${agentPods.id})
           AND (t.recovery_required = true
             OR (t.worktree_state = 'preserved' AND t.state <> 'completed' ${expired})))`,
-        sql`NOT EXISTS (SELECT 1 FROM pr_review_runs r
+    sql`NOT EXISTS (SELECT 1 FROM pr_review_runs r
           WHERE r.pod_id = ${agentPods.id}
           AND r.state IN ('running', 'provisioning'))`,
-      ),
-    );
+  );
+}
+
+/** Idle candidates, including unfinished repo retirements from a previous sweep. */
+export async function idlePods(pool: PodPool, cutoff: Date): Promise<AgentPod[]> {
+  return db.select().from(agentPods).where(idleCandidate(pool, cutoff));
+}
+
+/**
+ * Claim the whole tail (or one bare pod) before touching the cluster. A
+ * reservation updates the same row only while ready. Whichever locks first
+ * wins, and a newly published higher ordinal invalidates a stale scale-down.
+ * Commit 'terminating' first so even a crash or ambiguous cluster error
+ * leaves the workload fenced, for the next sweep to finish idempotently.
+ */
+export async function retireIdleRepoPods(
+  pods: AgentPod[],
+  cutoff: Date,
+  destroy: () => Promise<boolean>,
+  targetReplicas = 0,
+): Promise<boolean> {
+  const ids = pods.map((p) => p.id);
+  const name = pods[0].statefulSetName;
+  const claimed = await db.transaction(async (tx) => {
+    if (name) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${name}))`);
+      const members = await tx.select().from(agentPods).where(eq(agentPods.statefulSetName, name));
+      if (
+        members.some(
+          (p) =>
+            !ids.includes(p.id) &&
+            (p.instanceIndex >= targetReplicas || p.state === "provisioning"),
+        )
+      )
+        return false;
+    }
+    const candidates = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(
+        and(
+          inArray(agentPods.id, ids),
+          idleCandidate("repo", cutoff),
+          sql`NOT EXISTS (SELECT 1 FROM interactive_sessions s WHERE s.pod_id = ${agentPods.id} AND s.state = 'active')`,
+        ),
+      )
+      .for("update", { skipLocked: true });
+    if (candidates.length !== ids.length) return false;
+    await tx
+      .update(agentPods)
+      .set({ state: "terminating", updatedAt: new Date() })
+      .where(inArray(agentPods.id, ids));
+    return true;
+  });
+  if (!claimed) return false;
+
+  // A second sweeper must never replay a stale delete on a replacement set.
+  // Lock only the claimed rows. The callback does cluster I/O only.
+  return db.transaction(async (tx) => {
+    const retiring = and(inArray(agentPods.id, ids), eq(agentPods.state, "terminating"));
+    const rows = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(retiring)
+      .for("update", { skipLocked: true });
+    if (rows.length !== ids.length) return false;
+    if (!(await destroy())) return false;
+    await tx.delete(agentPods).where(retiring);
+    return true;
+  });
 }
 
 /**
@@ -486,10 +635,18 @@ export async function reconcileActiveCounts(
   for (const pod of pods) {
     const now = actual.get(pod.id) ?? 0;
     if (pod.activeCount === now) continue;
-    await db
+    const [updated] = await db
       .update(agentPods)
       .set({ activeCount: now, updatedAt: new Date() })
-      .where(eq(agentPods.id, pod.id));
+      .where(
+        and(
+          eq(agentPods.id, pod.id),
+          eq(agentPods.activeCount, pod.activeCount),
+          ne(agentPods.state, "terminating"),
+        ),
+      )
+      .returning({ id: agentPods.id });
+    if (!updated) continue;
     logger.info({ podId: pod.id, pool, was: pod.activeCount, now }, "Reconciled pod activeCount");
     corrected++;
   }

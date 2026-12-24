@@ -92,6 +92,7 @@ const podPool = vi.hoisted(() => ({
   acquireSlot: vi.fn(),
   releaseSlot: vi.fn(),
   idlePods: vi.fn(),
+  retireIdleRepoPods: vi.fn(),
   reconcileActiveCounts: vi.fn(),
 }));
 vi.mock("./agent-pod-pool.js", () => podPool);
@@ -222,6 +223,14 @@ function provisionNewPod(opts: { instanceIndex?: number; workspaceLookup?: unkno
 
 beforeEach(() => {
   for (const fn of Object.values(podPool)) fn.mockReset();
+  podPool.acquireSlot.mockResolvedValue(repoPod());
+  podPool.retireIdleRepoPods.mockImplementation(
+    async (pods: RepoPod[], _cutoff: Date, destroy: () => Promise<boolean>) => {
+      if (!(await destroy())) return false;
+      for (const pod of pods) await podPool.deletePod(pod.id);
+      return true;
+    },
+  );
 });
 
 // ── resolveImage ────────────────────────────────────────────────────
@@ -316,6 +325,11 @@ describe("resolveImage", () => {
     expect(resolveImage({ preset: "dart" })).toBe("optio-dart:latest");
   });
 
+  it("returns preset image for dotnet (no prefix env)", () => {
+    delete process.env.OPTIO_AGENT_IMAGE_PREFIX;
+    expect(resolveImage({ preset: "dotnet" })).toBe("optio-dotnet:latest");
+  });
+
   it("falls through to default for invalid preset", () => {
     delete process.env.OPTIO_AGENT_IMAGE;
     expect(resolveImage({ preset: "nonexistent" as any })).toBe("optio-agent:latest");
@@ -340,6 +354,7 @@ describe("resolveImage", () => {
     expect(resolveImage({ preset: "rust" })).toBe("ghcr.io/jonwiggins/optio-agent-rust:latest");
     expect(resolveImage({ preset: "ruby" })).toBe("ghcr.io/jonwiggins/optio-agent-ruby:latest");
     expect(resolveImage({ preset: "dart" })).toBe("ghcr.io/jonwiggins/optio-agent-dart:latest");
+    expect(resolveImage({ preset: "dotnet" })).toBe("ghcr.io/jonwiggins/optio-agent-dotnet:latest");
     expect(resolveImage({ preset: "full" })).toBe("ghcr.io/jonwiggins/optio-agent-full:latest");
     expect(resolveImage({ preset: "dind" })).toBe("ghcr.io/jonwiggins/optio-agent-dind:latest");
   });
@@ -1092,6 +1107,27 @@ describe("getOrCreateRepoPod — pod selection via agent-pod-pool", () => {
     expect(mockRuntimeCreate).not.toHaveBeenCalled();
   });
 
+  it("isolates a bare run without creating a home PVC or requesting shared caches", async () => {
+    const { getSharedDirectoriesForRepo } = await import("./shared-directory-service.js");
+    vi.stubEnv("OPTIO_RUNTIME", "kubernetes");
+    try {
+      provisionNewPod();
+      mockRuntimeCreate.mockResolvedValue({ id: "k8s-id", name: "run-pod" });
+      for (const id of ["one", "two"]) {
+        await getOrCreateRepoPod(REPO_URL, "main", {}, undefined, { run: { id, podScope: "run" } });
+      }
+      const [a, b] = mockRuntimeCreate.mock.calls.map(([spec]) => spec);
+      expect(a.name).not.toBe(b.name);
+      expect(a.labels["optio.isolation"]).not.toBe(b.labels["optio.isolation"]);
+      expect(a.volumes).toBeUndefined();
+      expect(a.extraVolumes).toBeUndefined();
+      expect(getSharedDirectoriesForRepo).not.toHaveBeenCalled();
+      expect(b.volumes).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("defaults to 2 agents per pod and a single pod instance", async () => {
     podPool.pickPod.mockResolvedValueOnce(repoPod());
 
@@ -1326,6 +1362,19 @@ describe("the task start script (the run protocol)", () => {
     expect(script).toContain(
       `git worktree remove --force /workspace/tasks/${taskId}-wt 2>/dev/null || true\ngit worktree prune 2>/dev/null || true\n`,
     );
+  });
+
+  it("configures the credential helper before the run's first git network operation", () => {
+    // On a freshly cloned pod the checkout carries no [credential] section
+    // and root's global config has no helper (repo init registers it for
+    // the agent user only), so a fetch before the helper is configured has
+    // no credentials at all — and the run dies before the agent starts.
+    const script = buildTaskStartScript(taskId, env, agent, { runToken: "tok" });
+    const helperAt = script.indexOf(
+      "git config --local credential.helper '/usr/local/bin/optio-git-credential'",
+    );
+    expect(helperAt).toBeGreaterThan(-1);
+    expect(helperAt).toBeLessThan(script.indexOf("git fetch origin"));
   });
 
   it("runs repo worktree setup after entering the checkout and before run files, work setup and agent", () => {

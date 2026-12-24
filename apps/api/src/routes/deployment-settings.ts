@@ -14,6 +14,7 @@ import {
 import {
   DEPLOYMENT_ADMINS_ALL_WORKSPACES,
   ONBOARDING,
+  MERGE_CONFIRMATION,
   WORKSPACE_CREATION_KEY,
   configPinnedRefusal,
   isLimitValue,
@@ -31,6 +32,13 @@ import {
 } from "../services/credential-lifetimes.js";
 import { RUN_RETENTION } from "../services/run-retention.js";
 import { logAction } from "../services/optio-action-service.js";
+import {
+  SHARED_GIT_TOKEN_REPOS_KEY,
+  SHARED_GIT_TOKEN_SWITCH,
+  saveSharedGitTokenRules,
+  sharedGitTokenPolicy,
+  sharedGitTokenRuleViews,
+} from "../services/shared-git-token-policy.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 
 /**
@@ -46,6 +54,10 @@ import { isAuthDisabled } from "../services/oauth/index.js";
  * `OPTIO_RUN_LOG_RETENTION_DAYS` / chart `retention.runLogsDays`) is pinned by its env
  * var when that is set: reported with `source: "config"` and `configEnv`, and a
  * change to it is refused with a 409 (`PINNABLE` below).
+ *
+ * The shared git token (services/shared-git-token-policy.ts) has its own
+ * pair, `/api/deployment-settings/shared-git-token`, for deployment admins
+ * only: its allowlist names workspaces and repositories.
  *
  * A feature that adds a setting adds its field to `SettingsResponseSchema`
  * and `UpdateBodySchema`, and its line to `current` and the `changes` below;
@@ -100,6 +112,34 @@ const withBounds = async (limit: DeploymentLimit) => ({
   min: limit.min,
   max: limit.max,
 });
+const SharedGitTokenRuleSchema = z.object({
+  workspace: z.string().min(1).max(200).describe("Workspace slug (or id, when saving)"),
+  pattern: z
+    .string()
+    .min(1)
+    .max(500)
+    .describe("host/group/repo, host/group/* (everything below), or * (every repo)"),
+});
+
+const SharedGitTokenSchema = DeploymentSwitchSchema.extend({
+  repos: z
+    .array(SharedGitTokenRuleSchema)
+    .describe("The repositories each workspace may use the shared git token for"),
+}).describe(
+  "Whether the deployment's git token is used only for the repositories a deployment " +
+    "admin allowed per workspace (off by default), and the allowlist",
+);
+
+const SharedGitTokenUpdateSchema = z
+  .object({
+    restricted: z
+      .boolean()
+      .nullable()
+      .optional()
+      .describe("Allowed repos only; null = the deployment's default"),
+    repos: z.array(SharedGitTokenRuleSchema).max(1000).optional().describe("Replace the allowlist"),
+  })
+  .describe("Shared git token settings to change");
 
 const SettingsResponseSchema = z.object({
   remoteWorkspaces: DeploymentSwitchSchema,
@@ -127,6 +167,9 @@ const SettingsResponseSchema = z.object({
   ),
   deploymentAdminsAllWorkspaces: DeploymentSwitchSchema.describe(
     "Deployment admins are admins of every workspace, member or not (off by default)",
+  ),
+  mergeConfirmation: DeploymentSwitchSchema.describe(
+    "Automatic merging needs the checkbox and a confirmation (off by default)",
   ),
   canEdit: z.boolean().describe("The caller is a deployment admin"),
   mayCreateWorkspace: z.boolean().describe("The caller may create a workspace now"),
@@ -165,6 +208,11 @@ const UpdateBodySchema = z
       .describe(
         "Make deployment admins admins of every workspace; null = the deployment's default",
       ),
+    mergeConfirmation: z
+      .boolean()
+      .nullable()
+      .optional()
+      .describe("Automatic merging needs a confirmation; null = the deployment's default"),
   })
   .describe("Deployment settings to change");
 
@@ -197,6 +245,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
     cliKeyMaxDays: await withBounds(CLI_KEY_MAX_DAYS),
     runRetention: await withBounds(RUN_RETENTION),
     deploymentAdminsAllWorkspaces: await switchPolicy(DEPLOYMENT_ADMINS_ALL_WORKSPACES),
+    mergeConfirmation: await switchPolicy(MERGE_CONFIRMATION),
     canEdit: await requesterIsDeploymentAdmin(req),
     mayCreateWorkspace: await mayCreateWorkspace(req),
   });
@@ -279,6 +328,8 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
           DEPLOYMENT_ADMINS_ALL_WORKSPACES.key,
           req.body.deploymentAdminsAllWorkspaces,
         ]);
+      if (req.body.mergeConfirmation !== undefined)
+        changes.push([MERGE_CONFIRMATION.key, req.body.mergeConfirmation]);
       for (const [key, value] of changes) {
         await setDeploymentSetting(key, value, req.user?.id ?? null);
         logAction({
@@ -293,6 +344,99 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
       }
       reply.send(await current(req));
+    },
+  );
+
+  const sharedGitToken = async () => ({
+    ...(await sharedGitTokenPolicy()),
+    repos: await sharedGitTokenRuleViews(),
+  });
+
+  app.get(
+    "/api/deployment-settings/shared-git-token",
+    {
+      schema: {
+        operationId: "getSharedGitTokenSettings",
+        summary: "Shared git token: allowed repos",
+        description:
+          "Whether the deployment's own git credentials (GitHub App, the organization's " +
+          "GITHUB_TOKEN / GITLAB_TOKEN) are used only for repositories a deployment admin " +
+          "allowed per workspace, and the allowlist. Deployment admins only.",
+        tags: ["Setup & Settings"],
+        response: { 200: SharedGitTokenSchema, 401: ErrorResponseSchema, 403: ErrorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      if (!req.user && !isAuthDisabled()) {
+        return reply.status(401).send({ error: "Authentication required" });
+      }
+      const refused = await refuseUnlessDeploymentAdmin(
+        req,
+        reply,
+        "Only a deployment admin sees the shared git token's allowlist",
+      );
+      if (refused) return reply;
+      reply.send(await sharedGitToken());
+    },
+  );
+
+  app.put(
+    "/api/deployment-settings/shared-git-token",
+    {
+      schema: {
+        operationId: "updateSharedGitTokenSettings",
+        summary: "Change the shared git token's allowed repos",
+        description:
+          "Deployment admins only. `restricted: null` returns the switch to the deployment's " +
+          "default (`OPTIO_SHARED_GIT_TOKEN_RESTRICTED`); `repos` replaces the allowlist " +
+          "(workspace by slug or id). An unknown workspace or a malformed pattern is a 400 " +
+          "and saves nothing.",
+        tags: ["Setup & Settings"],
+        body: SharedGitTokenUpdateSchema,
+        response: {
+          200: SharedGitTokenSchema,
+          400: ErrorResponseSchema,
+          401: ErrorResponseSchema,
+          403: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      if (!req.user && !isAuthDisabled()) {
+        return reply.status(401).send({ error: "Authentication required" });
+      }
+      const refused = await refuseUnlessDeploymentAdmin(
+        req,
+        reply,
+        "Only a deployment admin changes deployment settings",
+      );
+      if (refused) return reply;
+      const log = (key: string, result: Record<string, unknown>) =>
+        logAction({
+          workspaceId: req.user?.workspaceId ?? null,
+          userId: req.user?.id,
+          action: "deployment_settings.update",
+          params: { name: key },
+          result: { key, ...result },
+          success: true,
+        }).catch(() => {});
+      if (req.body.repos !== undefined) {
+        try {
+          await saveSharedGitTokenRules(req.body.repos, req.user?.id ?? null);
+        } catch (err) {
+          return reply.status(400).send({ error: (err as Error).message });
+        }
+        await log(SHARED_GIT_TOKEN_REPOS_KEY, { entries: req.body.repos.length });
+      }
+      if (req.body.restricted !== undefined) {
+        await setDeploymentSetting(
+          SHARED_GIT_TOKEN_SWITCH.key,
+          req.body.restricted,
+          req.user?.id ?? null,
+        );
+        await log(SHARED_GIT_TOKEN_SWITCH.key, { value: req.body.restricted });
+      }
+      reply.send(await sharedGitToken());
     },
   );
 }

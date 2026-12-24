@@ -26,6 +26,7 @@ export async function performLdapLogin(
 
   const res = await fetch(`${server}/api/auth/ldap/login`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password, cli: true }),
   });

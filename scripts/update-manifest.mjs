@@ -154,7 +154,10 @@ export function verifyReleaseArtifacts(manifest, { api, web, chart, archive }) {
   assert.equal(hash(archive), manifest.chart.archive);
   const metadata = JSON.parse(chart);
   assert.equal(metadata.schemaVersion, 2);
-  assert.equal(metadata.mediaType, "application/vnd.oci.image.manifest.v1+json");
+  // OCI allows Helm to omit the manifest media type. Descriptors still require it.
+  if (Object.hasOwn(metadata, "mediaType")) {
+    assert.equal(metadata.mediaType, "application/vnd.oci.image.manifest.v1+json");
+  }
   assert.equal(metadata.config.mediaType, "application/vnd.cncf.helm.config.v1+json");
   assert.equal(metadata.layers.length, 1);
   assert.equal(metadata.layers[0].mediaType, "application/vnd.cncf.helm.chart.content.v1.tar+gzip");

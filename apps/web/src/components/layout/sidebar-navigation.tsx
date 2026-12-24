@@ -16,6 +16,7 @@ import {
   FileText,
   GitPullRequest,
   Inbox,
+  MessagesSquare,
   ChevronDown,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -39,6 +40,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/work", label: "Work", icon: Terminal },
       { href: "/reviews", label: "Pull requests", icon: GitPullRequest },
       { href: "/issues", label: "Inbox", icon: Inbox },
+      { href: "/motepost", label: "Message board", icon: MessagesSquare },
     ],
   },
   {

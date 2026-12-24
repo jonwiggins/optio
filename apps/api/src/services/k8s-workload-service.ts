@@ -54,6 +54,40 @@ const NAMESPACE = process.env.OPTIO_NAMESPACE ?? "optio";
 function isRootlessEnabled(): boolean {
   return process.env.OPTIO_ROOTLESS === "true";
 }
+
+/**
+ * Where a repo pod keeps /home/agent and /workspace: a claim each, or two
+ * directories on one claim (`agent.pvc.singleVolume`), for clusters whose
+ * nodes can attach few disks.
+ */
+type AgentVolumeLayout = "separate" | "single";
+const SINGLE_VOLUME_NAME = "agent-data";
+
+function configuredVolumeLayout(): AgentVolumeLayout {
+  return process.env.OPTIO_AGENT_SINGLE_VOLUME === "true" ? "single" : "separate";
+}
+
+/**
+ * The layout a StatefulSet was created with. Its claim templates can't change,
+ * so its pod template must keep matching them after the setting is switched.
+ */
+function storedVolumeLayout(sts: V1StatefulSet): AgentVolumeLayout {
+  const claims = sts.spec?.volumeClaimTemplates ?? [];
+  return claims.some((c) => c.metadata?.name === SINGLE_VOLUME_NAME) ? "single" : "separate";
+}
+
+function agentVolumeMounts(layout: AgentVolumeLayout): V1VolumeMount[] {
+  return layout === "single"
+    ? [
+        { name: SINGLE_VOLUME_NAME, mountPath: "/home/agent", subPath: "home" },
+        { name: SINGLE_VOLUME_NAME, mountPath: "/workspace", subPath: "workspace" },
+      ]
+    : [
+        { name: "home", mountPath: "/home/agent" },
+        { name: "workspace", mountPath: "/workspace" },
+      ];
+}
+
 const TERMINATION_GRACE_PERIOD = parseIntEnv("OPTIO_TERMINATION_GRACE_PERIOD_SECONDS", 300);
 const POD_READY_TIMEOUT_MS = parseIntEnv("OPTIO_POD_READY_TIMEOUT_MS", 300000);
 const POD_READY_POLL_MS = 1_000;
@@ -117,12 +151,29 @@ export class K8sWorkloadManager {
     spec: ContainerSpec;
     homePvcSize?: string;
     homePvcStorageClass?: string;
+    /**
+     * Delete the home / workspace PVCs when the StatefulSet is deleted or
+     * scaled down (`persistentVolumeClaimRetentionPolicy`), instead of
+     * keeping them for the next pod — for a pod that serves one run.
+     */
+    deleteVolumesWithPods?: boolean;
   }): Promise<{ name: string; replicas: number }> {
     const { name, spec, homePvcSize, homePvcStorageClass } = opts;
     // A spec with user-namespace-only privileges (the privileged DinD pod)
     // must carry hostUsers: false, and the stored StatefulSet must still say
     // so before any pod of it is allowed to exist (checkStoredUserNamespace).
     const needsUserNamespace = assertUserNamespaceForPrivileges(spec);
+    // Check what the API actually stored. A cluster without PVC retention
+    // support can silently drop the policy on an otherwise valid request.
+    const checkStored = async (stored: V1StatefulSet, justCreated = false) => {
+      if (needsUserNamespace) await this.checkStoredUserNamespace(name, stored);
+      if (!opts.deleteVolumesWithPods) return;
+      const policy = stored.spec?.persistentVolumeClaimRetentionPolicy;
+      if (policy?.whenDeleted === "Delete" && policy.whenScaled === "Delete") return;
+      // Remove only our own empty set. An existing one might have data.
+      if (justCreated && stored.spec?.replicas === 0) await this.deleteStatefulSet(name);
+      throw new Error("Pod scope run requires StatefulSet PVC retention policy support");
+    };
 
     logger.info({ name, serviceAccountName: spec.serviceAccountName }, "ensureStatefulSet called");
 
@@ -140,7 +191,12 @@ export class K8sWorkloadManager {
       logger.info({ name, replicas: existingSts.spec?.replicas }, "StatefulSet already exists");
 
       // Build desired pod template to compare with existing
-      const desiredPodTemplate = this.buildPodTemplate(spec, name, "Always");
+      const desiredPodTemplate = this.buildPodTemplate(
+        spec,
+        name,
+        "Always",
+        storedVolumeLayout(existingSts),
+      );
 
       // Check if pod template needs updating (environment variables might have changed)
       const currentEnv = existingSts.spec?.template?.spec?.containers?.[0]?.env ?? [];
@@ -172,7 +228,7 @@ export class K8sWorkloadManager {
         });
         logger.info({ name }, "StatefulSet pod template updated");
       }
-      if (needsUserNamespace) await this.checkStoredUserNamespace(name, stored);
+      await checkStored(stored);
 
       return {
         name,
@@ -188,7 +244,8 @@ export class K8sWorkloadManager {
 
     // Build the StatefulSet
     logger.info({ name }, "Building pod template");
-    const podTemplate = this.buildPodTemplate(spec, name, "Always");
+    const layout = configuredVolumeLayout();
+    const podTemplate = this.buildPodTemplate(spec, name, "Always", layout);
     logger.info(
       { name, serviceAccountName: podTemplate.spec?.serviceAccountName },
       "Pod template built",
@@ -208,10 +265,9 @@ export class K8sWorkloadManager {
       "optio.type": "repo-statefulset",
     };
 
-    // The privileged spec starts at zero replicas: no pod exists until the
-    // stored template has been read back with hostUsers: false; the caller
-    // then scales it up.
-    const initialReplicas = needsUserNamespace ? 0 : 1;
+    // Start at zero when a safety or retention setting must be checked
+    // before the first pod and its claims are created. The caller scales up.
+    const initialReplicas = needsUserNamespace || opts.deleteVolumesWithPods ? 0 : 1;
     sts.spec = {
       serviceName: name,
       replicas: initialReplicas,
@@ -219,7 +275,14 @@ export class K8sWorkloadManager {
       updateStrategy: { type: "OnDelete" },
       selector: { matchLabels },
       template: podTemplate,
-      volumeClaimTemplates: this.buildVolumeClaimTemplates(homePvcSize, homePvcStorageClass),
+      volumeClaimTemplates: this.buildVolumeClaimTemplates(
+        homePvcSize,
+        homePvcStorageClass,
+        layout,
+      ),
+      ...(opts.deleteVolumesWithPods
+        ? { persistentVolumeClaimRetentionPolicy: { whenDeleted: "Delete", whenScaled: "Delete" } }
+        : {}),
     };
 
     logger.info(
@@ -236,7 +299,7 @@ export class K8sWorkloadManager {
         body: sts,
       });
       logger.info({ name }, "StatefulSet created successfully");
-      if (needsUserNamespace) await this.checkStoredUserNamespace(name, created);
+      await checkStored(created, true);
     } catch (err: unknown) {
       logger.error({ err, name, namespace: this.namespace }, "Error creating StatefulSet");
       // Another API replica may have created it concurrently (409 Conflict)
@@ -246,7 +309,7 @@ export class K8sWorkloadManager {
           name,
           namespace: this.namespace,
         });
-        if (needsUserNamespace) await this.checkStoredUserNamespace(name, existing);
+        await checkStored(existing);
         return { name, replicas: existing.spec?.replicas ?? 0 };
       }
       throw err;
@@ -325,11 +388,15 @@ export class K8sWorkloadManager {
 
   /**
    * Delete a StatefulSet and its headless Service.
-   * PVCs created by volumeClaimTemplates are NOT deleted (they persist for reuse).
+   * Shared PVCs persist for reuse. Run-scoped PVCs follow their deletion policy.
    */
   async deleteStatefulSet(name: string): Promise<void> {
     try {
-      await this.appsApi.deleteNamespacedStatefulSet({ name, namespace: this.namespace });
+      await this.appsApi.deleteNamespacedStatefulSet({
+        name,
+        namespace: this.namespace,
+        propagationPolicy: "Foreground",
+      });
       logger.info({ name }, "StatefulSet deleted");
     } catch (err: unknown) {
       if (!this.isNotFoundError(err)) throw err;
@@ -560,6 +627,7 @@ export class K8sWorkloadManager {
     spec: ContainerSpec,
     instanceName: string,
     restartPolicy: "Always" | "Never",
+    volumeLayout: AgentVolumeLayout = "separate",
   ): V1PodTemplateSpec {
     // Build container env
     const env: V1EnvVar[] = Object.entries(spec.env).map(([name, value]) => {
@@ -677,14 +745,8 @@ export class K8sWorkloadManager {
       }
     }
 
-    // For StatefulSets, add volumeClaimTemplate mount for home directory
-    if (restartPolicy === "Always") {
-      const mount = new V1VolumeMount();
-      mount.name = "home";
-      mount.mountPath = "/home/agent";
-      volumeMounts.push(mount);
-      volumeMounts.push({ name: "workspace", mountPath: "/workspace" });
-    }
+    // For StatefulSets, mount the claims made from the volumeClaimTemplates
+    if (restartPolicy === "Always") volumeMounts.push(...agentVolumeMounts(volumeLayout));
 
     container.volumeMounts = volumeMounts.length > 0 ? volumeMounts : undefined;
 
@@ -712,6 +774,8 @@ export class K8sWorkloadManager {
     if (spec.tolerations && spec.tolerations.length > 0) {
       podSpec.tolerations = spec.tolerations as V1PodSpec["tolerations"];
     }
+    // A sandboxed runtime such as gVisor or Kata (docs/agent-policy.md).
+    if (spec.runtimeClassName) podSpec.runtimeClassName = spec.runtimeClassName;
     if (spec.serviceAccountName) {
       podSpec.serviceAccountName = spec.serviceAccountName;
     }
@@ -783,10 +847,7 @@ export class K8sWorkloadManager {
       initSec.capabilities.drop = ["ALL"];
       initSec.capabilities.add = ["CHOWN", "FOWNER", "DAC_OVERRIDE"];
       permInit.securityContext = initSec;
-      const initMount = new V1VolumeMount();
-      initMount.name = "home";
-      initMount.mountPath = "/home/agent";
-      permInit.volumeMounts = [initMount, { name: "workspace", mountPath: "/workspace" }];
+      permInit.volumeMounts = agentVolumeMounts(volumeLayout);
       initContainers.push(permInit);
     }
 
@@ -822,6 +883,7 @@ export class K8sWorkloadManager {
   private buildVolumeClaimTemplates(
     sizeGi?: string,
     storageClass?: string,
+    layout: AgentVolumeLayout = "separate",
   ): V1PersistentVolumeClaim[] {
     const pvc = new V1PersistentVolumeClaim();
     pvc.metadata = new V1ObjectMeta();
@@ -843,6 +905,11 @@ export class K8sWorkloadManager {
     }
 
     pvc.spec = pvcSpec;
+    if (layout === "single") {
+      pvc.metadata.name = SINGLE_VOLUME_NAME;
+      pvc.metadata.labels["optio.type"] = "agent-data-pvc";
+      return [pvc];
+    }
     const workspace = structuredClone(pvc);
     workspace.metadata!.name = "workspace";
     workspace.metadata!.labels!["optio.type"] = "workspace-pvc";

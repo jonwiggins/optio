@@ -893,10 +893,66 @@ describe("GitLabPlatform", () => {
       expect(determineReviewStatus(reviews)).toEqual({
         status: "changes_requested",
         comments: "Changes requested: the retry loop never ends",
+        changesRequestedReviewId: null,
       });
       expect(String(mockFetch.mock.calls[1][0])).toBe(
         `https://gitlab.com/api/v4/projects/${projectId}/merge_requests/7/notes?sort=desc&order_by=created_at&per_page=100&page=1`,
       );
+    });
+
+    it("carries the note id as the review's identity", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([
+        note("optio-bot", "Changes requested: fix it", "2026-01-02T00:00:00Z", { id: 101 }),
+      ]);
+      mockJsonResponse({ message: "404" }, false, 404);
+      mockJsonResponse({ id: 202, username: "optio-bot" });
+
+      const [review] = await platform.getReviews(ri, 7);
+
+      expect(review).toMatchObject({
+        id: "101",
+        author: "optio-bot",
+        state: "CHANGES_REQUESTED",
+      });
+      expect(determineReviewStatus([review]).changesRequestedReviewId).toBe("101");
+    });
+
+    it("keeps the note id and body on a GitLab 17+ reviewer's requested_changes state", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([
+        note("optio-bot", "Changes requested: fix it", "2026-01-02T00:00:00Z", { id: 101 }),
+      ]);
+      mockJsonResponse([{ user: { id: 202, username: "optio-bot" }, state: "requested_changes" }]);
+
+      const reviews = await platform.getReviews(ri, 7);
+
+      expect(reviews.at(-1)).toMatchObject({
+        author: "optio-bot",
+        id: "101",
+        state: "CHANGES_REQUESTED",
+        body: "Changes requested: fix it",
+      });
+      expect(determineReviewStatus(reviews)).toEqual({
+        status: "changes_requested",
+        comments: "Changes requested: fix it",
+        changesRequestedReviewId: "101",
+      });
+    });
+
+    it("a reviewer's requested_changes without a note has no review identity", async () => {
+      mockJsonResponse({ approved_by: [] });
+      mockJsonResponse([]);
+      mockJsonResponse([{ user: { id: 202, username: "optio-bot" }, state: "requested_changes" }]);
+
+      const reviews = await platform.getReviews(ri, 7);
+
+      expect(reviews).toEqual([{ author: "optio-bot", state: "CHANGES_REQUESTED", body: "" }]);
+      expect(determineReviewStatus(reviews)).toEqual({
+        status: "changes_requested",
+        comments: "",
+        changesRequestedReviewId: null,
+      });
     });
 
     it("also reads the bold form submitReview and the review prompts post", async () => {

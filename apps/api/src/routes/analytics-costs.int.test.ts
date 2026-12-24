@@ -211,6 +211,33 @@ describe("GET /api/analytics/costs (integration)", () => {
     await app.close();
   });
 
+  it("counts zero-cost Repo Tasks and Job runs but skips zero averages for anomalies", async () => {
+    const ws = await insertWorkspace();
+    const job = await insertWorkflow({ workspaceId: ws.id });
+    const repoUrl = "https://github.com/it-org/free";
+    for (let i = 0; i < 3; i++) {
+      await insertTask({ workspaceId: ws.id, repoUrl, costUsd: "0", state: "completed" });
+      await insertWorkflowRun(job.id, { costUsd: "0", state: "completed" });
+    }
+
+    // Zero-cost runs still contribute to a nonzero average.
+    const paid = await insertWorkflow({ workspaceId: ws.id });
+    await insertWorkflowRun(paid.id, { costUsd: "0", state: "completed" });
+    await insertWorkflowRun(paid.id, { costUsd: "0", state: "completed" });
+    const pricey = await insertWorkflowRun(paid.id, { costUsd: "3", state: "completed" });
+
+    const app = await buildRouteTestApp(analyticsRoutes, {
+      user: { id: "u", workspaceId: ws.id, workspaceRole: "admin" },
+    });
+    const res = await app.inject({ method: "GET", url: "/api/analytics/costs?days=30" });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json();
+    expect(body.summary.tasksWithCost).toBe(9);
+    expect(body.summary.totalCost).toBe("3.0000");
+    expect(body.anomalies).toMatchObject([{ id: pricey.id, repoAvgCost: 1, costRatio: 3 }]);
+    await app.close();
+  });
+
   it("filters every breakdown by repoUrl (the anomalies join used to make it ambiguous)", async () => {
     const ws = await insertWorkspace();
     const repoUrl = "https://github.com/it-org/filtered";

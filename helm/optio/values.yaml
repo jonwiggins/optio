@@ -33,6 +33,24 @@ onboarding:
 # the banner on managed or offline deployments (docs/air-gapped.md).
 updates:
   check: true
+# Use the deployment's own git credentials (the GitHub App, the
+# organization's GITHUB_TOKEN / GITLAB_TOKEN) only for repos a deployment
+# admin allowed per workspace (docs/repo-access.md). Off by default; an app
+# setting (Settings → Access) overrides it. (OPTIO_SHARED_GIT_TOKEN_RESTRICTED)
+sharedGitToken:
+  restricted: false
+# Agent policy (docs/agent-policy.md). builtInRules: true writes the built-in
+# deny rules (secrets in the checkout, force pushes, curl | sh) into every
+# agent run's Claude Code managed settings, in every workspace; a workspace
+# admin can't turn them off. Off by default. (OPTIO_AGENT_POLICY_DEFAULTS)
+agentPolicy:
+  builtInRules: false
+
+# Automatic merging needs the checkbox and a confirmation, and Optio merges only
+# what someone confirmed (docs/merge-confirmation.md). Off by default; an app
+# setting (Settings → Access) overrides it. (OPTIO_MERGE_CONFIRMATION)
+merge:
+  confirmation: false
 
 # ──────────────────────────────────────────────────────────────────────────────
 # API Server
@@ -202,7 +220,7 @@ agent:
     repository: ghcr.io/jonwiggins/optio-agent-base
     tag: latest
     pullPolicy: IfNotPresent
-    # Prefix used to resolve preset images (base, node, python, go, rust, full, dind).
+    # Prefix used to resolve preset images (base, node, python, go, rust, dotnet, full, dind).
     # The full image name is: {prefix}{preset}:{tag}
     # GHCR: ghcr.io/jonwiggins/optio-agent-  →  ghcr.io/jonwiggins/optio-agent-node:latest
     # Local: optio-                           →  optio-node:latest
@@ -229,6 +247,13 @@ agent:
   pvc:
     storageClass: ""  # Empty = cluster default storage class
     size: 10Gi
+    # Each repo pod gets two claims of this size: /home/agent and /workspace.
+    # true puts both on one claim, so a pod attaches one disk instead of two.
+    # Cloud nodes can attach few disks (often 8 on 4 vCPUs), and that can cap
+    # the pods per node before CPU or memory does. Only StatefulSets created
+    # afterwards use it: they start with empty directories, and the old claims
+    # are kept for you to delete.
+    singleVolume: false
     accessModes:
       - ReadWriteOnce
   # Kubernetes scheduling constraints for agent pods.
@@ -241,6 +266,12 @@ agent:
   #    operator: Equal
   #    value: "true"
   #    effect: NoSchedule
+  # The Kubernetes RuntimeClass every agent pod runs under, e.g. gvisor or
+  # kata (docs/agent-policy.md). It must exist in the cluster
+  # (`kubectl get runtimeclass`); empty = the cluster's default runtime.
+  # Docker-in-Docker (the dind preset) can't run under gVisor.
+  # (OPTIO_AGENT_RUNTIME_CLASS)
+  runtimeClassName: ""
   # StatefulSet/Job configuration for agent pods.
   # When enabled, repo pods are managed by StatefulSets and workflow pods by
   # Jobs. This enables Karpenter (and other node autoscalers) to provision
@@ -263,6 +294,13 @@ agent:
     maxSizeTotalGi: 200               # Max total cache size across all dirs per repo
   # Repo init timeout (how long to wait for clone to complete)
   repoInitTimeoutMs: 120000           # 2 min default; increase for large repos
+  # What a repo's pods are shared across (OPTIO_POD_SCOPE), unless the repo
+  # says otherwise (repo settings → Pods, or podScope in a Repo manifest):
+  #   repo — one long-lived pod per repo and execution boundary, a worktree
+  #          per run (fast; runs of one owner share the pod).
+  #   run  — every task and PR review gets a pod of its own with a fresh
+  #          clone, removed with its volumes once idle.
+  podScope: repo
   # Who agents commit as (GIT_BOT_NAME / GIT_BOT_EMAIL on the API, which hands
   # them to agent pods). Empty preserves the GitHub App bot / Optio Agent default.
   git:
@@ -292,6 +330,20 @@ rateLimit:
 outbound:
   allowPrivate: false
   allowedHosts: []   # e.g. ["*.svc.cluster.local", "vault.internal", "10.1.0.0/16"]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Run log redaction (docs/log-redaction.md)
+# Masks secrets in agent output before it is stored in the run's log and
+# streamed to viewers. runSecrets: the exact values Optio put in the run's
+# environment (its secrets, git token, model sign-in), 8+ characters, shown
+# as [redacted:NAME]. tokenPatterns: well-known token shapes (GitHub/GitLab
+# tokens, AWS key ids, JWTs, private keys, Bearer credentials) wherever they
+# came from. Both are off by default; tokenPatterns can match text that only looks
+# like a token.
+# ──────────────────────────────────────────────────────────────────────────────
+logRedaction:
+  runSecrets: false
+  tokenPatterns: false
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Network Policy
@@ -330,6 +382,20 @@ networkPolicy:
     namespaces: []
     # TCP ports for both lists. [] allows every port.
     ports: [443, 80, 22]
+  # Agent egress allowlist (docs/agent-policy.md). Empty: the rule above,
+  # every public address on 443 and 80. Not empty: agent pods reach DNS, the
+  # Optio API, extraEgress and only these destinations. Addresses, not host
+  # names (NetworkPolicy can't match names); needs enabled: true and a
+  # network plugin that enforces NetworkPolicy. Each entry: name, cidr or
+  # cidrs (with optional except) and/or namespace (+ podLabels), and ports
+  # (TCP, default [443]).
+  #  - name: GitLab
+  #    cidr: 10.20.0.15/32
+  #    ports: [443, 22]
+  #  - name: Ingress controller (model gateway, package mirror)
+  #    namespace: ingress-nginx
+  #    podLabels: { app.kubernetes.io/name: ingress-nginx }
+  agentEgress: []
 
 # Marketplace skills (issue #497) are synced into the database
 # (`installed_skill_files`), so every API pod serves them and no volume is
@@ -694,6 +760,9 @@ auth:
     displayName: "SSO"  # Button label: "Sign in with {displayName}"
     scopes: ""          # Defaults to "openid email profile" if empty
     groupsClaim: ""     # The claim carrying the person's groups; empty = "groups" (Keycloak realm roles: realm_access.roles)
+    adminGroups: []     # Members become deployment admins and admins of the organization workspace
+    requiredGroups: []  # Only members of one of these may sign in; empty = everyone the provider knows
+    autoJoinOrganization: false  # true: everyone who signs in joins the organization workspace
     trustEmail: false   # true: count the email as verified without the provider's email_verified claim (most self-hosted providers send none)
     usePkce: false      # true: PKCE (S256) on the sign-in, for a provider that supports it
     linkByEmail: false  # true: a first sign-in whose verified email matches one existing account gets that account; only if people can't change their email at the provider
@@ -713,6 +782,9 @@ auth:
     groupMode: ""             # "memberOf" (the attribute on the user; the default) or "search" (a group search)
     groupBaseDn: ""           # groupMode search: where groups live
     groupFilter: ""           # groupMode search: {{dn}} / {{username}} placeholders; empty = (|(member={{dn}})(uniqueMember={{dn}})(memberUid={{username}}))
+    adminGroups: []           # Group names whose members become deployment admins and organization admins
+    requiredGroups: []        # Only members of one of these may sign in
+    autoJoinOrganization: false  # true: everyone who signs in joins the organization workspace
     linkByEmail: false        # true: a first sign-in whose email matches one existing account gets that account; only if people can't change their own mail attribute
     displayName: "Corporate account"  # The form's heading on the login page
     caPem: ""                 # PEM bundle of the CA behind the directory's certificate (caBundle below covers it too)
@@ -720,6 +792,27 @@ auth:
     # ldap:// directory, set here or in the app, is refused when saved, tested
     # and used. Applies even when url is empty (the directory is set in the app).
     requireTls: false
+
+  # Directory sync (docs/directory-sync.md): every intervalMinutes Optio
+  # re-reads each person who signs in with LDAP / Active Directory, through
+  # the LDAP service account (bindDn above, or the one saved in the app), and
+  # applies their groups as a sign-in would: admin groups, the workspaces
+  # their groups open. Someone who left — entry gone,
+  # disabled in Active Directory (userAccountControl), out of every
+  # requiredGroup, or an email domain no longer allowed — is disabled: their
+  # sessions and API keys stop working, their own schedules and triggered
+  # automations are paused.
+  # Back in the groups, the account comes back on. Needs LDAP sign-in;
+  # people who sign in with OpenID Connect are checked by their provider at
+  # every sign-in. A deployment admin can change enabled and the interval in
+  # the app (Settings → Access → Directory sync), which wins over these.
+  directorySync:
+    enabled: false            # Run on a schedule (OPTIO_DIRECTORY_SYNC)
+    intervalMinutes: 30       # 15 to 1440 (OPTIO_DIRECTORY_SYNC_INTERVAL_MINUTES)
+    # A run that would disable more than this percent of the people it checked
+    # (and more than three) changes nobody until a deployment admin runs it
+    # again with "Disable them anyway"; 100 turns the check off.
+    maxDisablePercent: 25     # (OPTIO_DIRECTORY_SYNC_MAX_DISABLE_PERCENT)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Inbound webhook authentication
@@ -915,6 +1008,39 @@ notifications:
 # traces, metrics, and (optionally) logs to any OTLP backend (Datadog,
 # Honeycomb, Grafana Cloud, etc.).
 # ──────────────────────────────────────────────────────────────────────────────
+  # ── Email through your SMTP relay — see docs/notifications.md ──
+  # Optio emails people about their work (a merge request waiting for them,
+  # work that needs them or failed) and passes on other parts' notices
+  # (budgets, tokens). Each person picks what they get under Settings →
+  # Notifications; a deployment admin can set the relay there too, which
+  # wins over these values. The relay's certificate is trusted through
+  # caBundle above (NODE_EXTRA_CA_CERTS); caPem trusts a CA for the relay
+  # alone. Leave url empty for no email.
+  smtp:
+    # smtp://[user:password@]host[:port][?starttls=required]
+    #   STARTTLS required (port 587 unless given)
+    # smtps://[user:password@]host[:port]   TLS from the start (port 465 unless given)
+    # Percent-encode @ : / in the user name or password. The URL holds the
+    # password: keep it out of values with existingSecrets.OPTIO_SMTP_URL.
+    url: ""
+    from: ""                    # e.g. "Optio <optio@example.com>"; default optio@<publicUrl's host>
+    caPem: ""                   # PEM of the relay's CA, when caBundle doesn't hold it
+  # ── Delivery: retries and undelivered mail — see docs/notifications.md ──
+  # Every email and chat post (a person's own Mattermost / Teams hook, a
+  # team's channel) goes through a queue: a relay or chat that can't be
+  # reached is tried again after baseSeconds, then twice as long each time,
+  # attempts tries in all (the defaults: about four hours). What still fails,
+  # or what the far end refused for good, waits for a deployment admin under
+  # Settings → Notifications → Undelivered for deadLetterDays. Chat hooks are
+  # reached through the outbound guard: list your chat's host in
+  # outbound.allowedHosts (e.g. "mattermost.example.com") when it resolves to
+  # a private address; its certificate is trusted through caBundle above.
+  delivery:
+    attempts: 10                # tries per email or chat post, the first included (1-50)
+    baseSeconds: 30             # the first wait; each next one doubles
+    deadLetterDays: 30          # how long undelivered ones are kept
+
+
 observability:
   otel:
     enabled: false
@@ -1045,6 +1171,18 @@ retention:
   # 1 to 36500, or 0 to keep everything; any other value also keeps
   # everything (with a warning in the API log). (OPTIO_RUN_LOG_RETENTION_DAYS)
   runLogsDays: null
+# The audit trail (docs/audit.md): sign-ins, merges, tokens, membership and
+# settings changes, read on the Audit page (workspace and deployment admins)
+# and exported there as CSV or JSON lines.
+audit:
+  # Days an entry is kept before the daily prune removes it; a deployment
+  # admin can change it on the Audit page, which then wins over this.
+  # Whole days, 1 to 36500. (OPTIO_AUDIT_RETENTION_DAYS)
+  retentionDays: 0
+  # "json" also prints each entry to the API's stdout as one JSON line
+  # (`"type":"optio.audit"`) for the log collector that feeds your SIEM;
+  # "" leaves the trail in the database only. (OPTIO_AUDIT_STDOUT)
+  stdout: ""
 
 # Starter prompts are added only on demand unless enabled here.
 prompts:

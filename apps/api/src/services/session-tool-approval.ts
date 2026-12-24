@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull } from "drizzle-orm";
+import { and, eq, exists, isNull, ne } from "drizzle-orm";
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../db/client.js";
 import { sessionToolApprovals, sessionChatTurns } from "../db/schema.js";
@@ -14,7 +14,13 @@ export async function sessionFrame(sessionId: string, frame: Record<string, unkn
     sessionId,
     stream: "stdout",
     logType:
-      frame.type === "text" ? "text" : frame.type === "user_message" ? "user_message" : "info",
+      frame.type === "text" ||
+      frame.type === "user_message" ||
+      frame.type === "error" ||
+      frame.type === "tool_use" ||
+      frame.type === "tool_result"
+        ? frame.type
+        : "info",
     content: String(frame.content ?? frame.description ?? frame.summary ?? frame.message ?? ""),
     metadata: { frame },
   });
@@ -22,6 +28,30 @@ export async function sessionFrame(sessionId: string, frame: Record<string, unkn
 }
 
 export function approvalFrame(row: { id: string; tool: string; args: Record<string, unknown> }) {
+  if (row.tool === "motepost_post")
+    return {
+      type: "action_proposal",
+      actionId: row.id,
+      ownerOnly: true,
+      // Native clients render these fields without parsing the display strings.
+      motePost: {
+        board: row.args.board,
+        channel: row.args.channel,
+        group: row.args.group,
+        agent: row.args.agent,
+        text: row.args.text,
+        replyTo: row.args.replyTo,
+      },
+      description: "Post a message everyone on this board can read",
+      work: [],
+      items: [
+        String(row.args.board) + " / #" + String(row.args.channel),
+        "Group " + String(row.args.group),
+        "Signed by " + String(row.args.agent),
+        ...(row.args.replyTo ? ["Reply to " + String(row.args.replyTo)] : []),
+        String(row.args.text),
+      ],
+    };
   if (row.tool === "send_session_message")
     return {
       type: "action_proposal",
@@ -105,6 +135,7 @@ export async function decideSessionApproval(
   id: string,
   approved: boolean,
   feedback?: string,
+  isSessionOwner = false,
 ) {
   const [row] = await db
     .update(sessionToolApprovals)
@@ -112,6 +143,7 @@ export async function decideSessionApproval(
     .where(
       and(
         eq(sessionToolApprovals.id, id),
+        isSessionOwner ? undefined : ne(sessionToolApprovals.tool, "motepost_post"),
         eq(sessionToolApprovals.sessionId, sessionId),
         eq(sessionToolApprovals.state, "pending"),
         exists(

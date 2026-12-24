@@ -105,6 +105,37 @@ test("OCI digests cover both indices, their platforms and the Helm archive layer
   assert.throws(() => verifyReleaseArtifacts(forged, { ...artifacts, archive }));
 });
 
+test("Helm can omit only the top-level chart media type", () => {
+  // Match the shape Helm pushed for v0.29.0, including both typed descriptors.
+  const helm = JSON.parse(chart);
+  delete helm.mediaType;
+  Object.assign(helm.config, { digest: pin("a"), size: 674 });
+  helm.layers[0].size = archive.length;
+  const verify = (metadata) => {
+    const raw = bytes(metadata);
+    const proof = structuredClone(manifest);
+    proof.chart.manifest = hash(raw);
+    verifyReleaseArtifacts(proof, { ...artifacts, chart: raw });
+  };
+
+  verify(helm);
+  assert.throws(() => verifyReleaseArtifacts(manifest, { ...artifacts, chart: bytes(helm) }));
+  for (const type of [null, "", "application/vnd.oci.image.index.v1+json"]) {
+    assert.throws(() => verify({ ...helm, mediaType: type }));
+  }
+  for (const change of [
+    (m) => delete m.schemaVersion,
+    (m) => delete m.config.mediaType,
+    (m) => delete m.layers[0].mediaType,
+    (m) => m.layers.push(m.layers[0]),
+    (m) => (m.layers[0].digest = pin("b")),
+  ]) {
+    const bad = structuredClone(helm);
+    change(bad);
+    assert.throws(() => verify(bad), String(change));
+  }
+});
+
 function fixture(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "optio-release-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -114,8 +145,9 @@ function fixture(t) {
     writeFileSync(dest, content, { mode });
   };
   // No inherited git context from hooks or Actions, CLI auth or user configuration.
-  const run = (cmd, args, env = {}) =>
+  const run = (cmd, args, env = {}, input) =>
     execFileSync(cmd, args, {
+      input,
       cwd: dir,
       stdio: "pipe",
       encoding: "utf8",
@@ -295,7 +327,7 @@ test("the workflow collects immutable Buildx and Helm results only for the exact
       }
     `;
     for (const action of [step("merge-services", "index"), step("publish-chart", "push")]) {
-      run("bash", ["-eo", "pipefail", "-c", script + action], { ...env, ...overrides });
+      run("bash", ["-eo", "pipefail", "-s"], { ...env, ...overrides }, script + action);
     }
     return readFileSync(env.GITHUB_OUTPUT, "utf8");
   };

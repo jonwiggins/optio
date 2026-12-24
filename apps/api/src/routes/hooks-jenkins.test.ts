@@ -40,7 +40,7 @@ const TRIGGER = {
   targetId: "cfg-1",
   type: "jenkins",
   config: {
-    secret: triggerSecretDigest("jk-shared"),
+    secret: await triggerSecretDigest("jk-shared"),
     events: ["failed", "unstable"],
     jobs: ["platform/api/*"],
   },

@@ -127,7 +127,7 @@ export async function probeCodexModels(): Promise<LocalAgentModel[] | null> {
 }
 
 /** Run a command in the user's login shell (as spawns do) and return its stdout. */
-export function runInLoginShell(
+function runInLoginShell(
   command: string,
   timeoutMs: number,
   cwd: string = os.homedir(),

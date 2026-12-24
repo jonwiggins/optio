@@ -799,6 +799,11 @@ data class ContainerSpec(
     val nodeSelector: Map<String, String>? = null,
     /** Kubernetes tolerations for pod scheduling (raw V1Toleration objects). */
     val tolerations: List<JsonElement>? = null,
+    /**
+     * The Kubernetes RuntimeClass the pod runs under (gVisor, Kata); unset =
+     * the cluster's default runtime (docs/agent-policy.md).
+     */
+    val runtimeClassName: String? = null,
     /** Pod annotations (e.g. karpenter.sh/do-not-disrupt). */
     val annotations: Map<String, String>? = null,
     /** Override the default termination grace period (seconds). */
@@ -1513,7 +1518,8 @@ data class PrCheckDetails(
 @Serializable
 data class Review(
     val author: String,
-    /** Provider identifiers for the reviewer and the commit they actually reviewed. */
+    /** Provider identifiers for the review itself, the reviewer and the commit they actually reviewed. */
+    val id: String? = null,
     val authorId: String? = null,
     val commitId: String? = null,
     val state: State,
@@ -1796,6 +1802,7 @@ enum class PresetImageId(override val raw: String) : RawEnum {
     BASE("base"),
     DART("dart"),
     DIND("dind"),
+    DOTNET("dotnet"),
     FULL("full"),
     GO("go"),
     NODE("node"),
@@ -3019,14 +3026,27 @@ data class LocalChangedEvent(
 
 // region mcp.ts
 
+@Serializable(with = McpServerTransport.Companion::class)
+enum class McpServerTransport(override val raw: String) : RawEnum {
+    STDIO("stdio"),
+    HTTP("http"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<McpServerTransport>("dev.optio.core.model.McpServerTransport", entries, UNKNOWN)
+}
+
 @Serializable
 data class McpServerConfig(
     val id: String,
     val name: String,
-    val command: String,
+    val command: String? = null,
     val args: List<String>,
     val env: Map<String, String>? = null,
     val installCommand: String? = null,
+    val transport: McpServerTransport? = null,
+    val url: String? = null,
+    val headers: Map<String, String>? = null,
     /** "global" or repo URL */
     val scope: String,
     val repoUrl: String? = null,
@@ -3050,10 +3070,13 @@ data class CreateMcpServerInput(
     val name: String,
     /** `me` makes it the caller's private server; the organization's (default) need an admin. */
     val owner: ResourceOwner? = null,
-    val command: String,
+    val command: String? = null,
     val args: List<String>? = null,
     val env: Map<String, String>? = null,
     val installCommand: String? = null,
+    val transport: McpServerTransport? = null,
+    val url: String? = null,
+    val headers: Map<String, String>? = null,
     val repoUrl: String? = null,
     val enabled: Boolean? = null,
 )
@@ -3065,6 +3088,9 @@ data class UpdateMcpServerInput(
     val args: List<String>? = null,
     val env: Map<String, String>? = null,
     val installCommand: String? = null,
+    val transport: McpServerTransport? = null,
+    val url: String? = null,
+    val headers: Map<String, String>? = null,
     val enabled: Boolean? = null,
 )
 
@@ -4260,6 +4286,22 @@ data class SessionChatEvent(
 
 // region sign-in.ts
 
+@Serializable(with = SignInProviderName.Companion::class)
+enum class SignInProviderName(override val raw: String) : RawEnum {
+    BITBUCKET("bitbucket"),
+    GITEA("gitea"),
+    GITHUB("github"),
+    GITLAB("gitlab"),
+    GOOGLE("google"),
+    LDAP("ldap"),
+    OIDC("oidc"),
+    SAML("saml"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<SignInProviderName>("dev.optio.core.model.SignInProviderName", entries, UNKNOWN)
+}
+
 @Serializable(with = OidcPreset.Companion::class)
 enum class OidcPreset(override val raw: String) : RawEnum {
     ADFS("adfs"),
@@ -4277,8 +4319,55 @@ enum class OidcPreset(override val raw: String) : RawEnum {
     companion object : RawEnumSerializer<OidcPreset>("dev.optio.core.model.OidcPreset", entries, UNKNOWN)
 }
 
+/** What every provider shares: who gets in, and what they become. */
+@Serializable
+data class SignInAccessSettings(
+    /**
+     * Groups (as the provider names them) whose members become deployment
+     * admins and admins of the organization workspace. Empty: only the
+     * person who completed setup, and whoever they add.
+     */
+    val adminGroups: List<String>? = null,
+    /** Only members of one of these groups may sign in. Empty: everyone the provider knows. */
+    val requiredGroups: List<String>? = null,
+    /**
+     * Everyone who signs in joins the organization workspace (default off:
+     * each person gets a workspace of their own, as without this setting).
+     */
+    val autoJoinOrganization: Boolean? = null,
+    /** The workspace role people get when they auto-join (default member). */
+    val defaultRole: DefaultRole? = null,
+    /** Link only a unique, provider-verified email; disabled by default. */
+    val linkByEmail: Boolean? = null,
+) {
+    @Serializable(with = DefaultRole.Companion::class)
+    enum class DefaultRole(override val raw: String) : RawEnum {
+        MEMBER("member"),
+        VIEWER("viewer"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<DefaultRole>("dev.optio.core.model.SignInAccessSettings.DefaultRole", entries, UNKNOWN)
+    }
+}
+
 @Serializable
 data class OidcSettings(
+    /**
+     * Groups (as the provider names them) whose members become deployment
+     * admins and admins of the organization workspace. Empty: only the
+     * person who completed setup, and whoever they add.
+     */
+    val adminGroups: List<String>? = null,
+    /** Only members of one of these groups may sign in. Empty: everyone the provider knows. */
+    val requiredGroups: List<String>? = null,
+    /**
+     * Everyone who signs in joins the organization workspace (default off:
+     * each person gets a workspace of their own, as without this setting).
+     */
+    val autoJoinOrganization: Boolean? = null,
+    /** The workspace role people get when they auto-join (default member). */
+    val defaultRole: DefaultRole? = null,
     /** Link only a unique, provider-verified email; disabled by default. */
     val linkByEmail: Boolean? = null,
     val preset: OidcPreset? = null,
@@ -4311,6 +4400,16 @@ data class OidcSettings(
     /** Skip certificate verification (test labs only). */
     val insecureSkipVerify: Boolean? = null,
 ) {
+    @Serializable(with = DefaultRole.Companion::class)
+    enum class DefaultRole(override val raw: String) : RawEnum {
+        MEMBER("member"),
+        VIEWER("viewer"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<DefaultRole>("dev.optio.core.model.OidcSettings.DefaultRole", entries, UNKNOWN)
+    }
+
     @Serializable(with = TokenAuthMethod.Companion::class)
     enum class TokenAuthMethod(override val raw: String) : RawEnum {
         CLIENT_SECRET_POST("client_secret_post"),
@@ -4387,7 +4486,22 @@ data class SignInProviderTestResult(
 
 @Serializable
 data class LdapSignInSettings(
-    /** A provider-verified unique email may link to an existing account; disabled by default. */
+    /**
+     * Groups (as the provider names them) whose members become deployment
+     * admins and admins of the organization workspace. Empty: only the
+     * person who completed setup, and whoever they add.
+     */
+    val adminGroups: List<String>? = null,
+    /** Only members of one of these groups may sign in. Empty: everyone the provider knows. */
+    val requiredGroups: List<String>? = null,
+    /**
+     * Everyone who signs in joins the organization workspace (default off:
+     * each person gets a workspace of their own, as without this setting).
+     */
+    val autoJoinOrganization: Boolean? = null,
+    /** The workspace role people get when they auto-join (default member). */
+    val defaultRole: DefaultRole? = null,
+    /** Link only a unique, provider-verified email; disabled by default. */
     val linkByEmail: Boolean? = null,
     /** ldap:// or ldaps:// URL, e.g. ldaps://ad.example.com:636 */
     val url: String,
@@ -4420,6 +4534,16 @@ data class LdapSignInSettings(
      */
     val trustEmail: Boolean? = null,
 ) {
+    @Serializable(with = DefaultRole.Companion::class)
+    enum class DefaultRole(override val raw: String) : RawEnum {
+        MEMBER("member"),
+        VIEWER("viewer"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<DefaultRole>("dev.optio.core.model.LdapSignInSettings.DefaultRole", entries, UNKNOWN)
+    }
+
     @Serializable(with = GroupMode.Companion::class)
     enum class GroupMode(override val raw: String) : RawEnum {
         MEMBER_OF("memberOf"),
@@ -4467,16 +4591,24 @@ data class PublicSignInProvider(
     }
 }
 
-/** Common account linking; group admission is a later split. */
-@Serializable
-data class SignInAccessSettings(
-    /** A provider-verified unique email may link to an existing account; disabled by default. */
-    val linkByEmail: Boolean? = null,
-)
-
 @Serializable
 data class SamlSettings(
-    /** A provider-verified unique email may link to an existing account; disabled by default. */
+    /**
+     * Groups (as the provider names them) whose members become deployment
+     * admins and admins of the organization workspace. Empty: only the
+     * person who completed setup, and whoever they add.
+     */
+    val adminGroups: List<String>? = null,
+    /** Only members of one of these groups may sign in. Empty: everyone the provider knows. */
+    val requiredGroups: List<String>? = null,
+    /**
+     * Everyone who signs in joins the organization workspace (default off:
+     * each person gets a workspace of their own, as without this setting).
+     */
+    val autoJoinOrganization: Boolean? = null,
+    /** The workspace role people get when they auto-join (default member). */
+    val defaultRole: DefaultRole? = null,
+    /** Link only a unique, provider-verified email; disabled by default. */
     val linkByEmail: Boolean? = null,
     /** The identity provider's metadata URL (entry point, entity ID, certificates). */
     val metadataUrl: String? = null,
@@ -4514,12 +4646,37 @@ data class SamlSettings(
      * provider's allowed domains.
      */
     val trustEmail: Boolean? = null,
-)
+) {
+    @Serializable(with = DefaultRole.Companion::class)
+    enum class DefaultRole(override val raw: String) : RawEnum {
+        MEMBER("member"),
+        VIEWER("viewer"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<DefaultRole>("dev.optio.core.model.SamlSettings.DefaultRole", entries, UNKNOWN)
+    }
+}
 
 /** A self-hosted Gitea or Forgejo: an OAuth2 application on it (OpenID Connect underneath). */
 @Serializable
 data class GiteaSettings(
-    /** A provider-verified unique email may link to an existing account; disabled by default. */
+    /**
+     * Groups (as the provider names them) whose members become deployment
+     * admins and admins of the organization workspace. Empty: only the
+     * person who completed setup, and whoever they add.
+     */
+    val adminGroups: List<String>? = null,
+    /** Only members of one of these groups may sign in. Empty: everyone the provider knows. */
+    val requiredGroups: List<String>? = null,
+    /**
+     * Everyone who signs in joins the organization workspace (default off:
+     * each person gets a workspace of their own, as without this setting).
+     */
+    val autoJoinOrganization: Boolean? = null,
+    /** The workspace role people get when they auto-join (default member). */
+    val defaultRole: DefaultRole? = null,
+    /** Link only a unique, provider-verified email; disabled by default. */
     val linkByEmail: Boolean? = null,
     /** The server's URL, e.g. https://git.example.com */
     val baseUrl: String,
@@ -4528,7 +4685,17 @@ data class GiteaSettings(
     /** PEM bundle of the CA behind the server's certificate. */
     val caPem: String? = null,
     val insecureSkipVerify: Boolean? = null,
-)
+) {
+    @Serializable(with = DefaultRole.Companion::class)
+    enum class DefaultRole(override val raw: String) : RawEnum {
+        MEMBER("member"),
+        VIEWER("viewer"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<DefaultRole>("dev.optio.core.model.GiteaSettings.DefaultRole", entries, UNKNOWN)
+    }
+}
 
 /**
  * Bitbucket Cloud (an OAuth consumer). The person's groups are the
@@ -4868,6 +5035,20 @@ data class Ticket(
 }
 
 typealias TicketProviderConfig = Map<String, JsonElement>
+
+/** What a provider's connection test (the "Test" button) found. */
+@Serializable
+data class TicketConnectionTest(
+    val ok: Boolean,
+    /** Why not, for people: never a token or a response body. */
+    val error: String? = null,
+    val serverTitle: String? = null,
+    val version: String? = null,
+    /** What the server says it is (`Cloud`, `Server`, `DataCenter`). */
+    val deploymentType: String? = null,
+    /** Display name of the account the credentials belong to. */
+    val user: String? = null,
+)
 
 // endregion
 
@@ -5979,6 +6160,9 @@ data class Workspace(
     val slug: String,
     val description: String? = null,
     val createdBy: String? = null,
+    val organization: Boolean? = null,
+    val accessGroups: List<String>? = null,
+    val accessGroupsRole: WorkspaceRole? = null,
     val allowDockerInDocker: Boolean,
     /**
      * Email domains whose people join this workspace when they sign in

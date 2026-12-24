@@ -88,7 +88,13 @@ export async function finishSessionTurn(id: string, completed: boolean) {
   try {
     await db
       .update(sessionChatTurns)
-      .set({ state: completed ? "completed" : "interrupted", finishedAt: new Date(), prompt: null })
+      .set({
+        state: completed
+          ? sql`case when ${sessionChatTurns.finishedAt} is null then 'completed' else 'interrupted' end`
+          : "interrupted",
+        finishedAt: new Date(),
+        prompt: null,
+      })
       .where(and(eq(sessionChatTurns.id, id), eq(sessionChatTurns.state, "running")));
   } finally {
     await dropTurnLease(id);
@@ -115,6 +121,17 @@ export async function recoverSessionTurns(): Promise<number> {
   for (const row of rows) {
     const { expireSessionApprovals } = await import("./session-tool-approval.js");
     await expireSessionApprovals(row.id);
+    // Detach viewers on surviving replicas and stop the orphan by its
+    // unique run directory. Never start a pod or replay an interrupted prompt.
+    const { stopOrphanTerminal } = await import("./agent-terminal.js");
+    await stopOrphanTerminal(row.session_id, row.id).catch(() =>
+      logger.warn({ turnId: row.id }, "Unable to stop orphaned terminal"),
+    );
+    broadcastSessionChat(row.session_id, {
+      type: "agent_terminal",
+      turnId: row.id,
+      state: "ended",
+    });
     broadcastSessionChat(row.session_id, { type: "status", status: "idle", recovery: "resumable" });
   }
   if (rows.length > 0) logger.info({ settled: rows.length }, "Settled orphaned chat turns");
@@ -305,9 +322,10 @@ export async function queuedSessionMessages(sessionId: string) {
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
 }
 
-export async function publishSessionQueue(sessionId: string) {
+export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
   broadcastSessionChat(sessionId, {
     type: "queue",
+    ...(cancelledStart ? { cancelledStart: true } : {}),
     messages: await queuedSessionMessages(sessionId),
   });
 }
@@ -339,6 +357,23 @@ export async function enqueueSessionMessage(
         throw new Error("Request ID already belongs to a different prompt");
       // Repeated frames are acknowledgements, never another execution.
       return;
+    }
+    // A saved Start uses the session UUID as its stable receipt in every
+    // tab. Under the same row lock, reject a stale Start after any other turn.
+    if (requestId === sessionId) {
+      const [prior] = await tx
+        .select({ id: sessionChatTurns.id })
+        .from(sessionChatTurns)
+        .where(eq(sessionChatTurns.sessionId, sessionId))
+        .limit(1);
+      if (
+        prior ||
+        session.assistant ||
+        !session.repoUrl ||
+        !prompt ||
+        prompt !== session.initialPrompt.trim()
+      )
+        throw new Error("The saved prompt is no longer available. Check the conversation.");
     }
     const waiting = await tx
       .select({ id: sessionChatTurns.id })
@@ -378,7 +413,7 @@ export async function cancelQueuedSessionMessage(sessionId: string, requestId: s
       )
       .returning({ id: sessionChatTurns.id });
   });
-  await publishSessionQueue(sessionId);
+  await publishSessionQueue(sessionId, cancelled.length > 0 && sessionId === requestId);
   return cancelled.length > 0;
 }
 

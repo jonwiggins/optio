@@ -140,6 +140,25 @@ describe("PR review routes stay inside the caller's workspace", () => {
     expect(mockPostReviewChat).not.toHaveBeenCalled();
   });
 
+  it("uses the signed-in chat author and returns permission refusals", async () => {
+    mockGetPrReview.mockResolvedValue({ ...foreign, workspaceId: "ws-1" });
+    mockPostReviewChat.mockRejectedValueOnce(
+      Object.assign(new Error("Start a new review"), { statusCode: 403 }),
+    );
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/pr-reviews/rev-1/chat",
+      payload: { message: "hello", userId: "ignored" },
+    });
+    expect(mockPostReviewChat).toHaveBeenCalledWith({
+      prReviewId: "rev-1",
+      message: "hello",
+      userId: "user-1",
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toBe("Start a new review");
+  });
+
   it("reads logs only for the review's own runs", async () => {
     mockGetPrReview.mockResolvedValue({ ...foreign, workspaceId: "ws-1" });
     mockListPrReviewRuns.mockResolvedValue([{ id: "run-mine" }]);

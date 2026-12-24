@@ -4,40 +4,32 @@ import { Fragment, useEffect, useRef, useState, useCallback, useMemo } from "rea
 import { useLogs, type LogEntry } from "@/hooks/use-logs";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
-import type { SubagentBatch, LocalTranscriptEntry } from "@optio/shared";
-import { ChildTranscript, SubagentInspector } from "./subagent-inspector";
+import { useLogSubagents } from "./work-detail/log-subagents";
+import { SessionExport } from "./work-detail/session-export";
+import { useChatDisplay } from "./local/chat-display-controls";
 import { LogMarkdown } from "./log-markdown";
 import {
   ArrowDown,
   ArrowUp,
   Trash2,
-  Terminal,
   AlertCircle,
   Info,
-  Wrench,
   ChevronRight,
-  ChevronDown,
   DollarSign,
-  FileText,
-  Pencil,
   Search,
   X,
-  Download,
   Filter,
-  User,
   Check,
   Loader2,
 } from "lucide-react";
 
-const TOOL_ICONS: Record<string, any> = {
-  Bash: Terminal,
-  Read: FileText,
-  Edit: Pencil,
-  Write: FileText,
-  Grep: Search,
-  Glob: Search,
-};
-
+import {
+  ConversationColumn,
+  ConversationToolbar,
+  LatestButton,
+  MessageRow,
+} from "./work-detail/conversation";
+import { ToolRow } from "./work-detail/tool-row";
 const LOG_TYPES = [
   { value: "", label: "All types" },
   { value: "text", label: "Text" },
@@ -48,19 +40,6 @@ const LOG_TYPES = [
   { value: "error", label: "Error" },
   { value: "info", label: "Info" },
 ];
-
-function formatTime(ts: string): string {
-  try {
-    return new Date(ts).toLocaleTimeString("en-US", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return "";
-  }
-}
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return "<1s";
@@ -112,8 +91,8 @@ export interface UserMessage {
 }
 
 interface LogViewerProps {
+  runtime?: string | null;
   /** Edge-to-edge within a session workspace. */
-  subagentOwner?: string;
   embedded?: boolean;
   taskId?: string;
   externalLogs?: {
@@ -124,17 +103,6 @@ interface LogViewerProps {
   };
   userMessages?: UserMessage[];
   /**
-   * Sticky strip rendered ABOVE the existing toolbar. Use for connection
-   * status, cost meters, model pickers, "Thinking..." indicators —
-   * anything that belongs to the data source rather than the viewer itself.
-   */
-  status?: import("react").ReactNode;
-  /**
-   * Sticky footer rendered BELOW the log content. Used by the session and
-   * agent-chat surfaces to attach a message composer to the log stream.
-   */
-  composer?: import("react").ReactNode;
-  /**
    * Override the default "Waiting for output..." empty message. Use to
    * frame the empty state in the caller's voice (e.g. a session's
    * "Ask the agent..." prompt).
@@ -143,39 +111,17 @@ interface LogViewerProps {
 }
 
 export function LogViewer({
-  subagentOwner,
+  runtime,
   embedded = false,
   taskId,
   externalLogs,
   userMessages,
-  status,
-  composer,
   emptyMessage,
 }: LogViewerProps) {
+  const display = useChatDisplay();
   const internal = useLogs(taskId ?? "");
   const { logs: allLogs, connected, capped, clear } = externalLogs ?? internal;
-  const { logs, children } = useMemo(() => {
-    const logs: LogEntry[] = [];
-    const children = new Map<
-      string,
-      { agent: SubagentBatch["agent"]; entries: Map<number, LocalTranscriptEntry> }
-    >();
-    for (const log of allLogs) {
-      const frame = log.metadata?.frame as { type?: string; batch?: SubagentBatch } | undefined;
-      const batch = (log.metadata?.subagent ?? (frame?.type === "subagent" && frame.batch)) as
-        SubagentBatch | undefined;
-      if (!batch?.agent?.id || !Array.isArray(batch.entries)) {
-        logs.push(log);
-        continue;
-      }
-      const child = children.get(batch.agent.id) ?? { agent: batch.agent, entries: new Map() };
-      child.agent = batch.agent;
-      for (const entry of batch.entries) child.entries.set(entry.seq, entry);
-      children.set(child.agent.id, child);
-    }
-    return { logs, children };
-  }, [allLogs]);
-  const childAgents = useMemo(() => Array.from(children.values(), (c) => c.agent), [children]);
+  const { logs, inspector } = useLogSubagents(allLogs, taskId);
   const containerRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showThinking, setShowThinking] = useState(false);
@@ -192,9 +138,6 @@ export function LogViewer({
   // Filter state
   const [logTypeFilter, setLogTypeFilter] = useState("");
 
-  // Export state
-  const [showExportMenu, setShowExportMenu] = useState(false);
-
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(id);
@@ -204,7 +147,7 @@ export function LogViewer({
     if (autoScroll && containerRef.current) {
       containerRef.current.scrollTop = containerRef.current.scrollHeight;
     }
-  }, [logs, autoScroll]);
+  }, [logs, userMessages, autoScroll, display.style.fontSize, display.style.maxWidth]);
 
   const handleScroll = () => {
     if (!containerRef.current) return;
@@ -224,6 +167,9 @@ export function LogViewer({
   // Keyboard shortcut for search
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // A hidden pane or another transcript must not take focus from a search.
+      if (e.defaultPrevented || containerRef.current?.closest("[inert]")) return;
+      if (e.target instanceof Element && e.target.closest("dialog")) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "f") {
         e.preventDefault();
         setSearchOpen(true);
@@ -290,16 +236,6 @@ export function LogViewer({
     if (searchMatches.length === 0) return;
     setCurrentMatchIndex((prev) => (prev - 1 + searchMatches.length) % searchMatches.length);
   }, [searchMatches.length]);
-
-  const handleExport = useCallback(
-    (format: string) => {
-      if (!taskId) return;
-      const url = api.exportTaskLogs(taskId, { format });
-      window.open(url, "_blank");
-      setShowExportMenu(false);
-    },
-    [taskId],
-  );
 
   // Group consecutive tool_use + tool_result pairs
   type LogGroup =
@@ -419,23 +355,121 @@ export function LogViewer({
       )}
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5 border-b border-border/70 bg-bg-card/40">
-        {children.size > 0 && (
-          <SubagentInspector
-            owner={subagentOwner ?? taskId ?? children.keys().next().value!}
-            agents={childAgents}
-            history={(agent) => (
-              <ChildTranscript
-                runtime={agent.runtime}
-                entries={Array.from(children.get(agent.id)!.entries.values()).sort(
-                  (a, b) => a.seq - b.seq,
-                )}
-              />
+      <ConversationToolbar
+        search={searchOpen}
+        searchTitle="Search (Ctrl+F)"
+        onSearch={() => {
+          if (searchOpen) {
+            setSearchOpen(false);
+            setSearchQuery("");
+          } else {
+            setSearchOpen(true);
+            setTimeout(() => searchInputRef.current?.focus(), 0);
+          }
+        }}
+      >
+        {inspector}
+        <SessionExport
+          serverExport={
+            taskId
+              ? (format) => window.open(api.exportTaskLogs(taskId, { format }), "_blank")
+              : undefined
+          }
+          entries={() =>
+            [
+              ...logs.map((l) => ({
+                time: l.timestamp,
+                label: l.logType ?? l.stream,
+                text: l.content,
+              })),
+              ...(userMessages ?? []).map((m) => ({
+                time: m.timestamp,
+                label: "You (" + m.status + ")",
+                text: m.text,
+              })),
+            ].sort((a, b) => Date.parse(a.time) - Date.parse(b.time))
+          }
+        />
+
+        <details
+          className="relative"
+          onBlur={(e) => {
+            if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget))
+              e.currentTarget.open = false;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector("summary")?.focus();
+            }
+          }}
+        >
+          <summary
+            className={cn(
+              "flex items-center gap-1 cursor-pointer rounded px-1 py-1 text-[11px] hover:bg-bg-hover [&::-webkit-details-marker]:hidden",
+              logTypeFilter || !showResults || showThinking ? "text-primary" : "text-text-muted",
             )}
-          />
-        )}
-        {status && <div className="w-full text-xs text-text-muted pb-1">{status}</div>}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-text-muted">
+            title="Log filters and display options"
+          >
+            <Filter className="size-3" />
+            {logTypeFilter ? LOG_TYPES.find((t) => t.value === logTypeFilter)?.label : "Filters"}
+          </summary>
+          <div className="absolute top-full left-0 z-20 flex flex-col gap-2 rounded-lg border border-border bg-bg-card p-2 shadow-lg text-sm">
+            {/* Log type filter */}
+            <div className="relative">
+              <select
+                aria-label="Filter log events"
+                value={logTypeFilter}
+                onChange={(e) => setLogTypeFilter(e.target.value)}
+                className={cn(
+                  "appearance-none pl-6 pr-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer bg-transparent border-none outline-none",
+                  logTypeFilter
+                    ? "bg-primary/10 text-primary"
+                    : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
+                )}
+              >
+                {LOG_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+              <Filter className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-text-muted/50" />
+            </div>
+            <button
+              aria-pressed={showThinking}
+              onClick={() => setShowThinking(!showThinking)}
+              className={cn(
+                "px-3 py-1 rounded-md text-xs font-medium transition-colors",
+                showThinking
+                  ? "bg-bg-hover text-text"
+                  : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
+              )}
+            >
+              Thinking
+            </button>
+            <button
+              aria-pressed={showResults}
+              onClick={() => setShowResults(!showResults)}
+              className={cn(
+                "px-3 py-1 rounded-md text-xs font-medium transition-colors",
+                showResults
+                  ? "bg-bg-hover text-text"
+                  : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
+              )}
+            >
+              Results
+            </button>
+            <button
+              onClick={clear}
+              className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted/50 hover:text-text-muted transition-colors"
+              title="Clear"
+            >
+              <Trash2 className="w-3.5 h-3.5 inline" /> Clear
+            </button>
+          </div>
+        </details>
+        <div className="hidden @3xl:flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-text-muted">
           <span
             className={cn(
               "w-2 h-2 rounded-full",
@@ -468,238 +502,115 @@ export function LogViewer({
               </>
             )}
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Log type filter */}
-          <div className="relative">
-            <select
-              aria-label="Filter log events"
-              value={logTypeFilter}
-              onChange={(e) => setLogTypeFilter(e.target.value)}
-              className={cn(
-                "appearance-none pl-6 pr-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer bg-transparent border-none outline-none",
-                logTypeFilter
-                  ? "bg-primary/10 text-primary"
-                  : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
-              )}
-            >
-              {LOG_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            <Filter className="w-3 h-3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-text-muted/50" />
-          </div>
-          <button
-            onClick={() => setShowThinking(!showThinking)}
-            className={cn(
-              "px-3 py-1 rounded-md text-xs font-medium transition-colors",
-              showThinking
-                ? "bg-bg-hover text-text"
-                : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
-            )}
-          >
-            Thinking
-          </button>
-          <button
-            onClick={() => setShowResults(!showResults)}
-            className={cn(
-              "px-3 py-1 rounded-md text-xs font-medium transition-colors",
-              showResults
-                ? "bg-bg-hover text-text"
-                : "text-text-muted/50 hover:text-text-muted hover:bg-bg-hover",
-            )}
-          >
-            Results
-          </button>
-          <div className="w-px h-4 bg-border mx-1" />
-          <button
-            onClick={() => {
-              setSearchOpen(true);
-              setTimeout(() => searchInputRef.current?.focus(), 0);
-            }}
-            className={cn(
-              "p-1.5 rounded-md hover:bg-bg-hover transition-colors",
-              searchOpen ? "text-primary" : "text-text-muted/50 hover:text-text-muted",
-            )}
-            title="Search (Ctrl+F)"
-          >
-            <Search className="w-3.5 h-3.5" />
-          </button>
-          {/* Export dropdown (only available when taskId is set) */}
-          {taskId && (
-            <div className="relative">
-              <button
-                onClick={() => setShowExportMenu(!showExportMenu)}
-                className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted/50 hover:text-text-muted transition-colors"
-                title="Export logs"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
-              {showExportMenu && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setShowExportMenu(false)} />
-                  <div className="absolute right-0 top-full mt-1 z-20 glass-tooltip rounded-lg py-1 min-w-[140px]">
-                    <button
-                      onClick={() => handleExport("json")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as JSON
-                    </button>
-                    <button
-                      onClick={() => handleExport("plaintext")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as Text
-                    </button>
-                    <button
-                      onClick={() => handleExport("markdown")}
-                      className="w-full px-3 py-1.5 text-left text-xs hover:bg-bg-hover transition-colors"
-                    >
-                      Export as Markdown
-                    </button>
-                  </div>
-                </>
-              )}
+      </ConversationToolbar>
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          onKeyDown={display.onKeyDown}
+          tabIndex={0}
+          ref={containerRef}
+          onScroll={handleScroll}
+          className="flex-1 min-h-0 overflow-auto overscroll-contain"
+        >
+          {timeline.length === 0 ? (
+            <div className="text-text-muted/60 flex min-h-full items-center justify-center text-center py-12 font-sans">
+              {logTypeFilter || searchQuery
+                ? "No matching logs"
+                : (emptyMessage ?? "Waiting for output...")}
             </div>
-          )}
-          <button
-            onClick={clear}
-            className="p-1.5 rounded-md hover:bg-bg-hover text-text-muted/50 hover:text-text-muted transition-colors"
-            title="Clear"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+          ) : (
+            <ConversationColumn style={display.style}>
+              {timeline.map((item, ti) => {
+                const prev = ti > 0 ? timeline[ti - 1] : null;
+                const prevEnd =
+                  prev && prev.kind === "group"
+                    ? prev.endTs
+                    : prev && prev.kind === "user"
+                      ? prev.ts
+                      : null;
+                const gapMs = prevEnd
+                  ? new Date(item.ts).getTime() - new Date(prevEnd).getTime()
+                  : 0;
 
-      {/* Log content */}
-      <div
-        ref={containerRef}
-        onScroll={handleScroll}
-        className="flex-1 min-h-0 overflow-auto overscroll-contain px-4 py-4 font-mono text-xs leading-6 relative"
-      >
-        {timeline.length === 0 ? (
-          <div className="text-text-muted/60 flex min-h-full items-center justify-center text-center py-12 font-sans">
-            {logTypeFilter || searchQuery
-              ? "No matching logs"
-              : (emptyMessage ?? "Waiting for output...")}
-          </div>
-        ) : (
-          timeline.map((item, ti) => {
-            const prev = ti > 0 ? timeline[ti - 1] : null;
-            const prevEnd =
-              prev && prev.kind === "group"
-                ? prev.endTs
-                : prev && prev.kind === "user"
-                  ? prev.ts
-                  : null;
-            const gapMs = prevEnd ? new Date(item.ts).getTime() - new Date(prevEnd).getTime() : 0;
-
-            if (item.kind === "user") {
-              return (
-                <Fragment key={`user-${item.userIdx}`}>
-                  {gapMs > 10000 && <TimeGap ms={gapMs} />}
-                  <div className="flex gap-2.5 my-3 px-3 py-2 rounded-xl bg-primary/5 border border-primary/10">
-                    <span
-                      className="text-[10px] leading-6 text-text-muted/25 tabular-nums shrink-0 select-none w-[54px] text-right"
-                      title={new Date(item.msg.timestamp).toLocaleString()}
-                    >
-                      {formatTime(item.msg.timestamp)}
-                    </span>
-                    <div className="flex items-center gap-2 py-1 flex-1 min-w-0">
-                      <User className="w-3 h-3 text-primary shrink-0" />
-                      <span className="text-xs font-medium text-primary font-sans">You:</span>
-                      <span className="text-sm leading-relaxed text-text/90 whitespace-pre-wrap break-words min-w-0 font-sans">
+                if (item.kind === "user") {
+                  return (
+                    <Fragment key={`user-${item.userIdx}`}>
+                      {gapMs > 10000 && <TimeGap ms={gapMs} />}
+                      <MessageRow
+                        user
+                        at={item.msg.timestamp}
+                        status={
+                          <span aria-label={item.msg.status} className="shrink-0">
+                            {item.msg.status === "sending" && (
+                              <Loader2 className="w-3 h-3 text-text-muted/40 animate-spin" />
+                            )}
+                            {item.msg.status === "sent" && (
+                              <Check className="w-3 h-3 text-success/60" />
+                            )}
+                            {item.msg.status === "failed" && (
+                              <AlertCircle className="w-3 h-3 text-error/60" />
+                            )}
+                          </span>
+                        }
+                      >
                         {item.msg.text}
-                      </span>
-                      <span className="ml-auto shrink-0">
-                        {item.msg.status === "sending" && (
-                          <Loader2 className="w-3 h-3 text-text-muted/40 animate-spin" />
-                        )}
-                        {item.msg.status === "sent" && (
-                          <Check className="w-3 h-3 text-success/60" />
-                        )}
-                        {item.msg.status === "failed" && (
-                          <AlertCircle className="w-3 h-3 text-error/60" />
-                        )}
-                      </span>
+                      </MessageRow>
+                    </Fragment>
+                  );
+                }
+
+                const group = item.group;
+                const isMatch =
+                  group.type === "tool_call"
+                    ? matchIndexSet.has(group.index) ||
+                      (group.result && matchIndexSet.has(group.index + 1))
+                    : matchIndexSet.has(group.index);
+                const isCurrent =
+                  group.type === "tool_call"
+                    ? currentHighlightIdx === group.index || currentHighlightIdx === group.index + 1
+                    : currentHighlightIdx === group.index;
+
+                return (
+                  <Fragment key={`group-${group.index}`}>
+                    {gapMs > 10000 && <TimeGap ms={gapMs} />}
+                    <div
+                      className={cn(
+                        "min-w-0",
+                        isMatch && "bg-warning/5 -mx-2 px-2 rounded",
+                        isCurrent && "ring-1 ring-warning/50 bg-warning/10",
+                      )}
+                      data-log-index={group.index}
+                      title={new Date(item.ts).toLocaleString()}
+                    >
+                      {group.type === "tool_call" ? (
+                        <ToolCallGroup
+                          group={group}
+                          isCollapsed={collapsed.has(group.index)}
+                          onToggle={() => toggleCollapse(group.index)}
+                          showResults={showResults}
+                          searchQuery={searchQuery}
+                        />
+                      ) : (
+                        <LogLine log={group.entry} runtime={runtime} searchQuery={searchQuery} />
+                      )}
                     </div>
-                  </div>
-                </Fragment>
-              );
-            }
-
-            const group = item.group;
-            const isMatch =
-              group.type === "tool_call"
-                ? matchIndexSet.has(group.index) ||
-                  (group.result && matchIndexSet.has(group.index + 1))
-                : matchIndexSet.has(group.index);
-            const isCurrent =
-              group.type === "tool_call"
-                ? currentHighlightIdx === group.index || currentHighlightIdx === group.index + 1
-                : currentHighlightIdx === group.index;
-
-            return (
-              <Fragment key={`group-${group.index}`}>
-                {gapMs > 10000 && <TimeGap ms={gapMs} />}
-                <div
-                  className={cn(
-                    "flex gap-2.5",
-                    isMatch && "bg-warning/5 -mx-2 px-2 rounded",
-                    isCurrent && "ring-1 ring-warning/50 bg-warning/10",
-                  )}
-                  data-log-index={group.index}
-                >
-                  <span
-                    className="text-[10px] leading-6 text-text-muted/25 tabular-nums shrink-0 select-none w-[54px] text-right"
-                    title={new Date(item.ts).toLocaleString()}
-                  >
-                    {formatTime(item.ts)}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    {group.type === "tool_call" ? (
-                      <ToolCallGroup
-                        group={group}
-                        isCollapsed={collapsed.has(group.index)}
-                        onToggle={() => toggleCollapse(group.index)}
-                        showResults={showResults}
-                        searchQuery={searchQuery}
-                      />
-                    ) : (
-                      <LogLine log={group.entry} searchQuery={searchQuery} />
-                    )}
-                  </div>
-                </div>
-              </Fragment>
-            );
-          })
+                  </Fragment>
+                );
+              })}
+            </ConversationColumn>
+          )}
+        </div>
+        {!autoScroll && (
+          <LatestButton
+            onClick={() => {
+              setAutoScroll(true);
+              containerRef.current?.scrollTo({
+                top: containerRef.current.scrollHeight,
+                behavior: "smooth",
+              });
+            }}
+          />
         )}
       </div>
-
-      {/* Scroll to bottom */}
-      {!autoScroll && (
-        <button
-          onClick={() => {
-            setAutoScroll(true);
-            containerRef.current?.scrollTo({
-              top: containerRef.current.scrollHeight,
-              behavior: "smooth",
-            });
-          }}
-          className="absolute bottom-14 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full glass-tooltip text-xs text-text-muted hover:text-text transition-all flex items-center gap-1.5 font-sans btn-press"
-        >
-          <ArrowDown className="w-3 h-3" />
-          Scroll to bottom
-        </button>
-      )}
-
-      {/* Optional caller-supplied composer footer — message input for chat
-          and session surfaces. Sticks to the bottom of the viewer. */}
-      {composer ? (
-        <div className="shrink-0 border-t border-border/60 bg-bg-card/40 px-3 py-3">{composer}</div>
-      ) : null}
     </div>
   );
 }
@@ -718,49 +629,47 @@ function ToolCallGroup({
   searchQuery: string;
 }) {
   const toolName = (group.use.metadata?.toolName as string) ?? "Tool";
-  const Icon = TOOL_ICONS[toolName] ?? Wrench;
-  const showBody = !isCollapsed && group.result && showResults;
-
   return (
-    <div className="rounded-lg border border-border/50 my-1.5 overflow-hidden log-tool-use">
-      <button
-        onClick={onToggle}
-        className="flex items-center gap-2 w-full px-3 py-2 text-left bg-bg-card/50 hover:bg-bg-card-hover transition-colors"
-      >
-        {group.result ? (
-          isCollapsed ? (
-            <ChevronRight className="w-3 h-3 text-text-muted/40 shrink-0" />
-          ) : (
-            <ChevronDown className="w-3 h-3 text-text-muted/40 shrink-0" />
-          )
-        ) : (
-          <span className="w-3 h-3 shrink-0" />
-        )}
-        <Icon className="w-3 h-3 text-primary shrink-0" />
-        <span className="text-[11px] font-medium text-primary font-sans">{toolName}</span>
-        <span className="text-text-muted/60 truncate flex-1">
-          <HighlightedText text={group.use.content} search={searchQuery} />
-        </span>
-      </button>
-      {showBody && (
-        <div className="px-3 py-2 border-t border-border/30 bg-bg max-h-60 overflow-auto">
-          <pre className="text-text-muted/50 whitespace-pre-wrap break-all">
-            <HighlightedText text={group.result!.content} search={searchQuery} />
-          </pre>
-        </div>
-      )}
-    </div>
+    <ToolRow
+      toolName={toolName}
+      summary={<HighlightedText text={group.use.content} search={searchQuery} />}
+      result={
+        showResults && group.result ? (
+          <HighlightedText text={group.result.content || "(no output)"} search={searchQuery} />
+        ) : null
+      }
+      open={!isCollapsed}
+      onToggle={onToggle}
+    />
   );
 }
 
 export function LogLine({
+  runtime,
   log,
   searchQuery,
 }: {
-  log: { content: string; logType?: string; metadata?: Record<string, unknown> };
+  runtime?: string | null;
+  log: {
+    content: string;
+    timestamp?: string;
+    logType?: string;
+    metadata?: Record<string, unknown>;
+  };
   searchQuery: string;
 }) {
   const type = log.logType ?? "text";
+  const reply = (text: string) => (
+    <MessageRow runtime={runtime} at={log.timestamp ?? null}>
+      {searchQuery ? (
+        <div className="text-text/90 whitespace-pre-wrap break-words">
+          <HighlightedText text={text} search={searchQuery} />
+        </div>
+      ) : (
+        <LogMarkdown content={text} className="chat-md text-text/90" breaks />
+      )}
+    </MessageRow>
+  );
 
   // Handle raw JSON events that leaked through as "text" (e.g. due to chunk splitting)
   if (type === "text" && log.content.startsWith('{"type":')) {
@@ -791,15 +700,7 @@ export function LogLine({
           .filter((b: any) => b.type === "text" && b.text)
           .map((b: any) => b.text);
         if (texts.length > 0) {
-          const joined = texts.join("\n");
-          if (searchQuery) {
-            return (
-              <div className="py-0.5 text-text/90 whitespace-pre-wrap break-words">
-                <HighlightedText text={joined} search={searchQuery} />
-              </div>
-            );
-          }
-          return <LogMarkdown content={joined} className="py-0.5 text-text/90" />;
+          return reply(texts.join("\n"));
         }
         return null;
       }
@@ -907,16 +808,5 @@ export function LogLine({
     );
   }
 
-  // Text — default agent output. Render as markdown so tables / code
-  // fences / lists / links display with proper layout. While a search
-  // query is active, fall back to plain text so the substring-highlight
-  // pass below can wrap matches in <mark>.
-  if (searchQuery) {
-    return (
-      <div className="py-0.5 text-text/90 whitespace-pre-wrap break-words">
-        <HighlightedText text={log.content} search={searchQuery} />
-      </div>
-    );
-  }
-  return <LogMarkdown content={log.content} className="py-0.5 text-text/90" />;
+  return reply(log.content);
 }

@@ -96,7 +96,7 @@ describe("FcmHttpTransport", () => {
     const retried = router([unauth(), json(200, { name: "ok" })]);
     expect(await transport(retried).send(REQ)).toEqual({ ok: true, name: "ok" });
     const auths = retried.mock.calls
-      .filter(([u]) => String(u).includes("fcm.googleapis.com"))
+      .filter(([u]) => new URL(String(u)).origin === "https://fcm.googleapis.com")
       .map(([, init]) => ((init as RequestInit).headers as Record<string, string>).authorization);
     expect(auths).toEqual(["Bearer ya29.one", "Bearer ya29.two"]);
 

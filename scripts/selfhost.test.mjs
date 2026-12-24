@@ -58,7 +58,7 @@ describe("selfhost images", () => {
       assert.ok(out.includes(pkg), pkg);
     assert.ok(!out.includes("@modelcontextprotocol/"));
     const pi = JSON.parse(read("images/pi/package.json"));
-    assert.equal(pi.dependencies["@earendil-works/pi-coding-agent"], "1.4.0");
+    assert.equal(pi.dependencies["@earendil-works/pi-coding-agent"], "1.10.0");
     assert.equal(pi.overrides.undici, "8.12.3");
     assert.match(read("images/base.Dockerfile"), /git curl wget jq unzip tmux tini/);
     assert.match(read("images/base.Dockerfile"), /sh \/tmp\/optio-tools\/aws-cli\.sh/);

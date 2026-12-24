@@ -3,6 +3,48 @@ import SwiftUI
 @testable import Optio
 
 final class ChatMarkdownTests: XCTestCase {
+    private func highlightedTokens(_ text: AttributedString) -> [String] {
+        text.runs.compactMap { run in
+            guard run.foregroundColor != nil, run.backgroundColor != nil,
+                  run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true else { return nil }
+            return String(text[run.range].characters)
+        }
+    }
+
+    func testGoalAndSkillTokensPreserveLiteralPrompts() {
+        let prompt = "  /goal Fix 🐛 with $ci-triage and $team:review_v2.\n\t/release.check verify **output**"
+        let styled = ChatKeywords.literal(prompt)
+        XCTAssertEqual(String(styled.characters), prompt)
+        XCTAssertEqual(highlightedTokens(styled), ["/goal", "$ci-triage", "$team:review_v2", "/release.check"])
+        let colors = styled.runs.compactMap(\.foregroundColor)
+        XCTAssertEqual(colors.first, AppTheme.accent)
+        XCTAssertNotEqual(colors.first, colors.last)
+
+        let request = "Use the create_goal tool to set and pursue the following objective.\nCheck $build"
+        XCTAssertEqual(highlightedTokens(ChatKeywords.literal(request)), ["create_goal", "$build"])
+    }
+
+    func testPathsShellAndCodeAreNotCommands() {
+        let examples = [
+            "/usr/bin/env or src/goal.ts and https://example.com/goal",
+            #"Use $HOME $Path $GITHUB_TOKEN $1 ${var} $(echo) \$escaped $$dollars a$word {{$template}}"#,
+            "See `$deploy`\n```sh\n/goal echo $secret\n```",
+        ]
+        for text in examples {
+            XCTAssertEqual(ChatKeywords.literal(text), AttributedString(text))
+        }
+    }
+
+    func testChatKeywordsRespectMarkdownIncludingCachedReplies() {
+        let source = "Use *$deploy*, `$code` and [$link](https://example.com)."
+        let styled = ChatMarkdownInline.attributed(source)
+        XCTAssertEqual(highlightedTokens(styled), ["$deploy"])
+        XCTAssertTrue(styled.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
+        XCTAssertTrue(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        XCTAssertTrue(styled.runs.contains { $0.link?.host == "example.com" })
+        XCTAssertEqual(ChatMarkdownInline.attributed(source), styled)
+    }
+
     func testTableBetweenParagraphsWithAlignmentAndFormatting() {
         XCTAssertEqual(ChatMarkdownBlocks.parse("Before\n\n| Name | Status | Count |\n| :--- | :---: | ---: |\n| **Agent** | `ready` | 12 |\n\nAfter"), [
             .prose("Before"),

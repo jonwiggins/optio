@@ -1,8 +1,6 @@
+import { commandPairing } from "../../local/pairing.js";
 import { Command, Option } from "commander";
 import { parseSessionKey, type LocalTerminal } from "@optio/shared";
-import { buildClient } from "../../api/client.js";
-import { getHostIdForServer, loadLocalConfig } from "../../config/local-store.js";
-import { hostIdentity } from "../../local/host-identity.js";
 import { dim, green, red } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
 import { friendlyError } from "../../utils/errors.js";
@@ -30,18 +28,17 @@ export const localClaimCommand = new Command("claim")
     ]),
   )
   .option("--title <title>", "Name the session in Optio")
+  .option("--pairing <name>", "Use this Local deployment")
   .action(async (key: string, opts, cmd) => {
     try {
-      const globals = cmd.optsWithGlobals();
-      const client = buildClient(globals);
+      const { pair, client } = await commandPairing(cmd.optsWithGlobals());
+      if (pair && !isJsonMode())
+        process.stdout.write("Deployment " + pair.name + " (" + pair.server + ")\n");
       if (!parseSessionKey(key)) {
         process.stderr.write(red(`Error: no session id in "${key}"`) + "\n");
         process.exit(1);
       }
-      const hostId =
-        opts.host ??
-        hostIdentity({ savedHostId: getHostIdForServer(loadLocalConfig(), client.serverUrl) })
-          .hostId;
+      const hostId = opts.host ?? pair?.hostId;
       if (!hostId) {
         process.stderr.write(
           red("Error: this machine isn't paired with Optio — run `optio local up` first") +

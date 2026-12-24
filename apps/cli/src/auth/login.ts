@@ -52,6 +52,7 @@ export async function performLogin(serverUrl: string, provider?: string): Promis
   // 4. Start CLI flow on server
   const startRes = await fetch(`${server}/api/auth/cli/start`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       provider,
@@ -74,6 +75,7 @@ export async function performLogin(serverUrl: string, provider?: string): Promis
   // 7. Exchange code for PAT
   const tokenRes = await fetch(`${server}/api/auth/cli/token`, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       code: callbackResult.code,

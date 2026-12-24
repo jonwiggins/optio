@@ -159,7 +159,7 @@ export class TerminalManager {
     return [...this.terminals.keys()].map((terminalId) => ({ terminalId, running: true }));
   }
 
-  async spawn(msg: SpawnMessage): Promise<void> {
+  async spawn(msg: SpawnMessage, authorize: () => boolean = () => true): Promise<void> {
     if (this.checking.has(msg.terminalId)) return;
     if (this.terminals.has(msg.terminalId)) {
       // Duplicate spawn (e.g. server retry) — the terminal is already up.
@@ -252,6 +252,9 @@ export class TerminalManager {
           env.ZDOTDIR = this.opts.zdotDir;
         }
       }
+      // A session claim may have awaited a live-process check. Recheck
+      // ownership and connection before launching anything.
+      if (!authorize()) throw new Error("Session unavailable for this pairing");
       const hookToken = randomBytes(32).toString("hex");
       const pty = ptySpawn(shell, args, {
         name: "xterm-256color",
@@ -392,7 +395,9 @@ export class TerminalManager {
     if (!term.killTimer) {
       term.killTimer = setTimeout(() => {
         term.killTimer = null;
-        if (this.terminals.has(terminalId)) {
+        // Track this PTY, not the id: teardown removes it from the map
+        // immediately, and a later process can reuse that id.
+        if (!term.exited) {
           try {
             term.pty.kill("SIGKILL");
           } catch {
@@ -462,7 +467,6 @@ export class TerminalManager {
     this.checking.clear();
     for (const term of this.terminals.values()) {
       if (term.previewTimer) clearTimeout(term.previewTimer);
-      if (term.killTimer) clearTimeout(term.killTimer);
       this.sendSnapshot(term);
       // A terminal already exiting reports its own code (handleExit's
       // pending flush sees it's gone and sends nothing more).
@@ -472,19 +476,14 @@ export class TerminalManager {
         exitCode: term.exited ? term.exitCode : null,
       });
       this.opts.attention.remove(term.terminalId);
-      if (!term.exited) {
-        try {
-          term.pty.kill("SIGTERM");
-        } catch {
-          // already dead
-        }
-      }
+      if (!term.exited) this.kill(term.terminalId);
       term.screen.dispose();
     }
     this.terminals.clear();
   }
 
   private handleData(term: ManagedTerminal, data: string): void {
+    if (this.terminals.get(term.terminalId) !== term) return;
     const chunk = Buffer.from(data, "utf-8");
     term.ring.append(chunk);
     term.screen.write(chunk);
@@ -504,15 +503,15 @@ export class TerminalManager {
   }
 
   private handleExit(term: ManagedTerminal, exitCode: number | undefined): void {
+    if (term.killTimer) {
+      clearTimeout(term.killTimer);
+      term.killTimer = null;
+    }
     // killAll already cleaned up, or a second exit event.
     if (this.terminals.get(term.terminalId) !== term || term.exited) return;
     if (term.previewTimer) {
       clearTimeout(term.previewTimer);
       term.previewTimer = null;
-    }
-    if (term.killTimer) {
-      clearTimeout(term.killTimer);
-      term.killTimer = null;
     }
     this.opts.attention.remove(term.terminalId);
     // Stay known until the final frames are out: the server still has the
@@ -671,7 +670,12 @@ const CLAUDE_SESSION_MARKERS = new Set([
 export function scrubSpawnEnv(source: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || CLAUDE_SESSION_MARKERS.has(key)) continue;
+    if (
+      value === undefined ||
+      CLAUDE_SESSION_MARKERS.has(key) ||
+      ["OPTIO_TOKEN", "OPTIO_SERVER", "OPTIO_LOCAL_HOST_ID", "OPTIO_LOCAL_HOSTNAME"].includes(key)
+    )
+      continue;
     env[key] = value;
   }
   return env;

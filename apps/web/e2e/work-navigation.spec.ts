@@ -1,0 +1,28 @@
+import { test, expect } from "@playwright/test";
+import { API } from "./stack-ports";
+test("Job desktop and phone views and work switcher", async ({ page, request }) => {
+  const { workflows } = await (await request.get(API + "/api/jobs")).json();
+  const job = workflows.find((j: { name: string }) => j.name === "E2E seed job");
+  const { runs } = await (await request.get(API + "/api/jobs/" + job.id + "/runs")).json();
+  await page.setViewportSize({ width: 1440, height: 950 });
+  await page.goto("/jobs/" + job.id + "/runs/" + runs[0].id);
+  const detail = page.getByText("Pipeline timeline", { exact: true });
+  await expect(detail).toBeHidden();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await expect(detail).toBeVisible();
+  await expect(page.getByRole("separator", { name: /Resize session and details/i })).toBeVisible();
+  await page.getByRole("button", { name: "Switch work", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("searchbox").fill("e2e-seed-agent");
+  await expect(dialog.getByRole("link", { name: /e2e-seed-agent/ }).first()).toBeVisible();
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
+  await expect(dialog).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 820 });
+  const view = page.getByRole("group", { name: "Session view" });
+  await view.getByRole("button", { name: "Details" }).click();
+  await expect(detail).toBeVisible();
+  await view.getByRole("button", { name: "Session" }).click();
+  await expect(detail).toBeHidden();
+  await expect(page.getByRole("button", { name: "Switch work" }).first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

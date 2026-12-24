@@ -49,6 +49,7 @@ import { canUse, type Actor } from "./ownership.js";
 import { connectionCatalog } from "./connection-catalog-service.js";
 import { codexMcpConfigToml, OPTIO_CODEX_HOME } from "../utils/codex-config.js";
 import { withOpencodeRules, writesOpencodeRunConfig } from "./opencode-run-setup.js";
+import { applyAgentPolicy } from "./agent-policy.js";
 import {
   carriesEnv,
   copilotMcpConfigJson,
@@ -91,7 +92,9 @@ export interface AgentEnvironmentInput {
   controllerRunKind?: "work-run" | "turn" | "session-turn";
 }
 
-type McpEntry = { command: string; args: string[]; env?: Record<string, string> };
+type McpEntry =
+  | { command: string; args: string[]; env?: Record<string, string> }
+  | { type: "http"; url: string; headers?: Record<string, string> };
 type Log = Pick<typeof logger, "info" | "warn">;
 
 /** The scope MCP servers and skills match: no repo matches only the global ones. */
@@ -353,6 +356,7 @@ function checkMcpNames(
   servers: McpServerConfig[],
   connections: TaskConnection[],
   controller: boolean,
+  motePost: boolean,
 ): void {
   const seen = new Map<string, McpSource>();
   const visible = (s: McpSource) =>
@@ -391,6 +395,7 @@ function checkMcpNames(
       workspaceId: c.workspaceId,
     });
   }
+  if (motePost) claim("optio-motepost", { kind: "MotePost" });
   if (controller) claim(CONTROLLER_NAME, { kind: "Optio controller" });
 }
 
@@ -418,6 +423,7 @@ export async function buildAgentEnvironment(
       : [[], [], [], []];
 
   const tools = connections.flatMap((conn) => {
+    if (conn.providerSlug === "linear" && input.connectionSecrets === false) return [];
     const cfg = connectionTools(conn.providerSlug, conn.mcpConfig, conn.config);
     return cfg ? [{ conn, cfg }] : [];
   });
@@ -429,11 +435,19 @@ export async function buildAgentEnvironment(
     controllerRunKind &&
     runId &&
     (access === "read" || access === "manage");
+  const motePost =
+    agentType &&
+    input.connectionSecrets !== false &&
+    !input.controllerOnly &&
+    (controllerRunKind === "session-turn" || controllerRunKind === "turn") &&
+    runId &&
+    input.settings?.motePost?.length;
   checkMcpNames(
     input.workspaceId,
     servers,
     tools.map(({ conn }) => conn),
     !!controller,
+    !!motePost,
   );
 
   const setupFiles: SetupFile[] = [...extraFiles];
@@ -470,13 +484,12 @@ export async function buildAgentEnvironment(
     const note = name && connectionNoteFile(conn, name, codexSkills);
     if (note) setupFiles.push(note);
   }
-  if (controller) {
+  if ((controller || motePost) && controllerRunKind && runId) {
     const baseUrl =
       process.env.OPTIO_API_INTERNAL_URL ??
       process.env.OPTIO_API_URL ??
       `http://localhost:${process.env.API_PORT ?? "4000"}`;
-    // A reserved name: a user connection must not shadow the controller.
-    mcp[CONTROLLER_NAME] = {
+    const bridge = async (scope: "read" | "manage" | "motepost") => ({
       command: "node",
       args: ["/opt/optio/controller-mcp.js"],
       env: {
@@ -486,14 +499,16 @@ export async function buildAgentEnvironment(
           id: runId,
           workspaceId: input.workspaceId,
           ownerUserId: input.ownerUserId,
-          access,
+          access: scope,
         }),
       },
-    };
+    });
+    if (controller && (access === "read" || access === "manage"))
+      mcp[CONTROLLER_NAME] = await bridge(access);
+    if (motePost) mcp["optio-motepost"] = await bridge("motepost");
   }
   if (Object.keys(mcp).length > 0) {
-    // The file can carry credentials (a server's env): readable by the agent only.
-    const sensitive = Object.values(mcp).some((s) => s.env && Object.keys(s.env).length > 0);
+    const sensitive = carriesEnv(mcp);
     setupFiles.push({
       path: ".mcp.json",
       content: JSON.stringify({ mcpServers: mcp }, null, 2),
@@ -564,6 +579,9 @@ export async function buildAgentEnvironment(
     }
   }
   if (input.settings?.setupCommands) env.OPTIO_WORK_SETUP_COMMANDS = input.settings.setupCommands;
+  // The agent policy's deny rules, when one is set (docs/agent-policy.md).
+  const policy = await applyAgentPolicy(input, setupFiles, env);
+  if (policy) log.info({ agentType, ...policy }, "Applying the agent policy");
   // The exec scripts decode this (`WRITE_SETUP_FILES` in utils/pod-env.ts).
   if (setupFiles.length > 0) {
     env.OPTIO_SETUP_FILES = Buffer.from(JSON.stringify(setupFiles)).toString("base64");
@@ -582,11 +600,29 @@ export async function buildAgentEnvironment(
  */
 function harnessMcpFiles(
   agentType: string,
-  mcp: Record<string, McpEntry>,
+  entries: Record<string, McpEntry>,
   setupFiles: SetupFile[],
   home: ReturnType<typeof runHome>,
 ): Record<string, string> {
   const env: Record<string, string> = {};
+  // Claude reads the native HTTP entry from .mcp.json. Use our bundled
+  // Streamable HTTP adapter for the other runtimes' stdio renderers.
+  const mcp = Object.fromEntries(
+    Object.entries(entries).map(([name, entry]): [string, McpEntry] => {
+      if ("command" in entry) return [name, entry];
+      return [
+        name,
+        {
+          command: "node",
+          args: ["/opt/optio/controller-mcp.js", "--remote"],
+          env: {
+            OPTIO_REMOTE_MCP_URL: entry.url,
+            OPTIO_REMOTE_MCP_HEADERS: JSON.stringify(entry.headers ?? {}),
+          },
+        },
+      ];
+    }),
+  );
   const sensitive = carriesEnv(mcp);
   const own = (path: string, content: string): SetupFile => ({
     path,
@@ -711,7 +747,10 @@ export async function environmentOptions(
     .map((s) => ({
       id: s.id,
       name: s.name,
-      detail: [s.command, ...s.args].join(" "),
+      detail:
+        s.transport === "http" || (s.url && !s.command)
+          ? (s.url ?? "")
+          : [s.command ?? "", ...s.args].join(" "),
       scope: scopeLabel(s.scope),
       default: on.has(s.id),
       ...(s.ownerUserId ? { private: true } : {}),

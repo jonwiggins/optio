@@ -401,6 +401,25 @@ describe("output subscription", () => {
 });
 
 describe("killAll", () => {
+  it("escalates only a stubborn PTY after teardown, even if the id is reused", () => {
+    vi.useFakeTimers();
+    try {
+      const { manager } = setup();
+      spawnTerminal(manager, "old");
+      spawnTerminal(manager, "normal");
+      manager.killAll();
+      h.spawned[1].exitCb?.({ exitCode: 0 });
+      spawnTerminal(manager, "old");
+      vi.advanceTimersByTime(5001);
+      expect(h.spawned[0].killed).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(h.spawned[1].killed).toEqual(["SIGTERM"]);
+      expect(h.spawned[2].killed).toEqual([]);
+      manager.killAll();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports an exit for every live terminal, then kills the PTYs", () => {
     const { sent, manager } = setup();
     spawnTerminal(manager, "t-1");
