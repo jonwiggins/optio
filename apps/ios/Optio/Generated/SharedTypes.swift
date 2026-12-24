@@ -5055,6 +5055,8 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let terminals: [LocalDaemonTerminalSync]
         /// The machine has a Claude Code login the server may ask for (see `credentials`).
         public let claudeCredentials: Bool?
+        /// Only a daemon explicitly paired for Codex may answer Codex requests.
+        public let codexCredentials: Bool?
         /// The daemon answers `transcript-request` (reads a finished session's conversation off disk).
         public let transcriptBackfill: Bool?
         public let subagentBackfill: Bool?
@@ -5079,6 +5081,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case dirs = "dirs"
             case terminals = "terminals"
             case claudeCredentials = "claudeCredentials"
+            case codexCredentials = "codexCredentials"
             case transcriptBackfill = "transcriptBackfill"
             case subagentBackfill = "subagentBackfill"
             case manageDirs = "manageDirs"
@@ -5095,6 +5098,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             dirs: [LocalHostDir],
             terminals: [LocalDaemonTerminalSync],
             claudeCredentials: Bool? = nil,
+            codexCredentials: Bool? = nil,
             transcriptBackfill: Bool? = nil,
             subagentBackfill: Bool? = nil,
             manageDirs: Bool? = nil,
@@ -5109,6 +5113,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.dirs = dirs
             self.terminals = terminals
             self.claudeCredentials = claudeCredentials
+            self.codexCredentials = codexCredentials
             self.transcriptBackfill = transcriptBackfill
             self.subagentBackfill = subagentBackfill
             self.manageDirs = manageDirs
@@ -5191,12 +5196,14 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     }
 
     public struct CredentialsResultPayload: Codable, Hashable, Sendable {
+        public let agent: String?
         public let requestId: String
         public let token: String?
         public let expiresAt: String?
         public let error: String?
 
         private enum CodingKeys: String, CodingKey {
+            case agent = "agent"
             case requestId = "requestId"
             case token = "token"
             case expiresAt = "expiresAt"
@@ -5204,11 +5211,13 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         }
 
         public init(
+            agent: String? = nil,
             requestId: String,
             token: String? = nil,
             expiresAt: String? = nil,
             error: String? = nil
         ) {
+            self.agent = agent
             self.requestId = requestId
             self.token = token
             self.expiresAt = expiresAt
@@ -5791,13 +5800,16 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
 
     public struct CredentialsPayload: Codable, Hashable, Sendable {
         public let requestId: String
+        public let agent: String?
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "requestId"
+            case agent = "agent"
         }
 
-        public init(requestId: String) {
+        public init(requestId: String, agent: String? = nil) {
             self.requestId = requestId
+            self.agent = agent
         }
     }
 

@@ -45,15 +45,14 @@ token for another URL is ignored. The daemon uses the saved pairing when a later
 | `--execute`        | Shells and agent commands, terminal input and output, owned session history, session claims and local usage information |
 | `--remote-dirs`    | Change its starting directories from Machines or New work and discover their git remotes                                |
 | `--refresh-claude` | Request the machine's Claude access token, including automatic renewal                                                  |
+| `--refresh-codex`  | Request a ChatGPT access token for the owner's private Codex pod sessions and Jobs                                      |
 
 Named pairings start with only the grants you specify and no directories. **Execution
 is full access as your OS user.** A command can leave its starting directory, read
 files and credentials, and modify the pairing store. The grants control the daemon
 protocol. Use separate OS users or isolated machines for deployments you would not
 trust with each other's files. With only refresh enabled, the daemon refuses shell,
-directory, session and transcript requests and skips agent discovery. Claude refresh
-tokens and ChatGPT sign-in material stay on the machine. For pod runs, set up
-provider credentials in Optio separately.
+directory, session and transcript requests and skips agent discovery. Claude and ChatGPT refresh tokens stay on the machine. Each deployment that gets a refresh grant is trusted with the corresponding access tokens until expiry.
 
 From another terminal, manage one deployment while the others keep working.
 
@@ -313,10 +312,44 @@ over (`services/local-auth-refresh-service.ts`, `cli/src/local/claude-credential
 For **My machine**, sign in to Codex on the paired machine. Local runs use the
 Codex CLI and its credentials there.
 
-For **Optio pod**, configure credentials separately. Select Codex in **Who**
+For **Optio pod**, you can use your signed-in machine for a private Codex
+session or a personal Job, including one on a schedule. Sign in using
+`codex login` on the machine, then explicitly grant each trusted pairing
+access. For example, for two deployments that already refresh Claude, run
+
+```bash
+optio local grants desktop --refresh-claude --refresh-codex
+optio local grants pico --refresh-claude --refresh-codex
+```
+
+The names are examples. `grants` replaces all grants. Keep the machine
+awake and the daemon connected. Remove `--refresh-codex` to stop future
+requests. Existing pairings do not acquire this permission on upgrade.
+
+When no key, explicit auth mode or provider is configured, each eligible
+turn asks the one connected, verified machine belonging to the same owner
+in the same workspace. Pick **Me** for scheduled Jobs. On an auth-disabled
+development deployment the implicit local user owns all work, so anyone who
+can reach its API can run work with your ChatGPT login. Only
+allow this on an installation with no untrusted users or network access.
+Sessions with a sharing history, signed-in organization Jobs, persistent
+agents, Repo Tasks and Ask Optio do not use this fallback.
+
+The daemon asks its local Codex app server for the current ChatGPT access
+token. Only the access token crosses the pairing. An encrypted envelope
+carries it between API replicas. The API hands it to a per-run helper in
+the pod over a pipe. The helper uses the experimental [external tokens
+protocol](https://developers.openai.com/codex/app-server/) on a private
+Unix socket with `codex exec --remote`, or with `codex --remote` in a [live
+pod terminal](tasks.md). Use Codex 0.177 or a compatible
+build in both places. Optio does not save a ChatGPT login file or store
+the token as a deployment secret. A denied or expired token stops that
+turn. Retry after signing in again to request a fresh token. Only grant
+trusted deployments and run trusted code in pods using your login.
+
+For a key or a model provider, configure credentials separately. Select Codex in **Who**
 and choose **Add credentials** next to **Signed in with**. The dialog accepts
-an OpenAI API key. You can also choose a configured Bedrock provider. Pairing
-a machine does not copy its ChatGPT login into a pod. See [migrating Codex
+an OpenAI API key. You can also choose a configured Bedrock provider. Pairing alone does not grant login access. See [migrating Codex
 sign-in](model-providers.md#migrating-codex-sign-in) for older app-server setups.
 
 ## Local runs: Tasks and Jobs on your machine
