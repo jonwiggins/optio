@@ -287,8 +287,9 @@ async function liveControllerPrincipal(
   // A removed member or a newly read-only owner cannot keep delegating writes.
   const role = owner && workspace ? await getUserRole(workspace, owner) : null;
   if (owner && workspace && (!role || role === "viewer")) return null;
-  if (previewOrigin && sessionPolicy) {
-    sessionPolicy.instancePreview = await mayPreviewInstance(previewOrigin, owner, workspace, role);
+  if (assistant && sessionPolicy) {
+    sessionPolicy.instancePreview =
+      !!previewOrigin && (await mayPreviewInstance(previewOrigin, owner, workspace, role));
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
