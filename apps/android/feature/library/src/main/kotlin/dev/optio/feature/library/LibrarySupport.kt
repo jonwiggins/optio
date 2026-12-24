@@ -55,6 +55,7 @@ object ImagePresets {
         Preset("rust", "Rust", "Base + rustup, cargo, cargo-nextest."),
         Preset("ruby", "Ruby", "Base + rbenv, Ruby 3.3, bundler, rake, rubocop, solargraph."),
         Preset("dart", "Dart", "Base + Dart SDK, dart_style."),
+        Preset("dotnet", ".NET", "Base + .NET 10 (LTS) and .NET 11 SDKs."),
         Preset("full", "Full", "Everything above in one image."),
         Preset("dind", "Docker-in-Docker", "Full + a Docker daemon for container builds."),
     )

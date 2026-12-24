@@ -50,6 +50,7 @@ function repoSnapshot(
       prChecksStatus: null,
       prReviewStatus: null,
       prReviewComments: null,
+      prReviewSeenId: null,
       containerId: null,
       sessionId: null,
       worktreeState: null,
@@ -835,11 +836,12 @@ describe("FAILED — PR still watched", () => {
         },
       },
     );
-    // canResume = false for FAILED → falls through to needs_attention path.
+    // canResume = false for FAILED → no transition (FAILED → NEEDS_ATTENTION is
+    // invalid); the observed checks are reflected by a status patch instead.
     const action = reconcileRepo(s);
-    expect(action.kind).toBe("transition");
-    if (action.kind === "transition") {
-      expect(action.to).toBe(TaskState.NEEDS_ATTENTION);
+    expect(action.kind).toBe("patchStatus");
+    if (action.kind === "patchStatus") {
+      expect(action.statusPatch).toEqual({ prChecksStatus: "failing" });
     }
   });
 });

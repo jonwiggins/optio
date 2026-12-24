@@ -48,6 +48,7 @@ describe("GET /api/optio/actions", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mockIsDeploymentAdmin.mockResolvedValue(false);
     app = await buildTestApp();
   });
 
@@ -123,7 +124,7 @@ describe("GET /api/optio/actions", () => {
 
   it("adds the deployment's own rows for a deployment admin", async () => {
     mockListActions.mockResolvedValue({ actions: [], total: 0 });
-    mockIsDeploymentAdmin.mockResolvedValueOnce(true);
+    mockIsDeploymentAdmin.mockResolvedValue(true);
 
     const res = await app.inject({ method: "GET", url: "/api/optio/actions" });
 

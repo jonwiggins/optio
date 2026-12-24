@@ -51,6 +51,8 @@ import { isUniqueViolation } from "../utils/db-errors.js";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import { logger } from "../logger.js";
 import { determineCheckStatus } from "../workers/pr-watcher-worker.js";
+import { getSettings } from "./optio-settings-service.js";
+import { planReviewRun, withReviewDepth } from "./review-defaults.js";
 
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
@@ -161,6 +163,7 @@ async function fetchPrContext(
   repoUrl: string,
   prNumber: number,
   userId?: string,
+  workspaceId?: string | null,
 ): Promise<{
   prTitle: string;
   prBody: string;
@@ -172,6 +175,7 @@ async function fetchPrContext(
   const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
     userId,
     server: !userId,
+    workspaceId,
   });
 
   const out = {
@@ -278,13 +282,12 @@ export async function listOpenPrs(
       const ri = parseRepoUrl(repo.repoUrl);
       if (!ri) continue;
 
-      const { platform } = await getGitPlatformForRepo(repo.repoUrl, { server: true }).catch(
-        () => ({
-          platform: null as unknown as Awaited<
-            ReturnType<typeof getGitPlatformForRepo>
-          >["platform"],
-        }),
-      );
+      const { platform } = await getGitPlatformForRepo(repo.repoUrl, {
+        server: true,
+        workspaceId: repo.workspaceId ?? null,
+      }).catch(() => ({
+        platform: null as unknown as Awaited<ReturnType<typeof getGitPlatformForRepo>>["platform"],
+      }));
       if (!platform) continue;
 
       const prs = await platform.listOpenPullRequests(ri, { perPage: 50 });
@@ -436,6 +439,7 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
     repoUrl,
     prNumber,
     existing && existing.createdBy !== input.createdBy ? undefined : input.createdBy,
+    repoConfig.workspaceId ?? null,
   );
   if (!prContext.headSha) throw new Error("Could not determine PR head SHA");
 
@@ -563,6 +567,9 @@ interface RepoConfigLike {
   reviewPromptTemplate?: string | null;
   reviewModel?: string | null;
   testCommand?: string | null;
+  reviewEnabled?: boolean | null;
+  reviewDepth?: string | null;
+  maxTurnsReview?: number | null;
 }
 
 export async function enqueueReviewRun(
@@ -608,6 +615,11 @@ export async function enqueueReviewRun(
     })());
   if (!repoConfig) throw new Error(`Repo ${review.repoUrl} is not configured in Optio`);
 
+  // How deep the review goes (the repo's depth, else the workspace's), its
+  // test command and turn budget (review-defaults.ts).
+  const workspaceSettings = await getSettings(review.workspaceId ?? null).catch(() => null);
+  const plan = planReviewRun({ repo: repoConfig, workspace: workspaceSettings });
+
   // For initial/rereview we need fresh PR context to render the prompt.
   // Chat turns reuse the prior session and just forward the user's text.
   let renderedPrompt: string;
@@ -619,7 +631,8 @@ export async function enqueueReviewRun(
     taskFileContent = "";
   } else {
     const prContext =
-      opts.prContext ?? (await fetchPrContext(review.repoUrl, review.prNumber, launcher));
+      opts.prContext ??
+      (await fetchPrContext(review.repoUrl, review.prNumber, launcher, review.workspaceId ?? null));
     headSha = prContext.headSha || headSha;
 
     const template =
@@ -633,18 +646,20 @@ export async function enqueueReviewRun(
     const isGitLab = parsedRepoUrl?.platform === "gitlab";
     const isCodeCommit = parsedRepoUrl?.platform === "codecommit";
 
-    renderedPrompt = renderPromptTemplate(template, {
+    const rendered = renderPromptTemplate(template, {
       PR_NUMBER: String(review.prNumber),
       TASK_FILE: REVIEW_TASK_FILE_PATH,
       REPO_NAME: fullRepoName,
       TASK_TITLE: shellSafeTitle(prContext.prTitle),
-      TEST_COMMAND: repoConfig.testCommand ?? "",
+      TEST_COMMAND: plan.testCommand,
+      ...plan.vars,
       OUTPUT_PATH: PR_REVIEW_OUTPUT_PATH,
       GIT_PLATFORM_GITLAB: isGitLab ? "true" : "",
       GIT_PLATFORM_CODECOMMIT: isCodeCommit ? "true" : "",
       CODECOMMIT_REPO: isCodeCommit ? (parsedRepoUrl?.repo ?? "") : "",
       BASE_BRANCH: repoConfig.defaultBranch ?? "main",
     });
+    renderedPrompt = withReviewDepth(rendered, plan);
     taskFileContent = reviewContextFileContent({
       prNumber: review.prNumber,
       prUrl: review.prUrl,
@@ -673,6 +688,7 @@ export async function enqueueReviewRun(
       taskFileContent,
       taskFilePath: REVIEW_TASK_FILE_PATH,
       claudeModel: repoConfig.reviewModel ?? "sonnet",
+      maxTurnsReview: plan.maxTurnsReview,
       ...(context
         ? {
             rootRunId: context.id,
@@ -931,6 +947,7 @@ export async function submitReview(
   const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
     userId,
     server: !userId,
+    workspaceId: review.workspaceId ?? null,
   });
 
   const eventMap: Record<string, "APPROVE" | "REQUEST_CHANGES" | "COMMENT"> = {
@@ -1017,6 +1034,11 @@ export async function mergePr(input: {
   userId?: string;
   /** The caller's workspace: the PR's repo must be registered there. */
   workspaceId?: string | null;
+  /**
+   * Whose git credentials, when the caller already scoped the work and passes
+   * no `workspaceId` (the controller: the work's own workspace).
+   */
+  credentialsWorkspaceId?: string | null;
 }) {
   const parsed = parsePrUrl(input.prUrl);
   if (!parsed) throw new Error("Invalid PR URL");
@@ -1026,6 +1048,7 @@ export async function mergePr(input: {
   const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
     userId: input.userId,
     server: !input.userId,
+    workspaceId: input.workspaceId ?? input.credentialsWorkspaceId,
   });
 
   await platform.mergePullRequest(ri, parsed.prNumber, input.mergeMethod, input.expectedHeadSha);
@@ -1058,13 +1081,23 @@ export async function getPrChecks(prUrl: string, workspaceId: string | null) {
 
 // ── Get PR status (used by /reviews detail + poller) ────────────────────────
 
-export async function getPrStatus(prUrl: string, opts: { workspaceId?: string | null } = {}) {
+export async function getPrStatus(
+  prUrl: string,
+  opts: {
+    workspaceId?: string | null;
+    /** As `mergePr`'s: whose git credentials, without the registration check. */
+    credentialsWorkspaceId?: string | null;
+  } = {},
+) {
   const parsed = parsePrUrl(prUrl);
   if (!parsed) throw new Error("Invalid PR URL");
 
   const repoUrl = `https://${parsed.host}/${parsed.owner}/${parsed.repo}`;
   await assertPrRepoInWorkspace(repoUrl, opts.workspaceId);
-  const { platform, ri } = await getGitPlatformForRepo(repoUrl, { server: true });
+  const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
+    server: true,
+    workspaceId: opts.workspaceId ?? opts.credentialsWorkspaceId,
+  });
 
   const prData = await platform.getPullRequest(ri, parsed.prNumber);
 

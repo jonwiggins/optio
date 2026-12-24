@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { parseIntEnv } from "@optio/shared";
 import { initTelemetry, shutdownTelemetry, registerMetricCallbacks } from "./telemetry.js";
+import { startBoardDelivery } from "./services/board-delivery.js";
 import { logger } from "./logger.js";
 import { INSTANCE_ID } from "./services/instance.js";
 
@@ -394,6 +395,10 @@ async function main() {
   const localSweepWorker = startLocalSweepWorker();
   logger.info("Local sweep worker started");
 
+  const { startNotifyWorker } = await import("./workers/notify-worker.js");
+  const notifyWorker = startNotifyWorker();
+  const { startDirectorySyncWorker } = await import("./workers/directory-sync-worker.js");
+  const directorySyncWorker = startDirectorySyncWorker();
   const sweepWorker = startSweepWorker();
   const { startDeliveryWorker } = await import("./workers/trigger-delivery-worker.js");
   const deliveryWorker = startDeliveryWorker();
@@ -411,9 +416,13 @@ async function main() {
   // Check if metrics-server is available
   checkMetricsServer().catch(() => {});
 
+  const stopBoardDelivery = startBoardDelivery();
   // Graceful shutdown
   const shutdown = async () => {
+    stopBoardDelivery();
     logger.info("Shutting down...");
+    await directorySyncWorker.close();
+    await notifyWorker.close();
     await sessionMessageWorker.close();
     // First: let go of every run this instance streams — the exec severed,
     // the lease given up now — so another instance picks them up in

@@ -8,4 +8,5 @@ node
 python
 go
 rust
+dotnet
 full

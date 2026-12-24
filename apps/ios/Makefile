@@ -5,7 +5,7 @@ SIM ?= iPhone 17 Pro
 DD  ?= build/DerivedData
 ARCHIVE ?= build/Optio.xcarchive
 EXPORT ?= build/export
-BUILD_NUMBER ?= 2
+BUILD_NUMBER ?= 14
 RELEASE_DD ?= build/Release
 PROVISIONING_FLAGS ?= -allowProvisioningUpdates
 # Resolve the device by UDID: names repeat across installed runtimes, and a booted device wins.

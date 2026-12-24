@@ -213,7 +213,9 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
     const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
     expect(params).toContain("ws-A");
     // Anyone can create a workspace and be its admin: that is not enough.
-    expect(text.toLowerCase()).not.toContain("workspace_id is null");
+    expect(text.toLowerCase()).toContain("oa.workspace_id = $");
+    expect(text.toLowerCase()).not.toContain("or oa.workspace_id is null");
+    expect(text.toLowerCase()).toContain("not (oa.workspace_id is null and");
   });
 
   it("lets a deployment admin additionally see the deployment's own actions", async () => {
@@ -231,7 +233,7 @@ describe("GET /api/activity — workspace isolation & param whitelisting", () =>
 
     const { text, params } = compile(mockDbExecute.mock.calls[0][0]);
     expect(params).toContain("ws-A");
-    expect(text.toLowerCase()).toContain("workspace_id is null");
+    expect(text.toLowerCase()).toContain("or oa.workspace_id is null");
   });
 
   it("does not leak another workspace's data: bound workspace is the caller's", async () => {

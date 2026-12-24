@@ -249,7 +249,10 @@ const INTERNAL_NAME_SUFFIXES = [".internal", ".local", ".localdomain", ".home.ar
 
 /** Lower-cased, without trailing dots or IPv6 brackets. */
 export function normalizeHostname(hostname: string): string {
-  let host = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  let host = hostname.trim().toLowerCase();
+  let end = host.length;
+  while (end > 0 && host[end - 1] === ".") end--;
+  host = host.slice(0, end);
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   return host;
 }

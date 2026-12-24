@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import { api } from "@/lib/api-client";
 import { ConnectedSummary } from "@/components/connections/connected-summary";
 import type { WorkSettings } from "@optio/shared";
@@ -14,10 +13,8 @@ import { LogViewer } from "@/components/log-viewer";
 import { useAgentLiveLogs, useAgentTurnLogs } from "@/hooks/use-agent-logs";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import {
-  ArrowLeft,
   DollarSign,
   Server,
-  Send,
   Pause,
   Play,
   RotateCcw,
@@ -31,9 +28,10 @@ import {
 } from "lucide-react";
 import { RunsAsBadge } from "@/components/runs-as-badge";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { DetailHeader } from "@/components/detail-header";
+import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import { Segmented } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
+import { ChatTab, type Message } from "@/components/work-detail/agent-chat-tab";
 import { inputClass } from "@/components/ui/input";
 import { AgentIcon } from "@/components/brand-icon";
 import { ManagedBanner } from "@/components/ui/managed-banner";
@@ -63,17 +61,6 @@ interface Agent {
   repoId?: string | null;
   settings?: WorkSettings | null;
   podSecrets?: string[] | null;
-}
-
-interface Message {
-  id: string;
-  senderType: string;
-  senderName: string | null;
-  body: string;
-  broadcasted: boolean;
-  receivedAt: string;
-  processedAt: string | null;
-  turnId: string | null;
 }
 
 interface Turn {
@@ -229,103 +216,54 @@ export default function AgentDetailPage() {
   }
 
   return (
-    <>
-      <DetailHeader
-        icon={
-          <AgentAvatar
-            origin={{ spawnedBy: "optio" }}
-            runtime={agent.agentRuntime}
-            className="h-8 w-8"
-          />
-        }
-        title={agent.name}
-        subtitle={
-          <Link
-            href="/work?view=agents"
-            className="inline-flex items-center gap-1 hover:text-primary"
-          >
-            <ArrowLeft className="w-3 h-3" />
-            Work
-          </Link>
-        }
-        state={agent.state}
-        extraBadges={
-          <>
-            <span className="text-sm text-text-muted font-mono">@{agent.slug}</span>
-            <RunsAsBadge ownerUserId={agent.ownerUserId} ownerName={agent.ownerName} />
-            <ManagedChip managedBy={agent.managedBy} size="sm" />
-          </>
-        }
-        metaItems={[
-          <>
-            <AgentIcon runtime={agent.agentRuntime} className="w-3 h-3" />
-            {agent.agentRuntime}
-          </>,
-          <>
-            <Server className="w-3 h-3" />
-            <span className="capitalize">{agent.podLifecycle}</span>
-          </>,
-          <>
-            <DollarSign className="w-3 h-3" />${Number(agent.totalCostUsd ?? 0).toFixed(4)} lifetime
-          </>,
-          ...(inbox.pending > 0
-            ? [
-                <span key="inbox" className="text-warning flex items-center gap-1">
-                  <Inbox className="w-3 h-3" /> {inbox.pending} pending
-                </span>,
-              ]
-            : []),
-          ...(agent.consecutiveFailures > 0
-            ? [
-                <span key="failures" className="text-error">
-                  {agent.consecutiveFailures} consecutive failures
-                </span>,
-              ]
-            : []),
-        ]}
-        rightSlot={
-          <>
-            {agent.state === "paused" || agent.state === "failed" ? (
-              <Button variant="secondary" size="sm" onClick={() => control("resume")}>
-                <Play /> Resume
-              </Button>
-            ) : agent.state !== "archived" ? (
-              <Button variant="secondary" size="sm" onClick={() => control("pause")}>
-                <Pause /> Pause
-              </Button>
-            ) : null}
-            <Button variant="secondary" size="sm" onClick={() => control("restart")}>
-              <RotateCcw /> Restart
-            </Button>
-            {agent.state !== "archived" ? (
-              <Button variant="secondary" size="sm" onClick={() => control("archive")}>
-                <Archive /> Archive
-              </Button>
-            ) : null}
-            <Button variant="danger" size="sm" onClick={remove}>
-              <Trash2 /> Delete
-            </Button>
-          </>
-        }
-      />
-      {agent.managedBy && (
-        <ManagedBanner managedBy={agent.managedBy} resourceId={agent.id} className="mx-6 mt-4" />
-      )}
-
-      <div className="page-column py-6">
-        {agent.description ? (
-          <p className="text-sm text-text-muted mb-4">{agent.description}</p>
-        ) : null}
-
-        {agent.lastFailureReason ? (
-          <div className="text-xs text-error bg-error/5 border border-error/30 rounded-md px-3 py-2 mb-4">
-            Last failure: {agent.lastFailureReason}
-          </div>
-        ) : null}
-
+    <RunWorkspace
+      backHref="/work?view=agents"
+      icon={
+        <AgentAvatar
+          origin={{ spawnedBy: "optio" }}
+          runtime={agent.agentRuntime}
+          className="h-8 w-8"
+        />
+      }
+      title={agent.name}
+      state={agent.state}
+      extraBadges={
+        <>
+          <span className="text-sm text-text-muted font-mono">@{agent.slug}</span>
+          <RunsAsBadge ownerUserId={agent.ownerUserId} ownerName={agent.ownerName} />
+          <ManagedChip managedBy={agent.managedBy} size="sm" />
+        </>
+      }
+      metaItems={[
+        <>
+          <AgentIcon runtime={agent.agentRuntime} className="w-3 h-3" />
+          {agent.agentRuntime}
+        </>,
+        <>
+          <Server className="w-3 h-3" />
+          <span className="capitalize">{agent.podLifecycle}</span>
+        </>,
+        <>
+          <DollarSign className="w-3 h-3" />${Number(agent.totalCostUsd ?? 0).toFixed(4)} lifetime
+        </>,
+        ...(inbox.pending > 0
+          ? [
+              <span key="inbox" className="text-warning flex items-center gap-1">
+                <Inbox className="w-3 h-3" /> {inbox.pending} pending
+              </span>,
+            ]
+          : []),
+        ...(agent.consecutiveFailures > 0
+          ? [
+              <span key="failures" className="text-error">
+                {agent.consecutiveFailures} consecutive failures
+              </span>,
+            ]
+          : []),
+      ]}
+      views={
         <Segmented
-          className="mb-4"
-          size="md"
+          size="sm"
           surface="card"
           aria-label="Agent view"
           value={tab}
@@ -336,6 +274,52 @@ export default function AgentDetailPage() {
             { value: "config", label: "Config" },
           ]}
         />
+      }
+      rightSlot={
+        <>
+          {agent.state === "paused" || agent.state === "failed" ? (
+            <Button variant="secondary" size="sm" onClick={() => control("resume")}>
+              <Play /> Resume
+            </Button>
+          ) : agent.state !== "archived" ? (
+            <Button variant="secondary" size="sm" onClick={() => control("pause")}>
+              <Pause /> Pause
+            </Button>
+          ) : null}
+          <Button variant="secondary" size="sm" onClick={() => control("restart")}>
+            <RotateCcw /> Restart
+          </Button>
+          {agent.state !== "archived" ? (
+            <Button variant="secondary" size="sm" onClick={() => control("archive")}>
+              <Archive /> Archive
+            </Button>
+          ) : null}
+          <Button variant="danger" size="sm" onClick={remove}>
+            <Trash2 /> Delete
+          </Button>
+        </>
+      }
+    >
+      {agent.managedBy && (
+        <ManagedBanner managedBy={agent.managedBy} resourceId={agent.id} className="mx-6 mt-4" />
+      )}
+
+      <div
+        className={
+          tab === "chat" ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1 overflow-y-auto p-4"
+        }
+      >
+        {agent.description ? (
+          <p className="truncate px-3 py-1 text-xs text-text-muted" title={agent.description}>
+            {agent.description}
+          </p>
+        ) : null}
+
+        {agent.lastFailureReason ? (
+          <div className="text-xs text-error bg-error/5 border border-error/30 rounded-md px-3 py-2 mb-4">
+            Last failure: {agent.lastFailureReason}
+          </div>
+        ) : null}
 
         {tab === "chat" ? (
           <ChatTab
@@ -355,112 +339,7 @@ export default function AgentDetailPage() {
 
         {tab === "config" ? <ConfigTab agent={agent} refresh={refreshAgent} /> : null}
       </div>
-    </>
-  );
-}
-
-function ChatTab({
-  agent,
-  messages,
-  liveLogs,
-  draft,
-  setDraft,
-  submitMessage,
-  sending,
-}: {
-  agent: Agent;
-  messages: Message[];
-  liveLogs: ReturnType<typeof useAgentLiveLogs>;
-  draft: string;
-  setDraft: (v: string) => void;
-  submitMessage: () => void;
-  sending: boolean;
-}) {
-  const reversedMessages = [...messages].reverse();
-
-  return (
-    <div className="grid lg:grid-cols-2 gap-4">
-      {/* Messages column */}
-      <div className="flex flex-col h-[min(640px,75dvh)] border border-border/70 rounded-xl bg-bg-card/40 overflow-hidden">
-        <div className="px-4 py-3 border-b border-border/70 text-xs font-semibold text-text-muted flex items-center gap-2">
-          <Inbox className="w-3.5 h-3.5" /> Inbox
-        </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3">
-          {reversedMessages.length === 0 ? (
-            <div className="text-text-muted text-sm">
-              No messages yet. Send one below to wake the agent.
-            </div>
-          ) : (
-            reversedMessages.map((m) => (
-              <div
-                key={m.id}
-                className={cn(
-                  "rounded-xl px-4 py-3 text-sm border",
-                  m.senderType === "user"
-                    ? "bg-primary/10 border-primary/20"
-                    : m.senderType === "agent"
-                      ? "bg-bg border-border"
-                      : "bg-bg border-border/50 italic text-text-muted",
-                )}
-              >
-                <div className="flex items-center gap-2 text-xs text-text-muted mb-1">
-                  <span className="font-mono">
-                    {m.senderType}:{m.senderName ?? "unknown"}
-                  </span>
-                  {m.broadcasted ? (
-                    <span className="px-1.5 py-0.5 rounded bg-warning/20 text-warning text-[10px]">
-                      broadcast
-                    </span>
-                  ) : null}
-                  <span className="ml-auto">{formatRelativeTime(m.receivedAt)}</span>
-                </div>
-                <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                  {m.body}
-                </div>
-                {m.processedAt ? (
-                  <div className="text-[10px] text-text-muted/70 mt-1">
-                    Processed {formatRelativeTime(m.processedAt)}
-                  </div>
-                ) : (
-                  <div className="text-[10px] text-warning mt-1">Pending</div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-        <div className="border-t border-border p-3">
-          <textarea
-            className={inputClass({ className: "min-h-[60px]" })}
-            placeholder={`Message ${agent.name}…`}
-            value={draft}
-            disabled={agent.state === "archived"}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                submitMessage();
-              }
-            }}
-          />
-          <div className="flex items-center justify-between mt-2">
-            <div className="text-[11px] text-text-muted">⌘/Ctrl+Enter to send</div>
-            <Button
-              size="sm"
-              onClick={submitMessage}
-              disabled={sending || !draft.trim() || agent.state === "archived"}
-            >
-              {sending ? <Loader2 className="animate-spin" /> : <Send />}
-              Send
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* Live activity — same widget Tasks / Jobs / Reviews use */}
-      <div className="h-[640px] flex flex-col">
-        <LogViewer externalLogs={liveLogs} />
-      </div>
-    </div>
+    </RunWorkspace>
   );
 }
 

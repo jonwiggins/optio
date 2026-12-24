@@ -1,4 +1,4 @@
-import { parseRepoUrl } from "@optio/shared";
+import { parseRepoUrl, type GitPlatformType } from "@optio/shared";
 import { getGitPlatformForRepo } from "./git-token-service.js";
 import { logger } from "../logger.js";
 
@@ -12,14 +12,17 @@ interface DetectedConfig {
  * Detect the appropriate image preset and test command by checking
  * the git platform API for files in the repo root.
  */
-export async function detectRepoConfig(repoUrl: string): Promise<DetectedConfig> {
+export async function detectRepoConfig(
+  repoUrl: string,
+  context: { workspaceId?: string | null; platformHint?: GitPlatformType } = {},
+): Promise<DetectedConfig> {
   const ri = parseRepoUrl(repoUrl);
   if (!ri) return { imagePreset: "base", languages: [] };
 
   try {
     // The repo as its platform reads it (a self-hosted GitLab's subgroups and
     // API base), not the URL's guess.
-    const { platform, ri } = await getGitPlatformForRepo(repoUrl, { server: true });
+    const { platform, ri } = await getGitPlatformForRepo(repoUrl, { server: true, ...context });
     const files = await platform.listRepoContents(ri);
     const fileNames = new Set(files.map((f) => f.name));
 
@@ -30,6 +33,15 @@ export async function detectRepoConfig(repoUrl: string): Promise<DetectedConfig>
     if (fileNames.has("Cargo.toml")) {
       languages.push("rust");
       testCommand = testCommand ?? "cargo test";
+    }
+    // Before package.json: a .NET repo's package.json is usually its front end
+    // or commit tooling, and its tests are `dotnet test`.
+    if (
+      fileNames.has("global.json") ||
+      [...fileNames].some((name) => /\.(?:sln|slnx|csproj|fsproj)$/.test(name))
+    ) {
+      languages.push("dotnet");
+      testCommand = testCommand ?? "dotnet test";
     }
     if (fileNames.has("package.json")) {
       languages.push("node");
@@ -61,7 +73,11 @@ export async function detectRepoConfig(repoUrl: string): Promise<DetectedConfig>
 
     // Choose image preset
     let imagePreset = "base";
-    if (languages.length > 1) {
+    if (languages.includes("dotnet") && languages.every((l) => l === "dotnet" || l === "node")) {
+      // .NET, alone or with Node: the full image has no .NET, and the dotnet
+      // image has the base image's Node.
+      imagePreset = "dotnet";
+    } else if (languages.length > 1) {
       imagePreset = "full";
     } else if (languages.includes("rust")) {
       imagePreset = "rust";

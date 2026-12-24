@@ -69,7 +69,20 @@ test("opens a child from the session tree, keeps its parent visible, and restore
       .getByRole("button", { name: "Subagents 2", exact: true })
       .filter({ visible: true });
     // The rail disclosure and toolbar button both announce their count.
-    await rail.first().click();
+    const disclosure = rail.first();
+    const parent = page
+      .locator(`[data-terminal-id="${session.id}"]`)
+      .filter({ visible: true })
+      .first();
+    const row = (await parent.boundingBox())!;
+    const toggle = (await disclosure.boundingBox())!;
+    expect(toggle.y).toBeGreaterThanOrEqual(row.y);
+    expect(toggle.y + toggle.height).toBeLessThanOrEqual(row.y + row.height);
+    await disclosure.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await disclosure.press("Space");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await disclosure.click();
     await page.getByRole("button", { name: /Check the colors/ }).click();
     const pane = page.getByRole("complementary", { name: "Subagent details" });
     await expect(pane).toContainText("Check the colors result");

@@ -1058,6 +1058,104 @@
       "when": 1797219217000,
       "tag": "1797219217_repo_pod_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797219218000,
+      "tag": "1797219218_mcp_server_http_transport",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1797223002000,
+      "tag": "1797223002_audit_trail",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797223003000,
+      "tag": "1797223003_auto_merge_confirmation",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1797223004000,
+      "tag": "1797223004_review_depth",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1797223005000,
+      "tag": "1797223005_mentions",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1797223006000,
+      "tag": "1797223006_ticket_round_trip",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1797721000000,
+      "tag": "1797721000_agent_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1797721001000,
+      "tag": "1797721001_run_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1797800101000,
+      "tag": "1797800101_sign_in_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1797800102000,
+      "tag": "1797800102_directory_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1797800103000,
+      "tag": "1797800103_scim",
+      "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1797800104000,
+      "tag": "1797800104_notify_email",
+      "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1797800105000,
+      "tag": "1797800105_notify_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1797842500000,
+      "tag": "1797842500_pr_review_seen_id",
+      "breakpoints": true
     }
   ]
 }

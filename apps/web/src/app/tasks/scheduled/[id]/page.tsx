@@ -260,6 +260,7 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
   return (
     <>
       <DetailHeader
+        switchWork
         icon={
           <AgentAvatar
             runtime={config.agentType ?? "claude-code"}

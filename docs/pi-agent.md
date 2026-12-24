@@ -2,7 +2,7 @@
 
 Optio runs [Pi](https://github.com/earendil-works/pi) in pods for Repo Tasks,
 Jobs, persistent agents, interactive agent sessions, and PR reviews. The base
-agent image installs `@earendil-works/pi-coding-agent@1.4.0`; custom images must
+agent image installs `@earendil-works/pi-coding-agent@1.10.0`; custom images must
 include the same version. Pi requires Node.js 22.19 or newer.
 
 Choose **Pi** in the Work form's Who section. Add or select an Anthropic,

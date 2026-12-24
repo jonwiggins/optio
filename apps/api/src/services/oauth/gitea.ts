@@ -1,4 +1,4 @@
-import type { GiteaSettings, OidcSettings } from "@optio/shared";
+import { stripTrailingSlashes, type GiteaSettings, type OidcSettings } from "@optio/shared";
 import { GenericOIDCProvider, type OidcClientConfig } from "./oidc.js";
 
 /**
@@ -19,7 +19,7 @@ import { GenericOIDCProvider, type OidcClientConfig } from "./oidc.js";
 /** The OIDC settings a Gitea / Forgejo server signs in with. */
 export function giteaOidcSettings(settings: GiteaSettings): OidcSettings {
   return {
-    issuerUrl: settings.baseUrl.trim().replace(/\/+$/, ""),
+    issuerUrl: stripTrailingSlashes(settings.baseUrl.trim()),
     scopes: settings.scopes?.trim() || "openid profile email groups",
     groupsClaim: "groups",
     usernameClaim: "preferred_username",

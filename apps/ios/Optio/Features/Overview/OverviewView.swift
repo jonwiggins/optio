@@ -14,6 +14,7 @@ struct OverviewView: View {
     @State private var model = OverviewModel()
     @State private var feed: WorkFeedModel?
     @State private var showNew = false
+    @State private var refreshing = false
 
     var body: some View {
         NavigationStack {
@@ -31,7 +32,7 @@ struct OverviewView: View {
                         }
                         .listStyle(.insetGrouped)
                     }
-                } else if model.isFirstRun {
+                } else if model.isFirstRun, model.error == nil, let feed, !feed.loading, feed.error == nil, feed.rows.isEmpty {
                     welcome
                 } else {
                     content
@@ -49,7 +50,12 @@ struct OverviewView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     AskOptioButton()
-                    Button { Task { await refreshAll() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    Button { Task { await refreshAll() } } label: {
+                        if refreshing { ProgressView().controlSize(.small) }
+                        else { Label("Refresh", systemImage: "arrow.clockwise") }
+                    }
+                    .accessibilityLabel(refreshing ? "Refreshing" : "Refresh")
+                    .disabled(refreshing)
                     // Viewers are read-only: no "+" (Android hides it too).
                     if session.canCreateWork {
                         Button { showNew = true } label: { Label("New work", systemImage: "plus") }
@@ -73,6 +79,9 @@ struct OverviewView: View {
 
     /// The header's refresh button: dashboard data, the feed and (fresh) usage at once.
     private func refreshAll() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         async let dash: Void = model.refresh(api: api)
         async let rows: Void = feed?.refresh() ?? ()
         async let limits: Bool = usage.refreshFresh()
@@ -158,11 +167,11 @@ struct OverviewView: View {
 
     private var counts: WorkCounts { feed?.counts ?? WorkCounts() }
 
-    /// "N running · N waiting for you · N need you · N recurring" (the web's page subtitle).
+    /// "N running · N waiting · N need you · N recurring" (the web's page subtitle).
     private var subtitleText: String {
         let c = counts
         var s = "\(c.running) running"
-        if c.waiting > 0 { s += " · \(c.waiting) waiting for you" }
+        if c.waiting > 0 { s += " · \(c.waiting) waiting" }
         if c.needsYou > 0 { s += " · \(c.needsYou) need\(c.needsYou == 1 ? "s" : "") you" }
         if c.recurring > 0 { s += " · \(c.recurring) recurring" }
         return s
@@ -175,7 +184,7 @@ struct OverviewView: View {
             Text("\(c.running) running").contentTransition(.numericText())
             if c.waiting > 0 {
                 Text("·").foregroundStyle(.tertiary)
-                Text("\(c.waiting) waiting for you").foregroundStyle(Tone.success.textStyle)
+                Text("\(c.waiting) waiting").foregroundStyle(Tone.success.textStyle)
             }
             if c.needsYou > 0 {
                 Text("·").foregroundStyle(.tertiary)

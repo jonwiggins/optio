@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The "Work" tab: All · Reviews · Inbox, matching the web's top-level Work /
+/// The "Work" tab: All · Reviews · Inbox · Message board, matching the web's top-level Work /
 /// Reviews / Inbox entries. One title; the section switcher lives under it and
 /// each section owns its own list → detail flow. The per-kind detail screens
 /// (task, job run, agent, local terminal, pod session) are destinations of
@@ -13,7 +13,7 @@ import SwiftUI
 /// half of the screen so the seam between them is the Duo's fold. Folding and
 /// unfolding switches shape without changing what is open.
 struct WorkHubView: View {
-    enum Section: String, CaseIterable { case all, reviews, inbox }
+    enum Section: String, CaseIterable { case all, reviews, inbox, motePost }
     @State private var section: Section = .all
     @State private var path = NavigationPath()
     @State private var workspace = WorkspaceModel()
@@ -76,7 +76,7 @@ struct WorkHubView: View {
     private var hub: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox")], selection: $section)
+                HubSwitcher(options: [(Section.all, "All"), (.reviews, "Reviews"), (.inbox, "Inbox"), (.motePost, "Message board")], selection: $section)
                 Group {
                     switch section {
                     case .all:
@@ -88,6 +88,7 @@ struct WorkHubView: View {
                         )
                     case .reviews: ReviewsListView()
                     case .inbox: IssuesListView()
+                    case .motePost: MotePostView()
                     }
                 }
                 .id(section)
@@ -134,20 +135,20 @@ struct WorkHubView: View {
                 seam
                 WorkspacePlaceholder()
             }
-            ForEach(layout.panes, id: \.self) { index in
-                if workspace.panes.indices.contains(index) {
-                    let pane = workspace.panes[index]
-                    if index != layout.panes.first || layout.list != nil { seam }
-                    WorkspacePaneView(
-                        pane: pane,
-                        workspace: workspace,
-                        paired: layout.panes.count > 1,
-                        narrow: layout.paneWidth < 440,
-                        showsListToggle: layout.list == nil && index == layout.panes.first
-                    )
-                    .frame(width: max(layout.paneWidth - (index != layout.panes.first || layout.list != nil ? 0.5 : 0), 0))
-                    .id(pane.id)
-                }
+            // A pane can move from right to left when its neighbour closes.
+            // Keep its NavigationStack and session connection alive across that move.
+            let visible = layout.panes.compactMap { workspace.panes.indices.contains($0) ? workspace.panes[$0] : nil }
+            ForEach(visible) { pane in
+                let hasSeam = pane.id != visible.first?.id || layout.list != nil
+                if hasSeam { seam }
+                WorkspacePaneView(
+                    pane: pane,
+                    workspace: workspace,
+                    paired: visible.count > 1,
+                    narrow: layout.paneWidth < 440,
+                    showsListToggle: !hasSeam
+                )
+                .frame(width: max(layout.paneWidth - (hasSeam ? 0.5 : 0), 0))
             }
         }
     }
@@ -194,10 +195,17 @@ struct WorkHubView: View {
         case .work: .all
         case .reviews: .reviews
         case .inbox: .inbox
+        case .motePost: .motePost
         default: nil
         }
         guard let mapped else { return }
+        if pending == .motePost { path = NavigationPath() }
         section = mapped
+        if pending == .work, router.pendingWorkView != nil {
+            // A counter opens the list even when a detail or two panes were left open.
+            if spacious { workspace.listShown = true }
+            else { path = NavigationPath() }
+        }
         router.pendingSection = nil
         consumeDetail()
         consumeCreated()

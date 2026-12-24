@@ -324,6 +324,7 @@ export async function analyticsRoutes(rawApp: FastifyInstance) {
       FROM ${costRows}
       JOIN repo_avgs ra ON tasks.repo_url = ra.repo_url
       WHERE tasks.cost_usd IS NOT NULL
+        AND ra.avg_cost <> 0
         AND CAST(tasks.cost_usd AS NUMERIC) >= ra.avg_cost * 3
         ${dateFilter}
         ${repoFilter}

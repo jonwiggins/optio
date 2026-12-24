@@ -11,6 +11,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { getSession, listSessionChatEvents } from "../services/interactive-session-service.js";
 import { logger } from "../logger.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import { authenticateWs } from "./ws-auth.js";
 import { requireWsRole } from "./ws-authz.js";
 import { acceptWs, serializeWsInput } from "./ws-connection.js";
@@ -85,7 +86,8 @@ export async function sessionChatWs(app: FastifyInstance) {
     if (session.agentRuntime) {
       const { attachHarnessChat } = await import("./harness-session-chat.js");
       const mayInput = watchSessionAccess("pod", session, user, socket);
-      await attachHarnessChat(socket, conn, sessionId, mayInput);
+      const isOwner = session.userId === (isAuthDisabled() ? null : user.id);
+      await attachHarnessChat(socket, conn, sessionId, mayInput, undefined, isOwner);
       return;
     }
     if (!session.podId) return reject("Session has no pod assigned");

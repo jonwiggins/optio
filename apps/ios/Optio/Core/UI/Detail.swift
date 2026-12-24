@@ -99,7 +99,7 @@ struct MessageBubble: View {
 
     var body: some View {
         VStack(alignment: role == .user ? .trailing : .leading, spacing: 3) {
-            Text(LocalizedStringKey(text))
+            Text(ChatMarkdownInline.attributed(text))
                 .font(role == .system ? .footnote : .body)
                 .foregroundStyle(role == .system ? AnyShapeStyle(AppTheme.secondaryText) : AnyShapeStyle(.primary))
                 .textSelection(.enabled)

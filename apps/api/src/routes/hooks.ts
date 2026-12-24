@@ -26,6 +26,7 @@ import {
   rawBodyOf,
   safeEqualHex,
   verifyTriggerSecret,
+  TriggerSecretBusyError,
 } from "../utils/webhook-signature.js";
 import { logger } from "../logger.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
@@ -325,6 +326,7 @@ export async function hookRoutes(rawApp: FastifyInstance) {
           body: webhookBodySchema,
           response: {
             202: SelfSecretAcceptedResponseSchema,
+            503: ErrorResponseSchema,
             401: ErrorResponseSchema,
             404: ErrorResponseSchema,
           },
@@ -344,8 +346,16 @@ export async function hookRoutes(rawApp: FastifyInstance) {
           );
           return reply.status(401).send({ error: `${receiver.name} trigger has no secret` });
         }
-        if (!verifyTriggerSecret(presentedSecret(req.headers), secret)) {
-          return reply.status(401).send({ error: "Invalid or missing X-Optio-Secret" });
+        try {
+          if (!(await verifyTriggerSecret(presentedSecret(req.headers), secret))) {
+            return reply.status(401).send({ error: "Invalid or missing X-Optio-Secret" });
+          }
+        } catch (error) {
+          if (error instanceof TriggerSecretBusyError) {
+            reply.header("Retry-After", "2");
+            return reply.status(503).send({ error: error.message });
+          }
+          throw error;
         }
 
         const event = receiver.normalize(req.body);

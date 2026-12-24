@@ -24,7 +24,7 @@
  * | `PI_OFFLINE`, `PI_TELEMETRY`, `PI_SKIP_VERSION_CHECK` | pi 1.4.0 (`pi --help`)         |
  * | `GEMINI_TELEMETRY_ENABLED`                 | Gemini CLI 0.66 (already off by default)  |
  * | `GH_NO_UPDATE_NOTIFIER`, `GH_NO_EXTENSION_UPDATE_NOTIFIER`, `GH_TELEMETRY` | gh (`gh help environment`) |
- * | `GLAB_CHECK_UPDATE`, `GLAB_SEND_TELEMETRY` | glab 1.91.0 (`glab help`, README)         |
+ * | `GLAB_CHECK_UPDATE`, `GLAB_SEND_TELEMETRY` | glab 1.140.0 (`glab config` docs)         |
  * | `npm_config_update_notifier`               | npm 12 and pnpm 10 (`update-notifier`)    |
  *
  * Not covered by an environment variable: Codex (`config.toml`), Gemini CLI's

@@ -88,7 +88,13 @@ export async function finishSessionTurn(id: string, completed: boolean) {
   try {
     await db
       .update(sessionChatTurns)
-      .set({ state: completed ? "completed" : "interrupted", finishedAt: new Date(), prompt: null })
+      .set({
+        state: completed
+          ? sql`case when ${sessionChatTurns.finishedAt} is null then 'completed' else 'interrupted' end`
+          : "interrupted",
+        finishedAt: new Date(),
+        prompt: null,
+      })
       .where(and(eq(sessionChatTurns.id, id), eq(sessionChatTurns.state, "running")));
   } finally {
     await dropTurnLease(id);
@@ -115,6 +121,17 @@ export async function recoverSessionTurns(): Promise<number> {
   for (const row of rows) {
     const { expireSessionApprovals } = await import("./session-tool-approval.js");
     await expireSessionApprovals(row.id);
+    // Detach viewers on surviving replicas and stop the orphan by its
+    // unique run directory. Never start a pod or replay an interrupted prompt.
+    const { stopOrphanTerminal } = await import("./agent-terminal.js");
+    await stopOrphanTerminal(row.session_id, row.id).catch(() =>
+      logger.warn({ turnId: row.id }, "Unable to stop orphaned terminal"),
+    );
+    broadcastSessionChat(row.session_id, {
+      type: "agent_terminal",
+      turnId: row.id,
+      state: "ended",
+    });
     broadcastSessionChat(row.session_id, { type: "status", status: "idle", recovery: "resumable" });
   }
   if (rows.length > 0) logger.info({ settled: rows.length }, "Settled orphaned chat turns");

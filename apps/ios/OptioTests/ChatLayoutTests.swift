@@ -30,7 +30,7 @@ final class ChatLayoutTests: XCTestCase {
         let model = SessionChatModel(sessionId: "preview", api: APIClient())
         model.handle(.json(["type": "history_done", "count": 0]))
         model.handle(.json(["type": "status", "status": "ready"]))
-        let frame = try XCTUnwrap(model.prepareSend("Can you check why the build is failing?\nPlease keep the fix small."))
+        let frame = try XCTUnwrap(model.prepareSend("/goal Get CI green using $triage-ci.\nPlease keep the fix small."))
         try await capture(SessionChatView(chat: model, modelConfig: nil), name: "sending", dark: false)
         model.handle(.json(["type": "user_message", "requestId": frame["requestId"]!, "content": frame["content"]!]))
         model.handle(.json(["type": "status", "status": "executing"]))

@@ -1,3 +1,7 @@
+import { notifyRoutes } from "./routes/notify.js";
+import { notifyDeliveryRoutes } from "./routes/notify-delivery.js";
+import { scimRoutes } from "./routes/scim.js";
+import { directorySyncRoutes } from "./routes/directory-sync.js";
 import { sessionRecoveryRoutes } from "./routes/session-recovery.js";
 import { sessionSharingRoutes } from "./routes/session-sharing.js";
 import { assertMinOpenSSL } from "./openssl-check.js";
@@ -25,11 +29,17 @@ import { modelProviderRoutes } from "./routes/model-providers.js";
 import { agentCredentialRoutes } from "./routes/agent-credentials.js";
 import { workDefaultsRoutes } from "./routes/work-defaults.js";
 import { ticketRoutes } from "./routes/tickets.js";
+import { ticketRoundTripRoutes } from "./routes/ticket-round-trip.js";
 import { setupRoutes } from "./routes/setup.js";
 import { authRoutes } from "./routes/auth.js";
 import { signInRoutes } from "./routes/sign-in.js";
 import { deploymentSettingsRoutes } from "./routes/deployment-settings.js";
 import { userCredentialRoutes } from "./routes/user-credentials.js";
+import { agentWorkRoutes, refuseStartsWhilePaused } from "./routes/agent-work.js";
+import { credentialUseRoutes } from "./routes/credential-use.js";
+import { agentPolicyRoutes } from "./routes/agent-policy.js";
+
+import { gitlabBotRoutes } from "./routes/gitlab-bot.js"; // @-mentions (docs/gitlab-bot.md)
 import { configRoutes } from "./routes/config.js";
 import { resumeRoutes } from "./routes/resume.js";
 import { promptTemplateRoutes } from "./routes/prompt-templates.js";
@@ -71,6 +81,7 @@ import { optioRoutes } from "./routes/optio.js";
 import { optioSettingsRoutes } from "./routes/optio-settings.js";
 import { agentOptionsRoutes } from "./routes/agent-options.js";
 import { featureRoutes } from "./routes/features.js";
+import { auditRoutes } from "./routes/audit.js";
 import { activityRoutes } from "./routes/activity.js";
 import { recentRunsRoutes } from "./routes/recent-runs.js";
 import githubAppRoutes from "./routes/github-app.js";
@@ -331,6 +342,10 @@ export async function buildServer() {
     staticCSP: true,
   });
 
+  // While a deployment admin has paused agent work, interactive starts are
+  // refused (routes/agent-work.ts). On the root instance, before the routes.
+  refuseStartsWhilePaused(app);
+
   // REST routes
   await app.register(healthRoutes);
   await app.register(taskRoutes);
@@ -339,11 +354,19 @@ export async function buildServer() {
   await app.register(agentCredentialRoutes);
   await app.register(workDefaultsRoutes);
   await app.register(ticketRoutes);
+  await app.register(ticketRoundTripRoutes);
   await app.register(setupRoutes);
   await app.register(authRoutes);
   await app.register(signInRoutes);
+  await app.register(directorySyncRoutes);
+  await app.register(scimRoutes);
   await app.register(deploymentSettingsRoutes); // Settings → Access
   await app.register(userCredentialRoutes); // Settings → Access → Sessions and API keys
+  await app.register(agentWorkRoutes); // Settings → Access → Agent work
+  await app.register(credentialUseRoutes); // Settings → Access → Credential use
+  await app.register(agentPolicyRoutes); // docs/agent-policy.md
+
+  await app.register(gitlabBotRoutes); // docs/gitlab-bot.md
   await app.register(configRoutes);
   await app.register(resumeRoutes);
   await app.register(promptTemplateRoutes);
@@ -381,11 +404,14 @@ export async function buildServer() {
   await app.register(controllerMcpRoutes);
   await app.register(sharedDirectoryRoutes);
   await app.register(notificationRoutes);
+  await app.register(notifyRoutes);
+  await app.register(notifyDeliveryRoutes);
   await app.register(optioRoutes);
   await app.register(optioSettingsRoutes);
   await app.register(agentOptionsRoutes);
   await app.register(featureRoutes); // docs/feature-lists.md
   await app.register(activityRoutes);
+  await app.register(auditRoutes);
   await app.register(recentRunsRoutes);
   await app.register(githubAppRoutes);
   await app.register(githubTokenRoutes);
