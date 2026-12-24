@@ -71,6 +71,16 @@ describe("avatars", () => {
     expect(avatars(container)).toEqual([user.avatarUrl, user.avatarUrl]);
   });
 
+  it("shows the placeholder when the picture doesn't load", () => {
+    offline(false);
+    const { container } = render(<UserMenu />);
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+    fireEvent.error(img);
+    expect(avatars(container)).toEqual([]);
+    expect(container.querySelector("svg.lucide-user")).not.toBeNull();
+  });
+
   it("offline, an outside avatar shows the placeholder: no request leaves the network", () => {
     offline(true);
     const { container } = render(<UserMenu />);
