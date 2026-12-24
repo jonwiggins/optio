@@ -67,32 +67,11 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
     await machine.getByLabel("Scripted runs").check();
     await expect(list.getByRole("listitem", { name: "Nightly changelog" })).toBeVisible();
 
-    const shots = process.env.OPTIO_E2E_SHOTS;
-    if (shots) {
-      for (const [name, width, scheme] of [
-        ["light", 1280, "light"],
-        ["dark", 1280, "dark"],
-        ["narrow", 390, "dark"],
-      ] as const) {
-        await page.emulateMedia({ colorScheme: scheme });
-        await page.evaluate((s) => {
-          document.documentElement.classList.toggle("dark", s === "dark");
-          document.documentElement.classList.toggle("light", s === "light");
-          document.documentElement.dataset.theme = s;
-        }, scheme);
-        await page.setViewportSize({ width, height: 900 });
-        await list.scrollIntoViewIfNeeded();
-        await page.screenshot({ path: `${shots}/machines-${name}.png` });
-      }
-      await page.setViewportSize({ width: 1280, height: 900 });
-    }
-
     // The same list from Work, searched on the machine.
     await page.goto("/work");
     await page.getByRole("button", { name: "On this machine" }).click({ timeout: 30_000 });
     const dialog = page.getByRole("dialog", { name: "On this machine" });
     await expect(dialog.getByRole("listitem")).toHaveCount(3);
-    if (shots) await page.screenshot({ path: `${shots}/work-dialog.png` });
     await dialog.getByRole("searchbox").fill("login");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
     await dialog.getByRole("button", { name: "Resume Fix the flaky login test" }).click();

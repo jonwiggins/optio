@@ -386,7 +386,9 @@ function MachineSection({
               )}
               <History className="w-3.5 h-3.5" />
               On this machine
-              <span className="text-text-muted/60">Claude Code and Codex sessions</span>
+              <span className="hidden text-text-muted/60 sm:inline">
+                Claude Code and Codex sessions
+              </span>
             </button>
             {sessionsOpen && (
               <div className="mt-2">
