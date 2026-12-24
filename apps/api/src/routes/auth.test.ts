@@ -1225,12 +1225,13 @@ describe("remaining sign-in and credential access boundaries", () => {
   it("checks the account against the saved domains and accounts", async () => {
     mockDomainDecision = "email_not_allowed";
     const saved = { allowedDomains: ["acme.test"], allowedEmails: ["me@gmail.com"] };
-    mockResolveProviderConfig.mockResolvedValueOnce(saved);
+    mockResolveProviderConfig.mockResolvedValue(saved);
     redisStore.set(
       "oauth_state:account-check",
       JSON.stringify({ provider: "google", browserChallenge }),
     );
     const res = await app.inject({ url: "/api/auth/google/callback?state=account-check&code=c" });
+    mockResolveProviderConfig.mockResolvedValue(null);
     expect(mockAccessDecision).toHaveBeenCalledWith(
       expect.objectContaining({ email: "attacker@elsewhere.test" }),
       expect.objectContaining(saved),
