@@ -114,6 +114,11 @@ final class APIClient: @unchecked Sendable {
     }
 
     func raw(_ method: String, _ path: String, query: [String: String?], body: (some Encodable)?) async throws -> Data {
+        try await exchange(method, path, query: query, body: body).0
+    }
+
+    /// The body and the response it came with, for the few callers that read a header.
+    func exchange(_ method: String, _ path: String, query: [String: String?], body: (some Encodable)?) async throws -> (Data, HTTPURLResponse) {
         // Tasks from a disappearing screen can outlive sign-out.
         guard let base = baseURL else { throw CancellationError() }
         var req = URLRequest(url: Self.url(base: base, path: path, query: query))
@@ -138,7 +143,7 @@ final class APIClient: @unchecked Sendable {
             if http.statusCode == 401 { onUnauthorized?() }
             throw APIError(status: http.statusCode, message: Self.errorMessage(from: data) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode), body: data)
         }
-        return data
+        return (data, http)
     }
 
     func applyHeaders(_ req: inout URLRequest) {

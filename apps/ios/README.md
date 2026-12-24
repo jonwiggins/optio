@@ -74,10 +74,22 @@ are declared beside the feature that uses them, as `extension APIClient` methods
 
 ## Signing in
 
-The app authenticates with a Personal Access Token (`optio_pat_*`), sent as a
-bearer header on HTTP and in the `Sec-WebSocket-Protocol` slot on WebSockets,
-exactly like the CLI. Create one under Settings → API keys in the web UI, or run
-`optio login` and copy it from `~/.config/optio/credentials.json`.
+Enter the server's address and the app offers the sign-in methods that server has
+turned on: Google, GitHub, GitLab, OpenID Connect and the rest open in the system's
+browser sheet, LDAP asks for a username and password, and an API key (Settings → API
+keys in the web UI) always works. A server with sign-in disabled just connects.
+
+Browser sign-in is the PKCE flow `optio login` uses (`POST /api/auth/cli/start`,
+`/api/auth/cli/token`), ending at `optio://auth/callback`. Either way the app keeps a
+personal key (`optio_pat_*`) in the Keychain, named after the device and revocable
+under Settings → API keys, and sends it as a bearer header on HTTP and in the
+`Sec-WebSocket-Protocol` slot on WebSockets.
+
+Google and others only return to HTTPS or `localhost`. When the server's registered
+callback is a `localhost` address, the app listens on that port on the phone's
+loopback interface while the sheet is open and hands the callback to the real server
+(`CallbackRelay`), so a server on your own Mac needs no extra setup. This needs a
+port of 1024 or higher.
 
 Server URL examples:
 

@@ -159,6 +159,9 @@ async function proxyRequest(request: NextRequest) {
     // Build a clean response — don't forward Set-Cookie or other sensitive
     // headers from the API that could conflict with the web origin.
     const responseHeaders = new Headers();
+    // This proxy signs requests in with the browser's cookie only. A native app
+    // given the web's address instead of the API's learns so from this header.
+    responseHeaders.set("x-optio-web-proxy", "1");
     const safeResponseHeaders = ["content-type", "content-length", "cache-control", "etag"];
     if (isMcp) safeResponseHeaders.push("www-authenticate", "allow", "mcp-protocol-version");
     for (const name of safeResponseHeaders) {
