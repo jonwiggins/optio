@@ -93,6 +93,8 @@ export interface ResolvedProviderConfig {
   clientId: string;
   clientSecret: string;
   allowedDomains: string[];
+  /** Google: the accounts that may sign in whatever their domain. */
+  allowedEmails?: string[];
   source: "database" | "environment";
   displayName?: string;
   settings?: AnySignInSettings;
@@ -109,6 +111,8 @@ export interface SignInProviderView {
   clientId: string | null;
   hasClientSecret: boolean;
   allowedDomains: string[];
+  /** Google: the accounts that may sign in whatever their domain. */
+  allowedEmails: string[];
   /** The redirect URI to register with the provider. */
   callbackUrl: string | null;
   metadataUrl?: string | null;
@@ -157,6 +161,35 @@ function openSecret(row: ConfigRow): string | null {
   );
 }
 
+/** What a Google row keeps in `settings`, beside its client and allowed domains. */
+interface GoogleSignInSettings {
+  allowedEmails?: string[];
+}
+
+/** The accounts a stored Google sign-in names; other providers have no such list. */
+function storedEmails(row: ConfigRow | null | undefined): string[] {
+  if (row?.provider !== "google") return [];
+  return (row.settings as GoogleSignInSettings | null)?.allowedEmails ?? [];
+}
+
+const MAX_ALLOWED_EMAILS = 100;
+
+function normalizeAllowedEmails(emails: string[]): string[] {
+  const out = new Set<string>();
+  for (const raw of emails) {
+    const email = raw.trim().toLowerCase();
+    if (!email) continue;
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) {
+      throw new SignInConfigError(`"${raw}" isn't an email address`);
+    }
+    out.add(email);
+  }
+  if (out.size > MAX_ALLOWED_EMAILS) {
+    throw new SignInConfigError(`At most ${MAX_ALLOWED_EMAILS} accounts`);
+  }
+  return [...out].sort();
+}
+
 async function getStoredConfig(provider: string): Promise<ConfigRow | null> {
   const [row] = await db
     .select()
@@ -180,7 +213,9 @@ export async function resolveProviderConfig(
       clientSecret: openSecret(stored) ?? "",
       allowedDomains: stored.allowedDomains ?? [],
       source: "database",
-      settings: stored.settings ?? undefined,
+      ...(stored.provider === "google"
+        ? { allowedEmails: storedEmails(stored) }
+        : { settings: stored.settings ?? undefined }),
     };
   }
   const env = envConfig(provider);
@@ -209,6 +244,7 @@ export async function listSignInProviders(): Promise<SignInProviderView[]> {
       hasClientSecret:
         fromDb || (stored && !env) ? !!stored.encryptedClientSecret : !!env?.clientSecret,
       allowedDomains: stored?.allowedDomains ?? [],
+      allowedEmails: storedEmails(stored),
       callbackUrl: provider === "ldap" ? null : getCallbackUrl(provider),
       metadataUrl: provider === "saml" ? publicApiOrigin() + "/api/auth/saml/metadata" : null,
       settings: hasSettings(provider)
@@ -226,6 +262,8 @@ export interface SaveSignInConfigInput {
   /** Replaces the stored secret; absent keeps it; required on first save. */
   clientSecret?: string | null;
   allowedDomains?: string[];
+  /** Google only; absent keeps the saved list. */
+  allowedEmails?: string[];
   enabled?: boolean;
   displayName?: string | null;
 }
@@ -285,6 +323,14 @@ export async function saveSignInConfig(
       })()
     : {};
   let settings: AnySignInSettings | null = null;
+  if (provider === "google") {
+    const allowedEmails = input.allowedEmails
+      ? normalizeAllowedEmails(input.allowedEmails)
+      : storedEmails(existing);
+    settings = allowedEmails.length > 0 ? ({ allowedEmails } as AnySignInSettings) : null;
+  } else if (input.allowedEmails?.length) {
+    throw new SignInConfigError("Only Google sign-in takes a list of accounts");
+  }
   if (hasSettings(provider)) {
     const candidate =
       input.settings ?? existing?.settings ?? (provider === "bitbucket" ? {} : undefined);
@@ -393,7 +439,7 @@ export function domainDecision(
 }
 
 export type AccessDecision =
-  "allowed" | "unverified_email" | "domain_not_allowed" | "group_not_allowed";
+  "allowed" | "unverified_email" | "domain_not_allowed" | "email_not_allowed" | "group_not_allowed";
 
 export function accessDecision(
   profile: {
@@ -403,12 +449,23 @@ export function accessDecision(
     hostedDomain?: string | null;
     groups?: string[];
   },
-  config: { allowedDomains: string[]; settings?: SignInAccessSettings | null },
+  config: {
+    allowedDomains: string[];
+    /** Accounts let in by verified email. With no domains, only these may sign in. */
+    allowedEmails?: string[];
+    settings?: SignInAccessSettings | null;
+  },
 ): AccessDecision {
   const required = config.settings?.requiredGroups ?? [];
   if (required.length > 0) {
     const mine = new Set((profile.groups ?? []).map((g) => g.toLowerCase()));
     if (!required.some((g) => mine.has(g.toLowerCase()))) return "group_not_allowed";
+  }
+  const emails = config.allowedEmails ?? [];
+  if (emails.length > 0) {
+    if (!profile.emailVerified) return "unverified_email";
+    if (emails.includes(profile.email.trim().toLowerCase())) return "allowed";
+    if (config.allowedDomains.length === 0) return "email_not_allowed";
   }
   return domainDecision(profile, config.allowedDomains);
 }

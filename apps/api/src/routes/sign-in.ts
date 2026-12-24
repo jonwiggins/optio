@@ -70,6 +70,11 @@ const saveSchema = z.object({
   clientId: z.string().trim().max(500).optional(),
   clientSecret: z.string().min(1).optional(),
   allowedDomains: z.array(z.string()).max(20).optional(),
+  allowedEmails: z
+    .array(z.string().max(320))
+    .max(100)
+    .optional()
+    .describe("Google: accounts that may sign in whatever their domain; absent keeps the list"),
   enabled: z.boolean().optional(),
   displayName: z.string().max(60).nullable().optional(),
   /**
@@ -201,7 +206,12 @@ export async function signInRoutes(rawApp: FastifyInstance) {
         logAction({
           userId: req.user?.id,
           action: "sign_in.provider_saved",
-          params: { provider, allowedDomains: input.allowedDomains, enabled: input.enabled },
+          params: {
+            provider,
+            allowedDomains: input.allowedDomains,
+            allowedEmails: input.allowedEmails,
+            enabled: input.enabled,
+          },
           result: { provider },
           success: true,
         }).catch(() => {});

@@ -116,6 +116,7 @@ describe("sign-in configuration", () => {
       clientId: "db-id",
       clientSecret: "db-secret",
       allowedDomains: ["acme.com"],
+      allowedEmails: [],
       source: "database",
     });
 
@@ -137,6 +138,23 @@ describe("sign-in configuration", () => {
         null,
       ),
     ).rejects.toThrow(/Anyone can get a gmail.com address/);
+  });
+
+  it("keeps the named Google accounts across saves that don't mention them", async () => {
+    const client = { clientId: "id", clientSecret: "s" };
+    const view = await saveSignInConfig(
+      "google",
+      { ...client, allowedEmails: [" Me@Gmail.com ", "me@gmail.com"] },
+      null,
+    );
+    expect(view.allowedEmails).toEqual(["me@gmail.com"]);
+    await saveSignInConfig("google", { clientId: "id-2", allowedDomains: [] }, null);
+    expect((await resolveProviderConfig("google"))?.allowedEmails).toEqual(["me@gmail.com"]);
+    await expect(
+      saveSignInConfig("google", { ...client, allowedEmails: ["gmail.com"] }, null),
+    ).rejects.toThrow(/isn't an email address/);
+    await saveSignInConfig("google", { clientId: "id-2", allowedEmails: [] }, null);
+    expect((await resolveProviderConfig("google"))?.allowedEmails).toEqual([]);
   });
 
   it("is in bootstrap mode until a provider exists anywhere; the setup token is shared and exact", async () => {
