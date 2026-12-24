@@ -1242,14 +1242,22 @@ async function applyLaunchReviewRun(
     return { status: "error", reason: "wrong_kind", error: new Error("not pr-review") };
   }
   const prReviewId = snapshot.run.ref.id;
-  const { enqueueReviewRun } = await import("./pr-review-service.js");
+  const { enqueueReviewRun, ReviewLaunchConflictError } = await import("./pr-review-service.js");
   try {
     await enqueueReviewRun(prReviewId, action.runKind, {
       prompt: action.prompt,
       resumeSessionId: action.resumeSessionId,
+      // Persist why the run was launched: the snapshot's retry budget counts
+      // auto relaunch events, and must not count user-initiated ones.
+      trigger: action.trigger,
+      expectedVersion: snapshot.run.status.updatedAt,
+      expectedState: snapshot.run.status.state,
     });
     return { status: "applied", reason: `launch_${action.runKind}` };
   } catch (err) {
+    if (err instanceof ReviewLaunchConflictError) {
+      return { status: "stale", reason: "cas_failed_launch" };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return { status: "error", reason: msg, error: err };
   }

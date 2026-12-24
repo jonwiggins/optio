@@ -169,6 +169,11 @@ export async function sweepExternalPrs(): Promise<void> {
               continue;
             }
 
+            // Failed reviews stay with the reconciler: it reads the failed
+            // run's error and retry budget. A poll here cannot tell a transient
+            // start failure from a permanent one, and would retry both on
+            // every pass.
+
             // Waiting on CI — promote when CI clears.
             if (existing.state === PrReviewState.WAITING_CI) {
               const checks = await platform.getCIChecks(ri, pr.headSha).catch(() => []);
