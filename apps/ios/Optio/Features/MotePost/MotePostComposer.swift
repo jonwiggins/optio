@@ -117,6 +117,10 @@ struct MotePostComposer: View {
     let uncertain: Bool
     let send: () -> Void
     let checkDelivery: () -> Void
+    var quote: String? = nil
+    private var tooLong: Bool {
+        (quote.map { $0.utf16.count + 2 } ?? 0) + draft.utf16.count > 16_000
+    }
     @FocusState private var focused: Bool
     @State private var choosing = false
 
@@ -246,8 +250,8 @@ struct MotePostComposer: View {
                     .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(replying ? "Send reply" : "Send post")
-                .disabled(sending || uncertain || draft.utf16.count > 16_000 ||
-                          draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(sending || uncertain || tooLong ||
+                          (quote == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
             .background(Surface.card, in: Radius.bubbleShape)
             .overlay(Radius.bubbleShape.strokeBorder(focused ? AppTheme.accent.opacity(0.5) : Surface.border))
@@ -261,7 +265,7 @@ struct MotePostComposer: View {
             if uncertain {
                 Button("Delivery uncertain. Refresh before retrying.", action: checkDelivery)
                     .font(.caption)
-            } else if draft.utf16.count > 16_000 {
+            } else if tooLong {
                 Text("Shorten your post to 16,000 characters.").font(.caption).foregroundStyle(Tone.warning.color)
             } else {
                 Label("You · Visible to everyone on \(channel.board)", systemImage: "person.crop.circle")

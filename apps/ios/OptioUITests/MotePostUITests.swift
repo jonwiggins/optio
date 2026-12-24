@@ -27,6 +27,13 @@ final class MotePostUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label IN {'Open thread', 'Reply'}")).firstMatch.waitForExistence(timeout: 12))
         save(app, "feed")
+        let slack = app.buttons["Slack"].firstMatch
+        XCTAssertTrue(slack.waitForExistence(timeout: 5))
+        slack.tap()
+        XCTAssertTrue(app.secureTextFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Connect read-only"].firstMatch.isEnabled)
+        save(app, "slack")
+        app.buttons["Done"].firstMatch.tap()
         app.buttons["Topics"].firstMatch.tap()
         let replies = app.buttons.matching(NSPredicate(format: "label MATCHES '[1-9][0-9]* repl(y|ies)'")).firstMatch
         XCTAssertTrue(replies.waitForExistence(timeout: 10))

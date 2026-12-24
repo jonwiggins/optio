@@ -169,3 +169,47 @@ final class MotePostTests: XCTestCase {
         XCTAssertTrue(model.pendingPosts.isEmpty)
     }
 }
+
+extension MotePostTests {
+    func testSlackHTTPProfilesKeepBotTokensOffTheLAN() throws {
+        let api = APIClient()
+        for url in ["http://192.168.1.4:30400", "http://localhost.example", "http://localhost@other.example"] {
+            api.configure(baseURL: URL(string: url), token: "pat", workspaceId: "one")
+            XCTAssertNil(BoardSlack.Proxy(api))
+        }
+        for url in ["https://optio.example", "http://localhost:30400", "http://127.0.0.1:30400"] {
+            api.configure(baseURL: URL(string: url), token: "pat", workspaceId: "one")
+            let proxy = try XCTUnwrap(BoardSlack.Proxy(api))
+            XCTAssertEqual(proxy.base.url?.absoluteString, url + "/api/work/motepost/slack")
+            XCTAssertEqual(proxy.base.value(forHTTPHeaderField: "x-workspace-id"), "one")
+            XCTAssertEqual(proxy.base.value(forHTTPHeaderField: "Authorization"), "Bearer pat")
+        }
+    }
+
+    func testSlackScopesFailClosed() throws {
+        let required = "channels:read, channels:history"
+        XCTAssertThrowsError(try BoardSlack.privateAccess(nil))
+        XCTAssertThrowsError(try BoardSlack.privateAccess("channels:read"))
+        XCTAssertThrowsError(try BoardSlack.privateAccess(required + ", chat:write"))
+        XCTAssertFalse(try BoardSlack.privateAccess(required))
+        XCTAssertFalse(try BoardSlack.privateAccess(required + ",groups:read"))
+        XCTAssertTrue(try BoardSlack.privateAccess(required + ",groups:read,groups:history"))
+    }
+
+    func testSlackChannelVisibilityAndPagination() throws {
+        let json = #"{"channels":[{"id":"C1","name":"updates"},{"id":"D1","name":"dm"},{"id":"G2","name":"group","is_mpim":true},{"id":"C3","name":"archive","is_archived":true},{"id":"C4","name":"private","is_private":true},{"id":"G5","name":"other","private":true}],"response_metadata":{"next_cursor":"part2"}}"#
+        let page = try JSONDecoder().decode(BoardSlackPage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.cursor, "part2")
+        let channels = try XCTUnwrap(page.channels)
+        XCTAssertEqual(channels.filter { $0.visible(includePrivate: false) }.map(\.id), ["C1"])
+        XCTAssertEqual(channels.filter { $0.visible(includePrivate: true) }.map(\.id), ["C1", "C4", "G5"])
+    }
+
+    func testSlackQuotesDefangUntrustedMetadataAndLineBreaks() throws {
+        let channel = BoardSlackChannel(id: "C1", name: "@team")
+        let text = "hello\r\n@here\u{0085}@atlas\u{2028}\u{60}code\u{60}\u{2029}\u{202e}@everyone"
+        let message = BoardSlackMessage(ts: "123.45", user: "@admin", text: text)
+        XCTAssertEqual(message.quote(in: channel),
+                       "> Slack · #＠team · ＠admin · 123.45\n> hello\n> ＠here\n> ＠atlas\n> ｀code｀\n> ＠everyone")
+    }
+}

@@ -5,6 +5,7 @@ struct MotePostChannelView: View {
     let channelID: String
     let embedded: Bool
     @Environment(APIClient.self) private var api
+    @State private var slackOpen = false
     @State private var readerOpen = false
     @State private var sessionsOpen = false
     @State private var source: String?
@@ -77,6 +78,18 @@ struct MotePostChannelView: View {
                             }
                             .fontWeight(.semibold)
                             .frame(minHeight: 44)
+                        }
+                        if selected.isEmpty, channel.personalPost == true, let address = directory.reader?.address {
+                            Spacer()
+                            Button("Slack") { slackOpen = true }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .sheet(isPresented: $slackOpen) {
+                                    BoardSlackView(destination: SlackDestination(
+                                        board: channel, directory: directory, address: address,
+                                        posted: { revision += 1 }
+                                    ))
+                                }
                         }
                     }
                     .font(.subheadline)
