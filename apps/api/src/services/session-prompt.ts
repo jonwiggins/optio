@@ -1,4 +1,5 @@
 import type { interactiveSessions, sessionChatEvents } from "../db/schema.js";
+import { TURN_HISTORY_ROLE, TURN_PROMPT_HEADING, type TurnOrigin } from "./turn-origin.js";
 
 type Session = Pick<
   typeof interactiveSessions.$inferSelect,
@@ -54,9 +55,10 @@ function recentHistory(history: readonly Event[]) {
   let truncated = false;
   for (let i = history.length - 1; i >= 0; i--) {
     const event = history[i];
-    const type = (event.metadata?.frame as { type?: string } | undefined)?.type;
+    const frame = event.metadata?.frame as { type?: string; origin?: TurnOrigin } | undefined;
+    const type = frame?.type;
     let role: string;
-    if (event.logType === "user_message") role = "user";
+    if (event.logType === "user_message") role = TURN_HISTORY_ROLE[frame?.origin ?? "person"];
     else if (type === "action_result" || type === "error") role = type;
     else if (event.logType === "text") role = "assistant";
     else continue;
@@ -75,7 +77,12 @@ function recentHistory(history: readonly Event[]) {
   return `${label} (JSON data)\n[${entries.reverse().join(",")}]`;
 }
 
-export function buildSessionPrompt(session: Session, history: readonly Event[], prompt: string) {
+export function buildSessionPrompt(
+  session: Session,
+  history: readonly Event[],
+  prompt: string,
+  origin: TurnOrigin = "person",
+) {
   // In repository chats the optional saved task is sent as a first user
   // message. Repeating it as standing instructions would replay stale work.
   const instructions = session.assistant
@@ -85,7 +92,12 @@ export function buildSessionPrompt(session: Session, history: readonly Event[], 
         session.repoUrl ? repoGuide : session.initialPrompt,
         boardGuide(session.settings?.motePost),
       ];
-  return [...instructions, trust, recentHistory(history), `Current user request\n${prompt}`]
+  return [
+    ...instructions,
+    trust,
+    recentHistory(history),
+    `${TURN_PROMPT_HEADING[origin]}\n${prompt}`,
+  ]
     .filter(Boolean)
     .join("\n\n");
 }

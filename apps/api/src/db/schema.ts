@@ -20,6 +20,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { TurnOrigin } from "../services/turn-origin.js";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
   AgentPolicy,
@@ -761,6 +762,9 @@ export const sessionChatTurns = pgTable(
     // login alone must never imply an auth-disabled local turn.
     loginSessionId: uuid("login_session_id"),
     localPreview: boolean("local_preview").notNull().default(false),
+    // Who started the turn (services/turn-origin.ts). The database default is
+    // not a person, so a writer that forgets it can only lose authority.
+    origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),

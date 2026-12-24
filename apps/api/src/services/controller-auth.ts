@@ -20,6 +20,7 @@ import { accessNotingDeploymentAdmin } from "./deployment-admin-audit.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { mayPreviewInstance, type PreviewOrigin } from "./instance-preview-access.js";
 import type { Actor } from "./ownership.js";
+import { startedByPerson, writesNeedApproval, type TurnOrigin } from "./turn-origin.js";
 
 export interface ControllerPrincipal {
   actor: Actor;
@@ -27,7 +28,13 @@ export interface ControllerPrincipal {
   motePost?: { address: string; channels: (MotePostChannel & { enrolled: boolean })[] };
   access: "read" | "manage";
   name: string;
-  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
+  /** `confirmWrites` is already true for a turn no person started (turn-origin.ts). */
+  sessionPolicy?: {
+    confirmWrites: boolean;
+    enabledTools: string[];
+    instancePreview?: boolean;
+    origin: TurnOrigin;
+  };
   run?: {
     kind: "work-run" | "turn" | "session-turn";
     sessionId?: string;
@@ -182,10 +189,11 @@ async function liveControllerPrincipal(
     settings = session.settings;
     name = session.title ?? "Interactive session";
     const { getSettings } = await import("./optio-settings-service.js");
-    if (session.assistant) previewOrigin = turn;
+    if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
-      confirmWrites: policy?.confirmWrites ?? true,
+      confirmWrites: writesNeedApproval(policy?.confirmWrites ?? true, turn.origin),
+      origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };
     run = { ...run, sessionId: session.id };

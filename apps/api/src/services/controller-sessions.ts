@@ -155,7 +155,7 @@ export async function sendControllerSessionMessage(
   if (target.row.state !== "active") throw new ControllerError(409, "Session is not active");
   if (target.row.agentRuntime) {
     try {
-      await enqueueSessionMessage(id, requestId, body);
+      await enqueueSessionMessage(id, requestId, body, { origin: "agent" });
     } catch (err) {
       if (
         err instanceof Error &&

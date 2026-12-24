@@ -7,6 +7,7 @@ import {
   broadcastSessionChat,
   watchTurnControl,
 } from "./session-turn-service.js";
+import type { TurnOrigin } from "./turn-origin.js";
 import { getRuntime } from "./container-service.js";
 import {
   appendSessionChatEvent,
@@ -312,6 +313,7 @@ export async function createLegacySessionChat(
     prompt: string,
     requestId: string,
     onAccepted?: (turnId: string) => void,
+    origin: TurnOrigin = "agent",
   ) => {
     if (isProcessing) {
       send({ type: "error", message: "Agent is already processing a request" });
@@ -338,7 +340,7 @@ export async function createLegacySessionChat(
       return;
     }
 
-    const claim = await claimSessionTurn(sessionId, requestId, prompt);
+    const claim = await claimSessionTurn(sessionId, requestId, prompt, origin);
     if (!claim.accepted) {
       send({ type: "error", message: claim.reason });
       return;

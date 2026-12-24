@@ -438,7 +438,7 @@ describe("Controller workflow and library parity", () => {
     const operator: ControllerPrincipal = {
       ...p,
       run: { kind: "session-turn", id: claim.turn.id, sessionId: session.id },
-      sessionPolicy: { confirmWrites: true, enabledTools: [] },
+      sessionPolicy: { confirmWrites: true, enabledTools: [], origin: "person" },
     };
     const { client, close } = await clientFor(operator, async () => false);
     try {

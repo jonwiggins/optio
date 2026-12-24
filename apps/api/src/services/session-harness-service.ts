@@ -41,6 +41,7 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
+import { startedByPerson } from "./turn-origin.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
 
@@ -153,7 +154,8 @@ async function runHarnessSessionTurn(
       if (role !== "member" && role !== "admin")
         throw new Error("The session owner no longer has permission to run work in this workspace");
     }
-    if (session.assistant && session.title === "New session") {
+    const { origin } = claim.turn;
+    if (session.assistant && session.title === "New session" && startedByPerson(origin)) {
       await db
         .update(interactiveSessions)
         .set({ title: prompt.replace(/\s+/g, " ").slice(0, 60) })
@@ -183,8 +185,8 @@ async function runHarnessSessionTurn(
     if (hold) throw new Error(hold);
     const runtime = session.agentRuntime!;
     const history = await listSessionChatEvents(sessionId, { limit: 1000 });
-    const fullPrompt = buildSessionPrompt(session, history, prompt);
-    await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
+    const fullPrompt = buildSessionPrompt(session, history, prompt, origin);
+    await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId, origin });
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",
