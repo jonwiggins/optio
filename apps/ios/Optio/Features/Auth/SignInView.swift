@@ -232,6 +232,12 @@ struct SignInView: View {
                     .submitLabel(.go)
                     .onSubmit { Task { await signIn(with: provider) } }
             }
+            if normalizedURL?.scheme == "http" {
+                Label("This address doesn't use HTTPS, so your password travels unencrypted. Use it only on a network you trust, or over Tailscale.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             primary("Sign in", enabled: !username.isEmpty && !password.isEmpty) { await signIn(with: provider) }
         }
     }

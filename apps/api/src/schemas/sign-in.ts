@@ -143,11 +143,19 @@ export const ldapSettingsSchema = z.object({
   ...access,
 });
 
+/** A device or client name shown in the key list: one line, no control or bidi characters. */
+export const clientNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, "Use plain text on one line");
+
 export const ldapLoginSchema = z.object({
   username: z.string().trim().min(1).max(200),
   password: z.string().min(1).max(1000),
   /** The CLI: answer with a personal access token instead of a browser code. */
   cli: z.boolean().optional(),
   /** Names the key a native app's sign-in creates (e.g. iPhone). */
-  client_name: z.string().trim().min(1).max(40).optional(),
+  client_name: clientNameSchema.optional(),
 });

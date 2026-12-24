@@ -72,6 +72,29 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(CallbackRelay.destination(nil), "optio://auth/callback?error=auth_failed")
     }
 
+    /// Coming back from another app starts the relay again; closing the sheet ends it.
+    func testRelayAnswersAfterARestartAndNotAfterStop() async throws {
+        let address = URL(string: "http://localhost:38471/api/auth/oidc/callback")!
+        let relay = try CallbackRelay(redirect: address, server: server)
+        defer { relay.stop() }
+        func answers() async -> Int? {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:38471/elsewhere")!)
+            request.timeoutInterval = 5
+            let session = URLSession(configuration: .ephemeral)
+            return (try? await session.data(for: request).1 as? HTTPURLResponse)?.statusCode
+        }
+        try await relay.start()
+        var status = await answers()
+        XCTAssertEqual(status, 404)
+        try await relay.start()
+        status = await answers()
+        XCTAssertEqual(status, 404)
+        relay.stop()
+        try await relay.start()
+        status = await answers()
+        XCTAssertNil(status)
+    }
+
     func testRequestParsing() {
         let post = "POST /cb HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\n"
         XCTAssertEqual(RelayRequest.parse(Data("GET /cb HTTP/1.1\r\nHost".utf8)), .partial)

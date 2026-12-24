@@ -13,7 +13,9 @@ final class CallbackRelay: @unchecked Sendable {
     private let server: URL
     private let port: NWEndpoint.Port
     private let queue = DispatchQueue(label: "dev.optio.sign-in-relay")
+    private let lock = NSLock()
     private var listener: NWListener?
+    private var stopped = false
     private let session: URLSession
 
     static func isNeeded(redirect: URL, server: URL) -> Bool {
@@ -37,12 +39,13 @@ final class CallbackRelay: @unchecked Sendable {
         session = URLSession(configuration: .ephemeral, delegate: KeepRedirects(), delegateQueue: nil)
     }
 
+    /// Starts listening, or starts over: a second call replaces the listener.
     func start() async throws {
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
         parameters.allowLocalEndpointReuse = true
         let listener = try NWListener(using: parameters, on: port)
-        self.listener = listener
+        guard await replace(with: listener) else { return }
         listener.newConnectionHandler = { [weak self] in self?.serve($0) }
         let busy = SignInFlowError.portBusy(Int(port.rawValue))
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -58,9 +61,34 @@ final class CallbackRelay: @unchecked Sendable {
         }
     }
 
+    /// Closes the current listener and waits for its port. False once stopped.
+    private func replace(with next: NWListener) async -> Bool {
+        let old: NWListener? = lock.withLock {
+            defer { if !stopped { listener = next } }
+            return stopped ? nil : listener
+        }
+        if let old {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                queue.async {
+                    // A listener iOS already ended never reports again.
+                    if case .cancelled = old.state { return continuation.resume() }
+                    var waiting: CheckedContinuation<Void, Never>? = continuation
+                    old.stateUpdateHandler = { state in
+                        if case .cancelled = state { waiting?.resume(); waiting = nil }
+                    }
+                    old.cancel()
+                }
+            }
+        }
+        return lock.withLock { !stopped }
+    }
+
     func stop() {
-        listener?.cancel()
-        listener = nil
+        lock.withLock {
+            stopped = true
+            listener?.cancel()
+            listener = nil
+        }
         session.finishTasksAndInvalidate()
     }
 

@@ -29,7 +29,13 @@ struct IssuedKey: Decodable { var token: String }
 
 extension APIClient {
     func signInOptions() async throws -> SignInOptions {
-        try await get("/api/auth/providers")
+        let (data, response) = try await exchange("GET", "/api/auth/providers", query: [:], body: Optional<Empty>.none)
+        // The web app's proxy takes a browser's cookie and drops this app's key.
+        if response.value(forHTTPHeaderField: "x-optio-web-proxy") != nil { throw SignInFlowError.webAddress }
+        guard let options = try? decoder.decode(SignInOptions.self, from: data) else {
+            throw APIError(status: 0, message: "Not an Optio server", body: data)
+        }
+        return options
     }
 
     func passwordSignIn(username: String, password: String, device: String) async throws -> String {
@@ -47,6 +53,8 @@ enum SignInFlowError: LocalizedError, Equatable {
     /// The provider returns to an address this phone can't stand in for.
     case unreachableReturn(String)
     case portBusy(Int)
+    /// The address is the web app's, which can't take the app's key.
+    case webAddress
 
     var errorDescription: String? {
         switch self {
@@ -54,6 +62,8 @@ enum SignInFlowError: LocalizedError, Equatable {
         case .refused(let code): return Self.message(for: code)
         case .unreachableReturn(let origin):
             return "This server's sign-in returns to \(origin), which this phone can't open. Use an API key, or give the server an address the phone can reach."
+        case .webAddress:
+            return "That's the address of the Optio web app. Enter the API's address instead: usually the same name with port 30400."
         case .portBusy(let port):
             return "Another app is using port \(port), which this sign-in needs. Close it and try again, or use an API key."
         }
@@ -121,11 +131,19 @@ final class BrowserSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
             code_challenge: secrets.challenge, client_name: device), as: Started.self)
 
         var relay: CallbackRelay?
+        defer { relay?.stop() }
         if let redirect = started.redirectUri, CallbackRelay.isNeeded(redirect: redirect, server: server) {
             relay = try CallbackRelay(redirect: redirect, server: server)
             try await relay?.start()
         }
-        defer { relay?.stop() }
+        // iOS can take the socket back while the app is suspended, for instance
+        // while the person is in their authenticator app.
+        let returning = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [relay] _ in
+            Task { try? await relay?.start() }
+        }
+        defer { NotificationCenter.default.removeObserver(returning) }
 
         let returned = try await browse(to: started.url)
         let code = try secrets.code(from: returned)

@@ -5,7 +5,7 @@ import {
   type SignInLink,
 } from "../services/offboarding.js";
 import { LdapAuthError, ldapAuthenticate } from "../services/auth/ldap.js";
-import { ldapLoginSchema } from "../schemas/sign-in.js";
+import { clientNameSchema, ldapLoginSchema } from "../schemas/sign-in.js";
 import { getCallbackUrl } from "../services/oauth/provider.js";
 import type { OAuthTokens, OAuthUser } from "../services/oauth/provider.js";
 import { getSamlProvider } from "../services/oauth/index.js";
@@ -127,11 +127,7 @@ const CliStartBodySchema = z
     state: z.string(),
     code_challenge: z.string(),
     code_challenge_method: z.string().optional(),
-    client_name: z
-      .string()
-      .trim()
-      .min(1)
-      .max(40)
+    client_name: clientNameSchema
       .optional()
       .describe("Names the key a native app's sign-in creates (e.g. iPhone)"),
     client_version: z.string().optional(),
@@ -253,10 +249,10 @@ const OkResponseSchema = z.object({ ok: z.boolean() });
 const WEB_URL = process.env.PUBLIC_URL ?? "http://localhost:3000";
 
 /**
- * Where the native app's sign-in ends: its own URL scheme, which only the
- * system's sign-in sheet that opened the flow receives. One fixed address, so
- * the redirect can't be pointed anywhere else; the code in it is useless
- * without the app's PKCE verifier.
+ * Where the native app's sign-in ends: its own URL scheme. One fixed address, so
+ * the redirect can't be pointed anywhere else. A scheme isn't proof of which app
+ * is asking; the code in it is useless without the PKCE verifier of whoever
+ * started the flow.
  */
 const APP_CALLBACK = "optio://auth/callback";
 
@@ -340,8 +336,12 @@ async function redirectSignInError(reply: FastifyReply, error: string, state?: s
   const dotIdx = state?.indexOf(".") ?? -1;
   if (state && dotIdx > 0) {
     const cliState = state.slice(dotIdx + 1);
-    const raw = await getRedisClient().getdel(`cli_flow:${cliState}`);
+    const redis = getRedisClient();
+    const raw = await redis.get(`cli_flow:${cliState}`);
+    // Only the app's flow ends here: a CLI login still waits on its loopback
+    // callback, and its person may go back and approve after all.
     if (raw && (JSON.parse(raw) as { callback: string }).callback === APP_CALLBACK) {
+      await redis.del(`cli_flow:${cliState}`);
       const url = new URL(APP_CALLBACK);
       url.searchParams.set("error", error);
       url.searchParams.set("state", cliState);
@@ -785,7 +785,9 @@ export async function authRoutes(rawApp: FastifyInstance) {
 
       if (error) {
         void auditSignInFailure(req, { provider: providerName, reason: "provider_error" });
-        return redirectSignInError(reply, "provider_error", state);
+        // Only a state this server issued may end a flow.
+        const issued = state && (await getRedisClient().get(`${OAUTH_STATE_PREFIX}${state}`));
+        return redirectSignInError(reply, "provider_error", issued ? state : undefined);
       }
 
       if (!code || !state) {

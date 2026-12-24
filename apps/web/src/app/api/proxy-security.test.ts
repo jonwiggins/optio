@@ -145,6 +145,12 @@ describe("browser authentication boundaries", () => {
     );
   });
 
+  it("tells a native app that this is the web's address, not the API's", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ providers: [] })));
+    const response = await GET(new NextRequest("http://my-mac.local:30310/api/auth/providers"));
+    expect(response.headers.get("x-optio-web-proxy")).toBe("1");
+  });
+
   it("never accepts a sibling-domain cookie in place of the HTTPS session cookie", async () => {
     vi.stubEnv("PUBLIC_URL", "https://optio.example");
     const fetch = vi.fn().mockImplementation(async () => Response.json({ ok: true }));

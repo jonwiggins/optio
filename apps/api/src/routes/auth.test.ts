@@ -1022,6 +1022,32 @@ describe("CLI one-time code and personal credential boundaries", () => {
     expect(res.headers.location).toBe(`optio://auth/callback?error=${error}&state=app-state`);
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
+  it("lets a CLI login go back and approve after cancelling at the provider", async () => {
+    const start = await startApp({ callback: "http://127.0.0.1:18271/cb" });
+    const state = encodeURIComponent(new URL(start.json().url).searchParams.get("state")!);
+    const cancelled = await app.inject({
+      url: `/api/auth/github/callback?error=access_denied&state=${state}`,
+    });
+    expect(cancelled.headers.location).toMatch(/\/login\?error=provider_error$/);
+    const approved = await app.inject({
+      url: `/api/auth/github/callback?code=c&state=${state}`,
+    });
+    expect(approved.headers.location).toMatch(/^http:\/\/127\.0\.0\.1:18271\/cb\?code=/);
+  });
+  it("ends an app flow only for a state this server issued", async () => {
+    await startApp();
+    const res = await app.inject({
+      url: "/api/auth/github/callback?error=x&state=made-up.app-state",
+    });
+    expect(res.headers.location).toMatch(/\/login\?error=provider_error$/);
+    expect(redisStore.has("cli_flow:app-state")).toBe(true);
+  });
+  it.each(["two\nlines", "\u202eenohPi", " "])(
+    "refuses the client name %j",
+    async (client_name) => {
+      expect((await startApp({ client_name })).statusCode).toBe(400);
+    },
+  );
   it("sends the app a refusal by the sign-in rules, creating no account", async () => {
     mockDomainDecision = "domain_not_allowed";
     try {
