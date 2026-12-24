@@ -511,6 +511,36 @@ export async function ensureUserHasWorkspace(userId: string): Promise<string | n
     if (again !== "none") return again;
     if (!mayCreate) return null;
 
+    // A fresh install's founding workspace comes from migration 0022 with no
+    // members: it adds "all existing users" as admins, and on a fresh install
+    // there were none. The first sign-in would otherwise create its own
+    // workspace and leave the deployment's own — global secrets, ticket
+    // providers — in one nobody belongs to (#874): an Organization secret
+    // saved from the user's workspace resolves only where deployment secrets
+    // are allowed, the founding one. Whoever may create their own workspace
+    // and is first adopts the empty founding one instead.
+    const [founding] = await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+      .limit(1);
+    if (founding) {
+      const [member] = await tx
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(eq(workspaceMembers.workspaceId, founding.id))
+        .limit(1);
+      if (!member) {
+        await tx.insert(workspaceMembers).values({
+          workspaceId: founding.id,
+          userId,
+          role: "admin",
+        });
+        await tx.update(users).set({ defaultWorkspaceId: founding.id }).where(eq(users.id, userId));
+        return founding.id;
+      }
+    }
+
     // The suffix still matters: two users can share the first 8 characters of their id.
     const base = `ws-${userId.slice(0, 8)}`;
     const [taken] = await tx
