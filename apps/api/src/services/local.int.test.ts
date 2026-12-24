@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { localTerminals, tasks, users, workDefinitions } from "../db/schema.js";
+import { storeSubagent } from "./local-subagent-service.js";
 import * as relay from "./local-relay.js";
 import {
   codexModelsFor,
@@ -899,6 +900,82 @@ describe("local terminal links", () => {
       ["linear", "PRO-1234"],
       ["github", "#7"],
     ]);
+  });
+
+  it("presents parent and nested subagent usage once per terminal without rewriting the ledger", async () => {
+    const host = await makeHost();
+    const create = () =>
+      createTerminal({
+        host,
+        userId: null,
+        workspaceId: null,
+        dir: "/home/dev/optio",
+        spec: { kind: "agent", agent: "codex" },
+      });
+    const t = await create();
+    const other = await create();
+    await db.update(localTerminals).set({ state: "running" }).where(eq(localTerminals.id, t.id));
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 3,
+      cacheReadTokens: 6,
+      cacheWriteTokens: 1,
+      turns: 1,
+      model: "parent",
+      costUsd: 0.1,
+      updatedAt: "2026-09-17T00:00:00.000Z",
+    };
+    const child = (id: string, parentId: string | null, costUsd: number | null) =>
+      storeSubagent(host.id, t.id, {
+        agent: {
+          id,
+          parentId,
+          name: id,
+          runtime: "codex",
+          status: "completed",
+          startedAt: null,
+          lastActivityAt: null,
+          toolCalls: 0,
+          entryCount: 1,
+          usage: { ...usage, model: "child", costUsd, updatedAt: "2026-09-17T00:01:00.000Z" },
+        },
+        entries: [],
+      });
+    await handleUsage(host.id, other.id, usage);
+    const parentOnly = (await getTerminal(other.id))!;
+    await child("a", null, 0.2);
+    expect((await presentTerminals([t]))[0]).toMatchObject({
+      costUsd: "0.2",
+      usage: { turns: 1, costUsd: 0.2 },
+    });
+    await handleUsage(host.id, t.id, usage);
+    await child("a", null, 0.3);
+    await child("b", "a", 0.2);
+    await child("b", "a", 0.2);
+    const raw = (await getTerminal(t.id))!;
+    const [shown, isolated] = await presentTerminals([raw, parentOnly]);
+    expect(shown).toMatchObject({
+      subagentCount: 2,
+      costUsd: "0.6",
+      usage: {
+        inputTokens: 30,
+        outputTokens: 9,
+        cacheReadTokens: 18,
+        cacheWriteTokens: 3,
+        turns: 3,
+        model: null,
+        costUsd: 0.6,
+        updatedAt: "2026-09-17T00:01:00.000Z",
+      },
+    });
+    expect(isolated).toMatchObject({ subagentCount: 0, costUsd: "0.1", usage });
+    expect(raw.usage).toEqual(usage);
+    expect((await getTerminal(t.id))!.usage).toEqual(usage);
+    await child("c", null, null);
+    expect((await presentTerminals([raw]))[0]).toMatchObject({
+      costUsd: null,
+      usage: { turns: 4, costUsd: null },
+    });
   });
 
   it("stores sanitized usage from the owning host only", async () => {

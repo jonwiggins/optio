@@ -50,6 +50,21 @@ function emptyState(transcriptPath: string, format: TranscriptFormat): TerminalU
   };
 }
 
+const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** The cumulative total of a Codex `token_count` event's `info`, if it has one. */
+function codexTotal(info: any): TokenCounts | null {
+  const raw = info?.total_token_usage;
+  if (typeof raw?.input_tokens !== "number" || typeof raw.output_tokens !== "number") return null;
+  return {
+    // Codex input includes cached tokens; reasoning is already in output.
+    inputTokens: count(raw.input_tokens),
+    outputTokens: count(raw.output_tokens),
+    cacheReadTokens: count(raw.cached_input_tokens),
+    cacheWriteTokens: count(raw.cache_write_input_tokens),
+  };
+}
+
 /** Parse one JSONL line into the turn it represents, or null when it isn't one. */
 export function parseTranscriptLine(
   line: string,
@@ -70,15 +85,14 @@ export function parseTranscriptLine(
     `${id ?? ""}|${requestId ?? ""}` === "|"
       ? `uuid:${d.uuid ?? line.length}`
       : `${id ?? ""}|${requestId ?? ""}`;
-  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
   return {
     key,
     model: typeof d.message.model === "string" ? d.message.model : null,
     tokens: {
-      inputTokens: n(usage.input_tokens),
-      outputTokens: n(usage.output_tokens),
-      cacheReadTokens: n(usage.cache_read_input_tokens),
-      cacheWriteTokens: n(usage.cache_creation_input_tokens),
+      inputTokens: count(usage.input_tokens),
+      outputTokens: count(usage.output_tokens),
+      cacheReadTokens: count(usage.cache_read_input_tokens),
+      cacheWriteTokens: count(usage.cache_creation_input_tokens),
     },
   };
 }
@@ -139,6 +153,16 @@ export class UsageTracker {
         serviceTier: payload.service_tier ?? state.codexServiceTier,
       },
     );
+  }
+
+  /**
+   * Start a Codex fork at the running total its copied prefix ends with: older
+   * versions carry the parent's `total_token_usage` on in the fork, so only
+   * what is added after it is the fork's own.
+   */
+  inheritCodexTotal(id: string, path: string, info: unknown): void {
+    const totals = codexTotal(info);
+    if (totals) this.stateFor(id, path, "codex").codexTotals = totals;
   }
 
   private stateFor(terminalId: string, transcriptPath: string, format: TranscriptFormat) {
@@ -207,17 +231,8 @@ export class UsageTracker {
       return;
     }
     if (event.type !== "event_msg" || payload.type !== "token_count") return;
-    const raw = payload.info?.total_token_usage;
-    if (!raw || typeof raw.input_tokens !== "number" || typeof raw.output_tokens !== "number")
-      return;
-    const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
-    const next = {
-      // Codex input includes cached tokens; reasoning is already in output.
-      inputTokens: n(raw.input_tokens),
-      outputTokens: n(raw.output_tokens),
-      cacheReadTokens: n(raw.cached_input_tokens),
-      cacheWriteTokens: n(raw.cache_write_input_tokens),
-    };
+    const next = codexTotal(payload.info);
+    if (!next) return;
     const keys = Object.keys(next) as Array<keyof TokenCounts>;
     // Rate-limit refreshes repeat totals. Replayed / stale snapshots must not
     // reduce the high-water mark and bill the same tokens a second time.
@@ -227,7 +242,7 @@ export class UsageTracker {
     ) as unknown as TokenCounts;
     if (!keys.some((k) => delta[k] > 0)) return;
     state.codexTotals = next;
-    const inputTokens = n(payload.info.last_token_usage?.input_tokens) || delta.inputTokens;
+    const inputTokens = count(payload.info.last_token_usage?.input_tokens) || delta.inputTokens;
     delta.inputTokens = Math.max(
       0,
       delta.inputTokens - delta.cacheReadTokens - delta.cacheWriteTokens,
