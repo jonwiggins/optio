@@ -955,6 +955,119 @@ describe("CLI one-time code and personal credential boundaries", () => {
     expect((await app.inject(exchange)).statusCode).toBe(400);
     expect(mockCreateApiKey).toHaveBeenCalledTimes(1);
   });
+  const startApp = async (extra = {}) => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/start",
+      payload: {
+        provider: "github",
+        callback: "optio://auth/callback",
+        state: "app-state",
+        code_challenge: browserChallenge,
+        client_name: "iPhone",
+        ...extra,
+      },
+    });
+    return res;
+  };
+  it("signs the native app in through its own scheme and names the key after the device", async () => {
+    const start = await startApp();
+    expect(start.statusCode).toBe(200);
+    expect(start.json().redirectUri).toMatch(/\/api\/auth\/github\/callback$/);
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const callback = await app.inject({
+      url: `/api/auth/github/callback?state=${encodeURIComponent(state)}&code=upstream-code`,
+    });
+    const redirect = new URL(callback.headers.location!);
+    expect(redirect.href).toMatch(/^optio:\/\/auth\/callback\?/);
+    expect(redirect.searchParams.get("state")).toBe("app-state");
+    const code = redirect.searchParams.get("code")!;
+    const wrong = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/token",
+      payload: { code, code_verifier: "someone-else" },
+    });
+    expect(wrong.statusCode).toBe(400);
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+  });
+  it("mints the app's key under the device's name", async () => {
+    const start = await startApp();
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const callback = await app.inject({
+      url: `/api/auth/github/callback?state=${encodeURIComponent(state)}&code=upstream-code`,
+    });
+    const code = new URL(callback.headers.location!).searchParams.get("code")!;
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/token",
+      payload: { code, code_verifier: browserVerifier },
+    });
+    expect(res.json().token).toBe("optio_pat_new");
+    expect(mockCreateApiKey).toHaveBeenCalledWith(mockUser.id, expect.stringMatching(/^iPhone \(/));
+  });
+  it.each([
+    "optio://evil/callback",
+    "optio://auth/callback?next=https://evil.example",
+    "optio://auth/callback/../x",
+    "other://auth/callback",
+  ])("accepts only the app's exact callback, not %s", async (callback) => {
+    expect((await startApp({ callback })).statusCode).toBe(400);
+  });
+  it.each([
+    ["the person cancels at the provider", "error=access_denied", "provider_error"],
+    ["the exchange fails", "code=c", "auth_failed"],
+  ])("sends the app its error when %s", async (_name, query, error) => {
+    mockOAuthProvider.exchangeCode = vi.fn().mockRejectedValue(new Error("no"));
+    const start = await startApp();
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const res = await app.inject({
+      url: `/api/auth/github/callback?${query}&state=${encodeURIComponent(state)}`,
+    });
+    expect(res.headers.location).toBe(`optio://auth/callback?error=${error}&state=app-state`);
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+  it("lets a CLI login go back and approve after cancelling at the provider", async () => {
+    const start = await startApp({ callback: "http://127.0.0.1:18271/cb" });
+    const state = encodeURIComponent(new URL(start.json().url).searchParams.get("state")!);
+    const cancelled = await app.inject({
+      url: `/api/auth/github/callback?error=access_denied&state=${state}`,
+    });
+    expect(cancelled.headers.location).toMatch(/\/login\?error=provider_error$/);
+    const approved = await app.inject({
+      url: `/api/auth/github/callback?code=c&state=${state}`,
+    });
+    expect(approved.headers.location).toMatch(/^http:\/\/127\.0\.0\.1:18271\/cb\?code=/);
+  });
+  it("ends an app flow only for a state this server issued", async () => {
+    await startApp();
+    const res = await app.inject({
+      url: "/api/auth/github/callback?error=x&state=made-up.app-state",
+    });
+    expect(res.headers.location).toMatch(/\/login\?error=provider_error$/);
+    expect(redisStore.has("cli_flow:app-state")).toBe(true);
+  });
+  it.each(["two\nlines", "\u202eenohPi", " "])(
+    "refuses the client name %j",
+    async (client_name) => {
+      expect((await startApp({ client_name })).statusCode).toBe(400);
+    },
+  );
+  it("sends the app a refusal by the sign-in rules, creating no account", async () => {
+    mockDomainDecision = "domain_not_allowed";
+    try {
+      const start = await startApp();
+      const state = new URL(start.json().url).searchParams.get("state")!;
+      const res = await app.inject({
+        url: `/api/auth/github/callback?code=c&state=${encodeURIComponent(state)}`,
+      });
+      expect(res.headers.location).toBe(
+        "optio://auth/callback?error=domain_not_allowed&state=app-state",
+      );
+      expect(mockCreateSession).not.toHaveBeenCalled();
+    } finally {
+      mockDomainDecision = "allowed";
+    }
+  });
   it("rejects an incorrect verifier before looking up a session or minting credentials", async () => {
     redisStore.set(
       "cli_code:wrong-verifier",
