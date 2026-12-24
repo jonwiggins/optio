@@ -372,12 +372,13 @@ export async function authRoutes(rawApp: FastifyInstance) {
       : null;
     const decision = accessDecision(profile, {
       allowedDomains: config?.allowedDomains ?? [],
+      allowedEmails: config?.allowedEmails,
       settings: config?.settings,
     });
     if (decision !== "allowed") {
       app.log.info(
         { provider: providerName, domain: profile.email.split("@")[1], decision },
-        "Sign-in refused by allowed domains",
+        "Sign-in refused by who may sign in",
       );
       void auditSignInFailure(req, {
         provider: providerName,

@@ -159,6 +159,9 @@ export interface SignInProviderView {
   clientId: string | null;
   hasClientSecret: boolean;
   allowedDomains: string[];
+  /** Google: accounts that may sign in whatever their domain; absent for who can't edit them. */
+  allowedEmails?: string[];
+  allowedEmailCount?: number;
   callbackUrl: string | null;
   metadataUrl?: string | null;
   updatedAt: string | null;
@@ -1384,6 +1387,7 @@ export const api = {
       clientId?: string;
       clientSecret?: string;
       allowedDomains?: string[];
+      allowedEmails?: string[];
       enabled?: boolean;
       displayName?: string | null;
       organizationName?: string;

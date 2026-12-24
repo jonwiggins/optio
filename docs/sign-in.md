@@ -27,6 +27,22 @@ refused when saving (`normalizeAutoJoinDomains`). The CLI's PKCE login shares
 the callback, so it is covered too. The `hd=` authorize parameter is sent as a
 hint when exactly one domain is allowed.
 
+## Allowed accounts
+
+Google sign-in can also name accounts by email (`allowedEmails`, "These Google
+accounts" in Settings → Access → Sign-in), personal Gmail addresses included. A
+listed account needs a verified email and gets in whatever its domain. Only
+people who may change the list see it; others see how many accounts it names. With
+accounts and no domains, nobody else gets in
+(`/login?error=email_not_allowed`); with both, either is enough. Only new
+sign-ins are checked: taking someone off the list doesn't end the sessions they
+already have. Versions before this setting ignore it, so a downgrade opens
+sign-in again.
+
+A Google OAuth client in **Testing** doesn't do this for you: Google applies
+its test-user list only to apps that ask for more than name, email and
+profile, and Optio asks for no more than those.
+
 ## Deployment admins
 
 The people who may change how everyone signs in. Instance-wide: a workspace

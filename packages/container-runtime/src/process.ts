@@ -37,6 +37,7 @@ import type {
   RunAttachment,
   RunExit,
   RunKillInput,
+  RunProbe,
   RunStartInput,
   RunStartResult,
   RunStdinInput,
@@ -263,6 +264,11 @@ export class ProcessContainerRuntime implements ContainerRuntime {
       }
     }
     return false;
+  }
+
+  /** No reading here: this runtime's runs are trusted callers' own, and nothing judges them stalled. */
+  async probeRun(): Promise<RunProbe | null> {
+    return null;
   }
 
   /** Lines to the agent's stdin; the EOF sentinel closes it. */

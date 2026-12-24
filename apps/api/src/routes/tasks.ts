@@ -7,10 +7,10 @@ import {
   isTaskStalled,
   getSilentDuration,
   newAutoMergeStamp,
-  parseIntEnv,
   requireAutoMergeConfirmation,
 } from "@optio/shared";
 import * as taskService from "../services/task-service.js";
+import { stallLimits, stallQuietWorkLimitMs } from "../services/stall-settings.js";
 import { planNewWork, workActor, workChangeError } from "../services/work-ownership.js";
 import { actorOf, canSee } from "../services/ownership.js";
 import * as taskPrService from "../services/task-pr-service.js";
@@ -372,12 +372,12 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         });
 
         // Enrich running tasks with isStalled flag (lightweight — no lastLogSummary)
-        const globalThreshold = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", 300000);
+        const { thresholdMs: globalThreshold, quietWorkLimitMs } = stallLimits();
         const now = new Date();
         const enriched = taskList.map((t) => ({
           ...t,
           type: "repo-task" as const,
-          isStalled: isTaskStalled(t, now, globalThreshold),
+          isStalled: isTaskStalled(t, now, globalThreshold, quietWorkLimitMs),
         }));
         return reply.send({ tasks: enriched, limit, offset });
       }
@@ -515,7 +515,8 @@ export async function taskRoutes(rawApp: FastifyInstance) {
           const repoConfig = await taskService.getRepoConfig(task.repoUrl);
           const thresholdMs = taskService.getStallThresholdForRepo(repoConfig);
           const now = new Date();
-          const stalled = isTaskStalled(task, now, thresholdMs);
+          // Silent, but its processes are working: not stalled (issue #1014).
+          const stalled = isTaskStalled(task, now, thresholdMs, stallQuietWorkLimitMs());
           const silentForMs = getSilentDuration(task, now);
           const lastLogSummary = stalled ? await taskService.getLastLogSummary(id) : undefined;
           stallInfo = { isStalled: stalled, silentForMs, thresholdMs, lastLogSummary };
