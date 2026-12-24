@@ -1,4 +1,4 @@
-import { pairedCodexRunner } from "../utils/paired-codex-runner.js";
+import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { shellQuote } from "@optio/shared";
 import {
@@ -78,18 +78,11 @@ export function buildPooledAgentCommand(
     case "codex": {
       checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
       if (env.OPTIO_PAIRED_CODEX) {
-        if (
-          env.OPTIO_CODEX_AUTH_MODE ||
-          env.OPTIO_CODEX_PROVIDER_CONFIG ||
-          env.OPENAI_API_KEY ||
-          env.CODEX_API_KEY
-        )
-          throw new Error("Conflicting Codex credentials");
         return [
           `echo "[optio] Running ${label} (paired Codex)..."`,
           'export CODEX_HOME="$OPTIO_RUN_DIR/codex"',
           'mkdir -p "$CODEX_HOME" || exit 1',
-          `exec node --input-type=module -e ${q(pairedCodexRunner)} --${codexModelFlags(env)} </dev/null`,
+          pairedCodexCommand(env, codexModelFlags(env)),
         ];
       }
       return [

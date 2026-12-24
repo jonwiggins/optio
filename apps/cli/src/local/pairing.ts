@@ -178,7 +178,10 @@ export async function confirmGrants(pair: Pairing, approve?: boolean) {
     );
   if (pair.grants.refreshCodex)
     process.stderr.write(
-      "The deployment can request this machine's Codex ChatGPT access token, including automatic renewal. Its pods can use your account and plan limits. Only approve deployments you trust.\n",
+      "The deployment can request this machine's Codex ChatGPT access token, including automatic renewal. Its pods can use your account and plan limits. Only approve deployments you trust.\n" +
+        (pair.userId === null
+          ? "Sign-in is disabled on this deployment: anyone who can reach its API can run work with your ChatGPT login.\n"
+          : ""),
     );
   if (approve) return;
   if (!process.stdin.isTTY)

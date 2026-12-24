@@ -329,7 +329,8 @@ requests. Existing pairings do not acquire this permission on upgrade.
 When no key, explicit auth mode or provider is configured, each eligible
 turn asks the one connected, verified machine belonging to the same owner
 in the same workspace. Pick **Me** for scheduled Jobs. On an auth-disabled
-development deployment the implicit local user owns all work, so only
+development deployment the implicit local user owns all work, so anyone who
+can reach its API can run work with your ChatGPT login. Only
 allow this on an installation with no untrusted users or network access.
 Sessions with a sharing history, signed-in organization Jobs, persistent
 agents, Repo Tasks and Ask Optio do not use this fallback.
@@ -339,7 +340,8 @@ token. Only the access token crosses the pairing. An encrypted envelope
 carries it between API replicas. The API hands it to a per-run helper in
 the pod over a pipe. The helper uses the experimental [external tokens
 protocol](https://developers.openai.com/codex/app-server/) on a private
-Unix socket with `codex exec --remote`. Use Codex 0.177 or a compatible
+Unix socket with `codex exec --remote`, or with `codex --remote` in a [live
+pod terminal](tasks.md). Use Codex 0.177 or a compatible
 build in both places. Optio does not save a ChatGPT login file or store
 the token as a deployment secret. A denied or expired token stops that
 turn. Retry after signing in again to request a fresh token. Only grant

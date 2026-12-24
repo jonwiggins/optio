@@ -2,6 +2,7 @@ import { checkCodexAuthMode } from "@optio/agent-adapters";
 import { costForTokens, priceForModel, shellQuote, type AgentResult } from "@optio/shared";
 import { z } from "zod";
 import { EXPORT_CODEX_API_KEY } from "../utils/codex-config.js";
+import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { codexModelFlags } from "./pooled-agent-command.js";
 import { ptySupervisorSource } from "./pty-supervisor.js";
 import type { TerminalState } from "./agent-terminal.js";
@@ -23,6 +24,10 @@ function claudeCommand(env: Record<string, string>, turnId: string) {
   return `exec claude --session-id ${turnId} --settings ${shellQuote(settings)}${flag} -- "$OPTIO_PROMPT"`;
 }
 
+/** A borrowed ChatGPT login lives in the runner's app-server, never in this CLI. */
+const remote = (launch: string) =>
+  launch.replace(/^exec codex/, 'exec codex --remote "$OPTIO_CODEX_REMOTE"');
+
 /** This goes over the private startRun channel, never the terminal socket.
  * The inner script (including all quoted options) is data, not a tmux command. */
 export function agentTerminalCommand(
@@ -32,9 +37,11 @@ export function agentTerminalCommand(
   maxTurns: number,
 ): string[] {
   z.string().uuid().parse(turnId);
+  const supervisor = `"$OPTIO_RUN_DIR/terminal.mjs" ${runtime} ${turnId} "$OPTIO_RUN_DIR/native.sh"`;
   if (runtime !== "codex" && runtime !== "claude-code")
     throw new Error("Unsupported terminal runtime");
   const codex = runtime === "codex";
+  const paired = codex && !!env.OPTIO_PAIRED_CODEX;
   if (codex) checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
   const launch = codex
     ? `exec codex${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
@@ -59,12 +66,12 @@ export function agentTerminalCommand(
           'mkdir -p "$CLAUDE_CONFIG_DIR"',
           ...(env.OPTIO_AUTH_MODE === "max-subscription" ? ["unset ANTHROPIC_API_KEY"] : []),
         ]),
-    `printf '%s' ${shellQuote(Buffer.from("#!/bin/bash\n" + launch + "\n").toString("base64"))} | base64 -d > "$OPTIO_RUN_DIR/native.sh"`,
+    `printf '%s' ${shellQuote(Buffer.from("#!/bin/bash\n" + (paired ? remote(launch) : launch) + "\n").toString("base64"))} | base64 -d > "$OPTIO_RUN_DIR/native.sh"`,
     'chmod 700 "$OPTIO_RUN_DIR/native.sh"',
     `cat > "$OPTIO_RUN_DIR/terminal.mjs" <<'OPTIO_NATIVE_SUPERVISOR'`,
     ptySupervisorSource(),
     "OPTIO_NATIVE_SUPERVISOR",
-    `exec node "$OPTIO_RUN_DIR/terminal.mjs" ${runtime} ${turnId} "$OPTIO_RUN_DIR/native.sh"`,
+    paired ? pairedCodexCommand(env, ` --terminal ${supervisor}`) : `exec node ${supervisor}`,
   ];
 }
 

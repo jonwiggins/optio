@@ -1,15 +1,22 @@
+import { shellQuote } from "@optio/shared";
+
 /**
  * Injected into the agent, so existing images with Codex 0.177 work.
  * Use the app-server external login API and the normal exec JSON stream.
  * `codex login --with-access-token` expects an agent identity, not a
  * ChatGPT token. No login file or refresh token is needed.
  *
+ * With `--terminal <program> [args]` the client is Optio's PTY supervisor
+ * instead of `codex exec`. The interactive CLI it starts connects to the same
+ * app-server (`OPTIO_CODEX_REMOTE`), so it never holds a login of its own.
+ *
  * https://developers.openai.com/codex/app-server/
  * https://developers.openai.com/codex/cli/reference/
  */
-export const pairedCodexRunner = String.raw`
+const pairedCodexRunner = String.raw`
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -18,17 +25,28 @@ import { setTimeout as delay } from "node:timers/promises";
 const dir = mkdtempSync("/tmp/optio-codex-");
 const sock = dir + "/server.sock";
 const remote = "unix://" + sock;
+const terminal = process.argv[1] === "--terminal" ? process.argv.slice(2) : undefined;
 let server, client, ws, proxy, done = false;
 const timeout = setTimeout(() => finish(1), 30000);
-function finish(code) {
+async function stop(child, ms) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill();
+  await Promise.race([once(child, "exit"), delay(ms)]);
+  child.kill("SIGKILL");
+}
+async function finish(code) {
   if (done) return;
   done = true;
   clearTimeout(timeout);
   if (code !== 0) console.error("[optio] Paired Codex failed. Check the machine login and agent image, then retry.");
   ws?.close();
   proxy?.close();
-  client?.kill();
-  server?.kill();
+  // The supervisor has to stop its tmux server, which is outside this
+  // process group, and report the end of the turn. Don't outrun it.
+  await stop(client, terminal ? 20000 : 2000);
+  // On TERM the app-server first drains its turn. One waiting for a new
+  // token never ends, and it would keep this one.
+  await stop(server, 2000);
   rmSync(dir,{force:true,recursive:true});
   process.exit(code);
 }
@@ -94,6 +112,12 @@ ws.onmessage = ({data}) => {
     delete login.accessToken;
   } else if (msg.id === 2 && msg.result?.type === "chatgptAuthTokens" && !client) {
     clearTimeout(timeout);
+    if (terminal) {
+      client = spawn(process.execPath, terminal, {stdio:["ignore","inherit","inherit"],
+        env:{...process.env, OPTIO_PROMPT:prompt, OPTIO_CODEX_REMOTE:remote}});
+      client.on("exit", code => finish(code ?? 1));
+      return;
+    }
     const args = ["exec", "--remote", remote, ...process.argv.slice(1), "--json", "--", prompt];
     const observer = "/opt/optio/subagent-observer.mjs";
     client = existsSync(observer)
@@ -103,3 +127,23 @@ ws.onmessage = ({data}) => {
   }
 };
 `;
+
+const START = `exec node --input-type=module -e ${shellQuote(pairedCodexRunner)} --`;
+
+/** The command that takes the login off descriptor 8 and runs Codex with it.
+ * `args` are shell words: `codex exec` flags, or `--terminal` and its program. */
+export function pairedCodexCommand(env: Record<string, string>, args: string): string {
+  if (
+    env.OPTIO_CODEX_AUTH_MODE ||
+    env.OPTIO_CODEX_PROVIDER_CONFIG ||
+    env.OPENAI_API_KEY ||
+    env.CODEX_API_KEY
+  )
+    throw new Error("Conflicting Codex credentials");
+  return `${START}${args} </dev/null`;
+}
+
+/** Whether a command reads the login. One that does not must never get it. */
+export function readsPairedLogin(command: readonly string[]): boolean {
+  return command.some((line) => line.startsWith(START));
+}

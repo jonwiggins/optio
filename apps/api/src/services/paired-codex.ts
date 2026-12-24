@@ -11,6 +11,7 @@ import { secrets, sessionShares } from "../db/schema.js";
 import { getHost, listHosts, type LocalHostRow } from "./local-host-service.js";
 import { HostRequests } from "./local-host-requests.js";
 import * as relay from "./local-relay.js";
+import { noteCredentialUse } from "./run-credentials.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { decrypt, encrypt } from "./secret-service.js";
 
@@ -155,6 +156,12 @@ export async function pairedCodexLogin(owner: Owner, work: PairedWork): Promise<
       context(hostId, owner, nonce),
     );
     const { accountId, expiresAt } = validate(token);
+    noteCredentialUse({
+      kind: "model-key",
+      scope: "personal",
+      name: "Codex ChatGPT sign-in (paired machine)",
+      value: token,
+    });
     return JSON.stringify({ accessToken: token, chatgptAccountId: accountId, expiresAt });
   } catch {
     throw new Error(unavailable);

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import type { LocalDaemonMessage } from "@optio/shared";
-import { pairServer, verifiedClient, localServer } from "../local/pairing.js";
+import { confirmGrants, pairServer, verifiedClient, localServer } from "../local/pairing.js";
 import { loadPairings, selectPairing, SessionOwners, pairingStatus } from "../config/pairings.js";
 import { saveConfig } from "../config/config-store.js";
 import { saveLocalConfig, loadLocalConfig } from "../config/local-store.js";
@@ -749,6 +749,23 @@ it("checks explicit selectors for every Local operation while leaving offline co
     expect(network).not.toHaveBeenCalled();
   } finally {
     network.mockRestore();
+  }
+});
+
+it("says who can use a shared Codex login on a deployment with no sign-in", async () => {
+  const a = await deployment();
+  const pair = await pairServer("a", a.opts, { ...execute, refreshCodex: true });
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    const text = async (userId: string | null) => {
+      stderr.mockClear();
+      await confirmGrants({ ...pair, userId }, true);
+      return stderr.mock.calls.join("");
+    };
+    expect(await text(pair.userId)).not.toMatch(/anyone who can reach/);
+    expect(await text(null)).toMatch(/anyone who can reach its API .* your ChatGPT login/);
+  } finally {
+    stderr.mockRestore();
   }
 });
 

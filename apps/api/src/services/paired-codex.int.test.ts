@@ -1,13 +1,32 @@
 import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "../db/client.js";
-import { secrets, sessionShares, users, workspaceMembers } from "../db/schema.js";
+import { runCredentials, secrets, sessionShares, users, workspaceMembers } from "../db/schema.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
+import { createSession, endSession, listSessionChatEvents } from "./interactive-session-service.js";
 import { registerHost } from "./local-host-service.js";
 import * as relay from "./local-relay.js";
+import { redactorForRun, registerRunSecrets, runSecretValues } from "./log-redaction.js";
 import { deliverCodexCredentials, pairedCodexLogin } from "./paired-codex.js";
 import { pooledAgentEnv } from "./pooled-agent-env.js";
+import {
+  attributeRunCredentials,
+  credentialFingerprint,
+  withRunCredentials,
+} from "./run-credentials.js";
 import { storeSecret } from "./secret-service.js";
+import { runHarnessSession } from "./session-harness-service.js";
+
+const pod = vi.hoisted(() => ({ startRun: vi.fn(), attachRun: vi.fn() }));
+vi.mock("./container-service.js", async (importOriginal) => {
+  const { FakeContainerRuntime } = await import("@optio/container-runtime");
+  const runtime = Object.assign(new FakeContainerRuntime(), pod);
+  return {
+    ...(await importOriginal<typeof import("./container-service.js")>()),
+    getRuntime: () => runtime,
+  };
+});
 
 const desktop = { userId: null, workspaceId: null };
 const agent = { agentRuntime: "codex", agentOptions: { copilotModel: "gpt-6.3-astra" } };
@@ -129,6 +148,72 @@ describe("paired personal Codex login", () => {
     await expect(pairedCodexLogin(desktop, "job")).rejects.toThrow(/Multiple machines/);
     expect(denied).not.toHaveBeenCalled();
     expect(expired).toHaveBeenCalledTimes(1);
+  });
+  it.each(["true", "false"])(
+    "signs in a repo session, masks and records the login (live terminal: %s)",
+    async (live) => {
+      // The fake runtime makes the pod, never a Job in the developer's cluster.
+      vi.stubEnv("OPTIO_STATEFULSET_ENABLED", "false");
+      vi.stubEnv("OPTIO_AGENT_TERMINAL", live);
+      vi.stubEnv("OPTIO_LOG_REDACT_SECRETS", "true");
+      vi.stubEnv("OPTIO_RECORD_RUN_CREDENTIALS", "true");
+      const token = synthetic();
+      await machine(desktop, token);
+      const session = await createSession({
+        agentRuntime: "codex",
+        repoUrl: "https://github.com/it-org/paired",
+      });
+      pod.startRun.mockReset().mockResolvedValue({ pid: 123, output: "" });
+      pod.attachRun.mockReset().mockImplementation(async () => {
+        const output = new PassThrough();
+        const text = "leaked " + token;
+        const rows =
+          live === "true"
+            ? [{ type: "working" }, { type: "text", text }, { type: "done" }]
+            : [{ type: "item.completed", item: { type: "agent_message", text } }];
+        output.end(rows.map((r) => JSON.stringify(r) + "\n").join(""));
+        return { output, exit: Promise.resolve({ kind: "exited", code: 0 }), close() {} };
+      });
+      try {
+        await runHarnessSession(session.id, "check the project");
+        const lines: string[] = pod.startRun.mock.calls[0][1].script.split("\n");
+        expect(lines.some((line) => line.includes("terminal.mjs"))).toBe(live === "true");
+        expect(lines.filter((line) => line.includes(token))).toEqual([
+          expect.stringMatching(/^exec 8< /),
+        ]);
+        const saved = JSON.stringify(await listSessionChatEvents(session.id));
+        expect(saved).toContain("leaked [redacted:CODEX_ACCESS_TOKEN]");
+        expect(saved).not.toContain(token);
+        const used = (await db.select().from(runCredentials)).filter((r) => r.runId === session.id);
+        expect(used).toEqual([
+          expect.objectContaining({
+            runKind: "session",
+            kind: "model-key",
+            scope: "personal",
+            fingerprint: credentialFingerprint(token),
+          }),
+        ]);
+        expect(used[0].fingerprint).toBeTruthy();
+        expect(JSON.stringify(used)).not.toContain(token);
+      } finally {
+        await endSession(session.id);
+      }
+    },
+  );
+  it("masks and records the login of a Job run", async () => {
+    vi.stubEnv("OPTIO_LOG_REDACT_SECRETS", "true");
+    vi.stubEnv("OPTIO_RECORD_RUN_CREDENTIALS", "true");
+    const token = synthetic();
+    await machine(desktop, token);
+    const id = randomUUID();
+    const env = await withRunCredentials(async () => {
+      attributeRunCredentials({ kind: "job-run", id, workspaceId: null, userId: null });
+      return pooledAgentEnv(agent, "test", null, null, "job");
+    });
+    await registerRunSecrets(id, runSecretValues(env));
+    expect((await redactorForRun(id))?.redact(token)).toBe("[redacted:CODEX_ACCESS_TOKEN]");
+    const used = (await db.select().from(runCredentials)).filter((r) => r.runId === id);
+    expect(used.map((r) => r.fingerprint)).toEqual([credentialFingerprint(token)]);
   });
   it("never supplies the token to other callers or replaces an API key", async () => {
     const send = await machine(desktop);

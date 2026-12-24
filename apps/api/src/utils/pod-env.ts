@@ -28,6 +28,7 @@ import {
   superviseAgent,
 } from "@optio/container-runtime";
 import { runHome } from "./harness-config.js";
+import { readsPairedLogin } from "./paired-codex-runner.js";
 
 // The run protocol's script fragments (docs/plans/scale-out.md §1) live with
 // the runtimes that run them (packages/container-runtime/src/run-protocol.ts)
@@ -316,6 +317,9 @@ export function buildPooledStartScript(input: {
   const dir = input.checkout ? POOLED_CHECKOUT_DIR : input.workDir;
   const what = input.label ?? "pod";
   const { OPTIO_PAIRED_CODEX: pairedLogin, ...env } = input.env;
+  // Unread, the login would stay on an open descriptor for the whole run.
+  if (pairedLogin && !readsPairedLogin(input.agentCommand))
+    throw new Error("This run cannot use a paired Codex sign-in");
   const lock = createHash("sha256").update(input.workDir).digest("hex").slice(0, 32);
   const home = runHome(input.runId);
   return [
