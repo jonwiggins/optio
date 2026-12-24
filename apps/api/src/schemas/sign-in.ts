@@ -148,4 +148,6 @@ export const ldapLoginSchema = z.object({
   password: z.string().min(1).max(1000),
   /** The CLI: answer with a personal access token instead of a browser code. */
   cli: z.boolean().optional(),
+  /** Names the key a native app's sign-in creates (e.g. iPhone). */
+  client_name: z.string().trim().min(1).max(40).optional(),
 });

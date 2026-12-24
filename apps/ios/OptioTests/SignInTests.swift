@@ -1,0 +1,86 @@
+import CryptoKit
+import XCTest
+@testable import Optio
+
+final class SignInTests: XCTestCase {
+    private let redirect = URL(string: "http://localhost:30310/api/auth/google/callback")!
+    private let server = URL(string: "http://my-mac.local:30400")!
+
+    // MARK: - What the server offers
+
+    func testOlderServersOfferNoBrowserSignIn() throws {
+        let json = #"{"providers":[{"name":"google","displayName":"Google"},{"name":"ldap","displayName":"Directory"}],"authDisabled":false}"#
+        var options = try JSONDecoder().decode(SignInOptions.self, from: Data(json.utf8))
+        XCTAssertEqual(options.usable.map(\.name), ["ldap"])
+        options.appSignIn = true
+        XCTAssertEqual(options.usable.map(\.name), ["google", "ldap"])
+    }
+
+    // MARK: - The one-time code
+
+    func testCodeIsTakenOnlyForThisSignIn() throws {
+        let secrets = SignInSecrets()
+        XCTAssertEqual(try secrets.code(from: URL(string: "optio://auth/callback?code=abc&state=\(secrets.state)")!), "abc")
+        for bad in ["code=abc&state=other", "code=abc", "state=\(secrets.state)", "code=&state=\(secrets.state)"] {
+            XCTAssertThrowsError(try secrets.code(from: URL(string: "optio://auth/callback?\(bad)")!), bad)
+        }
+        XCTAssertThrowsError(try secrets.code(from: URL(string: "optio://auth/callback?error=email_not_allowed")!)) {
+            XCTAssertEqual($0 as? SignInFlowError, .refused("email_not_allowed"))
+        }
+    }
+
+    func testSecretsAreFreshAndTheChallengeMatchesTheServersCheck() {
+        let a = SignInSecrets(), b = SignInSecrets()
+        XCTAssertNotEqual(a.state, b.state)
+        XCTAssertNotEqual(a.verifier, b.verifier)
+        XCTAssertNotEqual(a.state, a.verifier)
+        XCTAssertNotNil(a.challenge.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression))
+    }
+
+    // MARK: - Relay
+
+    func testRelayIsOnlyForAPhoneAwayFromALocalhostServer() {
+        XCTAssertTrue(CallbackRelay.isNeeded(redirect: redirect, server: server))
+        XCTAssertFalse(CallbackRelay.isNeeded(redirect: redirect, server: URL(string: "http://127.0.0.1:30400")!))
+        XCTAssertFalse(CallbackRelay.isNeeded(redirect: URL(string: "https://optio.example/api/auth/google/callback")!, server: server))
+        XCTAssertFalse(CallbackRelay.isLoopback(URL(string: "http://localhost.evil.example")!))
+    }
+
+    func testRelayRefusesAddressesThePhoneCannotServe() {
+        for address in ["https://localhost:8443/cb", "http://localhost/cb", "http://localhost:80/cb"] {
+            XCTAssertThrowsError(try CallbackRelay(redirect: URL(string: address)!, server: server), address)
+        }
+    }
+
+    func testRelayPassesOnOnlyTheCallback() {
+        func forward(_ method: String, _ target: String) -> URLRequest? {
+            CallbackRelay.forward(RelayRequest(method: method, target: target), redirect: redirect, server: server)
+        }
+        XCTAssertEqual(forward("GET", "/api/auth/google/callback?code=a%2Fb&state=s.t")?.url?.absoluteString,
+                       "http://my-mac.local:30400/api/auth/google/callback?code=a%2Fb&state=s.t")
+        for target in ["/", "/api/secrets", "/api/auth/github/callback?code=a", "/api/auth/google/callback/../../secrets",
+                       "http://evil.example/api/auth/google/callback", "//evil.example/api/auth/google/callback"] {
+            XCTAssertNil(forward("GET", target), target)
+        }
+        XCTAssertNil(forward("DELETE", "/api/auth/google/callback"))
+    }
+
+    func testRelayKeepsTheReasonWhenTheServerSendsItsLoginPage() {
+        XCTAssertEqual(CallbackRelay.destination("optio://auth/callback?code=a&state=s"), "optio://auth/callback?code=a&state=s")
+        XCTAssertEqual(CallbackRelay.destination("http://localhost:30310/login?error=invalid_state"), "optio://auth/callback?error=invalid_state")
+        XCTAssertEqual(CallbackRelay.destination("optio://settings"), "optio://auth/callback?error=auth_failed")
+        XCTAssertEqual(CallbackRelay.destination(nil), "optio://auth/callback?error=auth_failed")
+    }
+
+    func testRequestParsing() {
+        let post = "POST /cb HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 5\r\n\r\n"
+        XCTAssertEqual(RelayRequest.parse(Data("GET /cb HTTP/1.1\r\nHost".utf8)), .partial)
+        XCTAssertEqual(RelayRequest.parse(Data((post + "a=1").utf8)), .partial)
+        XCTAssertEqual(RelayRequest.parse(Data((post + "a=1&b").utf8)), .complete(RelayRequest(
+            method: "POST", target: "/cb", contentType: "application/x-www-form-urlencoded", body: Data("a=1&b".utf8))))
+        for bad in ["nonsense\r\n\r\n", "GET /cb HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+                    "GET /cb HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"] {
+            XCTAssertEqual(RelayRequest.parse(Data(bad.utf8)), .invalid, bad)
+        }
+    }
+}

@@ -6,6 +6,7 @@ import {
 } from "../services/offboarding.js";
 import { LdapAuthError, ldapAuthenticate } from "../services/auth/ldap.js";
 import { ldapLoginSchema } from "../schemas/sign-in.js";
+import { getCallbackUrl } from "../services/oauth/provider.js";
 import type { OAuthTokens, OAuthUser } from "../services/oauth/provider.js";
 import { getSamlProvider } from "../services/oauth/index.js";
 import type { OAuthFlowState } from "../services/oauth/provider.js";
@@ -126,7 +127,13 @@ const CliStartBodySchema = z
     state: z.string(),
     code_challenge: z.string(),
     code_challenge_method: z.string().optional(),
-    client_name: z.string().optional(),
+    client_name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(40)
+      .optional()
+      .describe("Names the key a native app's sign-in creates (e.g. iPhone)"),
     client_version: z.string().optional(),
   })
   .describe("Body for starting the CLI PKCE login flow");
@@ -151,6 +158,8 @@ const AuthProvidersResponseSchema = z
     authDisabled: z.boolean(),
     /** Nobody can sign in yet: the setup wizard's Sign-in step configures the first provider. */
     setupRequired: z.boolean().optional(),
+    /** `POST /api/auth/cli/start` accepts the native app's callback (`optio://auth/callback`). */
+    appSignIn: z.boolean().optional(),
   })
   .describe("Enabled OAuth providers + auth config");
 
@@ -203,6 +212,12 @@ const ExchangeCodeResponseSchema = z
 const CliStartResponseSchema = z
   .object({
     url: z.string().describe("Provider authorize URL the CLI should open in the browser"),
+    redirectUri: z
+      .string()
+      .describe(
+        "Where the provider sends the browser back to. A native app on another device " +
+          "relays it to the server when it is a localhost address",
+      ),
   })
   .describe("CLI login start result");
 
@@ -238,11 +253,20 @@ const OkResponseSchema = z.object({ ok: z.boolean() });
 const WEB_URL = process.env.PUBLIC_URL ?? "http://localhost:3000";
 
 /**
- * The key a CLI login creates: named after the day, and expiring when the
- * deployment sets a CLI key lifetime (services/credential-lifetimes.ts).
+ * Where the native app's sign-in ends: its own URL scheme, which only the
+ * system's sign-in sheet that opened the flow receives. One fixed address, so
+ * the redirect can't be pointed anywhere else; the code in it is useless
+ * without the app's PKCE verifier.
  */
-async function createCliKey(userId: string) {
-  const name = `CLI (${new Date().toISOString().slice(0, 10)})`;
+const APP_CALLBACK = "optio://auth/callback";
+
+/**
+ * The key a CLI or app login creates: named after the client and the day, and
+ * expiring when the deployment sets a CLI key lifetime
+ * (services/credential-lifetimes.ts).
+ */
+async function createCliKey(userId: string, client = "CLI") {
+  const name = `${client} (${new Date().toISOString().slice(0, 10)})`;
   const expiresAt = await cliKeyExpiry();
   return expiresAt ? createApiKey(userId, name, expiresAt) : createApiKey(userId, name);
 }
@@ -308,6 +332,25 @@ const AUTH_RATE_LIMIT = {
   },
 };
 
+/**
+ * Ends a redirect sign-in that failed: back to the app that started it, which
+ * has no login page to land on, else the web's login page.
+ */
+async function redirectSignInError(reply: FastifyReply, error: string, state?: string) {
+  const dotIdx = state?.indexOf(".") ?? -1;
+  if (state && dotIdx > 0) {
+    const cliState = state.slice(dotIdx + 1);
+    const raw = await getRedisClient().getdel(`cli_flow:${cliState}`);
+    if (raw && (JSON.parse(raw) as { callback: string }).callback === APP_CALLBACK) {
+      const url = new URL(APP_CALLBACK);
+      url.searchParams.set("error", error);
+      url.searchParams.set("state", cliState);
+      return reply.redirect(url.toString());
+    }
+  }
+  return reply.redirect(`${WEB_URL}/login?error=${error}`);
+}
+
 export async function authRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -341,10 +384,10 @@ export async function authRoutes(rawApp: FastifyInstance) {
         reason: decision,
         email: profile.email,
       });
-      return reply.redirect(`${WEB_URL}/login?error=${decision}`);
+      return redirectSignInError(reply, decision, state);
     }
     const refused = await signInAccountCheck(providerName, profile, req, link);
-    if (refused !== "allowed") return reply.redirect(`${WEB_URL}/login?error=${refused}`);
+    if (refused !== "allowed") return redirectSignInError(reply, refused, state);
     const session = await createSession(providerName, profile, link);
     // Workspaces that let people with this (verified) email domain in.
     await joinWorkspacesByEmailDomain(
@@ -398,6 +441,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
           callback: string;
           codeChallenge: string;
           codeChallengeMethod: string;
+          client?: string;
         };
 
         // Mint a one-time CLI auth code
@@ -409,10 +453,11 @@ export async function authRoutes(rawApp: FastifyInstance) {
             sessionToken: session.token,
             codeChallenge: cliFlow.codeChallenge,
             codeChallengeMethod: cliFlow.codeChallengeMethod,
+            client: cliFlow.client,
           }),
         );
 
-        // Redirect to the CLI's loopback callback
+        // Redirect to the CLI's loopback callback, or the app's own scheme
         const callbackUrl = new URL(cliFlow.callback);
         callbackUrl.searchParams.set("code", cliCode);
         callbackUrl.searchParams.set("state", cliState);
@@ -653,6 +698,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         providers,
         authDisabled: isAuthDisabled(),
         setupRequired: !isAuthDisabled() && providers.length === 0,
+        appSignIn: true,
       });
     },
   );
@@ -739,7 +785,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
 
       if (error) {
         void auditSignInFailure(req, { provider: providerName, reason: "provider_error" });
-        return reply.redirect(`${WEB_URL}/login?error=provider_error`);
+        return redirectSignInError(reply, "provider_error", state);
       }
 
       if (!code || !state) {
@@ -757,7 +803,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       const provider = getOAuthProvider(providerName);
       if (!provider) {
         void auditSignInFailure(req, { provider: providerName, reason: "unknown_provider" });
-        return reply.redirect(`${WEB_URL}/login?error=unknown_provider`);
+        return redirectSignInError(reply, "unknown_provider", state);
       }
 
       try {
@@ -775,7 +821,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       } catch (err) {
         app.log.error(err, "OAuth callback failed");
         void auditSignInFailure(req, { provider: providerName, reason: "auth_failed" });
-        reply.redirect(`${WEB_URL}/login?error=auth_failed`);
+        return redirectSignInError(reply, "auth_failed", state);
       }
     },
   );
@@ -948,7 +994,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       });
       if (req.body.cli) {
         await revokeSession(session.token);
-        const result = await createCliKey(session.user.id);
+        const result = await createCliKey(session.user.id, req.body.client_name);
         return reply.send({
           token: result.token,
           tokenId: result.tokenId,
@@ -1013,7 +1059,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       } catch (err) {
         app.log.error(err, "SAML sign-in failed");
         void auditSignInFailure(req, { provider: "saml", reason: "auth_failed" });
-        return reply.redirect(`${WEB_URL}/login?error=auth_failed`);
+        return redirectSignInError(reply, "auth_failed", state);
       }
     },
   );
@@ -1190,6 +1236,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
   };
 
   function validateCliCallback(callback: string): string | null {
+    if (callback === APP_CALLBACK) return null;
     let parsed: URL;
     try {
       parsed = new URL(callback);
@@ -1222,7 +1269,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         summary: "Start a CLI login flow",
         description:
           "Begin a PKCE-backed CLI login flow. The CLI posts its loopback " +
-          "callback, PKCE challenge, and a client-chosen state; the API " +
+          "callback (the native app `optio://auth/callback`), PKCE challenge, and a client-chosen state; the API " +
           "stores the state in Redis and returns the provider authorize URL " +
           "the CLI should open in the browser. Publicly accessible so the " +
           "CLI can bootstrap before any credentials exist.",
@@ -1243,6 +1290,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         state: cliState,
         code_challenge,
         code_challenge_method,
+        client_name,
       } = req.body;
 
       const oauthProvider = getOAuthProvider(provider);
@@ -1270,6 +1318,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
           callback,
           codeChallenge: code_challenge,
           codeChallengeMethod: pkceMethod,
+          client: callback === APP_CALLBACK ? (client_name ?? "Optio app") : undefined,
         }),
       );
 
@@ -1280,7 +1329,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
 
       if (oauthProvider.prepare) await oauthProvider.prepare();
       const url = await oauthProvider.authorizeUrl(oauthState, flow);
-      reply.send({ url });
+      reply.send({ url, redirectUri: getCallbackUrl(provider) });
     },
   );
 
@@ -1316,6 +1365,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         sessionToken: string;
         codeChallenge: string;
         codeChallengeMethod: string;
+        client?: string;
       };
 
       // Verify PKCE: hash the verifier and compare with the stored challenge
@@ -1335,11 +1385,11 @@ export async function authRoutes(rawApp: FastifyInstance) {
       await revokeSession(entry.sessionToken);
 
       // Create a PAT for the CLI (expiring when the deployment sets a CLI key lifetime)
-      const result = await createCliKey(user.id);
+      const result = await createCliKey(user.id, entry.client);
       void auditPersonEvent(req, {
         action: "api_key.create",
         userId: user.id,
-        details: { id: result.tokenId, name: result.name, via: "cli" },
+        details: { id: result.tokenId, name: result.name, via: entry.client ? "app" : "cli" },
       });
 
       reply.send({

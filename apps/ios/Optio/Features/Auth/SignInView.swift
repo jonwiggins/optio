@@ -2,8 +2,9 @@ import SwiftUI
 
 /// First-run screen: pair this phone with your Optio server.
 ///
-/// Reads as a device pairing, not a SaaS login: identity block, the host in mono,
-/// a token, one Connect button. Errors say precisely what failed.
+/// Address first: the server then says how it lets people in, and the screen offers
+/// exactly that (Google, GitHub, a directory password, …) with an API key always
+/// available. Errors say precisely what failed.
 struct SignInView: View {
     /// `.first` is the root auth gate (no servers yet); `.add` pairs another server from
     /// a sheet and asks for a name + colour so the two are told apart everywhere.
@@ -19,9 +20,16 @@ struct SignInView: View {
     @State private var busy = false
     @State private var error: SignInError?
     @State private var showHelp = false
+    /// What the server at `optionsURL` offers; nil until it has answered.
+    @State private var options: SignInOptions?
+    @State private var optionsURL: URL?
+    @State private var useKey = false
+    @State private var username = ""
+    @State private var password = ""
+    @State private var browser = BrowserSignIn()
     @FocusState private var focus: Field?
 
-    private enum Field { case server, token, name }
+    private enum Field { case server, token, name, username, password }
 
     init(mode: Mode = .first) {
         self.mode = mode
@@ -36,7 +44,7 @@ struct SignInView: View {
         var message: String {
             switch self {
             case .badURL: return "Enter the server address, including the port if it isn't 443."
-            case .unreachable(let host): return "Couldn't reach \(host). Check the address and that this phone is on the same Tailscale network."
+            case .unreachable(let host): return "Couldn't reach \(host). Check the address, and that this phone is on the same network or Tailscale. A server without HTTPS needs http:// in front."
             case .rejected: return "The server rejected that token. Create a new one in the web app under Settings › API keys."
             case .other(let m): return m
             }
@@ -99,20 +107,15 @@ struct SignInView: View {
                         .autocorrectionDisabled()
                         .font(.body.monospaced())
                         .focused($focus, equals: .server)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .token }
+                        .submitLabel(.continue)
+                        .onSubmit { Task { await lookUp() } }
+                        .disabled(busy)
                 }
-                .padding(.bottom, 14)
 
-                field("Token", systemImage: "key") {
-                    SecureField("optio_pat_…", text: $token)
-                        .textContentType(.password)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.body.monospaced())
-                        .focused($focus, equals: .token)
-                        .submitLabel(.go)
-                        .onSubmit { Task { await submit() } }
+                if offered != nil {
+                    signInChoices
+                        .padding(.top, 24)
+                        .transition(.opacity)
                 }
 
                 if let error {
@@ -123,22 +126,10 @@ struct SignInView: View {
                         .transition(.opacity)
                 }
 
-                Button {
-                    Task { await submit() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if busy { ProgressView().tint(.white) }
-                        Text(busy ? "Connecting to \(hostLabel)…" : (mode == .add ? "Add server" : "Connect"))
-                            .fontWeight(.semibold)
-                            .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                if offered == nil {
+                    primary("Continue", enabled: normalizedURL != nil) { await lookUp() }
+                        .padding(.top, 24)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(busy || !canSubmit)
-                .padding(.top, 24)
 
                 help
                     .padding(.top, 28)
@@ -152,6 +143,113 @@ struct SignInView: View {
         .background(Color(.systemBackground))
         .animation(.easeOut(duration: 0.2), value: error)
         .onAppear { if serverURL.isEmpty { focus = mode == .add ? .name : .server } }
+    }
+
+    // MARK: - Ways in
+
+    /// The options, while the address is still the one they came from.
+    private var offered: SignInOptions? { optionsURL == normalizedURL ? options : nil }
+
+    @ViewBuilder
+    private var signInChoices: some View {
+        let providers = offered?.usable ?? []
+        let browsers = providers.filter { !$0.usesPassword }
+        let directory = providers.first { $0.usesPassword }
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(browsers) { provider in
+                Button {
+                    Task { await signIn(with: provider) }
+                } label: {
+                    Text("Continue with \(provider.displayName)")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(busy)
+            }
+            if let directory { passwordForm(directory) }
+            if providers.isEmpty {
+                Text(noProviderReason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                keyForm
+            } else if useKey {
+                keyForm
+            } else {
+                Button("Use an API key instead") { useKey = true; focus = .token }
+                    .font(.subheadline)
+                    .disabled(busy)
+                    .padding(.top, 4)
+            }
+            if busy {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Connecting to \(hostLabel)…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var noProviderReason: String {
+        offered?.providers.isEmpty == false
+            ? "This server needs an update before the app can use its sign-in. Connect with an API key for now."
+            : "This server has no sign-in provider set up. Connect with an API key."
+    }
+
+    private var keyForm: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            field("API key", systemImage: "key") {
+                SecureField("optio_pat_…", text: $token)
+                    .textContentType(.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.body.monospaced())
+                    .focused($focus, equals: .token)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await submitKey() } }
+            }
+            primary(mode == .add ? "Add server" : "Connect", enabled: !trimmedKey.isEmpty) { await submitKey() }
+        }
+    }
+
+    private func passwordForm(_ provider: SignInProvider) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            field(provider.displayName, systemImage: "person") {
+                TextField("Username", text: $username)
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .username)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
+            }
+            field("Password", systemImage: "lock") {
+                SecureField("Password", text: $password)
+                    .textContentType(.password)
+                    .focused($focus, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await signIn(with: provider) } }
+            }
+            primary("Sign in", enabled: !username.isEmpty && !password.isEmpty) { await signIn(with: provider) }
+        }
+    }
+
+    private func primary(_ title: String, enabled: Bool, action: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            HStack(spacing: 8) {
+                if busy, offered == nil { ProgressView().tint(.white) }
+                Text(title).fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(busy || !enabled)
     }
 
     // MARK: - Pieces
@@ -204,12 +302,12 @@ struct SignInView: View {
         DisclosureGroup(isExpanded: $showHelp) {
             VStack(alignment: .leading, spacing: 10) {
                 helpRow("On Tailscale, the address is your Mac's name, like", code: "https://laptop.tailnet.ts.net")
-                helpRow("Tokens come from the web app under Settings › API keys, or from", code: "optio login")
-                helpRow("Local dev with auth disabled accepts any token.", code: nil)
+                helpRow("On the same Wi-Fi, use your Mac's local name and the API's port, like", code: "http://my-mac.local:30400")
+                helpRow("API keys come from the web app under Settings › API keys.", code: nil)
             }
             .padding(.top, 10)
         } label: {
-            Text("Where do I get these?")
+            Text("Which address do I use?")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -236,22 +334,73 @@ struct SignInView: View {
     }
 
     private var hostLabel: String { normalizedURL?.host ?? "server" }
-    private var canSubmit: Bool { normalizedURL != nil && !token.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var trimmedKey: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func submit() async {
+    /// Asks the server how it lets people in. With sign-in off there is nothing to
+    /// ask the person, so it connects.
+    private func lookUp() async {
+        await attempt { url in
+            let api = APIClient()
+            api.configure(baseURL: url, token: nil, workspaceId: nil)
+            let found = try await api.signInOptions()
+            if found.authDisabled { return try await connect(url, key: "dev") }
+            focus = nil
+            useKey = false
+            options = found
+            optionsURL = url
+        }
+    }
+
+    private func submitKey() async {
+        guard !trimmedKey.isEmpty else { return }
+        await attempt { try await connect($0, key: trimmedKey) }
+    }
+
+    private func signIn(with provider: SignInProvider) async {
+        await attempt { url in
+            let device = UIDevice.current.model
+            let key: String
+            if provider.usesPassword {
+                let api = APIClient()
+                api.configure(baseURL: url, token: nil, workspaceId: nil)
+                do {
+                    key = try await api.passwordSignIn(username: username, password: password, device: device)
+                } catch let refusal as APIError where [401, 403, 429].contains(refusal.status) {
+                    // The server's own words: a wrong password is not a rejected key.
+                    error = .other(refusal.message)
+                    return
+                }
+                password = ""
+            } else {
+                key = try await browser.signIn(to: url, provider: provider, device: device)
+            }
+            try await connect(url, key: key)
+        }
+    }
+
+    private func connect(_ url: URL, key: String) async throws {
+        try await session.addServer(url: url, token: key,
+                                    name: mode == .add ? name : nil, color: mode == .add ? color : nil)
+        UserDefaults.standard.set(url.absoluteString, forKey: "optio.lastServerURL")
+        if mode == .add { dismiss() }
+    }
+
+    private func attempt(_ action: (URL) async throws -> Void) async {
+        guard !busy else { return }
         guard let url = normalizedURL else { error = .badURL; return }
         busy = true
         error = nil
         defer { busy = false }
         do {
-            try await session.addServer(url: url, token: token.trimmingCharacters(in: .whitespacesAndNewlines),
-                                        name: mode == .add ? name : nil, color: mode == .add ? color : nil)
-            UserDefaults.standard.set(url.absoluteString, forKey: "optio.lastServerURL")
-            if mode == .add { dismiss() }
+            try await action(url)
+        } catch let e as SignInFlowError {
+            error = e.errorDescription.map(SignInError.other)
         } catch let e as APIError where e.isUnauthorized {
             error = .rejected
-        } catch let e as APIError where e.status == 0 {
+        } catch let e as APIError where e.status == 0 && e.urlCode != nil {
             error = .unreachable(url.host ?? serverURL)
+        } catch let e as APIError where e.status == 0 {
+            error = .other("\(url.host ?? serverURL) answered, but not like an Optio server. Check the address and port.")
         } catch {
             self.error = .other(ErrorText.humanize(error))
         }

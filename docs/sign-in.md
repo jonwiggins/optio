@@ -152,6 +152,17 @@ the API; the web proxy accepts its own origin). Native clients without an
 Origin header keep explicit credential authentication. WebSocket upgrades
 also recheck workspace membership and resolve the current role.
 
+### Native apps
+
+The iOS app uses the CLI's flow. `GET /api/auth/providers` answers `appSignIn: true`
+on servers that support it, and `POST /api/auth/cli/start` accepts, besides a loopback
+address, exactly one other callback: `optio://auth/callback`. Refused sign-ins return
+there with `error=<code>` instead of landing on the web's login page. The key it
+creates is named after `client_name` (e.g. "iPhone") and has the CLI key lifetime.
+The allowed domains, groups and disabled accounts apply as they do in a browser. When
+the provider's redirect URI is a `localhost` address, the app relays the callback from
+the phone to the server (`apps/ios/README.md`).
+
 ## Session and key lifetimes
 
 By default a browser session lasts 30 days at most and ends after 7 days
