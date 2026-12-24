@@ -621,7 +621,8 @@ export function buildLocalTaskPrompt(
  * an older concurrent notification from rolling a run's usage backwards. */
 function usagePatch(terminal: LocalTerminalRow, table: typeof tasks | typeof workflowRuns) {
   const u = terminal.usage;
-  if (!u) return null;
+  // Zero turns: run retention kept only the subagents' usage here.
+  if (!u?.turns) return null;
   const linked = terminal.taskId
     ? sql`task_id = ${terminal.taskId}::uuid`
     : sql`workflow_run_id = ${terminal.workflowRunId}::uuid`;

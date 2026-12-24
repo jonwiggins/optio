@@ -6,13 +6,14 @@ import { codexTurnSignal, entriesFromCodexLine } from "./codex-transcript.js";
 import { findCodexRollout, firstLine } from "./codex-sessions.js";
 import { JsonlTail } from "./jsonl-tail.js";
 import { entriesFromLine, type TranscriptFormat } from "./transcript-tracker.js";
-import { UsageTracker } from "./usage-tracker.js";
+import { parseTranscriptLine, UsageTracker } from "./usage-tracker.js";
 
 interface Child {
   agent: SessionSubagent;
   path: string | null;
   tail?: JsonlTail;
   seen: Set<string>;
+  /** Reading the part of a fork's transcript that was copied from its parent. */
   inherited: boolean;
   lastSnapshot: string;
   requests: boolean;
@@ -41,6 +42,8 @@ export class SubagentTracker {
   private usage = new UsageTracker();
   private rootTail: JsonlTail;
   private rootId: string | null;
+  /** Responses the parent's Claude transcript already bills. */
+  private rootBilled = new Set<string>();
   private toolOwners = new Map<string, string>();
   constructor(
     private root: string,
@@ -156,7 +159,11 @@ export class SubagentTracker {
       const event = parse(line);
       if (!event) return;
       if (this.format === "codex") this.codexChildren(event, rootId);
-      else this.claudeResult(event);
+      else {
+        this.claudeResult(event);
+        const billed = parseTranscriptLine(line);
+        if (billed) this.rootBilled.add(billed.key);
+      }
     });
     const appended = new Map<string, LocalTranscriptEntry[]>();
     for (const child of this.children.values()) {
@@ -199,14 +206,23 @@ export class SubagentTracker {
     const e = parse(line);
     if (!e) return;
     const { agent } = child;
+    let billed = true;
     if (this.format === "claude") {
+      // A fork's transcript begins with a marker and a copy, under the fork's
+      // own agentId, of the parent message that spawned it. Its prompt follows.
+      if (e.type === "fork-context-ref" && e.agentId === agent.id) child.inherited = true;
       if (e.sessionId !== this.rootId || e.agentId !== agent.id) return;
       this.claudeResult(e);
+      if (e.type === "user") child.inherited = false;
+      const response = parseTranscriptLine(line);
+      billed = !child.inherited && !(response && this.rootBilled.has(response.key));
     } else {
       // A fork can begin with an entire copy of its parent's rollout, including
       // the parent's session_meta, turns, tools and usage. UUIDv7 turn ids order
       // the child's first new turn after the creation of the child thread.
-      if (e.type === "session_meta") child.inherited = e.payload?.id !== agent.id;
+      // Some versions copy the turns without the parent's session_meta.
+      if (e.type === "session_meta")
+        child.inherited = e.payload?.id !== agent.id || !!e.payload.forked_from_id;
       if (
         child.inherited &&
         e.type === "event_msg" &&
@@ -215,6 +231,8 @@ export class SubagentTracker {
         e.payload.turn_id.slice(0, 13) >= agent.id.slice(0, 13)
       )
         child.inherited = false;
+      if (child.inherited && e.payload?.type === "token_count")
+        this.usage.inheritCodexTotal(agent.id, child.path!, e.payload.info);
       if (child.inherited || (e.payload?.thread_id && e.payload.thread_id !== agent.id)) return;
       this.codexChildren(e, agent.id);
       const signal = codexTurnSignal(line);
@@ -233,7 +251,7 @@ export class SubagentTracker {
       entries.push({ ...entry, seq: ++agent.entryCount });
       if (entry.kind === "tool_use") {
         agent.toolCalls++;
-        if (entry.toolUseId) this.toolOwners.set(entry.toolUseId, agent.id);
+        if (entry.toolUseId && billed) this.toolOwners.set(entry.toolUseId, agent.id);
       }
     }
     if (at && (parsed?.length || e.type === "event_msg")) {
@@ -244,7 +262,7 @@ export class SubagentTracker {
     if (e.type === "token_usage_record" && e.payload?.thread_id === agent.id) {
       child.requests = true;
       this.usage.recordRequest(agent.id, child.path!, e.payload);
-    } else if (!child.requests || e.type === "turn_context")
+    } else if (billed && (!child.requests || e.type === "turn_context"))
       this.usage.record(agent.id, child.path!, this.format, line);
     if (parsed?.length || e.type === "token_usage_record" || e.payload?.type === "token_count") {
       const usage = this.usage.current(agent.id);

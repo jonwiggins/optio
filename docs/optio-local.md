@@ -1143,7 +1143,8 @@ before.
   deduped by message id since Claude Code writes one line per content block), prices them
   with the public list prices in `packages/shared/src/utils/agent-usage.ts`, and sends a
   `usage` frame stored on `local_terminals.usage`. The API adds each recorded subagent’s
-  latest usage once, including nested agents, when displaying the session. If any
+  latest usage once, including nested agents, when displaying the session. A forked
+  subagent’s log starts with a copy of its parent’s, whose usage is left out. If any
   recorded usage has no known price, the total price is unavailable. The inspector
   still shows each agent’s own usage. This works for agent spawns _and_ for a
   `claude` you start by hand in an Optio shell: the daemon prepends a `claude` shim

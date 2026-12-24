@@ -84,7 +84,8 @@ affects Optio's database only. The agent CLI's files on the machine are unchange
 ## What stays
 
 - The run rows themselves (title, state, times, the PR it opened), their cost
-  and token counts, and the usage numbers. They say what ran and what it cost,
+  and token counts, and the usage numbers. A Local session's total keeps what its
+  subagents used after their summaries are gone. They say what ran and what it cost,
   not what it read or printed. A Local terminal title generated from a command
   becomes `Command`. Custom titles stay.
 - The state history (`task_events`). Its `message` column can hold the first

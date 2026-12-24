@@ -706,9 +706,11 @@ export async function killTerminal(row: LocalTerminalRow, signal?: string): Prom
 // Child snapshots are cumulative and keyed by (terminal, agent), including
 // grandchildren. Combine each once at read time so replay and polling never
 // compound totals or change the usage ledger used for jobs and budgets.
-function sessionUsage(parent: LocalTerminalUsage | null, children: LocalTerminalUsage[]) {
-  if (!children.length) return parent;
-  let total = parent && { ...parent };
+// Once run retention deletes the child rows, their usage is on the parent's.
+function sessionUsage(row: LocalTerminalRow["usage"], live: LocalTerminalUsage[]) {
+  const { subagents, ...parent } = row ?? { turns: 0 };
+  let total = parent.turns ? (parent as LocalTerminalUsage) : null;
+  const children = subagents ?? live;
   for (const child of children) {
     if (!total) {
       total = { ...child };
@@ -741,7 +743,7 @@ function sessionUsage(parent: LocalTerminalUsage | null, children: LocalTerminal
  */
 export async function presentTerminals<
   T extends {
-    usage: LocalTerminalUsage | null;
+    usage: LocalTerminalRow["usage"];
     costUsd: string | null;
     id: string;
     hostId: string;
@@ -1717,7 +1719,14 @@ export async function handleUsage(
   if (!clean) return;
   const [row] = await db
     .update(localTerminals)
-    .set({ usage: clean, updatedAt: new Date() })
+    .set({
+      // Keep the subagents' usage that run retention moved here.
+      usage: sql`${JSON.stringify(clean)}::text::jsonb || CASE
+        WHEN ${localTerminals.usage} ? 'subagents'
+        THEN jsonb_build_object('subagents', ${localTerminals.usage}->'subagents')
+        ELSE '{}'::jsonb END`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(localTerminals.id, terminalId),
