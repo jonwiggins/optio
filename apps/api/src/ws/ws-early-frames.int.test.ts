@@ -701,10 +701,19 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
       new Client(`/ws/sessions/${id}/terminal?terminal=${pane}`);
     const first = open(session.id);
     const second = open(session.id, 2);
-    const separate = open(other.id);
+    // The mobile apps name no pane: they get the first shell, and no control frame.
+    const separate = new Client(`/ws/sessions/${other.id}/terminal`);
     try {
       const ready = (client: Client) => client.next((f) => f.type === "terminal_ready", 10000);
-      await Promise.all([first, second, separate].map(ready));
+      await Promise.all([first, second].map(ready));
+      await waitFor(
+        () =>
+          hoisted.shells
+            .slice(before)
+            .some((s) => s.command.join(" ").includes(`session-${other.id}-terminal-1`)),
+        "the first shell without a pane name",
+      );
+      expect(separate.frames.some((f) => f.type === "terminal_ready")).toBe(false);
       const podId = (await getSession(session.id))!.podId;
       expect(podId).toBeTruthy();
       expect((await getSession(other.id))!.podId).not.toBe(podId);
@@ -771,7 +780,7 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
         await first.next((f) => f.type === "terminal_ready");
         const tty = hoisted.shells[before];
         expect(tty.command.join(" ")).toContain(`tmux -L optio-agent-${turnId} -N`);
-        expect(tty.command.join(" ")).toContain("unbind-key -a ; attach-session -E -t =agent");
+        expect(tty.command.join(" ")).toContain("unbind-key -a -q ; attach-session -E -t =agent");
         expect(tty.command.join(" ")).not.toMatch(/new-session|checkout|bash/);
         expect(hoisted.branches.length).toBe(checkouts);
         first.send({ type: "resize", cols: 120, rows: 40 });
