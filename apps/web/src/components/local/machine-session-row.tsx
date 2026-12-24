@@ -10,7 +10,7 @@ import { Button, ButtonLink } from "@/components/ui/button";
 const AGENT_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
 
 /** The agent's own title for the session, else the agent and folder (never prompt text). */
-export function machineSessionTitle(session: LocalMachineSessionEntry): string {
+function machineSessionTitle(session: LocalMachineSessionEntry): string {
   if (session.title) return session.title;
   const folder = session.dir.split("/").filter(Boolean).at(-1) ?? session.dir;
   return `${AGENT_NAME[session.agent] ?? session.agent} in ${folder}`;

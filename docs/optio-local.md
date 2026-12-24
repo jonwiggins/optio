@@ -40,12 +40,12 @@ setup supply both `OPTIO_SERVER` and `OPTIO_TOKEN` for that command and add
 token for another URL is ignored. The daemon uses the saved pairing when a later
 `optio login` switches accounts or deployments.
 
-| Grant              | What the deployment can request                                                                                         |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `--execute`        | Shells and agent commands, terminal input and output, owned session history, session claims and local usage information |
-| `--remote-dirs`    | Change its starting directories from Machines or New work and discover their git remotes                                |
-| `--refresh-claude` | Request the machine's Claude access token, including automatic renewal                                                  |
-| `--refresh-codex`  | Request a ChatGPT access token for the owner's private Codex pod sessions and Jobs                                      |
+| Grant              | What the deployment can request                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--execute`        | Shells and agent commands, terminal input and output, owned session history, session claims, the list of sessions in shared folders and local usage information |
+| `--remote-dirs`    | Change its starting directories from Machines or New work and discover their git remotes                                                                        |
+| `--refresh-claude` | Request the machine's Claude access token, including automatic renewal                                                                                          |
+| `--refresh-codex`  | Request a ChatGPT access token for the owner's private Codex pod sessions and Jobs                                                                              |
 
 Named pairings start with only the grants you specify and no directories. **Execution
 is full access as your OS user.** A command can leave its starting directory, read
@@ -75,7 +75,7 @@ optio local unpair home
   separately under Settings → API Keys. A token already sent to the server
   remains valid until it expires or the provider revokes it.
 - The daemon identifies each terminal and refresh request by pairing name.
-  Use `--pairing` with `add`, `remove`, `dirs`, `status`, `claim` and temporary
+  Use `--pairing` with `add`, `remove`, `dirs`, `status`, `claim`, `sessions` and temporary
   `up --dir` or `up --name` options when multiple deployments are paired.
   Explicit `--server`, `--workspace` and `--api-key` flags must agree with the
   selected pairing. The current login and environment can point elsewhere.
@@ -268,6 +268,38 @@ would need a size cap, encryption at rest like secrets, owner-only visibility, a
 when the session is; and Claude Code's transcript lines record absolute paths (`cwd`, tool
 inputs) that would point at the laptop. Local-first covers the common case (the files are
 already where the agent runs); the pod path is a follow-up.
+
+## The sessions on a machine
+
+**On this machine** lists the Claude Code and Codex sessions a paired machine has,
+including ones started outside Optio, newest first: on the machine's card on the Machines
+page, next to **Claim a session** on the Work list, or `optio local sessions [words]` on
+the machine. **Resume** claims the session (above) with every check the claim makes;
+a session Optio already has shows **Open** instead. One that is open on the machine, or was
+written to in the last minute, says why it can't be resumed yet. Pasting an id stays the way
+to a session the list doesn't show.
+
+`GET /api/local/hosts/:id/sessions` (`services/local-session-list-service.ts`) asks the
+daemon (`session-list`, `apps/cli/src/local/session-list.ts`) for one page. Like a claim it
+is for the machine's owner only. Nothing is stored in Optio.
+
+- **What leaves the machine.** Only sessions whose every recorded directory is inside a
+  shared folder. The rest are only counted: "N more sessions in folders this machine doesn't
+  share", and those whose folder is gone. Sessions that belong to another pairing are not
+  counted either.
+- **Titles** are the agent CLIs' own records (Claude Code's custom, generated or summary
+  title, Codex's thread name), never prompt text; without one the row reads "Codex in app".
+  They can say what someone was working on, so the machine decides: `optio local up
+--no-session-titles` for one run, or `--no-session-titles` with `optio local pair` or
+  `grants` to keep them back for good (`--session-titles` turns them on again; `grants`
+  without either leaves the choice as it is). With titles off, a search doesn't match them.
+- **What is left out.** Codex subagent threads always; scripted runs (`claude -p`,
+  `codex exec`) unless **Scripted runs** is on; symlinks and files the user doesn't own.
+- **Cost.** Every transcript is stat'ed; the first and last 64 KB of each of the newest 1,000
+  sessions are read once per change. A directory can be recorded anywhere in a transcript,
+  so one about to be listed is also searched through once, in 1 MB pieces, and after
+  that only where it grew. The daemon runs one listing at a time and stops searching after
+  5 seconds, so a page can be short, or empty, and still have a `nextCursor`.
 
 ## Claude token refresh from your machine
 
@@ -841,6 +873,12 @@ automations, runLocations}}`; 409 while the host is connected
   when Optio has it open already; errors carry `details` (`invalid_id`, `not_found`,
   `outside_allowlist`, `dir_missing`, `session_live`, `offline`, `unsupported`) and, when the
   machine found the session, `session`
+- `GET /api/local/hosts/:id/sessions?search=&agent=&includeScripted=&cursor=&limit=` — the
+  Claude Code and Codex sessions on the machine (see "The sessions on a machine") →
+  `{sessions: [{agent, sessionId, dir, branch?, title?, lastActivityAt, open, live?, scripted?,
+work}], nextCursor, hiddenCount, missingCount, titlesHidden}`; `work` is `{id, title, state}`
+  when Optio has the session; 409 `offline` / `unsupported`, 502 when the machine couldn't
+  list, 504 when it didn't answer
 - `POST /api/local/terminals/:id/kill` — `{signal?}` (default SIGTERM); the session
   finishes (see "Kill" under Attention detection)
 - `POST /api/local/terminals/:id/input` — `{data}` (fallback for non-WS input; primary
@@ -939,7 +977,7 @@ name, region, awsProfile?}`; see [model providers](model-providers.md)) runs Cla
 Daemon → server:
 
 - `{type:"hello", hostId, daemonVersion, dirs, terminals:[{terminalId, running}],
-claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
+claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?, listSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
   the daemon doesn't have → `exited`, reason `daemon_restart`) and flushes
   `pending/host_offline` spawns.
 - `{type:"started", terminalId}` / `{type:"spawn-error", terminalId, message}`
@@ -983,6 +1021,8 @@ toolUseId, isError, at}]}` — new conversation entries distilled from the agent
   `session-lookup`: `session` is `{agent, sessionId, cwd, dir?, lastActivityAt?,
 live?}`; `code` (`not_found`, `outside_allowlist`, `dir_missing`) says why it can't be
   claimed. Delivered only to the request in flight, from the host it was sent to
+- `{type:"session-list-result", requestId, page?, error?}` — answer to `session-list`: one
+  page of the machine's sessions (`LocalMachineSessionPage`), or why not
 - `{type:"dirs-result", requestId, dirs?, path?, error?}` — answer to `dirs`: the whole
   allowlist after the change (stored as the host's `dirs`) and the directory as resolved, or
   why the daemon refused
@@ -1026,6 +1066,8 @@ Server → daemon:
 - `{type:"session-lookup", requestId, sessionId, agent?}` — find a session started outside
   Optio to claim it (read-only); only sent to daemons whose hello set `claimSessions`
   (`services/local-claim-service.ts`, `cli/src/local/session-lookup.ts`)
+- `{type:"session-list", requestId, query}` — list the machine's sessions (`query` as in the
+  REST call); only sent to daemons whose hello set `listSessions`
 - `{type:"pong"}`
 
 Host liveness: sweeper marks hosts offline after 90 s without a ping and fails

@@ -172,7 +172,7 @@ export function MachineSessionsList({ host, onOpened }: { host: any; onOpened?: 
 }
 
 /** The list for one of the caller's machines, picked at the top; pasting an id is the way around it. */
-export function MachineSessionsDialog({
+function MachineSessionsDialog({
   hosts,
   onClose,
   onPasteId,

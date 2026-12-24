@@ -29,8 +29,18 @@ describe("optio local up", () => {
   it("passes no extra directories and no name by default", async () => {
     await parse([]);
     expect(runDaemon).toHaveBeenCalledWith(
-      expect.objectContaining({ remoteDirs: true, dirs: [], name: undefined }),
+      expect.objectContaining({
+        remoteDirs: true,
+        sessionTitles: true,
+        dirs: [],
+        name: undefined,
+      }),
     );
+  });
+
+  it("passes --no-session-titles to the daemon", async () => {
+    await parse(["--no-session-titles"]);
+    expect(runDaemon).toHaveBeenCalledWith(expect.objectContaining({ sessionTitles: false }));
   });
 
   it("passes every --dir, --name and --no-remote-dirs to the daemon", async () => {

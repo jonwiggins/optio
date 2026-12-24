@@ -3,7 +3,15 @@ import { createProgram } from "../program.js";
 import { ApiClient } from "../api/client.js";
 import { createServer } from "node:http";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createSecureServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +99,7 @@ vi.mock("../local/codex-limits.js", () => ({
 }));
 vi.mock("../local/aws-profiles.js", () => ({ listAwsProfiles: () => ["private"] }));
 vi.mock("../local/codex-sessions.js", () => ({
+  codexHomeDir: () => join(home, "codex"),
   CodexSessionFinder: class {
     async scan() {
       return new Map();
@@ -330,6 +339,7 @@ it("keeps a live terminal isolated while another origin on the same host pairs, 
       awsProfiles: [],
       manageDirs: false,
       claimSessions: false,
+      listSessions: false,
       transcriptBackfill: false,
       refreshLimits: false,
       claudeCredentials: true,
@@ -856,3 +866,72 @@ it("requires a separate Codex grant and refuses delayed answers after revocation
     await running;
   }
 });
+
+it("lists this machine's sessions to the pairing they may go to, and keeps titles when told to", async () => {
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, "claude"));
+  const shared = join(home, "shared");
+  const project = join(home, "claude", "projects", "p");
+  mkdirSync(shared);
+  mkdirSync(project, { recursive: true });
+  const write = (id: string, cwd: string) =>
+    writeFileSync(
+      join(project, id + ".jsonl"),
+      [
+        { sessionId: id, cwd },
+        { type: "ai-title", sessionId: id, aiTitle: "Payroll" },
+      ]
+        .map((r) => JSON.stringify(r) + "\n")
+        .join(""),
+    );
+  const mine = randomUUID();
+  const theirs = randomUUID();
+  write(mine, shared);
+  write(theirs, shared);
+  write(randomUUID(), home);
+  const a = await deployment();
+  await pairServer("a", a.opts, execute);
+  await addAllowedDir(shared, { pairing: selectPairing("a") });
+  // Bound to another deployment on this machine.
+  new SessionOwners().bind("another-pairing", theirs, randomUUID());
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  let asked = 0;
+  const list = async () => {
+    const requestId = "list-" + ++asked;
+    a.send({ type: "session-list", requestId, query: {} });
+    return vi.waitFor(() => {
+      const answer = a.messages.find(
+        (m) => m.type === "session-list-result" && m.requestId === requestId,
+      );
+      if (answer?.type !== "session-list-result" || !answer.page) throw new Error("no page yet");
+      return answer.page;
+    });
+  };
+  const reconnected = (n: number) =>
+    vi.waitFor(() => expect(a.hellos()).toHaveLength(n), { timeout: 3000 });
+  try {
+    await reconnected(1);
+    expect(a.hellos()[0]).toMatchObject({ listSessions: true });
+    const page = await list();
+    expect(page.sessions).toEqual([
+      expect.objectContaining({ sessionId: mine, dir: shared, title: "Payroll" }),
+    ]);
+    expect(page.hiddenCount).toBe(1);
+
+    await cli("grants", "a", "--approve", "--execute", "--no-session-titles");
+    await reconnected(2);
+    expect(await list()).toMatchObject({ titlesHidden: true });
+    // Replacing the grants without naming titles must not turn them back on.
+    await cli("grants", "a", "--approve", "--execute");
+    await reconnected(3);
+    const hidden = await list();
+    expect(hidden.titlesHidden).toBe(true);
+    expect(hidden.sessions[0]).not.toHaveProperty("title");
+    await cli("grants", "a", "--approve", "--execute", "--session-titles");
+    await reconnected(4);
+    expect((await list()).sessions[0].title).toBe("Payroll");
+  } finally {
+    controller.abort();
+    await running;
+  }
+}, 15000);
