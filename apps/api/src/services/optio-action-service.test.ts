@@ -34,8 +34,14 @@ vi.mock("../db/schema.js", () => ({
   },
 }));
 
+const mockPublishEvent = vi.fn().mockResolvedValue(undefined);
+vi.mock("./event-bus.js", () => ({
+  publishEvent: (...args: unknown[]) => mockPublishEvent(...args),
+}));
+
+import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
-import { logAction, listActions } from "./optio-action-service.js";
+import { logAction, listActions, visibleAction } from "./optio-action-service.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -141,6 +147,135 @@ describe("logAction", () => {
 
     const insertedValues = mockValues.mock.calls[0][0];
     expect(insertedValues.params).toBeNull();
+  });
+});
+
+// The database resolves each entry's audience as it is stored (the
+// `optio_action_audience` trigger); `logAction` only passes on what it knew
+// before the change and addresses the live event to the audience it got back.
+describe("logAction — audience", () => {
+  /** Make the insert return `row`; gives back the values it was called with. */
+  function storing(row: Record<string, unknown>) {
+    const mockValues = vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([row]) });
+    (db.insert as any).mockReturnValue({ values: mockValues });
+    return () => mockValues.mock.calls[0][0];
+  }
+
+  it("leaves the audience to the database unless the prior owner is given", async () => {
+    const inserted = storing({ id: "a", audience: null });
+    await logAction({ action: "workflow.create", result: { id: "job-1" }, success: true });
+    expect(inserted().audience).toBeUndefined();
+  });
+
+  it("records the owner a private resource had before it was deleted or shared", async () => {
+    const inserted = storing({ id: "a", audience: "owner-1" });
+    await logAction({
+      userId: "admin-1",
+      action: "connection.delete",
+      priorOwnerId: "owner-1",
+      params: { connectionId: "c1" },
+      success: true,
+    });
+    expect(inserted().audience).toBe("owner-1");
+  });
+
+  it("records a deleted organization resource as shared", async () => {
+    const inserted = storing({ id: "a", audience: "shared" });
+    await logAction({
+      userId: "admin-1",
+      action: "workflow.delete",
+      priorOwnerId: null,
+      params: { workflowId: "job-1" },
+      success: true,
+    });
+    expect(inserted().audience).toBe("shared");
+  });
+
+  it("never broadcasts an entry whose audience is unresolved", async () => {
+    storing({ id: "a", workspaceId: "ws-1", audience: null });
+    await logAction({
+      workspaceId: "ws-1",
+      userId: "admin-1",
+      action: "workflow.update",
+      params: { workflowId: "missing" },
+      success: true,
+    });
+    expect(mockPublishEvent).not.toHaveBeenCalled();
+  });
+
+  it("addresses a private entry's live event to the owner, not the admin who acted", async () => {
+    storing({ id: "a", workspaceId: "ws-1", audience: "owner-1" });
+    await logAction({
+      workspaceId: "ws-1",
+      userId: "admin-1",
+      action: "connection.test",
+      params: { id: "c1" },
+      success: true,
+    });
+    expect(mockPublishEvent).toHaveBeenCalledTimes(1);
+    const [event, audience] = mockPublishEvent.mock.calls[0];
+    expect(event).toMatchObject({
+      type: "activity:new",
+      action: "connection.test",
+      userId: "admin-1",
+      resourceType: "connection",
+      resourceId: "c1",
+    });
+    expect(audience).toEqual({ workspaceId: "ws-1", ownerUserId: "owner-1", actionId: "a" });
+  });
+
+  it("addresses a shared entry's live event to its workspace and actor", async () => {
+    storing({ id: "a", workspaceId: "ws-1", audience: "shared" });
+    await logAction({
+      workspaceId: "ws-1",
+      userId: "user-1",
+      action: "repo.update",
+      params: { id: "r1" },
+      success: true,
+    });
+    expect(mockPublishEvent.mock.calls[0][1]).toEqual({
+      workspaceId: "ws-1",
+      ownerUserId: "user-1",
+      actionId: "a",
+    });
+  });
+
+  it("takes the event's workspace from the stored entry, not the caller's input", async () => {
+    // The database may file an older-style entry under its target's workspace.
+    storing({ id: "a", workspaceId: "ws-stored", audience: "shared" });
+    await logAction({ workspaceId: "ws-claimed", action: "repo.update", success: true });
+    expect(mockPublishEvent.mock.calls[0][1]).toMatchObject({ workspaceId: "ws-stored" });
+  });
+});
+
+describe("visibleAction", () => {
+  const dialect = new PgDialect();
+
+  it("requires the recorded audience and the resource's current owner to both admit the viewer", () => {
+    const { sql: text, params } = dialect.sqlToQuery(visibleAction("viewer-1"));
+    const flat = text.replace(/\s+/g, " ");
+    // The recorded audience: shared, or this viewer. Unresolved (null) and
+    // local-only entries match neither.
+    expect(flat).toContain(`"optio_actions".audience IN ('shared', $1)`);
+    expect(flat).not.toContain("local-only");
+    expect(flat.toLowerCase()).not.toContain("is null");
+    // And the Job or connection it is about must not be someone else's now.
+    expect(flat).toContain(
+      `NOT EXISTS ( SELECT 1 FROM work_definitions d WHERE d.id = "optio_actions".subject_id AND d.owner_user_id <> $2 )`,
+    );
+    expect(flat).toContain(
+      `NOT EXISTS ( SELECT 1 FROM connections c WHERE c.id = "optio_actions".subject_id AND c.owner_user_id <> $3 )`,
+    );
+    // No role in it: an admin is checked exactly like anyone else.
+    expect(params).toEqual(["viewer-1", "viewer-1", "viewer-1"]);
+  });
+
+  it("applies the same rule under the activity feed's alias", () => {
+    const { sql: text, params } = dialect.sqlToQuery(visibleAction("viewer-1", "oa"));
+    expect(text).toContain(`"oa".audience IN ('shared', $1)`);
+    expect(text).toContain(`"oa".subject_id`);
+    expect(text).not.toContain("optio_actions");
+    expect(params).toEqual(["viewer-1", "viewer-1", "viewer-1"]);
   });
 });
 

@@ -7,6 +7,30 @@ import { codexModelFlags } from "./pooled-agent-command.js";
 import { ptySupervisorSource } from "./pty-supervisor.js";
 import type { TerminalState } from "./agent-terminal.js";
 
+/**
+ * Every turn gets a fresh CLI home, which an interactive CLI reads as its very
+ * first run: it opens on a theme picker, folder trust, a bypass warning or a
+ * "use this API key?" question and waits there, never reaching the prompt. The
+ * person already chose the repository, the agent and its sign-in in Optio, so
+ * answer those before the CLI starts. Only the last 20 characters of a key are
+ * written, the form Claude Code itself records.
+ */
+const SEED_CLAUDE_HOME = `node -e '
+const state = {
+  hasCompletedOnboarding: true,
+  bypassPermissionsModeAccepted: true,
+  projects: { [process.cwd()]: { hasTrustDialogAccepted: true } },
+};
+const key = process.env.ANTHROPIC_API_KEY;
+if (key) state.customApiKeyResponses = { approved: [key.slice(-20)], rejected: [] };
+require("node:fs").writeFileSync(process.env.CLAUDE_CONFIG_DIR + "/.claude.json", JSON.stringify(state), { mode: 0o600 });
+'`;
+// Appended: the run's config.toml may already declare its MCP servers.
+const TRUST_CODEX_CHECKOUT = `node -e '
+require("node:fs").appendFileSync(process.env.CODEX_HOME + "/config.toml",
+  "\\n[projects." + JSON.stringify(process.cwd()) + "]\\ntrust_level = \\"trusted\\"\\n", { mode: 0o600 });
+'`;
+
 const hook = (command: string) => [{ hooks: [{ type: "command", command }] }];
 function claudeCommand(env: Record<string, string>, turnId: string) {
   const settings = JSON.stringify({
@@ -21,7 +45,7 @@ function claudeCommand(env: Record<string, string>, turnId: string) {
   const flag = model
     ? " --model " + shellQuote(model + (env.OPTIO_CLAUDE_CONTEXT_WINDOW === "1m" ? "[1m]" : ""))
     : "";
-  return `exec claude --session-id ${turnId} --settings ${shellQuote(settings)}${flag} -- "$OPTIO_PROMPT"`;
+  return `exec claude --dangerously-skip-permissions --session-id ${turnId} --settings ${shellQuote(settings)}${flag} -- "$OPTIO_PROMPT"`;
 }
 
 /** A borrowed ChatGPT login lives in the runner's app-server, never in this CLI. */
@@ -43,8 +67,9 @@ export function agentTerminalCommand(
   const codex = runtime === "codex";
   const paired = codex && !!env.OPTIO_PAIRED_CODEX;
   if (codex) checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
+  // The pod is the sandbox, as in every other pod run (buildPooledAgentCommand).
   const launch = codex
-    ? `exec codex${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
+    ? `exec codex --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} -- "$OPTIO_PROMPT"`
     : claudeCommand(env, turnId);
   return [
     "set -eu",
@@ -57,6 +82,7 @@ export function agentTerminalCommand(
           ...EXPORT_CODEX_API_KEY,
           'export CODEX_HOME="$OPTIO_RUN_DIR/codex"',
           'mkdir -p "$CODEX_HOME"',
+          TRUST_CODEX_CHECKOUT,
           // Interactive Codex requires a login in its per-turn home. Use stdin
           // before creating the PTY so neither keystrokes nor argv carry the key.
           'if [ "${OPTIO_CODEX_AUTH_MODE:-api-key}" = api-key ] && [ -n "${CODEX_API_KEY:-}" ]; then printf %s "$CODEX_API_KEY" | codex login --with-api-key >/dev/null 2>&1; fi',
@@ -65,6 +91,7 @@ export function agentTerminalCommand(
           'export CLAUDE_CONFIG_DIR="$OPTIO_RUN_DIR/claude"',
           'mkdir -p "$CLAUDE_CONFIG_DIR"',
           ...(env.OPTIO_AUTH_MODE === "max-subscription" ? ["unset ANTHROPIC_API_KEY"] : []),
+          SEED_CLAUDE_HOME,
         ]),
     `printf '%s' ${shellQuote(Buffer.from("#!/bin/bash\n" + (paired ? remote(launch) : launch) + "\n").toString("base64"))} | base64 -d > "$OPTIO_RUN_DIR/native.sh"`,
     'chmod 700 "$OPTIO_RUN_DIR/native.sh"',
