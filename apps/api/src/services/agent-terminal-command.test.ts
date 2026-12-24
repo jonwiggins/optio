@@ -1,4 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { agentTerminalCommand, terminalReader } from "./agent-terminal-command.js";
 import { agentTerminalEnabled } from "./agent-terminal.js";
@@ -47,7 +51,12 @@ describe("native pod terminals", () => {
         "base64",
       ).toString();
       expect(script).toContain('-- "$OPTIO_PROMPT"');
-      expect(script).not.toMatch(/--print|codex exec|--dangerously/);
+      expect(script).not.toMatch(/--print|codex exec/);
+      expect(script).toContain(
+        runtime === "codex"
+          ? "--dangerously-bypass-approvals-and-sandbox"
+          : "--dangerously-skip-permissions",
+      );
       if (runtime === "codex") {
         expect(command).toContain("codex login --with-api-key");
         expect(script).toContain("gpt-6.3-astra");
@@ -55,6 +64,51 @@ describe("native pod terminals", () => {
         expect(script).toContain("--session-id " + id);
         expect(script).toContain("OPTIO_PTY_STOP");
         expect(script).toContain("OPTIO_PTY_BLOCKED");
+      }
+    },
+  );
+  it.each(["codex", "claude-code"])(
+    "answers the first-run questions of %s before it starts, so a turn never waits on them",
+    (runtime) => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-home-")));
+      try {
+        const bin = join(dir, "bin");
+        const checkout = join(dir, 'repo "quoted"');
+        for (const d of [bin, checkout, join(dir, "codex")]) mkdirSync(d);
+        for (const name of ["tmux", "codex"])
+          writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+        const servers = '[mcp_servers.docs]\ncommand = "docs"';
+        writeFileSync(join(dir, "codex/config.toml"), servers);
+        // Everything but the supervisor, which would launch the real CLI.
+        const script = agentTerminalCommand(runtime, {}, randomUUID(), 12).slice(0, -1).join("\n");
+        const key = "sk-ant-private-0123456789abcdefghij";
+        const result = spawnSync("bash", ["-c", script], {
+          cwd: checkout,
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            OPTIO_RUN_DIR: dir,
+            ...(runtime === "codex" ? {} : { ANTHROPIC_API_KEY: key }),
+          },
+          encoding: "utf8",
+        });
+        expect(result.stderr).toBe("");
+        expect(result.status).toBe(0);
+        if (runtime === "codex") {
+          expect(readFileSync(join(dir, "codex/config.toml"), "utf8")).toBe(
+            `${servers}\n[projects.${JSON.stringify(checkout)}]\ntrust_level = "trusted"\n`,
+          );
+        } else {
+          const saved = readFileSync(join(dir, "claude/.claude.json"), "utf8");
+          expect(saved).not.toContain(key);
+          expect(JSON.parse(saved)).toEqual({
+            hasCompletedOnboarding: true,
+            bypassPermissionsModeAccepted: true,
+            projects: { [checkout]: { hasTrustDialogAccepted: true } },
+            customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] },
+          });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     },
   );
