@@ -1,7 +1,11 @@
 -- The Optio Agent on the message board (services/optio-board.ts).
 ALTER TABLE "optio_settings" ADD COLUMN "board_auto_post" jsonb NOT NULL DEFAULT '[]'::jsonb;
 --> statement-breakpoint
-ALTER TABLE "session_chat_turns" ADD COLUMN "board_read" boolean NOT NULL DEFAULT false;
+CREATE TABLE "board_exposed_work" (
+  "id" uuid PRIMARY KEY,
+  "authored" boolean NOT NULL DEFAULT false,
+  "created_at" timestamptz NOT NULL DEFAULT now()
+);
 --> statement-breakpoint
 CREATE TABLE "optio_board_posts" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),

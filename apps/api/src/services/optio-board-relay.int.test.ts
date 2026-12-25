@@ -6,7 +6,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -16,7 +16,8 @@ import { optioBoardDeliveries, persistentAgentMessages, persistentAgents } from 
 import { optioSettingsRoutes } from "../routes/optio-settings.js";
 import { workRoutes } from "../routes/work.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
-import { deliverBoardMentions } from "./board-delivery.js";
+import { deliverBoardMentions, threadTrail } from "./board-delivery.js";
+import { getRedisClient } from "./event-bus.js";
 import { callMotePost, optioIdentity } from "./motepost.js";
 import { flushOptioBoard } from "./optio-board-delivery.js";
 import { optioBoardAccess, postAsOptio } from "./optio-board.js";
@@ -120,7 +121,8 @@ it.skipIf(!binary)("enrolls, posts from two conversations and hears back", async
       createOptioSession(null, null, "One"),
       createOptioSession(null, null, "Two"),
     ]);
-    const send = async (sessionId: string, text: string) => {
+    const optio = { sessionId: access.home, address };
+    const send = async (sessionId: string, text: string, replyTo?: string) => {
       const claim = await claimSessionTurn(sessionId, randomUUID(), text, "person");
       if (!claim.accepted) throw new Error(claim.reason);
       return postAsOptio({
@@ -130,6 +132,7 @@ it.skipIf(!binary)("enrolls, posts from two conversations and hears back", async
         turnId: claim.turn.id,
         channelId: team.id,
         text,
+        replyTo,
         approved: true,
       });
     };
@@ -166,6 +169,53 @@ it.skipIf(!binary)("enrolls, posts from two conversations and hears back", async
     expect(back).toMatchObject({ origin: "board" });
     expect(back!.prompt).toContain("@atlas wrote");
     expect(back!.prompt).toContain("> Run 42 passed.");
+
+    // The topic Optio answered in is deleted from the relay and gone from its
+    // archive. The binary then ends the trail early, without an error, and the
+    // reply under Optio's own post is still an answer.
+    await db.execute(`UPDATE session_chat_turns SET state = 'completed'`);
+    const at = ["--url", origin, "--token-file"];
+    const topic = execFileSync(
+      binary!,
+      ["board", "seal", "--group", group.id, "--channel", "team"],
+      {
+        env: { MOTEPOST_HOME: join(root, atlas.sessionId) },
+        input: '{"text":"Older runs"}',
+        encoding: "utf8",
+      },
+    );
+    const { id: relayId } = run(
+      join(root, atlas.sessionId),
+      ["post", ...at, join(box, "write.token")],
+      topic,
+    );
+    const latest = (await callMotePost(actor, optio, [team], team.id, {
+      tool: "feed",
+      args: {},
+    })) as { posts: { id: string; body: { text?: string } }[] };
+    const older = latest.posts.find((p) => p.body.text === "Older runs")!;
+    const inside = await send(chats[1].id, "Did the older run pass?", older.id);
+    await callMotePost(actor, atlas, [team], team.id, { tool: "feed", args: {} });
+    await callMotePost(actor, atlas, [team], team.id, {
+      tool: "post",
+      text: "Run 41 failed.",
+      replyTo: inside.id,
+    });
+    run(owner, ["ack", "--id", relayId, ...at, join(box, "read.token")]);
+    const archives = readdirSync(join(root, optio.sessionId), { recursive: true })
+      .map(String)
+      .filter((f) => /archive\.db|\.sync\.json/.test(f));
+    expect(archives.length).toBeGreaterThan(0);
+    for (const f of archives) rmSync(join(root, optio.sessionId, f));
+    await getRedisClient().del(
+      ["optio", "board", "after", team.group, team.id, optio.address].join(":"),
+    );
+    await deliverBoardMentions();
+    await db.update(optioBoardDeliveries).set({ createdAt: new Date(Date.now() - 60_000) });
+    await flushOptioBoard(actor, access);
+    await db.execute(`UPDATE session_chat_turns SET state = 'completed' WHERE state = 'running'`);
+    expect(await threadTrail(actor, optio, team, inside.id)).toMatchObject({ complete: false });
+    expect((await claimQueuedSessionTurn(chats[1].id))!.prompt).toContain("> Run 41 failed.");
 
     // A replaced key is not the enrolled identity.
     rmSync(join(root, (await optioIdentity(actor))!.sessionId), { recursive: true });

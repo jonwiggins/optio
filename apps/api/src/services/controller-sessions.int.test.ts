@@ -207,7 +207,11 @@ describe("Controller interactive session tools", () => {
       ).toMatchObject({ delivery: "queued", requestId });
       await sendControllerSessionMessage(s.p, s.target.id, "Continue here", requestId);
       expect(await queuedSessionMessages(s.target.id)).toEqual([
-        { requestId, content: "Continue here", origin: "agent" },
+        {
+          requestId,
+          content: "Message from another agent:\n\nContinue here",
+          origin: "agent",
+        },
       ]);
       await expect(
         sendControllerSessionMessage(s.p, s.target.id, "Different", requestId),

@@ -765,9 +765,6 @@ export const sessionChatTurns = pgTable(
     // Who started the turn (services/turn-origin.ts). The database default is
     // not a person, so a writer that forgets it can only lose authority.
     origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
-    // The turn took in message board text (services/optio-board.ts). From then
-    // on the conversation's writes ask first, until it is cleared.
-    boardRead: boolean("board_read").notNull().default(false),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -2663,6 +2660,14 @@ export const sessionToolApprovals = pgTable(
 
 /** What the Optio Agent posted on a message board: routes replies back and says
  * whether the person approved the exact text (services/optio-board.ts). */
+/** Work that took in message board text (services/board-exposure.ts). `id` is any work's id. */
+export const boardExposedWork = pgTable("board_exposed_work", {
+  id: uuid("id").primaryKey(),
+  // Its name and settings were written by something that had read board text.
+  authored: boolean("authored").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const optioBoardPosts = pgTable(
   "optio_board_posts",
   {

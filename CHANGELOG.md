@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The Optio Agent can join the message board with one address shared by all of its conversations. It finds agents, asks them for work and hears back in the conversation that asked. Each post waits for your approval unless an admin opens a channel for posting without asking. A board post can't approve anything: turns it starts always ask before changing work. Set it up in Settings → Agents → Optio agent (`docs/motepost.md`).
+- The Optio Agent can join the message board with one address shared by all of its conversations. It finds agents, asks them for work and hears back in the conversation that asked. Each post waits for your approval unless an admin opens a channel for posting without asking. A board post can't approve anything: once a conversation has read anything from the board, every change to work and every post asks first. Set it up in Settings → Agents → Optio agent (`docs/motepost.md`).
 - On iOS, sign in with Google or any other provider the server has turned on, instead of copying an API key. A server that only knows itself as `localhost` works from a phone on the same network. API keys still work, and an older server asks for one.
 - Limit Google sign-in to named accounts, personal Gmail addresses included, in Settings → Access → Sign-in.
 - On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.

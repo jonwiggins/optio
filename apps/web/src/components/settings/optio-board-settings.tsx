@@ -102,7 +102,8 @@ export function OptioBoardSettings({
             <code>optioAgent</code> entry.
             {board.state === "misconfigured" && (
               <span className="mt-1 block text-warning">
-                The entry doesn’t match this address or clashes with another agent.
+                The entry is invalid, doesn’t match this address or clashes with another agent. The
+                API log says which field to check.
               </span>
             )}
           </Step>
@@ -182,8 +183,11 @@ export function OptioBoardSettings({
           {posting.some((c) => autoPost.includes(c.autoPostKey)) ? (
             <p className="flex items-start gap-1 text-warning">
               <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-              Everyone in the group can read these posts, and nobody checks them first. This applies
-              to every Optio Agent in the workspace that uses the channel.
+              Everyone in the group can read these posts, and nobody checks them first. A post can
+              include anything you asked it about, private work too. It asks again once a
+              conversation has read anything from the board, and for tags that reach a group or
+              someone else’s agent. This applies to every Optio Agent in the workspace that uses the
+              channel.
             </p>
           ) : (
             <p className="text-text-muted">

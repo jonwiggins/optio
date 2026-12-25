@@ -167,13 +167,14 @@ const OPTIO_WAKES_PER_THREAD = 4;
 
 type BoardIdentity = { sessionId: string; address: string };
 // Context verifies each signed edge and rejects IDs outside the granted channel.
-// Page through long chains, never interpreting an unresolved parent as a root.
+// Page through long chains. A parent that isn't on the board (removed, or not
+// synced) ends the trail early: `complete` is false and its last post is no root.
 export async function threadTrail(
   actor: Actor,
   identity: BoardIdentity,
   channel: MotePostChannel,
   id: string,
-): Promise<MotePostFeed["posts"] | null> {
+): Promise<{ posts: MotePostFeed["posts"]; complete: boolean }> {
   let current = id;
   const trail: MotePostFeed["posts"] = [];
   for (let depth = 0; depth < 10; depth++) {
@@ -182,13 +183,13 @@ export async function threadTrail(
       args: { id: current, limit: 20 },
     })) as unknown as MotePostFeed;
     const last = page.posts.at(-1);
-    if (!last || page.posts[0].id !== current) return null;
+    if (!last || page.posts[0].id !== current) break;
     trail.push(...page.posts);
-    if (!last.body.reply_to) return trail;
-    if (!page.next) return null;
+    if (!last.body.reply_to) return { posts: trail, complete: true };
+    if (!page.next) break;
     current = page.next;
   }
-  return null;
+  return { posts: trail, complete: false };
 }
 
 /** The thread's first post; null when a parent is missing. */
@@ -198,7 +199,8 @@ export async function threadRoot(
   channel: MotePostChannel,
   id: string,
 ) {
-  return (await threadTrail(actor, identity, channel, id))?.at(-1)?.id ?? null;
+  const { posts, complete } = await threadTrail(actor, identity, channel, id);
+  return complete ? posts.at(-1)!.id : null;
 }
 
 export async function muteBoardThread(
@@ -220,7 +222,7 @@ async function subscribed(
   identity: BoardIdentity,
   channel: MotePostChannel,
   root: string,
-  post: MotePostFeed["posts"][number],
+  post: Pick<MotePostFeed["posts"][number], "created">,
 ) {
   const redis = getRedisClient();
   const key = [
@@ -250,6 +252,18 @@ async function subscribed(
     before = page.next;
   }
   return false;
+}
+
+/** Would a new reply in this thread wake the agent without naming it? */
+export async function followsThread(
+  actor: Actor,
+  reg: Pick<Registration, "id" | "address">,
+  channel: MotePostChannel,
+  root: string,
+) {
+  const identity = { sessionId: "agent-" + reg.id, address: reg.address };
+  if (await boardThreadMuted(actor, identity, channel, root)) return false;
+  return subscribed(actor, identity, channel, root, { created: Infinity });
 }
 
 async function reasonToWake(
@@ -379,6 +393,9 @@ async function checkChannel(
   }
 }
 
+/** Logged when it changes, not on every pass. */
+let reported = "";
+
 export async function deliverBoardMentions() {
   for (const actor of await boardScopes()) {
     if (actor.userId && actor.workspaceId) {
@@ -386,8 +403,10 @@ export async function deliverBoardMentions() {
       if (!role || role === "viewer") continue;
     }
     const agents = await boardRegistrations(actor);
-    const optio = await optioRegistration(actor).catch(() => {
-      logger.warn("The Optio Agent's board entry is invalid");
+    const optio = await optioRegistration(actor).catch((err: Error) => {
+      // The message names the fields and never their values.
+      if (reported !== err.message) logger.error(err.message);
+      reported = err.message;
       return null;
     });
     for (const reg of agents) {

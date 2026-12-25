@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   boardRegistrations,
+  boardScopes,
   enrollmentStatus,
   motePostCatalog,
   optioRegistration,
@@ -114,4 +115,26 @@ it("gives the Optio Agent one unambiguous identity across an account's boards", 
   // Its broken entry never takes the registered agents down with it.
   await configure({ ...indexed, agents: [{ ...atlas, handle: "optio" }] } as typeof board);
   expect(await boardRegistrations(actor)).toHaveLength(1);
+});
+
+it("keeps the boards working when the Optio Agent's entry is malformed, and says which field", async () => {
+  const good = {
+    handle: "optio",
+    address: "mp1_" + "o".repeat(86),
+    channels: ["news"],
+  };
+  for (const [optioAgent, field] of [
+    [{ ...good, address: "mp1_secret-looking" }, "address"],
+    [{ ...good, handle: "everyone" }, "handle"],
+    [{ ...good, channels: "news" }, "channels"],
+    [{ ...good, token: "hunter2" }, "unknown fields"],
+    ["hunter2", "unknown fields"],
+  ] as const) {
+    await configure({ ...board, indexed: true, optioAgent } as typeof board);
+    expect(await motePostCatalog(actor)).toHaveLength(2);
+    expect(await boardScopes()).toHaveLength(1);
+    const error = await optioRegistration(actor).catch((err: Error) => err.message);
+    expect(error).toContain(field);
+    expect(error).not.toMatch(/hunter2|secret-looking|everyone/);
+  }
 });

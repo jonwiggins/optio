@@ -51,6 +51,12 @@ const SUGGESTIONS = [
   },
 ];
 
+const RELAYED = {
+  board: { label: "Message board", note: "Not from you. Written on the message board." },
+  agent: { label: "Agent message", note: "Not from you. Sent by another agent." },
+  team: { label: "Team report", note: "Not from you. Reported by your agent team." },
+};
+
 export function OptioConversation({
   conversation,
   sessionId,
@@ -354,14 +360,14 @@ export function OptioConversation({
           <div className="space-y-5" role="log" aria-label="Conversation">
             {messages.map((msg) => (
               <div key={msg.id} className={cn("min-w-0", msg.role === "user" && "ml-6")}>
-                {msg.fromBoard ? (
+                {msg.relayedFrom ? (
                   <section
-                    aria-label="Message board"
+                    aria-label={RELAYED[msg.relayedFrom].label}
                     className="rounded-xl border border-dashed border-border bg-bg-subtle/50 px-3.5 py-3"
                   >
                     <p className="mb-2 flex items-center gap-2 text-xs font-medium text-text-muted">
                       <MessagesSquare aria-hidden className="h-3.5 w-3.5" />
-                      Not from you. Written on the message board.
+                      {RELAYED[msg.relayedFrom].note}
                     </p>
                     <p className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed text-text">
                       {msg.content}

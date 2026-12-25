@@ -7,7 +7,8 @@
 import type { MotePostChannel, WorkSettings } from "@optio/shared";
 import { persistentBoardAccess } from "./board-delivery.js";
 import { enrollmentStatus } from "./motepost.js";
-import { conversationReadBoard, optioBoardAccess, type OptioBoardAccess } from "./optio-board.js";
+import { conversationExposed } from "./board-exposure.js";
+import { optioBoardAccess, type OptioBoardAccess } from "./optio-board.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -32,7 +33,7 @@ export interface ControllerPrincipal {
   access: "read" | "manage";
   name: string;
   /** `confirmWrites` is already true for a turn no person started (turn-origin.ts)
-   * and for a conversation that has read the message board (optio-board.ts). */
+   * and for a conversation that has read the message board (board-exposure.ts). */
   sessionPolicy?: {
     confirmWrites: boolean;
     enabledTools: string[];
@@ -200,7 +201,7 @@ async function liveControllerPrincipal(
     sessionPolicy = {
       confirmWrites:
         writesNeedApproval(policy?.confirmWrites ?? true, turn.origin) ||
-        (assistant && (await conversationReadBoard(session.id))),
+        (assistant && (await conversationExposed(session.id))),
       origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };

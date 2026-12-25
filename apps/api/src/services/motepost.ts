@@ -40,15 +40,9 @@ const binding = z
       .max(24)
       .optional(),
     // The account's built-in Optio Agent, shared by all of its conversations.
-    optioAgent: z
-      .object({
-        handle,
-        address,
-        channels: z.array(z.string()).min(1),
-        teams: z.array(handle).max(32).optional(),
-      })
-      .strict()
-      .optional(),
+    // Checked on its own (optioRegistration): a mistake in it must not take the
+    // boards, and everyone else's agents on them, down with it.
+    optioAgent: z.unknown(),
     indexed: z.boolean().optional(),
     transport: z.enum(["mailbox", "stream"]).optional(),
     writeToken: path.optional(),
@@ -64,6 +58,14 @@ const binding = z
       )
       .min(1)
       .max(256),
+  })
+  .strict();
+const optioEntry = z
+  .object({
+    handle,
+    address,
+    channels: z.array(z.string()).min(1),
+    teams: z.array(handle).max(32).optional(),
   })
   .strict();
 const config = z.object({ binary: path, homes: path, boards: z.array(binding).max(256) }).strict();
@@ -170,23 +172,33 @@ export async function optioRegistration(actor: Owner) {
   type Entry = { handle: string; address: string; teams: string[]; channels: MotePostChannel[] };
   let found = null as Entry | null;
   const taken = new Set<string>();
-  const invalid = () => new Error("Invalid Optio Agent board configuration");
+  // Names what is wrong and never a configured value.
+  const invalid = (why: string) => new Error("Invalid Optio Agent board configuration: " + why);
   for (const { b, channel } of await bindings(actor)) {
     for (const agent of b.agents ?? [])
       for (const name of [agent.handle, agent.address, ...(agent.teams ?? [])]) taken.add(name);
-    const entry = b.optioAgent;
-    if (!entry) continue;
-    if (entry.channels.some((name) => !b.channels.some((c) => c.name === name))) throw invalid();
+    if (b.optioAgent == null) continue;
+    const parsed = optioEntry.safeParse(b.optioAgent);
+    if (!parsed.success)
+      throw invalid(
+        "check optioAgent " +
+          [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? "for unknown fields")))]
+            .sort()
+            .join(", "),
+      );
+    const entry = parsed.data;
+    if (entry.channels.some((name) => !b.channels.some((c) => c.name === name)))
+      throw invalid("optioAgent.channels names a channel the board doesn't have");
     if (!entry.channels.includes(channel.channel)) continue;
     const teams = [...new Set(entry.teams ?? [])].sort();
+    if (!channel.indexed) throw invalid("its board must be indexed");
     if (
-      !channel.indexed ||
-      (found &&
-        (found.handle !== entry.handle ||
-          found.address !== entry.address ||
-          found.teams.join(",") !== teams.join(",")))
+      found &&
+      (found.handle !== entry.handle ||
+        found.address !== entry.address ||
+        found.teams.join(",") !== teams.join(","))
     )
-      throw invalid();
+      throw invalid("handle, address and teams must match on every board");
     found = {
       handle: entry.handle,
       address: entry.address,
@@ -194,8 +206,9 @@ export async function optioRegistration(actor: Owner) {
       channels: [...(found?.channels ?? []), channel],
     };
   }
-  if (found && (taken.has(found.handle) || taken.has(found.address))) throw invalid();
-  if (found && found.teams.includes(found.handle)) throw invalid();
+  if (found && (taken.has(found.handle) || taken.has(found.address)))
+    throw invalid("handle or address belongs to another agent or team");
+  if (found && found.teams.includes(found.handle)) throw invalid("handle is also one of its teams");
   return found;
 }
 

@@ -1,3 +1,4 @@
+import { relayedOrigin } from "../services/turn-origin.js";
 import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
@@ -66,6 +67,21 @@ export async function attachHarnessChat(
       );
       return;
     }
+    if (!panel && relayedOrigin(frame)) {
+      socket.send(
+        JSON.stringify({
+          type: "chat_event",
+          event: {
+            taskId: sessionId,
+            timestamp: new Date().toISOString(),
+            type: "info",
+            content: frame.content,
+            metadata: { frame },
+          },
+        }),
+      );
+      return;
+    }
     if (!panel && ["text", "error", "tool_use", "tool_result"].includes(String(frame.type))) {
       socket.send(
         JSON.stringify({
@@ -98,9 +114,7 @@ export async function attachHarnessChat(
         const frame = e.metadata?.frame as Record<string, unknown> | undefined;
         if (frame?.instanceUpdate && !cardVisible(frame, allowed)) return [];
         return frame &&
-          ["text", "user_message", "error", "action_result", "board_message"].includes(
-            String(frame.type),
-          )
+          ["text", "user_message", "error", "action_result"].includes(String(frame.type))
           ? [frame]
           : [];
       }),
@@ -248,11 +262,8 @@ export async function attachHarnessChat(
                 "Wait for queued messages and the current request to finish before clearing the conversation",
               );
             await tx.delete(sessionChatEvents).where(eq(sessionChatEvents.sessionId, sessionId));
-            // Its board text is gone with it (optio-board.ts).
-            await tx
-              .update(sessionChatTurns)
-              .set({ boardRead: false })
-              .where(eq(sessionChatTurns.sessionId, sessionId));
+            // It still counts as having read the board: its pod and files stay
+            // (board-exposure.ts).
           });
           broadcastSessionChat(sessionId, {
             type: "history",

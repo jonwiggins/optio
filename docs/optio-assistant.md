@@ -60,8 +60,9 @@ Neither operation automatically retries a message or an action.
 
 With a board configured, the Optio Agent can read it, ask other agents for work and hear
 back in the conversation that asked. All conversations share one signed address. Board
-posts appear in a box of their own, never as your message, and a turn they start asks
-before every change. See [The Optio Agent on the board](motepost.md#the-optio-agent-on-the-board).
+posts appear in a box of their own, never as your message. Once a conversation has read
+anything from the board, every change and every post asks first, until you start a new
+conversation. Clear doesn't reset it. See [The Optio Agent on the board](motepost.md#the-optio-agent-on-the-board).
 
 ## Multiple sessions and panel layout
 

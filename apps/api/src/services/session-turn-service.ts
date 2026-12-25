@@ -4,7 +4,8 @@ import { parseIntEnv } from "@optio/shared";
 import { db } from "../db/client.js";
 import { interactiveSessions, sessionChatTurns } from "../db/schema.js";
 import type { PreviewOrigin } from "./instance-preview-access.js";
-import { startedByPerson, type TurnOrigin } from "./turn-origin.js";
+import { startedByPerson, type TurnOrigin, relayedText } from "./turn-origin.js";
+import { boardConfigured, expose } from "./board-exposure.js";
 import { INSTANCE_ID } from "./instance.js";
 import { acquireLease, releaseLease, renewLease } from "./lease-service.js";
 import { logger } from "../logger.js";
@@ -321,7 +322,7 @@ export function watchTurnControl(
 
 /** Pending messages are durable receipts too; never automatically replay a started turn. */
 export async function queuedSessionMessages(sessionId: string) {
-  return db
+  const rows = await db
     .select({
       requestId: sessionChatTurns.requestId,
       content: sessionChatTurns.prompt,
@@ -330,6 +331,7 @@ export async function queuedSessionMessages(sessionId: string) {
     .from(sessionChatTurns)
     .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "queued")))
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
+  return rows.map((r) => ({ ...r, content: r.content && relayedText(r.origin, r.content) }));
 }
 
 export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
@@ -345,7 +347,16 @@ export async function enqueueSessionMessage(
   requestId: string,
   prompt: string,
   /** Who the message is from (turn-origin.ts); the caller has authenticated it. */
-  { origin, previewOrigin }: { origin: TurnOrigin; previewOrigin?: PreviewOrigin },
+  {
+    origin,
+    previewOrigin,
+    fromBoard,
+  }: {
+    origin: TurnOrigin;
+    previewOrigin?: PreviewOrigin;
+    /** Has the sender taken in board text (board-exposure.ts)? Left out, it counts as yes. */
+    fromBoard?: boolean;
+  },
 ) {
   const promptHash = createHash("sha256").update(prompt).digest("hex");
   await db.transaction(async (tx) => {
@@ -392,6 +403,8 @@ export async function enqueueSessionMessage(
       .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "queued")));
     if (waiting.length >= 20)
       throw new Error("The message queue is full (20 messages). Wait or remove a queued message.");
+    if (origin === "board" || (!startedByPerson(origin) && (fromBoard ?? boardConfigured())))
+      await expose([sessionId], { tx });
     await tx.insert(sessionChatTurns).values({
       sessionId,
       requestId,
@@ -399,7 +412,6 @@ export async function enqueueSessionMessage(
       promptHash,
       state: "queued",
       origin,
-      boardRead: origin === "board",
       ...(startedByPerson(origin) && previewOrigin
         ? {
             loginSessionId: previewOrigin.loginSessionId,

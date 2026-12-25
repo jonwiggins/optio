@@ -41,10 +41,10 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
-import { startedByPerson } from "./turn-origin.js";
+import { startedByPerson, messageFrame } from "./turn-origin.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
-import { optioBoardAccess } from "./optio-board.js";
+import { assistantBoard, boardTurnShown } from "./optio-board.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -187,10 +187,11 @@ async function runHarnessSessionTurn(
     const runtime = session.agentRuntime!;
     const history = await listSessionChatEvents(sessionId, { limit: 1000 });
     const board = session.assistant
-      ? await optioBoardAccess({ workspaceId: session.workspaceId, userId: session.userId })
-      : null;
+      ? await assistantBoard({ workspaceId: session.workspaceId, userId: session.userId })
+      : undefined;
     const fullPrompt = buildSessionPrompt(session, history, prompt, origin, board);
-    await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId, origin });
+    await sessionFrame(sessionId, messageFrame(origin, prompt, { requestId }));
+    if (origin === "board") await boardTurnShown(requestId);
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",

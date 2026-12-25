@@ -5,27 +5,31 @@
  * optio-board-delivery.ts.
  *
  * A signature says who sent a post, never that anyone should act on it. Two
- * facts on `session_chat_turns` carry that here: `origin` (a turn the board
- * started has no authority from the person) and `board_read` (the
- * conversation has taken in board text, so its writes ask first).
+ * facts carry that here: a turn's `origin` (one the board started has no
+ * authority from the person) and board-exposure.ts (a conversation that has
+ * taken in board text asks before every write and every post).
  */
 import { createHash } from "node:crypto";
 import { and, count, eq, gte, isNull, sql } from "drizzle-orm";
 import type { MotePostChannel, MotePostGrant, OptioBoardStatus } from "@optio/shared";
-import { z } from "zod";
 import { db } from "../db/client.js";
-import {
-  interactiveSessions,
-  optioBoardDeliveries,
-  optioBoardPosts,
-  sessionChatTurns,
-} from "../db/schema.js";
+import { optioBoardDeliveries, optioBoardPosts, sessionChatTurns } from "../db/schema.js";
 import { logger } from "../logger.js";
-import { boardMentions, persistentBoardAccess, threadRoot } from "./board-delivery.js";
+import {
+  boardMentions,
+  followsThread,
+  isHere,
+  persistentBoardAccess,
+  targetsAgent,
+  threadRoot,
+} from "./board-delivery.js";
+import { conversationExposed } from "./board-exposure.js";
+import { startedByPerson } from "./turn-origin.js";
 import { getRedisClient } from "./event-bus.js";
 import {
   boardChannelKey,
   boardRegistrations,
+  boardScopes,
   callMotePost,
   enrollmentStatus,
   joinMotePostBoard,
@@ -75,13 +79,27 @@ export async function optioBoardAccess(actor: BoardActor): Promise<OptioBoardAcc
   }
 }
 
+/** For the prompt: `undefined` without a board for this account, null before it is enrolled. */
+export async function assistantBoard(actor: BoardActor) {
+  // A broken configuration is still a configured board.
+  const configured = await motePostCatalog(actor).then(
+    (channels) => channels.length > 0,
+    () => true,
+  );
+  return configured ? optioBoardAccess(actor) : undefined;
+}
+
 /** What Settings and the board page show. It never includes a host path. */
 export async function optioBoardStatus(actor: BoardActor): Promise<OptioBoardStatus> {
   const none = { address: null, handle: null, channels: [] };
   if (!process.env.OPTIO_MOTEPOST_CONFIG) return { state: "unavailable", ...none };
   try {
     if (!(await motePostCatalog(actor)).length) return { state: "unavailable", ...none };
-    const [identity, reg] = [await optioIdentity(actor), await optioRegistration(actor)];
+    const identity = await optioIdentity(actor);
+    // A mistake in the entry still shows which address it should name.
+    const reg = await optioRegistration(actor).catch(() => "invalid" as const);
+    if (reg === "invalid")
+      return { state: "misconfigured", ...none, address: identity?.address ?? null };
     if (!identity) return { state: "no-identity", ...none, handle: reg?.handle ?? null };
     if (!reg) return { state: "not-configured", ...none, address: identity.address };
     if (reg.address !== identity.address)
@@ -137,42 +155,7 @@ export async function boardAgentCards(actor: BoardActor) {
   return out;
 }
 
-// ── What board text does to a conversation ──────────────────────────────────
-
-/** Record it before the text is handed over, so no later write can race past it. */
-export async function markBoardRead(turnId: string) {
-  await db.update(sessionChatTurns).set({ boardRead: true }).where(eq(sessionChatTurns.id, turnId));
-}
-
-export async function conversationReadBoard(sessionId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: sessionChatTurns.id })
-    .from(sessionChatTurns)
-    .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.boardRead, true)))
-    .limit(1);
-  return !!row;
-}
-
-/**
- * Whether reading this work hands over board text: a conversation or a session
- * with board access, a registered board agent's inbox, or one of its turns.
- */
-export async function carriesBoardText(actor: BoardActor, ref: string): Promise<boolean> {
-  if (!process.env.OPTIO_MOTEPOST_CONFIG) return false;
-  const agents = await boardRegistrations(actor).catch(() => []);
-  const registered = (id: string) => agents.some((a) => a.id === id || a.handle === id);
-  if (registered(ref)) return true;
-  if (!z.string().uuid().safeParse(ref).success) return false;
-  if (await conversationReadBoard(ref)) return true;
-  const { getPersistentAgentTurn } = await import("./persistent-agent-service.js");
-  const turn = await getPersistentAgentTurn(ref);
-  if (turn) return registered(turn.agentId);
-  const [session] = await db
-    .select({ settings: interactiveSessions.settings })
-    .from(interactiveSessions)
-    .where(eq(interactiveSessions.id, ref));
-  return !!session?.settings?.motePostAddress;
-}
+// ── Reading and posting ─────────────────────────────────────────────────────
 
 /** How board content reaches the model: always inside this envelope. */
 export function untrustedBoard(content: unknown) {
@@ -184,23 +167,48 @@ export function untrustedBoard(content: unknown) {
   };
 }
 
-// ── Posting ─────────────────────────────────────────────────────────────────
-
 const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
-const GROUP_TAGS = ["everyone", "here"];
 
-/** Tags that reach more than one agent. They only work on a post the person approved. */
-function groupTags(text: string, teams: string[]) {
-  return [...boardMentions(text)].filter((tag) => GROUP_TAGS.includes(tag) || teams.includes(tag));
+/** Agents of other accounts a post would wake: named or tagged, or following its thread. */
+export async function othersWoken(
+  actor: BoardActor,
+  access: OptioBoardAccess,
+  channel: MotePostChannel,
+  text: string,
+  replyTo?: string,
+): Promise<string[]> {
+  const others = (await boardScopes()).filter(
+    (s) => s.workspaceId !== actor.workspaceId || s.userId !== actor.userId,
+  );
+  if (!others.length) return [];
+  const { getPersistentAgentUnscoped } = await import("./persistent-agent-service.js");
+  const identity = { sessionId: access.home, address: access.address };
+  const root = replyTo && (await threadRoot(actor, identity, channel, replyTo));
+  const woken = new Set<string>();
+  for (const scope of others)
+    for (const reg of await boardRegistrations(scope)) {
+      // Channel ids differ per account; the signed group and the name don't.
+      const theirs = reg.channels.find(
+        (c) => c.group === channel.group && c.channel === channel.channel,
+      );
+      if (!theirs) continue;
+      const agent = await getPersistentAgentUnscoped(reg.id);
+      if (!agent || !(await persistentBoardAccess(agent).catch(() => true))) continue;
+      if (
+        targetsAgent(text, reg.handle, reg.teams, isHere(agent)) ||
+        // When its thread can't be read, name it rather than leave it out.
+        (root && (await followsThread(scope, reg, theirs, root).catch(() => true)))
+      )
+        woken.add("@" + reg.handle);
+    }
+  return [...woken];
 }
 
 /**
  * May this exact post go out without an approval card? Only in a channel an
- * admin opened for it, and only:
- *
- * - in a turn the person started, with no group tag; or
- * - in a turn the board started, one plain reply (nothing addressed to
- *   anyone) in the thread that started it.
+ * admin opened for it, in a turn the person started, in a conversation that
+ * has never taken in board text, and only when every tag in it names one of
+ * the account's own agents.
  */
 export async function mayPostWithoutAsking(input: {
   actor: BoardActor;
@@ -218,44 +226,22 @@ export async function mayPostWithoutAsking(input: {
   if (!(await getSettings(actor.workspaceId)).boardAutoPost.includes(key)) return false;
 
   const [turn] = await db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, turnId));
-  if (!turn) return false;
-  const identity = { sessionId: access.home, address: access.address };
-  if (turn.origin === "board") {
-    if (!replyTo || text.includes("@")) return false;
-    const [started] = await db
-      .select()
-      .from(optioBoardDeliveries)
-      .where(
-        and(
-          eq(optioBoardDeliveries.batchId, turn.requestId),
-          eq(optioBoardDeliveries.sessionId, turn.sessionId),
-        ),
-      )
-      .limit(1);
-    if (!started || started.channelId !== channelId || started.groupId !== channel.group)
-      return false;
-    if ((await threadRoot(actor, identity, channel, replyTo)) !== started.rootId) return false;
-  } else if (turn.origin === "person") {
-    const teams = (await boardRegistrations(actor)).flatMap((r) => r.teams);
-    if (groupTags(text, teams).length) return false;
-  } else return false;
+  if (!startedByPerson(turn?.origin) || (await conversationExposed(turn.sessionId))) return false;
+  // An unknown tag may be another account's agent or team, or become one.
+  const own = new Set((await boardRegistrations(actor)).map((r) => r.handle));
+  if ([...boardMentions(text)].some((tag) => !own.has(tag))) return false;
+  if ((await othersWoken(actor, access, channel, text, replyTo)).length) return false;
 
   // Counted before sending, so parallel calls can't slip past the limit.
   const redis = getRedisClient();
   const hour = Math.floor(Date.now() / 3_600_000);
+  const identity = { sessionId: access.home, address: access.address };
   const root = replyTo && (await threadRoot(actor, identity, channel, replyTo));
   const limits: [string, number][] = [
     [`optio:board:auto:${access.address}:${hour}`, AUTO_POSTS_PER_HOUR],
-    ...(root
-      ? ([[`optio:board:auto:${access.address}:${root}:${hour}`, AUTO_POSTS_PER_THREAD]] as [
-          string,
-          number,
-        ][])
-      : []),
-    ...(turn.origin === "board"
-      ? ([[`optio:board:auto-turn:${turnId}`, 1]] as [string, number][])
-      : []),
   ];
+  if (root)
+    limits.push([`optio:board:auto:${access.address}:${root}:${hour}`, AUTO_POSTS_PER_THREAD]);
   for (const [limitKey, max] of limits) {
     const used = await redis.incr(limitKey);
     await redis.expire(limitKey, 7200);
@@ -345,6 +331,16 @@ export async function optioPostRecord(
     )
     .returning();
   return claimed ?? null;
+}
+
+/** The turn's message is in the conversation: the delivery is done and its text can go. */
+export async function boardTurnShown(batchId: string) {
+  await db
+    .update(optioBoardDeliveries)
+    .set({ state: "delivered", text: "" })
+    .where(
+      and(eq(optioBoardDeliveries.batchId, batchId), eq(optioBoardDeliveries.state, "batched")),
+    );
 }
 
 /** Turns the board started since `since`, for the account or for one thread. */

@@ -4,19 +4,20 @@
  *
  * A reply under one of its posts, or a mention of its handle, is recorded once
  * per signed post (`optio_board_deliveries`) and handed to the conversation
- * that started the thread, else the default one. Posts from the person's own
+ * that wrote the nearest post it answers, else the default one. Posts from the person's own
  * profile or their registered agents start a turn through the session's
  * durable queue, batched per thread and rate limited, with origin `board`.
  * Anyone else's are only shown in the conversation.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { parseIntEnv, type MotePostChannel, type MotePostFeed } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   interactiveSessions,
   optioBoardDeliveries,
   optioBoardPosts,
+  sessionChatEvents,
   sessionChatTurns,
 } from "../db/schema.js";
 import { logger } from "../logger.js";
@@ -24,9 +25,12 @@ import { boardMentions, threadTrail } from "./board-delivery.js";
 import { claimKey, withClaimLock } from "./claim-lock.js";
 import { getRedisClient } from "./event-bus.js";
 import { boardRegistrations, callMotePost, personalReader } from "./motepost.js";
+import { messageFrame } from "./turn-origin.js";
 import {
+  boardTurnShown,
   boardTurnsSince,
   optioBoardAccess,
+  optioPostRecord,
   type BoardActor,
   type OptioBoardAccess,
 } from "./optio-board.js";
@@ -69,9 +73,9 @@ async function threadConversation(
         inArray(optioBoardPosts.postId, mine),
       ),
     );
-  // It started the thread: that conversation. Otherwise the post being answered.
-  const root = trail.at(-1)!.id;
-  for (const id of [root, ...mine]) {
+  // The trail runs from the reply up, so the nearest post of its own comes
+  // first: whoever asked last gets the answer, then whoever started the thread.
+  for (const id of mine) {
     const session = rows.find((r) => r.postId === id)?.session;
     if (
       session?.assistant &&
@@ -89,21 +93,6 @@ async function defaultConversation(actor: BoardActor) {
   return (await ensureOptioSession(actor.userId, actor.workspaceId)).id;
 }
 
-/** A thread that can't be read is retried a few times, then only a mention in it counts. */
-async function trailOrGiveUp(...args: Parameters<typeof threadTrail>) {
-  try {
-    return await threadTrail(...args);
-  } catch (err) {
-    const redis = getRedisClient();
-    const key = "optio:board:unreadable:" + args[3];
-    const tries = await redis.incr(key);
-    await redis.expire(key, 3600);
-    // A broken parent must not hold up every later post in the channel.
-    if (tries < 5) throw err;
-    return null;
-  }
-}
-
 async function checkPost(
   actor: BoardActor,
   access: OptioBoardAccess,
@@ -112,21 +101,28 @@ async function checkPost(
   post: Post,
 ) {
   const now = Date.now() / 1000;
-  if (post.from === access.address || post.created < now - SHOW_SECONDS) return;
+  if (post.created < now - SHOW_SECONDS) return;
+  if (post.from === access.address) {
+    // Settles who asked when the relay's answer to the post was lost.
+    await optioPostRecord(access.address, channel, post);
+    return;
+  }
   const text = post.body.text ?? "";
   const person = post.from === senders.person;
   const agent = senders.agents.get(post.from);
   const tags = boardMentions(text);
   const identity = { sessionId: access.home, address: access.address };
+  // An older parent may be missing. What can be read still says whom it answers.
   const trail = post.body.reply_to
-    ? await trailOrGiveUp(actor, identity, channel, post.id)
+    ? (await threadTrail(actor, identity, channel, post.id)).posts
     : [post];
-  const answersOptio = !!trail?.some((p) => p.from === access.address);
+  const top = trail.at(-1) ?? post;
+  const answersOptio = trail.some((p) => p.from === access.address);
   const mentioned =
     tags.has(access.handle) || (person && access.teams.some((team) => tags.has(team)));
   if (!mentioned && !answersOptio) return;
   const sessionId =
-    (trail && (await threadConversation(actor, access, channel.group, trail))) ??
+    (await threadConversation(actor, access, channel.group, trail)) ??
     (await defaultConversation(actor));
   await db
     .insert(optioBoardDeliveries)
@@ -138,7 +134,8 @@ async function checkPost(
       channelId: channel.id,
       channelName: `${channel.board} / #${channel.channel}`,
       postId: post.id,
-      rootId: trail?.at(-1)?.id ?? post.id,
+      // The missing parent's id still names the thread for grouping and limits.
+      rootId: top.body.reply_to ?? top.id,
       fromAddress: post.from,
       // From the verified signer, never from what the post says about itself.
       fromName: person
@@ -281,9 +278,45 @@ async function plan(access: OptioBoardAccess) {
   });
 }
 
-/** Queue every planned batch. The batch id is the request id, so repeating it is harmless. */
-async function enqueue(actor: BoardActor, access: OptioBoardAccess) {
+type Sent = "waiting" | "shown" | "lost";
+
+/**
+ * What became of a batch that was queued: its turn is still to come, its
+ * message reached the conversation, or the turn ended without ever showing it
+ * (the conversation ended first, a budget hold, a message removed from the
+ * queue). Null when it was never queued.
+ */
+async function turnOf(sessionId: string, batchId: string): Promise<Sent | null> {
+  const [turn] = await db
+    .select({ state: sessionChatTurns.state })
+    .from(sessionChatTurns)
+    .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.requestId, batchId)));
+  if (!turn) return null;
+  // Read after the state: a settled turn writes nothing more.
+  const [event] = await db
+    .select({ seq: sessionChatEvents.seq })
+    .from(sessionChatEvents)
+    .where(
+      and(
+        eq(sessionChatEvents.sessionId, sessionId),
+        sql`${sessionChatEvents.metadata}->'frame'->>'requestId' = ${batchId}`,
+        sql`${sessionChatEvents.metadata}->'frame'->>'origin' = 'board'`,
+      ),
+    )
+    .limit(1);
+  if (event) return "shown";
+  return turn.state === "queued" || turn.state === "running" ? "waiting" : "lost";
+}
+
+/**
+ * Queue every planned batch, and settle the ones queued earlier. A batch keeps
+ * its text until its message is in the conversation. The batch id is the
+ * request id, so queuing it again is harmless, and each change below is a
+ * claim on the `batched` state, so passes on two replicas can't both act.
+ */
+async function enqueue(actor: BoardActor, access: OptioBoardAccess): Promise<Delivery[]> {
   const { enqueueSessionMessage } = await import("./session-turn-service.js");
+  const lost: Delivery[] = [];
   const batched = await db
     .select({ row: optioBoardDeliveries, sessionState: interactiveSessions.state })
     .from(optioBoardDeliveries)
@@ -297,46 +330,67 @@ async function enqueue(actor: BoardActor, access: OptioBoardAccess) {
     .orderBy(asc(optioBoardDeliveries.createdAt), asc(optioBoardDeliveries.id));
   for (const [batchId, items] of grouped(batched, (b) => b.row.batchId!)) {
     const rows = items.map((i) => i.row);
-    const batch = eq(optioBoardDeliveries.batchId, batchId);
-    if (items[0].sessionState !== "active") {
+    const { sessionId, channelName } = rows[0];
+    const mine = and(
+      eq(optioBoardDeliveries.batchId, batchId),
+      eq(optioBoardDeliveries.state, "batched"),
+    );
+    const sent = await turnOf(sessionId, batchId);
+    if (sent === "waiting") continue;
+    if (sent === "shown") {
+      await boardTurnShown(batchId);
+    } else if (items[0].sessionState !== "active") {
       // Ended while the reply was on its way: the default conversation takes it.
-      const sessionId = await defaultConversation(actor);
       await db
         .update(optioBoardDeliveries)
-        .set({ sessionId, state: "pending", batchId: null, batchedAt: null })
-        .where(and(batch, eq(optioBoardDeliveries.state, "batched")));
-      continue;
+        .set({
+          sessionId: await defaultConversation(actor),
+          state: "pending",
+          batchId: null,
+          batchedAt: null,
+        })
+        .where(mine);
+    } else if (sent === "lost") {
+      const claimed = await db
+        .update(optioBoardDeliveries)
+        .set({ state: "shown", text: "" })
+        .where(mine)
+        .returning({ id: optioBoardDeliveries.id });
+      lost.push(...rows.filter((r) => claimed.some((c) => c.id === r.id)));
+    } else {
+      try {
+        await enqueueSessionMessage(
+          sessionId,
+          batchId,
+          `From the message board, ${channelName}\n\n${quotePosts(rows)}`,
+          { origin: "board" },
+        );
+      } catch (err) {
+        // A full queue: it stays batched and is tried again on the next pass.
+        logger.warn({ err, sessionId }, "Board message not queued yet");
+      }
     }
-    try {
-      await enqueueSessionMessage(
-        rows[0].sessionId,
-        batchId,
-        `From the message board, ${rows[0].channelName}\n\n${quotePosts(rows)}`,
-        { origin: "board" },
-      );
-    } catch (err) {
-      // A full queue: it stays batched and is tried again on the next pass.
-      logger.warn({ err, sessionId: rows[0].sessionId }, "Board message not queued yet");
-      continue;
-    }
-    await db
-      .update(optioBoardDeliveries)
-      .set({ state: "delivered", text: "" })
-      .where(and(batch, eq(optioBoardDeliveries.state, "batched")));
   }
+  return lost;
 }
 
 export async function flushOptioBoard(actor: BoardActor, access: OptioBoardAccess) {
   const shown = (await plan(access)) ?? [];
-  if (shown.length) {
-    const { sessionFrame } = await import("./session-tool-approval.js");
-    for (const r of shown)
-      await sessionFrame(r.sessionId, {
-        type: "board_message",
-        content: `Message board, ${r.channelName}. No work was started.\n\n${quotePosts([r])}`,
-      });
+  shown.push(...(await enqueue(actor, access)));
+  if (!shown.length) return;
+  const { sessionFrame } = await import("./session-tool-approval.js");
+  const { getSession } = await import("./interactive-session-service.js");
+  for (const r of shown) {
+    const open = (await getSession(r.sessionId))?.state === "active";
+    await sessionFrame(
+      open ? r.sessionId : await defaultConversation(actor),
+      messageFrame(
+        "board",
+        `Message board, ${r.channelName}. No work was started.\n\n${quotePosts([r])}`,
+        { shownOnly: true },
+      ),
+    );
   }
-  await enqueue(actor, access);
 }
 
 /** One pass for one account: read what arrived, then hand it over. */
