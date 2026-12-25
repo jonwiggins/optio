@@ -516,7 +516,7 @@ export async function syncAllTickets(): Promise<number> {
       if (err?.status === 401 || err?.message?.includes("Bad credentials")) {
         recordAuthEvent(
           "github",
-          err.message ?? "GitHub 401",
+          messageOf(err, "GitHub 401"),
           `ticket-sync:${providerConfig.id}`,
         ).catch(() => {});
       }

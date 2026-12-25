@@ -15,6 +15,7 @@ import {
   ROOT_CONTEXT,
 } from "@opentelemetry/api";
 import { classifyError } from "@optio/shared";
+import { errorMessage } from "../utils/log-errors.js";
 
 let enabled = false;
 
@@ -159,10 +160,11 @@ export function recordSafeException(span: Span, err: unknown): void {
 
 /**
  * Get a safe error message using the error classifier.
- * Falls back to the error name if classification returns unknown.
+ * Falls back to the error name if classification returns unknown. A title can
+ * quote what it matched, so a failed query's values are never classified.
  */
 export function safeErrorMessage(err: Error): string {
-  const classified = classifyError(err.message);
+  const classified = classifyError(errorMessage(err));
   if (classified.category !== "unknown") {
     return `[${classified.category}] ${classified.title}`;
   }

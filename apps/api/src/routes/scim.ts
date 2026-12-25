@@ -25,6 +25,7 @@ import {
   scimSettings,
   verifyScimToken,
 } from "../services/scim.js";
+import { errorMessage } from "../utils/log-errors.js";
 
 /**
  * SCIM 2.0 provisioning (services/scim.ts, docs/directory-sync.md).
@@ -159,7 +160,7 @@ async function scimProtocolRoutes(rawApp: FastifyInstance, opts: { basePath: str
       return sendScim(reply, status, new ScimError(status, detail).body());
     }
     if (status >= 400 && status < 500) {
-      const message = err instanceof Error && err.message ? err.message : "Invalid request";
+      const message = (err instanceof Error && errorMessage(err)) || "Invalid request";
       return sendScim(reply, 400, new ScimError(400, message, "invalidSyntax").body());
     }
     return scimFailure(reply, err);

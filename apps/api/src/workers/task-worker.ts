@@ -1,4 +1,4 @@
-import { errorText } from "../utils/log-errors.js";
+import { describeError, errorText } from "../utils/log-errors.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -34,7 +34,6 @@ import {
   parseIntEnv,
   PrToolCallTracker,
   shellQuote,
-  describeError,
   stripNul,
   effectiveAutoMerge,
 } from "@optio/shared";

@@ -22,7 +22,8 @@ import {
   cleanupOrphanedRepoTasks,
 } from "../services/zombie-cleanup-service.js";
 import { getRuntime } from "../services/container-service.js";
-import { TaskState, assessStall, parseIntEnv, describeError } from "@optio/shared";
+import { TaskState, assessStall, parseIntEnv } from "@optio/shared";
+import { describeError } from "../utils/log-errors.js";
 import * as taskService from "../services/task-service.js";
 import { stallQuietWorkLimitMs } from "../services/stall-settings.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";

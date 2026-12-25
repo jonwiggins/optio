@@ -6,6 +6,7 @@
  * people's conversations and prompts, so of a database error only what
  * identifies the failure is passed on. Every other error is left as it is.
  */
+import { describeError as describeAny } from "@optio/shared";
 import { stdSerializers, type LogFn, type Logger, type LoggerOptions } from "pino";
 
 type Loose = Error & Record<string, unknown>;
@@ -46,24 +47,35 @@ function diagnose(errors: Loose[]): string {
 
 /** Text that a failed query's message was copied into, without the query. */
 function withoutQuery(text: string): string {
+  if (typeof text !== "string") return text;
   const at = text.indexOf(QUERY);
   return at >= 0 && text.includes("\nparams: ", at) ? text.slice(0, at) + FAILED : text;
 }
 
 /**
  * The message of a caught error, fit to answer, store or log: as it is,
- * except that a failed query is only named. `eslint.config.js` asks for this
+ * except that a failed query is only named. `eslint.config.mjs` asks for this
  * instead of reading `.message` off whatever was caught.
  */
 export function errorMessage(err: unknown, fallback = String(err)): string {
-  if (!(err instanceof Error)) return fallback;
+  // Some libraries put an object where the message belongs.
+  if (!(err instanceof Error) || typeof err.message !== "string") return fallback;
   const errors = chain(err);
   return fromDatabase(errors[0]) ? describe(errors) : withoutQuery(err.message);
 }
 
 /** `String(err)`, likewise. */
 export function errorText(err: unknown): string {
-  return err instanceof Error ? `${err.name}: ${errorMessage(err)}` : String(err);
+  if (!(err instanceof Error)) return String(err);
+  const message = errorMessage(err, String(err.message));
+  return message ? `${err.name}: ${message}` : err.name;
+}
+
+/** `describeError` of `@optio/shared`, likewise: what a failed run stores and shows. */
+export function describeError(err: unknown): string {
+  if (err instanceof Error && (typeof err.message !== "string" || fromDatabase(err as Loose)))
+    return errorMessage(err);
+  return withoutQuery(describeAny(err));
 }
 
 /** Whether a failed query is anywhere in it: a cause, one of several, or copied text. */
@@ -88,9 +100,23 @@ function said(errors: Loose[]): string {
   ].join(": ");
 }
 
+/** What `make` returns; logging must never be what fails, so `otherwise` if it throws. */
+function safely<T>(make: () => T, otherwise: T): T {
+  try {
+    return make();
+  } catch {
+    return otherwise;
+  }
+}
+
 /** The `err` serializer of every logger here. */
 export function serializeError(err: Error): Logged {
   if (!(err instanceof Error)) return err;
+  const unreadable = { type: "Error", message: "An error that could not be read", stack: "" };
+  return safely(() => serialize(err), unreadable);
+}
+
+function serialize(err: Error): Logged {
   if (!quotes(err)) return stdSerializers.err(err);
   const errors = chain(err);
   const field = (name: string) => errors.find((e) => typeof e[name] === "string")?.[name];
@@ -111,6 +137,23 @@ export function serializeError(err: Error): Logged {
   };
 }
 
+/**
+ * A written line without the failed queries in its strings, each cut up to the
+ * string's closing quote. A loop: on a long value a pattern overflows the stack.
+ */
+function lineWithoutQueries(line: string): string {
+  let out = "";
+  let from = 0;
+  for (let at = line.indexOf(QUERY); at >= 0; at = line.indexOf(QUERY, from)) {
+    out += line.slice(from, at) + FAILED;
+    from = at + QUERY.length;
+    while (from < line.length && line[from] !== '"') from += line[from] === "\\" ? 2 : 1;
+  }
+  return out + line.slice(from);
+}
+
+const UNWRITABLE = `${JSON.stringify({ level: 50, msg: "A log line could not be written" })}\n`;
+
 /** What every logger here is made with. */
 export const errorLogging = {
   serializers: { err: serializeError },
@@ -122,11 +165,11 @@ export const errorLogging = {
       if (message === undefined && err instanceof Error)
         method.apply(this, [
           first instanceof Error ? { err } : (first as object),
-          errorMessage(err),
+          safely(() => errorMessage(err), "An error that could not be read"),
         ]);
       else method.apply(this, args);
     },
     // A message copied into any other field, or cut short on the way.
-    streamWrite: (line: string) => line.replace(/Failed query: (?:[^"\\]|\\.)*/g, FAILED),
+    streamWrite: (line: string) => safely(() => lineWithoutQueries(line), UNWRITABLE),
   },
 } satisfies Pick<LoggerOptions, "serializers" | "hooks">;

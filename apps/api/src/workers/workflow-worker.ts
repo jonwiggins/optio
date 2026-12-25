@@ -10,11 +10,11 @@ import {
   canTransitionWorkflowRun,
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
-  describeError,
   isDuplicateMcpNameError,
   isCodexSignInError,
   stripNul,
 } from "@optio/shared";
+import { describeError } from "../utils/log-errors.js";
 import { getEventParser } from "../services/event-parsers.js";
 import { db } from "../db/client.js";
 import { workflowRuns, workRuns } from "../db/schema.js";

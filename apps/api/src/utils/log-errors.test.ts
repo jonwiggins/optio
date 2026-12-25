@@ -1,8 +1,15 @@
 import pino from "pino";
 import { DrizzleQueryError } from "drizzle-orm";
+import { classifyError, describeError as describeAny } from "@optio/shared";
 import { describe, expect, it } from "vitest";
 import { logger } from "../logger.js";
-import { errorLogging, errorMessage, errorText, serializeError } from "./log-errors.js";
+import {
+  describeError,
+  errorLogging,
+  errorMessage,
+  errorText,
+  serializeError,
+} from "./log-errors.js";
 
 const SECRET = "what someone said\nin private";
 const failed = () => {
@@ -86,6 +93,33 @@ describe("logging a failed query", () => {
     expect(JSON.parse(written((l) => l.info("%s of %d", "a", 2)))).toMatchObject({ msg: "a of 2" });
   });
 
+  it.each([
+    ["plain text", "private "],
+    ["escapes", '\n"\\'],
+  ])("writes a line however long the value is: %s", (_name, part) => {
+    const error = `Failed query: ${part.repeat(12_000_000 / part.length)}`;
+    const line = written((l) => l.warn({ error, after: "kept" }, "m"));
+    expect(line.length).toBeLessThan(500);
+    expect(JSON.parse(line)).toMatchObject({ error: "Database query failed", after: "kept" });
+  });
+
+  it("never throws, whatever the error is like", () => {
+    const odd = Object.assign(new Error(), { message: { not: "text" } });
+    const hostile = Object.defineProperty(new Error("x"), "message", {
+      get: () => {
+        throw new Error("private");
+      },
+    });
+    for (const err of [odd, hostile]) {
+      expect(JSON.parse(written((l) => l.error({ err }, "kept")))).toMatchObject({ msg: "kept" });
+      expect(written((l) => l.error(err))).not.toContain("private");
+    }
+    const unreadable = null as unknown as string;
+    expect(JSON.parse(errorLogging.hooks.streamWrite(unreadable))).toMatchObject({
+      msg: "A log line could not be written",
+    });
+  });
+
   it("says which column or table isn't there, in the log alone", () => {
     for (const [code, message] of [
       ["42703", 'column "colour" does not exist'],
@@ -97,6 +131,30 @@ describe("logging a failed query", () => {
       expect(logged({ err })).not.toMatch(/private|select/);
       expect(errorMessage(err)).toBe(`Database query failed (${code})`);
     }
+  });
+
+  it("reads an error whose message is empty, or no text at all", () => {
+    expect(errorText(new TypeError())).toBe("TypeError");
+    const odd = Object.assign(new TypeError(), { message: { a: 1 } }) as unknown as Error;
+    expect(errorMessage(odd, "Session failed")).toBe("Session failed");
+    for (const text of [errorMessage(odd), errorText(odd), describeError(odd)])
+      expect(text).toBe("TypeError: [object Object]");
+  });
+
+  it("describes what a run failed with, and retries it as before", () => {
+    expect(describeError(failed())).toBe("Database query failed (22P02)");
+    expect(describeError(failed().cause)).toBe("Database query failed (22P02)");
+    for (const err of [{ error: failed() }, { message: failed().message }, failed().message])
+      expect(describeError(err)).toBe("Database query failed");
+    for (const err of [new TypeError("bad"), "plain", { code: 7 }, { body: { message: "x" } }])
+      expect(describeError(err)).toBe(describeAny(err));
+    const full = new DrizzleQueryError(
+      'insert into "agent_pods" ("id", "pool", "state", "error_message") values ($1, $2, $3, $4)',
+      ["a", "repo", "provisioning", null],
+      Object.assign(new Error("could not extend file"), { name: "PostgresError", code: "53100" }),
+    );
+    expect(classifyError(describeError(full)).retryable).toBe(true);
+    expect(classifyError(describeAny(full)).retryable).toBe(true);
   });
 
   it("leaves every other error as it is", () => {

@@ -14,9 +14,11 @@ const RAW_ERROR_MESSAGE = [
   "MemberExpression[property.name='message'][object.type='TSAsExpression'][object.typeAnnotation.typeName.name='Error']",
   "Property[key.name='err'] > MemberExpression.value[property.name='message']",
   "CallExpression[callee.name='String'][arguments.0.name=/^(err|error)$/]",
+  "LogicalExpression[operator=/^(\\?\\?|\\|\\|)$/] > MemberExpression.left[object.name=/^(err|error|e)$/][property.name='message']",
+  "ImportDeclaration[source.value='@optio/shared'] > ImportSpecifier[imported.name='describeError']",
 ].map((selector) => ({
   selector,
-  message: "Use errorMessage or errorText (apps/api/src/utils/log-errors.ts).",
+  message: "Use errorMessage, errorText or describeError (apps/api/src/utils/log-errors.ts).",
 }));
 
 export default tseslint.config(

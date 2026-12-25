@@ -26,8 +26,8 @@ import {
   buildSenderId,
   type PersistentAgentMessageEnvelope,
   type PersistentAgentWakeSource,
-  describeError,
 } from "@optio/shared";
+import { describeError } from "../utils/log-errors.js";
 import { eq, and } from "drizzle-orm";
 import { persistentAgents } from "../db/schema.js";
 import * as paService from "../services/persistent-agent-service.js";
