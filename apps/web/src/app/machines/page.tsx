@@ -12,7 +12,6 @@ import {
   FolderOpen,
   FolderPlus,
   History,
-  Import,
   Laptop,
   Merge,
   Plus,
@@ -41,10 +40,9 @@ import { likelySameComputer, mergeTargets } from "@/components/local/host-merge"
 import { PairMachineGuide } from "@/components/local/pair-machine";
 import { AddDirForm, HostDirList, dirsLockedReason } from "@/components/local/host-dirs";
 import { HostConcurrency } from "@/components/local/host-concurrency";
-import { ClaimSessionDialog, claimBlockedReason } from "@/components/local/claim-session";
-import { MachineSessionsList, sessionsBlockedReason } from "@/components/local/machine-sessions";
+import { machineSessionsHref } from "@/components/local/machine-sessions";
 import { RemoteWorkspaceBadge, StopRemoteWorkspace } from "@/components/remote-workspaces/machine";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 
 /**
@@ -301,11 +299,7 @@ function MachineSection({
   const online = host.state === "online";
   const dirs: any[] = host.dirs ?? [];
   const [dirsOpen, setDirsOpen] = useState(dirs.length === 0);
-  const [claiming, setClaiming] = useState(false);
-  const [sessionsOpen, setSessionsOpen] = useState(false);
-  const sessionsBlocked = sessionsBlockedReason(host);
   const summary = nowSummary(work);
-  const claimBlocked = claimBlockedReason(host);
   return (
     <section aria-label={host.name} className="rounded-xl border border-border/70 overflow-hidden">
       <header className="flex items-start justify-between gap-3 px-4 py-3 bg-bg-card/40">
@@ -337,72 +331,23 @@ function MachineSection({
           )}
           {online && (
             <IfCanMutate>
-              <Button
+              <ButtonLink
                 size="sm"
                 variant="ghost"
-                onClick={() => setClaiming(true)}
-                disabled={!!claimBlocked}
-                title={
-                  claimBlocked
-                    ? `Can't claim a session here: ${claimBlocked}`
-                    : "Continue a Claude Code or Codex session you started outside Optio on this machine"
-                }
+                href={machineSessionsHref(host.id)}
+                aria-label={`Continue a session from ${host.name}`}
               >
-                <Import />
-                Claim a session
-              </Button>
+                <History />
+                Continue a session
+              </ButtonLink>
             </IfCanMutate>
           )}
         </div>
       </header>
-      {claiming && (
-        <ClaimSessionDialog
-          hosts={hosts}
-          defaultHostId={host.id}
-          onClose={() => setClaiming(false)}
-          onHostChanged={onHostChanged}
-        />
-      )}
-
       {loadingWork && placeSize(work) === 0 ? (
         <div className="h-12 skeleton-shimmer border-t border-border/60" />
       ) : (
         <PlaceRows work={work} whereLabel={machineWhere} />
-      )}
-
-      {online && (
-        <IfCanMutate>
-          <div className="px-4 py-2.5 border-t border-border/60 bg-bg-card/20">
-            <button
-              type="button"
-              onClick={() => setSessionsOpen(!sessionsOpen)}
-              aria-expanded={sessionsOpen}
-              className="flex items-center gap-1.5 text-xs text-text-muted hover:text-text transition-colors"
-            >
-              {sessionsOpen ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
-              <History className="w-3.5 h-3.5" />
-              On this machine
-              <span className="hidden text-text-muted/60 sm:inline">
-                Claude Code and Codex sessions
-              </span>
-            </button>
-            {sessionsOpen && (
-              <div className="mt-2">
-                {sessionsBlocked ? (
-                  <p className="text-xs text-text-muted">
-                    {host.name}: {sessionsBlocked}.
-                  </p>
-                ) : (
-                  <MachineSessionsList host={host} />
-                )}
-              </div>
-            )}
-          </div>
-        </IfCanMutate>
       )}
 
       <div className="px-4 py-2.5 border-t border-border/60 bg-bg-card/20">

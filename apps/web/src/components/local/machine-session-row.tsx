@@ -1,11 +1,13 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { ArrowUpRight, Loader2, Play } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import Link from "next/link";
+import { ArrowUpRight, ChevronDown, Folder, GitBranch, Loader2, Play } from "lucide-react";
 import { shortDir, type LocalMachineSessionEntry } from "@optio/shared";
 import { cn, formatRelativeTime } from "@/lib/utils";
-import { AgentIcon } from "@/components/brand-icon";
+import { AgentAvatar } from "@/components/agent-avatar";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { ClaimProgress, ClaimRefusal, type ClaimProblem } from "./claim-session";
 
 const AGENT_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
 
@@ -17,69 +19,87 @@ export function machineSessionTitle(session: LocalMachineSessionEntry): string {
 }
 
 /**
- * One session on a machine: what it is, where it ran, and what can be done
- * with it. Resume claims it; one already in Optio opens instead; one that is
- * open on the machine says so.
+ * One session on a machine, as a Work row: what it is, where it ran, and what
+ * can be done with it. Resume claims it; one already in Optio opens instead;
+ * one in use on the machine says so, and why when asked.
  */
 export function MachineSessionRow({
   session,
+  folder,
+  hostName,
   busy = false,
   resuming = false,
-  error,
+  problem,
   onResume,
   actions,
 }: {
   session: LocalMachineSessionEntry;
-  /** Another row is being resumed. */
+  /** Where it ran, by the shared folder's name. */
+  folder: string;
+  hostName: string;
+  /** Another session is being resumed. */
   busy?: boolean;
   resuming?: boolean;
   /** Why the last try to resume this one was refused. */
-  error?: string | null;
-  onResume: () => void;
+  problem?: ClaimProblem | null;
+  /** Resumes it, after sharing the folder `share` when given. */
+  onResume: (share?: string) => void;
   /** More actions for the row, before Resume / Open. */
   actions?: ReactNode;
 }) {
+  const [explained, setExplained] = useState(false);
   const title = machineSessionTitle(session);
-  const blocked = session.work ? null : (session.live ?? null);
+  const inUse = session.work
+    ? null
+    : (session.live ?? (session.open ? `This session is open on ${hostName}` : null));
   const reasonId = `session-${session.sessionId}-reason`;
   return (
     <li
       aria-label={title}
-      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
+      className="flex flex-wrap items-start gap-x-4 gap-y-3 bg-bg-card/40 px-4 py-4 transition-colors hover:bg-bg-card sm:px-5"
     >
-      <div className="flex min-w-0 flex-1 items-start gap-3">
-        <AgentIcon runtime={session.agent} colored className="mt-0.5 h-4 w-4" />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-sm text-text-heading" title={title}>
-              {title}
+      <AgentAvatar runtime={session.agent} />
+      <div className="min-w-0 flex-1 basis-48">
+        <div className="flex min-w-0 items-start gap-2">
+          <h3
+            className="line-clamp-2 min-w-0 text-sm font-medium text-text-heading sm:line-clamp-1"
+            title={title}
+          >
+            {session.work ? (
+              <Link href={`/work/${session.work.id}`} className="hover:underline">
+                {title}
+              </Link>
+            ) : (
+              title
+            )}
+          </h3>
+          {session.scripted && (
+            <span className="mt-0.5 shrink-0 rounded-md bg-bg-hover px-1.5 py-0.5 text-[11px] text-text-muted">
+              Scripted
             </span>
-            {session.open && <Chip className="bg-success/10 text-success">Open now</Chip>}
-            {session.scripted && <Chip>Scripted</Chip>}
-          </div>
-          <p className="mt-0.5 truncate text-[11px] text-text-muted" title={session.dir}>
-            {AGENT_NAME[session.agent] ?? session.agent}
-            {" · "}
-            {shortDir(session.dir)}
-            {session.branch && ` · ${session.branch}`}
-            {" · "}
-            <time dateTime={session.lastActivityAt}>
-              {formatRelativeTime(session.lastActivityAt)}
-            </time>
-          </p>
-          {blocked && (
-            <p id={reasonId} className="mt-1 text-[11px] text-text-muted">
-              Can&apos;t resume yet: {blocked}. Close it there, wait a minute, then refresh.
-            </p>
-          )}
-          {error && (
-            <p role="alert" className="mt-1 text-[11px] text-error">
-              {error}
-            </p>
           )}
         </div>
+        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-text-muted">
+          <span>{AGENT_NAME[session.agent] ?? session.agent}</span>
+          <Attr icon={Folder} label={folder} title={shortDir(session.dir)!} className="text-text" />
+          {session.branch && <Attr icon={GitBranch} label={session.branch} mono />}
+          <time
+            dateTime={session.lastActivityAt}
+            title={new Date(session.lastActivityAt).toLocaleString()}
+          >
+            {formatRelativeTime(session.lastActivityAt)}
+          </time>
+        </div>
+        {inUse && explained && (
+          <p id={reasonId} className="mt-2 text-xs leading-relaxed text-text-muted">
+            {inUse[0].toUpperCase() + inUse.slice(1)}. Close it there, wait a minute, then refresh
+            to resume it here.
+          </p>
+        )}
+        {resuming && <ClaimProgress text={`Continuing on ${hostName}, in ${folder}…`} />}
+        {problem && <ClaimRefusal problem={problem} onShare={onResume} />}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 pl-7 sm:pl-0">
+      <div className="flex w-full flex-wrap items-center gap-2 pl-12 sm:w-auto sm:justify-end sm:pl-0">
         {actions}
         {session.work ? (
           <ButtonLink
@@ -92,14 +112,30 @@ export function MachineSessionRow({
             <ArrowUpRight />
             Open
           </ButtonLink>
+        ) : inUse ? (
+          <button
+            type="button"
+            aria-expanded={explained}
+            aria-controls={explained ? reasonId : undefined}
+            onClick={() => setExplained(!explained)}
+            className="inline-flex items-center gap-1 rounded-md py-1.5 text-xs text-text-muted transition-colors hover:text-text"
+          >
+            {session.open ? "Open in another terminal" : "Can’t resume yet"}
+            <ChevronDown
+              aria-hidden
+              className={cn("h-3.5 w-3.5 transition-transform", explained && "rotate-180")}
+            />
+          </button>
         ) : (
           <Button
             size="sm"
             variant="secondary"
-            onClick={onResume}
-            disabled={busy || resuming || !!blocked}
+            onClick={() => onResume()}
+            disabled={busy}
+            // Not `disabled`: the focus stays here for a refusal to be read from.
+            aria-disabled={resuming}
             aria-label={`Resume ${title}`}
-            aria-describedby={blocked ? reasonId : undefined}
+            title={`Continues this conversation on ${hostName}, in ${folder}`}
           >
             {resuming ? <Loader2 className="animate-spin" /> : <Play />}
             Resume
@@ -110,15 +146,26 @@ export function MachineSessionRow({
   );
 }
 
-function Chip({ className, children }: { className?: string; children: ReactNode }) {
+function Attr({
+  icon: Icon,
+  label,
+  title = label,
+  mono,
+  className,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  title?: string;
+  mono?: boolean;
+  className?: string;
+}) {
   return (
     <span
-      className={cn(
-        "shrink-0 rounded-full bg-bg-hover px-2 py-0.5 text-[10px] font-medium text-text-muted",
-        className,
-      )}
+      className={cn("inline-flex min-w-0 max-w-full items-center gap-1.5", className)}
+      title={title}
     >
-      {children}
+      <Icon className="h-3 w-3 shrink-0 text-text-muted" />
+      <span className={cn("truncate", mono && "font-mono")}>{label}</span>
     </span>
   );
 }

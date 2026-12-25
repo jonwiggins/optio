@@ -1,5 +1,5 @@
 /**
- * "Move to a pod": from a machine's session list, past what the dialog says
+ * "Move to a pod": from Continue a session, past what the dialog says
  * stays behind, to a pod session with the earlier conversation in its chat.
  * Against the real API with a fake daemon and the fake container runtime.
  */
@@ -71,9 +71,10 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
   });
   let podSession = "";
   const move = async () => {
-    await page.goto("/work");
-    await page.getByRole("button", { name: "On this machine" }).click({ timeout: 30_000 });
-    await page.getByRole("button", { name: "Move Fix the flaky login test to a pod" }).click();
+    await page.goto(`/work?view=machine&host=${laptop.id}`);
+    await page
+      .getByRole("button", { name: "Move Fix the flaky login test to a pod" })
+      .click({ timeout: 30_000 });
     return page.getByRole("dialog", { name: "Move to a pod" });
   };
   try {
@@ -82,7 +83,9 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
     await expect(
       dialog.getByText(/kept in Optio's database, even after the pod is gone/),
     ).toBeVisible();
-    await expect(dialog.getByText(/Claude Code sign-in, not the one on E2E laptop/)).toBeVisible();
+    await expect(
+      dialog.getByText(/organization.s Claude Code sign-in in Optio, not the one on E2E/),
+    ).toBeVisible();
     // The folder's repo isn't in this workspace: nothing is chosen for the person.
     const confirm = dialog.getByRole("button", { name: "Copy and move" });
     await expect(confirm).toBeDisabled();

@@ -63,7 +63,7 @@ export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOp
       send({
         type: "session-lookup-result",
         requestId: msg.requestId,
-        session: { ...found, cwd: found.dir },
+        ...(found && { session: { ...found, cwd: found.dir } }),
       });
     }
     if (msg.type === "attach") {

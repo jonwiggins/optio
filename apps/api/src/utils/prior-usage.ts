@@ -6,9 +6,10 @@
  * events. The result parsers (`@optio/agent-adapters`) take this line off
  * what the run reports, so each run records only its own.
  *
- * Read from the transcript, not remembered by Optio: it is right after a
- * retry, an API restart or a move from a machine, and a CLI from before
- * these totals has none there and reports only the run's own.
+ * The transcript's total is what a run starts from. What Optio last recorded
+ * for the conversation (`conversationUsage`) says what a run stopped before
+ * it could report had spent; the parsers put the two together. A CLI from
+ * before these totals has none there and reports only the run's own.
  */
 import { shellQuote } from "@optio/shared";
 

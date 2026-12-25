@@ -1,32 +1,69 @@
-import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { LocalMachineSessionEntry, LocalMachineSessionsResponse } from "@optio/shared";
 
 const api = vi.hoisted(() => ({
   claimLocalSession: vi.fn(),
+  addLocalHostDir: vi.fn(),
+  getCurrentUser: vi.fn(),
   listMachineSessions: vi.fn(),
   listLocalHosts: vi.fn(),
 }));
 vi.mock("@/lib/api-client", () => ({ api }));
 const push = vi.hoisted(() => vi.fn());
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+// The address bar: `replace` moves it, and the view follows.
+const url = vi.hoisted(() => ({ search: "", listeners: new Set<() => void>() }));
+vi.mock("next/navigation", async () => {
+  const { useMemo, useSyncExternalStore } = await import("react");
+  const router = {
+    push,
+    replace: (href: string) => {
+      url.search = href.split("?")[1] ?? "";
+      url.listeners.forEach((l) => l());
+    },
+  };
+  const subscribe = (l: () => void) => {
+    url.listeners.add(l);
+    return () => url.listeners.delete(l);
+  };
+  return {
+    useRouter: () => router,
+    useSearchParams: () => {
+      const search = useSyncExternalStore(subscribe, () => url.search);
+      return useMemo(() => new URLSearchParams(search), [search]);
+    },
+  };
+});
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+import { useCurrentUserStore } from "@/hooks/use-current-user";
+import { claimBlockedReason } from "./claim-session";
 import {
-  MachineSessionsButton,
-  MachineSessionsList,
+  MachineSessionsView,
+  machineSessionsHref,
   sessionsBlockedReason,
 } from "./machine-sessions";
 
 const id = (n: number) => `c1545b8e-d116-4761-8921-${String(n).padStart(12, "0")}`;
-const laptop = { id: "h1", name: "laptop", state: "online", listSessions: true, dirs: [] };
+const APP = "/home/dev/app";
+const SITE = "/home/dev/site";
+const laptop = {
+  id: "h1",
+  name: "laptop",
+  state: "online",
+  listSessions: true,
+  claimSessions: true,
+  manageDirs: true,
+  dirs: [{ path: APP }, { path: SITE }],
+};
+const desk = { ...laptop, id: "h2", name: "desk" };
 const session = (
   n: number,
   over: Partial<LocalMachineSessionEntry> = {},
 ): LocalMachineSessionEntry => ({
   agent: "claude-code",
   sessionId: id(n),
-  dir: "/home/dev/app",
+  dir: APP,
   title: `Session ${n}`,
   lastActivityAt: new Date(Date.now() - 3_600_000).toISOString(),
   open: false,
@@ -46,157 +83,302 @@ const page = (
   ...over,
 });
 
-beforeAll(() => {
-  // jsdom has no <dialog> modality.
-  HTMLDialogElement.prototype.showModal ??= function () {
-    this.setAttribute("open", "");
-  };
-  HTMLDialogElement.prototype.close ??= function () {
-    this.removeAttribute("open");
-  };
-});
+/** An API refusal as api-client throws it. */
+const refusal = (details: string, error: string, session?: unknown) =>
+  Object.assign(new Error(error), { details, body: { error, details, session } });
+
+const lastQuery = () => api.listMachineSessions.mock.lastCall![1];
+const search = (value: string) =>
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+
+async function mount(hosts: unknown[] = [laptop], params = "view=machine") {
+  url.search = params;
+  api.listLocalHosts.mockResolvedValue({ hosts });
+  const view = render(<MachineSessionsView />);
+  await waitFor(() => expect(screen.queryByLabelText("Loading work")).toBeNull());
+  return view;
+}
+
 beforeEach(() => {
-  api.listLocalHosts.mockResolvedValue({ hosts: [laptop] });
+  api.getCurrentUser.mockResolvedValue({ user: null, authDisabled: true });
+  api.listMachineSessions.mockResolvedValue(page([]));
 });
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  useCurrentUserStore.getState().reset();
 });
 
-describe("sessionsBlockedReason", () => {
-  it("needs an online machine whose daemon can list", () => {
-    expect(sessionsBlockedReason(laptop)).toBeNull();
-    expect(sessionsBlockedReason({ ...laptop, state: "offline" })).toBe("offline");
-    expect(sessionsBlockedReason({ state: "online" })).toMatch(/update its Optio CLI/);
+describe("what a machine can do", () => {
+  it("needs it online, with a daemon that lists and claims", () => {
+    for (const reason of [sessionsBlockedReason, claimBlockedReason]) {
+      expect(reason(laptop)).toBeNull();
+      expect(reason({ ...laptop, state: "offline" })).toBe("offline");
+      expect(reason({ state: "online" })).toMatch(/update its Optio CLI/);
+    }
   });
-});
 
-describe("MachineSessionsList", () => {
-  it("resumes a session through the claim, with its id and agent only", async () => {
-    api.listMachineSessions.mockResolvedValue(page([session(1)]));
-    api.claimLocalSession.mockResolvedValue({ terminal: { id: "t1" }, reused: false });
-    render(<MachineSessionsList host={laptop} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Resume Session 1" }));
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
-    expect(api.claimLocalSession).toHaveBeenCalledWith("h1", {
-      key: id(1),
-      agent: "claude-code",
+  it("offers pairing without a machine, and says what an offline one needs", async () => {
+    await mount([]);
+    expect(screen.getByRole("link", { name: "Pair a machine" }).getAttribute("href")).toBe(
+      "/machines?pair=1",
+    );
+    cleanup();
+    await mount([{ ...laptop, state: "offline" }]);
+    expect(screen.getByRole("heading", { name: "laptop is offline" })).toBeTruthy();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(api.listMachineSessions).not.toHaveBeenCalled();
+  });
+
+  it("shows a viewer nothing to resume, and asks no machine", async () => {
+    api.getCurrentUser.mockResolvedValue({
+      user: { id: "u1", workspaceRole: "viewer" },
+      authDisabled: false,
     });
+    await mount();
+    expect(screen.getByRole("heading", { name: /Viewers can.t continue sessions/ })).toBeTruthy();
+    expect(api.listMachineSessions).not.toHaveBeenCalled();
   });
 
-  it("shows on the row why the claim was refused", async () => {
+  it("offers a choice only between several usable machines, and follows the link's", async () => {
+    await mount([laptop, { ...desk, state: "offline" }]);
+    expect(screen.queryByLabelText("Machine")).toBeNull();
+    cleanup();
+    await mount([laptop, desk], machineSessionsHref("h1").split("?")[1]);
+    const picker = screen.getByLabelText<HTMLSelectElement>("Machine");
+    expect(picker.value).toBe("h1");
+    fireEvent.change(picker, { target: { value: "h2" } });
+    await waitFor(() => expect(api.listMachineSessions.mock.lastCall![0]).toBe("h2"));
+    expect(url.search).toBe("view=machine&host=h2");
+  });
+});
+
+describe("the list", () => {
+  it("resumes a session through the claim, with its id and agent only", async () => {
     api.listMachineSessions.mockResolvedValue(page([session(1), session(2)]));
-    api.claimLocalSession.mockRejectedValue(new Error("That session still looks open"));
-    render(<MachineSessionsList host={laptop} />);
+    let finish!: (value: unknown) => void;
+    api.claimLocalSession.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await mount();
+    const resume = await screen.findByRole("button", { name: "Resume Session 1" });
+    expect(resume.title).toBe("Continues this conversation on laptop, in app");
+    fireEvent.click(resume);
+    // Progress is on the row; the others wait.
+    const row = screen.getByRole("listitem", { name: "Session 1" });
+    expect(within(row).getByRole("status").textContent).toBe("Continuing on laptop, in app…");
+    const other = screen.getByRole<HTMLButtonElement>("button", { name: "Resume Session 2" });
+    expect(other.disabled).toBe(true);
+    fireEvent.click(resume);
+    finish({ terminal: { id: "t1" }, reused: false });
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
+    expect(api.claimLocalSession.mock.calls).toEqual([
+      ["h1", { key: id(1), agent: "claude-code" }],
+    ]);
+  });
+
+  it("shows on the row why the claim was refused, with no way past it", async () => {
+    api.listMachineSessions.mockResolvedValue(page([session(1), session(2)]));
+    api.claimLocalSession.mockRejectedValue(
+      refusal("session_live", "That session still looks open"),
+    );
+    await mount();
     fireEvent.click(await screen.findByRole("button", { name: "Resume Session 1" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("That session still looks open");
     expect(alert.closest("li")).toBe(screen.getByRole("listitem", { name: "Session 1" }));
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Resume Session 1" }).disabled,
-    ).toBe(false);
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(api.claimLocalSession).toHaveBeenCalledTimes(1);
+    expect(push).not.toHaveBeenCalled();
   });
 
-  it("opens one already in Optio, and says why an open one can't be resumed", async () => {
+  it("opens one already in Optio, and says why an open one has to wait when asked", async () => {
     const live = "Codex (pid 77) has this session open";
     api.listMachineSessions.mockResolvedValue(
       page([
         session(1, { open: true, live, work: { id: "t9", title: "Mine", state: "running" } }),
         session(2, { agent: "codex", title: undefined, open: true, live }),
+        session(3, { live: "it was written to less than a minute ago" }),
       ]),
     );
-    render(<MachineSessionsList host={laptop} />);
+    await mount();
     const open = await screen.findByRole("link", { name: "Open Session 1" });
     expect(open.getAttribute("href")).toBe("/work/t9");
     // No title: the agent and folder stand in.
     const row = screen.getByRole("listitem", { name: "Codex in app" });
-    expect(within(row).getByText("Open now")).toBeTruthy();
-    expect(within(row).getByText(/Can't resume yet: Codex \(pid 77\)/)).toBeTruthy();
-    expect(within(row).getByRole<HTMLButtonElement>("button", { name: /Resume/ }).disabled).toBe(
-      true,
-    );
-    expect(screen.getAllByText(/Can't resume yet/)).toHaveLength(1);
+    expect(within(row).queryByRole("button", { name: /Resume/ })).toBeNull();
+    expect(screen.queryByText(/pid 77/)).toBeNull();
+    const why = within(row).getByRole("button", { name: "Open in another terminal" });
+    expect(why.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(why);
+    expect(why.getAttribute("aria-expanded")).toBe("true");
+    expect(within(row).getByText(/Codex \(pid 77\).*Close it there/)).toBeTruthy();
+    // Written to just now, but not known to be open.
+    const recent = screen.getByRole("listitem", { name: "Session 3" });
+    expect(within(recent).getByRole("button", { name: /Can.t resume yet/ })).toBeTruthy();
   });
 
-  it("searches, pages on, and counts what stays on the machine", async () => {
-    api.listMachineSessions.mockResolvedValueOnce(
-      page([session(1)], {
-        nextCursor: "c1",
-        hiddenCount: 12,
-        missingCount: 1,
-        titlesHidden: true,
-        titlesCommand: "optio local grants work --execute --session-titles",
-      }),
+  it("groups by day under headings, and names where each one ran", async () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    api.listMachineSessions.mockResolvedValue(
+      page([
+        session(1, { lastActivityAt: new Date().toISOString(), branch: "fix/login" }),
+        session(2, { lastActivityAt: daysAgo(30), dir: `${SITE}/docs` }),
+      ]),
     );
-    render(<MachineSessionsList host={laptop} />);
-    await screen.findByText("12 more sessions in folders this machine doesn't share so far.");
-    expect(screen.getByText("1 more session in folders that no longer exist so far.")).toBeTruthy();
-    expect(screen.getByText(/keeps session titles to itself/)).toBeTruthy();
-    expect(screen.getByText("optio local grants work --execute --session-titles")).toBeTruthy();
+    await mount();
+    const today = await screen.findByRole("list", { name: "Today" });
+    expect(within(today).getByText("fix/login")).toBeTruthy();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "Today",
+      "Earlier",
+    ]);
+    const earlier = screen.getByRole("list", { name: "Earlier" });
+    expect(within(earlier).getByText("site/docs")).toBeTruthy();
+  });
 
-    // A page the machine had no time to fill is asked past.
+  it("filters by agent and scripted runs on the machine, by folder here", async () => {
+    api.listMachineSessions.mockResolvedValue(page([session(1), session(2, { dir: SITE })]));
+    await mount();
+    await screen.findByText("Session 2");
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: SITE } });
+    await waitFor(() => expect(screen.queryByText("Session 1")).toBeNull());
+    expect(screen.getByText("Session 2")).toBeTruthy();
+    // The machine is never sent the folder.
+    expect(JSON.stringify(api.listMachineSessions.mock.calls)).not.toContain(SITE);
+
+    fireEvent.click(screen.getByLabelText(/Scripted runs/));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ includeScripted: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ agent: "codex" }));
+    expect(url.search).toContain("scripted=1&agent=codex");
+
+    api.listMachineSessions.mockResolvedValue(page([]));
+    search("login");
+    await screen.findByText("No matching sessions");
+    expect(lastQuery()).toMatchObject({ search: "login" });
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByText("No sessions to continue");
+    expect(url.search).toBe("view=machine");
+  });
+
+  it("pages on past a page the machine had no time to fill", async () => {
+    api.listMachineSessions.mockResolvedValueOnce(page([session(1)], { nextCursor: "c1" }));
+    await mount();
+    await screen.findByText("Session 1");
     api.listMachineSessions
       .mockResolvedValueOnce(page([], { nextCursor: "c2" }))
       .mockResolvedValueOnce(page([session(1), session(2)]));
     fireEvent.click(screen.getByRole("button", { name: "Show older sessions" }));
     await screen.findByText("Session 2");
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: /^Resume/ })).toHaveLength(2);
     expect(api.listMachineSessions.mock.calls.slice(1).map(([, q]) => q.cursor)).toEqual([
       "c1",
       "c2",
     ]);
-
-    api.listMachineSessions.mockResolvedValue(page([]));
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "login" } });
-    await screen.findByText("No session matches.");
-    expect(api.listMachineSessions.mock.lastCall![1]).toMatchObject({ search: "login" });
-    fireEvent.click(screen.getByLabelText("Scripted runs"));
-    await waitFor(() =>
-      expect(api.listMachineSessions.mock.lastCall![1]).toMatchObject({ includeScripted: true }),
-    );
   });
-});
 
-describe("a machine that isn't done", () => {
   it("says it is still checking after only empty pages, and goes on when asked", async () => {
     api.listMachineSessions.mockResolvedValue(page([], { nextCursor: "c1" }));
-    render(<MachineSessionsList host={laptop} />);
+    await mount();
     await screen.findByText(/Still checking the transcripts on laptop/);
     expect(api.listMachineSessions).toHaveBeenCalledTimes(5);
-    expect(screen.queryByRole("button", { name: "Show older sessions" })).toBeNull();
+    expect(screen.queryByText("No sessions to continue")).toBeNull();
     api.listMachineSessions.mockResolvedValue(page([session(1)]));
     fireEvent.click(screen.getByRole("button", { name: "Keep checking" }));
     await screen.findByText("Session 1");
     expect(screen.queryByText(/Still checking/)).toBeNull();
   });
+});
 
-  it("says what isn't listed: damaged ones, and in plain words when the counts are kept", async () => {
-    api.listMachineSessions.mockResolvedValueOnce(page([session(1)], { unverifiedCount: 2 }));
-    const { unmount } = render(<MachineSessionsList host={laptop} />);
-    await screen.findByText(/2 more sessions can't be resumed: damaged or incomplete/);
-    unmount();
-    api.listMachineSessions.mockResolvedValueOnce(
+describe("what isn't shown", () => {
+  it("is one line, with the reasons when asked", async () => {
+    api.listMachineSessions.mockResolvedValue(
+      page([session(1)], {
+        hiddenCount: 12,
+        missingCount: 1,
+        unverifiedCount: 2,
+        titlesHidden: true,
+        titlesCommand: "optio local grants work --execute --session-titles",
+      }),
+    );
+    await mount();
+    const why = await screen.findByRole("button", {
+      name: "15 sessions not shown · titles are off · Why?",
+    });
+    expect(screen.queryByText(/12 in folders/)).toBeNull();
+    fireEvent.click(why);
+    expect(screen.getByText("12 in folders this machine doesn't share.")).toBeTruthy();
+    expect(screen.getByText("1 in folders that no longer exist.")).toBeTruthy();
+    expect(screen.getByText(/2 can't be resumed: damaged or incomplete/)).toBeTruthy();
+    expect(screen.getByText("optio local grants work --execute --session-titles")).toBeTruthy();
+  });
+
+  it("gives no number when the machine keeps the counts", async () => {
+    api.listMachineSessions.mockResolvedValue(
       page([session(1)], { hiddenCount: null, missingCount: null, unverifiedCount: null }),
     );
-    render(<MachineSessionsList host={laptop} />);
-    await screen.findByText(/Sessions in folders this machine doesn't share.*aren't listed/);
+    await mount();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Some sessions may not be shown · Why?" }),
+    );
+    expect(
+      screen.getByText(/Sessions in folders this machine doesn't share.*aren't listed/),
+    ).toBeTruthy();
   });
 });
 
-describe("MachineSessionsButton", () => {
-  it("keeps pasting an id as the way around the list", async () => {
-    api.listMachineSessions.mockResolvedValue(page([]));
-    render(<MachineSessionsButton />);
-    fireEvent.click(screen.getByRole("button", { name: "On this machine" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Paste a session id" }));
-    expect(await screen.findByPlaceholderText(/claude --resume/)).toBeTruthy();
+describe("a pasted session", () => {
+  const command = `claude --resume ${id(7).toUpperCase()}`;
+
+  it("asks the machine for the bare id, past the filters, and shows its row", async () => {
+    await mount([laptop], "view=machine&agent=codex&scripted=1");
+    api.listMachineSessions.mockResolvedValue(page([session(7)]));
+    search(`/home/dev/.claude/projects/-home-dev-private/${id(7)}.jsonl`);
+    await screen.findByText("Session 7");
+    const { cursor, ...query } = lastQuery();
+    expect(cursor).toBeUndefined();
+    expect(Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined))).toEqual({
+      search: id(7),
+    });
   });
 
-  it("doesn't ask a machine whose CLI is too old", async () => {
-    api.listLocalHosts.mockResolvedValue({ hosts: [{ ...laptop, listSessions: false }] });
-    render(<MachineSessionsButton />);
-    fireEvent.click(screen.getByRole("button", { name: "On this machine" }));
-    expect(await screen.findByText(/laptop: update its Optio CLI/)).toBeTruthy();
+  it("offers the claim for one that isn't listed, and only claims when told to", async () => {
+    await mount();
+    search(command);
+    const card = await screen.findByRole("region", { name: /^Claude Code session c1545b8e/ });
+    expect(within(card).getByText(/It isn't in the list/)).toBeTruthy();
+    expect(screen.queryByText("No matching sessions")).toBeNull();
+    expect(api.claimLocalSession).not.toHaveBeenCalled();
+    api.claimLocalSession.mockRejectedValueOnce(
+      refusal("not_found", "No Claude Code or Codex session on this machine (laptop)"),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
+    expect((await within(card).findByRole("alert")).textContent).toMatch(/No Claude Code or Codex/);
+    api.claimLocalSession.mockResolvedValue({ terminal: { id: "t1" }, reused: true });
+    fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
+    expect(api.claimLocalSession).toHaveBeenLastCalledWith("h1", { key: command });
+  });
+
+  it("can share the folder it ran in, then resumes", async () => {
+    await mount();
+    search(id(7));
+    api.claimLocalSession
+      .mockRejectedValueOnce(
+        refusal("outside_allowlist", "The session ran in /home/dev/new", { cwd: "/home/dev/new" }),
+      )
+      .mockResolvedValueOnce({ terminal: { id: "t3" }, reused: false });
+    api.addLocalHostDir.mockResolvedValue({ host: laptop });
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add /home/dev/new and resume" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t3"));
+    expect(api.addLocalHostDir).toHaveBeenCalledWith("h1", "/home/dev/new");
+  });
+
+  it("works on a machine that can claim but not list, without asking it to list", async () => {
+    await mount([{ ...laptop, listSessions: false }]);
+    expect(screen.getByText(/can.t list its sessions yet/)).toBeTruthy();
+    search(id(7));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
     expect(api.listMachineSessions).not.toHaveBeenCalled();
   });
 });

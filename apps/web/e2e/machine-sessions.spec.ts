@@ -1,7 +1,8 @@
 /**
- * "On this machine": the sessions a paired machine lists, from the Machines
- * page and the Work page, against the real API and a fake daemon. Resume
- * claims the session; once Optio has it, the row opens it instead.
+ * "Continue a session": the sessions a paired machine lists, reached from the
+ * Machines page and the Work page, against the real API and a fake daemon.
+ * Resume claims the session; once Optio has it, the row opens it instead. A
+ * pasted id that isn't listed can still be claimed, with the claim's errors.
  */
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
@@ -30,64 +31,102 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
       branch: "perf/reports-search",
     }),
     row({ title: "Fix the flaky login test" }),
-    row({ dir: `${DIR}/archive`, branch: undefined }),
+    row({
+      dir: `${DIR}/archive`,
+      branch: undefined,
+      lastActivityAt: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+    }),
     row({ title: "Nightly changelog", scripted: true }),
   ];
+  /** Every search the machine was sent. */
+  const asked: string[] = [];
   const daemon = await fakeDaemon(laptop.id, laptop.dirs, {
     screen: "$ claude --resume\r\n",
-    sessions: (query) => ({
-      sessions: all.filter(
-        (s) =>
-          (query.includeScripted || !("scripted" in s)) &&
-          JSON.stringify(s)
-            .toLowerCase()
-            .includes(query.search ?? ""),
-      ),
-      nextCursor: null,
-      hiddenCount: 12,
-      missingCount: 3,
-      unverifiedCount: 1,
-      titlesHidden: false,
-    }),
+    sessions: (query) => {
+      if (query.search) asked.push(query.search);
+      return {
+        sessions: all.filter(
+          (s) =>
+            (query.includeScripted || !("scripted" in s)) &&
+            JSON.stringify(s)
+              .toLowerCase()
+              .includes(query.search ?? ""),
+        ),
+        nextCursor: null,
+        hiddenCount: 12,
+        missingCount: 3,
+        unverifiedCount: 1,
+        titlesHidden: false,
+      };
+    },
   });
   let terminalId = "";
   try {
+    // From the machine's card, already narrowed to that machine.
     await page.goto("/machines");
     const machine = page.getByRole("region", { name: "E2E laptop", exact: true });
-    await machine.getByRole("button", { name: /On this machine/ }).click({ timeout: 30_000 });
-    const list = machine.getByRole("list", { name: "Sessions on E2E laptop" });
-    await expect(list.getByRole("listitem")).toHaveCount(3);
-    await expect(machine.getByText(/12 more sessions in folders/)).toBeVisible();
-    await expect(machine.getByText(/1 more session can't be resumed/)).toBeVisible();
-    // An open one says why it has to wait.
-    const open = list.getByRole("listitem", { name: /slow search query/ });
-    await expect(open.getByText("Open now")).toBeVisible();
+    await machine
+      .getByRole("link", { name: "Continue a session from E2E laptop" })
+      .click({ timeout: 30_000 });
+    await page.waitForURL(`**/work?view=machine&host=${laptop.id}`);
+    const main = page.locator("main");
+    const rows = main.getByRole("listitem");
+    await expect(rows).toHaveCount(3, { timeout: 30_000 });
+    await expect(main.getByRole("heading", { name: "Earlier" })).toBeVisible();
+    await expect(rows.filter({ hasText: "notes/archive" })).toHaveCount(1);
+    await main.getByRole("button", { name: "16 sessions not shown · Why?" }).click();
+    await expect(main.getByText("12 in folders this machine doesn't share.")).toBeVisible();
+    // An open one says why it has to wait, when asked.
+    const open = main.getByRole("listitem", { name: /slow search query/ });
+    await expect(open.getByText(/pid 4242/)).toHaveCount(0);
+    await open.getByRole("button", { name: "Open in another terminal" }).click();
     await expect(open.getByText(/Codex \(pid 4242\) has this session open/)).toBeVisible();
-    await expect(open.getByRole("button", { name: /Resume/ })).toBeDisabled();
-    await expect(list.getByRole("listitem", { name: "Claude Code in archive" })).toBeVisible();
+    await expect(open.getByRole("button", { name: /Resume/ })).toHaveCount(0);
 
-    await machine.getByLabel("Scripted runs").check();
-    await expect(list.getByRole("listitem", { name: "Nightly changelog" })).toBeVisible();
+    // Filters are in the address, and the menu works from the keyboard.
+    await main.getByLabel("More filters").focus();
+    await page.keyboard.press("Enter");
+    await main.getByLabel(/Scripted runs/).check();
+    await page.keyboard.press("Escape");
+    await expect(main.getByLabel("More filters, 1 on")).toBeFocused();
+    await expect(rows).toHaveCount(4);
+    await page.reload();
+    await expect(main.getByRole("listitem", { name: "Nightly changelog" })).toBeVisible({
+      timeout: 30_000,
+    });
 
-    // The same list from Work, searched on the machine.
+    // The same view from Work, at phone width: nothing runs off the side.
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/work");
-    await page.getByRole("button", { name: "On this machine" }).click({ timeout: 30_000 });
-    const dialog = page.getByRole("dialog", { name: "On this machine" });
-    await expect(dialog.getByRole("listitem")).toHaveCount(3);
-    await dialog.getByRole("searchbox").fill("login");
-    await expect(dialog.getByRole("listitem")).toHaveCount(1);
-    await dialog.getByRole("button", { name: "Resume Fix the flaky login test" }).click();
+    await main.getByRole("link", { name: "Continue a session" }).click({ timeout: 30_000 });
+    await expect(rows).toHaveCount(3, { timeout: 30_000 });
+    expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    const searchbox = main.getByRole("searchbox");
+    await searchbox.fill("login");
+    await expect(rows).toHaveCount(1);
+
+    // Pasted text finds its session; one that isn't there can be asked for.
+    asked.length = 0;
+    await searchbox.fill(`/Users/e2e/.claude/projects/-secret/${all[2].sessionId}.jsonl`);
+    await expect(main.getByRole("listitem", { name: "Claude Code in archive" })).toBeVisible();
+    expect(asked).toEqual([all[2].sessionId]);
+    await searchbox.fill(`claude --resume ${randomUUID()}`);
+    const miss = main.getByRole("region", { name: /^Claude Code session/ });
+    await miss.getByRole("button", { name: "Resume" }).click();
+    await expect(miss.getByRole("alert")).toContainText("found no such session");
+
+    await searchbox.fill("login");
+    await main.getByRole("button", { name: "Resume Fix the flaky login test" }).click();
     await page.waitForURL(/\/work\/[0-9a-f-]{36}/, { timeout: 30_000 });
     terminalId = /\/work\/([0-9a-f-]{36})/.exec(page.url())![1];
 
     // Now it is work in Optio: opened, not resumed twice.
-    await page.goto("/work");
-    await page.getByRole("button", { name: "On this machine" }).click({ timeout: 30_000 });
-    await expect(
-      dialog.getByRole("link", { name: "Open Fix the flaky login test" }),
-    ).toHaveAttribute("href", `/work/${terminalId}`);
-    await dialog.getByRole("button", { name: "Paste a session id" }).click();
-    await expect(page.getByRole("dialog", { name: "Claim a session" })).toBeVisible();
+    await page.goto("/work?view=machine");
+    await expect(main.getByRole("link", { name: "Open Fix the flaky login test" })).toHaveAttribute(
+      "href",
+      `/work/${terminalId}`,
+      { timeout: 30_000 },
+    );
   } finally {
     if (terminalId) {
       await request.post(`${API}/api/local/terminals/${terminalId}/kill`);
