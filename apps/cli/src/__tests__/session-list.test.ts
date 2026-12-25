@@ -449,7 +449,7 @@ describe("the list and the claim agree", () => {
     const turn = (n: number) => line({ type: "user", sessionId: claudeId(n), cwd: m.repo });
     const claude: Array<[string, (n: number) => string]> = [
       ["whole", (n) => turn(n) + turn(n)],
-      ["windows line ends and blank lines", (n) => turn(n).replace("\n", "\r\n\n") + turn(n)],
+      ["windows line ends and blank lines", (n) => turn(n).replaceAll("\n", "\r\n\n") + turn(n)],
       ["no last newline", (n) => (turn(n) + turn(n)).trimEnd()],
       ["cut-off line in the middle", (n) => turn(n) + turn(n).slice(0, 40) + "\n" + turn(n)],
       ["half-written last line", (n) => turn(n) + '{"type":"assistant","mess'],
