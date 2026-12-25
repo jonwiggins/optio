@@ -10,7 +10,13 @@ import { Button, ButtonLink } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { inputClass } from "@/components/ui/input";
 
-type Target = { hostId: string; sessionId: string; agent?: LocalClaimAgent };
+type Target = {
+  hostId: string;
+  sessionId: string;
+  agent?: LocalClaimAgent;
+  /** Once the pod session has it, or is getting it. */
+  onMoved?: () => void;
+};
 
 const repoName = (url: string) => url.replace(/^https?:\/\/(github\.com\/)?/, "");
 
@@ -28,12 +34,64 @@ export function leftBehind(move: LocalSessionMovePreview): string | null {
   return null;
 }
 
+/** Where the pod starts, when that isn't what the folder has checked out. */
+export function startsFrom(move: LocalSessionMovePreview): string | null {
+  const { machineBranch, branch, commit } = move;
+  if (!move.repoUrl || machineBranch === branch) return null;
+  if (machineBranch)
+    return `${machineBranch} isn't on the remote, so the pod starts from ${branch}.`;
+  if (!commit) return `The folder has no branch checked out, so the pod starts from ${branch}.`;
+  return `The folder is on commit ${commit.slice(0, 10)} with no branch checked out. The pod starts from ${branch}, which may not have that commit.`;
+}
+
+const messages = (n: number) => (n === 1 ? "1 message" : `${n} messages`);
+
+/** How the pod's copy and the machine's stand to each other, for one already moved. */
+export function sinceTheMove(move: LocalSessionMovePreview): string | null {
+  const { existing, hostName } = move;
+  if (!existing) return null;
+  const { lost, turns, machineChanged } = existing;
+  if (lost)
+    return (
+      "Its pod no longer has the conversation. It can be copied there again, as it is now on " +
+      `${hostName}.` +
+      (turns
+        ? ` The agent won't know about the ${messages(turns)} it answered in the pod, and changes it never pushed from there may be gone.`
+        : "")
+    );
+  if (turns && machineChanged)
+    return `Both have gone on since it was moved: the pod's and the one on ${hostName} are separate conversations now.`;
+  if (turns)
+    return `The agent has answered ${messages(turns)} in the pod. The conversation on ${hostName} doesn't have them: the two are separate now.`;
+  if (machineChanged)
+    return `The conversation on ${hostName} has gone on since it was moved. The pod doesn't have that part: the two are separate now.`;
+  return null;
+}
+
+const SIGN_IN = { own: "your own", organization: "your organization's" };
+
+/** What happens to the conversation: said before anything is copied. */
+export function whatIsCopied(move: LocalSessionMovePreview): string[] {
+  const agent = move.agent === "codex" ? "Codex" : "Claude Code";
+  return [
+    "The conversation is copied to the pod. The text of up to 1,000 recent messages is also kept in Optio's database, even after the pod is gone. Only token formats Optio recognizes are masked there: any other secret in the chat stays readable.",
+    `The agent goes on with ${move.signIn ? SIGN_IN[move.signIn] : "Optio's default"} ${agent} sign-in, not the one on ${move.hostName}, so the conversation is sent to the model under that account.`,
+    "Code isn't copied. The agent waits for your next message.",
+  ];
+}
+
 /**
  * "Move to a pod": continue a session from the caller's machine in a pod.
  * Nothing is copied until the person confirms, having seen which repo and
  * branch the pod gets and what stays behind.
  */
-function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClose: () => void }) {
+function MoveToPodDialog({
+  hostId,
+  sessionId,
+  agent,
+  onMoved,
+  onClose,
+}: Target & { onClose: () => void }) {
   const router = useRouter();
   const [move, setMove] = useState<LocalSessionMovePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,10 +117,11 @@ function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClo
     try {
       const { session, reused } = await api.moveSessionToPod(hostId, sessionId, {
         agent: move.agent,
-        ...(move.repoUrl ? {} : { repoUrl: picked || null }),
+        ...(move.repoUrl || move.existing ? {} : { repoUrl: picked || null }),
       });
       if (reused) toast.success("That session is already in a pod");
       onClose();
+      onMoved?.();
       router.push(`/work/${session.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -71,8 +130,10 @@ function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClo
   }
 
   const warning = move && leftBehind(move);
-  const open = move?.existingSessionId;
-  const branchMoved = move?.repoUrl && move.machineBranch && move.branch !== move.machineBranch;
+  const existing = move?.existing;
+  const open = existing && !existing.lost;
+  const from = move && startsFrom(move);
+  const since = move && sinceTheMove(move);
   return (
     <Dialog
       title="Move to a pod"
@@ -85,16 +146,18 @@ function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClo
             Cancel
           </Button>
           {open ? (
-            <ButtonLink href={`/work/${open}`} onClick={onClose}>
+            <ButtonLink href={`/work/${existing.sessionId}`} onClick={onClose}>
               Open it
             </ButtonLink>
           ) : (
             <Button
               onClick={() => void confirm()}
-              disabled={busy || !move || !!move.live || (!move.repoUrl && picked === null)}
+              disabled={
+                busy || !move || !!move.live || (!existing && !move.repoUrl && picked === null)
+              }
             >
               {busy ? <Loader2 className="animate-spin" /> : <CloudUpload />}
-              Copy and move
+              {existing ? "Copy again" : "Copy and move"}
             </Button>
           )}
         </>
@@ -107,10 +170,11 @@ function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClo
             Asking the machine…
           </p>
         )}
-        {move && open && <p>This session is already open in a pod.</p>}
+        {existing && <p>This session is already open in a pod.</p>}
+        {since && <p className={open ? "text-text-muted" : undefined}>{since}</p>}
         {move && !open && (
           <>
-            {move.repoUrl ? (
+            {existing ? null : move.repoUrl ? (
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
                 <dt className="text-text-muted">Repo</dt>
                 <dd className="break-all font-mono text-xs leading-5">{repoName(move.repoUrl)}</dd>
@@ -144,23 +208,18 @@ function MoveToPodDialog({ hostId, sessionId, agent, onClose }: Target & { onClo
                 </select>
               </label>
             )}
-            {branchMoved && (
-              <p className="text-text-muted">
-                <code className="break-all font-mono text-xs">{move.machineBranch}</code> isn&apos;t
-                on the remote, so the pod starts from{" "}
-                <code className="break-all font-mono text-xs">{move.branch}</code>.
-              </p>
-            )}
+            {!existing && from && <p className="break-words text-text-muted">{from}</p>}
             {warning && (
               <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                 {warning}
               </p>
             )}
-            <p className="text-text-muted">
-              The conversation, with anything secret said in it, will be copied to Optio&apos;s pod.
-              Code isn&apos;t copied. The agent waits for your next message.
-            </p>
+            {whatIsCopied(move).map((line) => (
+              <p key={line} className="text-text-muted">
+                {line}
+              </p>
+            ))}
             {move.live && (
               <p role="alert" className="text-error">
                 It still looks open on {move.hostName}: {move.live}. Close it there first.
@@ -183,9 +242,11 @@ export function MoveToPodButton({
   hostId,
   sessionId,
   agent,
+  onMoved,
   name,
+  label = "Move to a pod",
   ...button
-}: Target & { /** Which session, for a list of them. */ name?: string } & Pick<
+}: Target & { /** Which session, for a list of them. */ name?: string; label?: string } & Pick<
     ComponentProps<typeof Button>,
     "size" | "variant" | "disabled"
   >) {
@@ -199,13 +260,14 @@ export function MoveToPodButton({
         aria-label={name ? `Move ${name} to a pod` : undefined}
       >
         <CloudUpload />
-        Move to a pod
+        {label}
       </Button>
       {open && (
         <MoveToPodDialog
           hostId={hostId}
           sessionId={sessionId}
           agent={agent}
+          onMoved={onMoved}
           onClose={() => setOpen(false)}
         />
       )}

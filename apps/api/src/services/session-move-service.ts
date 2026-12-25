@@ -25,9 +25,9 @@ import {
   type LocalTranscriptEntry,
   type SessionMovedFrom,
 } from "@optio/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { interactiveSessions, sessionChatEvents } from "../db/schema.js";
+import { interactiveSessions, sessionChatEvents, sessionChatTurns } from "../db/schema.js";
 import { logger } from "../logger.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 import { POOLED_CHECKOUT_DIR } from "../utils/pod-env.js";
@@ -45,9 +45,11 @@ import { acquireLease, releaseLease, withLease } from "./lease-service.js";
 import { HostRequests } from "./local-host-requests.js";
 import { canAccessHost, getHost, isDirAllowed, type LocalHostRow } from "./local-host-service.js";
 import * as relay from "./local-relay.js";
+import { sanitizeTranscriptEntries } from "./local-terminal-service.js";
+import { claudeDefaultAuthMode, listAgentCredentials } from "./agent-credential-service.js";
 import { Redactor } from "./log-redaction.js";
 import { getDefaultWorkspaceId, listRepos, type RepoRecord } from "./repo-service.js";
-import { prepareSessionShell, sessionPod, sessionRepo } from "./session-pod.js";
+import { boundSessionPod, prepareSessionShell, sessionPod, sessionRepo } from "./session-pod.js";
 
 type Session = typeof interactiveSessions.$inferSelect;
 type ExportResult = Extract<LocalDaemonMessage, { type: "session-export-result" }>;
@@ -58,8 +60,11 @@ const SEED_TIMEOUT_MS = 60_000;
 /** A turn sent while the copy runs waits this long: a cold pod and a large clone. */
 const SETTLE_TIMEOUT_MS = 15 * 60_000;
 const HISTORY_MAX = 1000;
+/** Of the stored history, which holds each text twice (the row, and its frame). */
+const HISTORY_MAX_BYTES = 4 * 1024 * 1024;
 
-const leaseKey = (sessionId: string) => `session-move:${sessionId}`;
+/** One per copy, so a copy that lost its lease has nothing to do with the next one's. */
+const leaseKey = (copyId: string) => `session-move:${copyId}`;
 
 export class MoveError extends Error {
   constructor(
@@ -101,10 +106,11 @@ async function ask(hostId: string, request: Omit<ExportRequest, "type" | "reques
   }));
   if (answer.error === undefined) return answer;
   const { code } = answer;
+  if (code === "not_found") throw notFound();
   throw new MoveError(
     String(answer.error).slice(0, 300),
-    code === "not_found" ? 404 : 409,
-    code && ["not_found", "session_live", "too_large", "changed"].includes(code) ? code : undefined,
+    409,
+    code && ["session_live", "too_large", "changed"].includes(code) ? code : undefined,
   );
 }
 
@@ -118,6 +124,19 @@ export interface MoveInput {
 
 const text = (v: unknown, max: number) =>
   typeof v === "string" && v && v.length <= max && !/[\p{Cc}]/u.test(v) ? v : undefined;
+
+/**
+ * The one answer about any session the machine won't hand over, whatever the
+ * reason, so that it confirms nothing about a session that isn't shared.
+ */
+const notFound = () =>
+  new MoveError(
+    "This machine has no session it can hand over by that id. A session also can't be moved when " +
+      "its file is damaged, when it was forked from another one, or when any of it ran in a folder " +
+      "the machine doesn't share with Optio.",
+    404,
+    "not_found",
+  );
 
 /** What the machine says about the session, field by field. */
 function checkedInfo(
@@ -134,7 +153,7 @@ function checkedInfo(
     !text(info.dir, 4096) ||
     !isDirAllowed(host, info.dir)
   )
-    throw new MoveError("No such session in the folders this machine shares", 404, "not_found");
+    throw notFound();
   if (info.size > LOCAL_SESSION_EXPORT_MAX_BYTES)
     throw new MoveError("This conversation is too large to move", 409, "too_large");
   // It becomes an argument of `git clone --branch`.
@@ -187,6 +206,20 @@ async function branchFor(repo: RepoRecord, info: LocalSessionExportInfo): Promis
   return pushed ? info.branch : fallback;
 }
 
+function assertThisWorkspace({ host, workspaceId }: MoveInput) {
+  if ((host.workspaceId ?? null) !== workspaceId)
+    throw new MoveError(
+      `${host.name} is paired with another workspace. Switch to it to move this session.`,
+      409,
+      "other_workspace",
+    );
+}
+
+/**
+ * The caller's open pod session for it, if any. One made through an earlier
+ * pairing of the machine is not shown or described: the caller may have left
+ * that workspace since.
+ */
 async function openMove(input: MoveInput): Promise<Session | null> {
   const [row] = await db
     .select()
@@ -198,19 +231,17 @@ async function openMove(input: MoveInput): Promise<Session | null> {
         sql`${interactiveSessions.movedFrom}->>'sessionId' = ${input.sessionId}`,
       ),
     );
-  return row && row.userId === input.userId && row.workspaceId === input.workspaceId ? row : null;
+  if (!row) return null;
+  if (row.userId !== input.userId || row.workspaceId !== input.workspaceId)
+    throw new MoveError("This session can't be moved from the machine as it is paired now.", 409);
+  return row;
 }
 
 async function inspect(input: MoveInput) {
   if (!CLAIM_SESSION_ID_RE.test(input.sessionId))
     throw new MoveError("That is not a Claude Code or Codex session id", 400, "invalid_id");
   const { host } = input;
-  if ((host.workspaceId ?? null) !== input.workspaceId)
-    throw new MoveError(
-      `${host.name} is paired with another workspace. Switch to it to move this session.`,
-      409,
-      "other_workspace",
-    );
+  assertThisWorkspace(input);
   const caps = await relay.hostCapabilities(host.id);
   if (!caps)
     throw new MoveError(
@@ -241,6 +272,7 @@ async function inspect(input: MoveInput) {
 
 /** What moving the session would do. Reads nothing of the conversation. */
 export async function previewMove(input: MoveInput): Promise<LocalSessionMovePreview> {
+  assertThisWorkspace(input);
   const existing = await openMove(input);
   const { info, repos, repo } = await inspect(input);
   return {
@@ -258,14 +290,42 @@ export async function previewMove(input: MoveInput): Promise<LocalSessionMovePre
     dirty: info.dirty,
     unpushedCommits: info.unpushedCommits,
     repos: repos.map((r) => r.repoUrl).sort(),
-    existingSessionId: existing?.id ?? null,
+    signIn: await signInOwner(input, info.agent),
+    existing: existing && {
+      sessionId: existing.id,
+      lost: existing.movedFrom!.state === "lost",
+      turns: await answeredTurns(existing.id),
+      machineChanged: !!existing.movedFrom!.size && existing.movedFrom!.size !== info.size,
+    },
   };
+}
+
+/** Whose sign-in a pod session of theirs runs the agent with (`pooledAgentEnv`, no pick). */
+async function signInOwner({ userId, workspaceId }: MoveInput, agent: LocalClaimAgent) {
+  if ((await claudeDefaultAuthMode(agent, workspaceId, userId)) === "max-subscription")
+    return "organization";
+  const { credentials } = await listAgentCredentials(
+    { userId, workspaceId, isAdmin: false },
+    agent,
+    "me",
+  );
+  const used = credentials.find((c) => c.default);
+  return used ? (used.owner === "me" ? "own" : "organization") : null;
+}
+
+async function answeredTurns(sessionId: string): Promise<number> {
+  const [{ turns }] = await db
+    .select({ turns: count() })
+    .from(sessionChatTurns)
+    .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "completed")));
+  return turns;
 }
 
 /**
  * Start the pod session and copy the conversation into it. Resolves once the
  * session exists (`movedFrom.state` says how the copy goes). A session
- * already moved is returned as it is, as `reused`.
+ * already moved is returned as it is, as `reused`, unless its pod lost the
+ * conversation: then it is copied into that same session again.
  */
 export async function moveSession(
   input: MoveInput & {
@@ -273,8 +333,9 @@ export async function moveSession(
     repoUrl?: string | null;
   },
 ): Promise<{ session: Session; reused: boolean }> {
+  assertThisWorkspace(input);
   const existing = await openMove(input);
-  if (existing) return { session: existing, reused: true };
+  if (existing && existing.movedFrom!.state !== "lost") return { session: existing, reused: true };
   const { info, repos, repo: matched } = await inspect(input);
   const { host } = input;
   if (info.live)
@@ -283,6 +344,20 @@ export async function moveSession(
       409,
       "session_live",
     );
+  const movedFrom: SessionMovedFrom = {
+    hostId: host.id,
+    hostName: host.name,
+    agent: info.agent,
+    sessionId: info.sessionId,
+    dir: info.dir,
+    state: "copying",
+    copyId: randomUUID(),
+    machineBranch: info.branch ?? null,
+    machineCommit: info.commit ?? null,
+    dirty: info.dirty,
+    unpushedCommits: info.unpushedCommits,
+  };
+  if (existing) return copyAgain(input, existing, { ...movedFrom, again: true }, info.size);
   let repo = matched;
   if (input.repoUrl === null) repo = undefined;
   else if (input.repoUrl !== undefined || !matched) {
@@ -308,20 +383,8 @@ export async function moveSession(
     : undefined;
 
   const id = randomUUID();
-  const movedFrom: SessionMovedFrom = {
-    hostId: host.id,
-    hostName: host.name,
-    agent: info.agent,
-    sessionId: info.sessionId,
-    dir: info.dir,
-    state: "copying",
-    machineBranch: info.branch ?? null,
-    machineCommit: info.commit ?? null,
-    dirty: info.dirty,
-    unpushedCommits: info.unpushedCommits,
-  };
   // Held before the row exists, so the recovery sweep never takes it for an orphan.
-  await acquireLease(leaseKey(id), LEASE_TTL_MS);
+  await acquireLease(leaseKey(movedFrom.copyId), LEASE_TTL_MS);
   try {
     await createSession({
       id,
@@ -335,19 +398,50 @@ export async function moveSession(
       title: `${basename(info.dir)} from ${host.name}`.slice(0, 200),
     });
   } catch (err) {
-    await releaseLease(leaseKey(id)).catch(() => {});
+    await releaseLease(leaseKey(movedFrom.copyId)).catch(() => {});
     if (isUniqueViolation(err)) {
       const winner = await openMove(input);
       if (winner) return { session: winner, reused: true };
     }
     throw err;
   }
-  const session = (await getSession(id))!;
-  logger.info({ sessionId: id, hostId: host.id, agent: info.agent }, "session move: started");
-  void copyConversation(session, movedFrom, info.size).catch((err) =>
-    logger.error({ err, sessionId: id }, "session move: could not settle"),
+  return start((await getSession(id))!, movedFrom, info.size);
+}
+
+function start(session: Session, movedFrom: SessionMovedFrom, size: number) {
+  const { hostId, agent } = movedFrom;
+  logger.info({ sessionId: session.id, hostId, agent }, "session move: started");
+  void copyConversation(session, movedFrom, size).catch((err) =>
+    logger.error({ err, sessionId: session.id }, "session move: could not settle"),
   );
   return { session, reused: false };
+}
+
+/** Its pod lost the conversation: the same session, repo and branch get a new copy of it. */
+async function copyAgain(
+  input: MoveInput,
+  existing: Session,
+  movedFrom: SessionMovedFrom,
+  size: number,
+) {
+  await acquireLease(leaseKey(movedFrom.copyId), LEASE_TTL_MS);
+  const [session] = await db
+    .update(interactiveSessions)
+    .set({ movedFrom })
+    .where(
+      and(
+        eq(interactiveSessions.id, existing.id),
+        eq(interactiveSessions.state, "active"),
+        sql`${interactiveSessions.movedFrom}->>'state' = 'lost'`,
+      ),
+    )
+    .returning();
+  if (session) return start(session, movedFrom, size);
+  await releaseLease(leaseKey(movedFrom.copyId)).catch(() => {});
+  // Someone's other click got there first, or the session was ended.
+  const winner = await openMove(input);
+  if (winner) return { session: winner, reused: true };
+  throw new MoveError("The pod session was ended. Try again.", 409, "changed");
 }
 
 /** Where the pod runs the session's agent. */
@@ -361,7 +455,7 @@ async function copyConversation(session: Session, from: SessionMovedFrom, size: 
   const request = { sessionId: from.sessionId, agent: from.agent };
   try {
     const held = await withLease(
-      leaseKey(session.id),
+      leaseKey(from.copyId),
       async (signal) => {
         /** Before each part: it is still this person's machine, folder and session. */
         const check = async () => {
@@ -408,19 +502,20 @@ async function copyConversation(session: Session, from: SessionMovedFrom, size: 
         };
         await seedTranscript(handle, { from, size, cwd, read });
         const entries: LocalTranscriptEntry[] = [];
-        for (let done = false; !done && entries.length < HISTORY_MAX;) {
+        for (let offset = 0, done = false; !done && offset < HISTORY_MAX;) {
           await check();
           const page = await ask(from.hostId, {
             op: "history",
             ...request,
             exportId,
-            offset: entries.length,
+            offset,
           });
-          if (!page.entries?.length) break;
-          entries.push(...page.entries);
+          if (!Array.isArray(page.entries) || !page.entries.length) break;
+          offset += page.entries.length;
+          entries.push(...sanitizeTranscriptEntries(page.entries));
           done = page.done === true;
         }
-        await finishCopy(session, { ...from, state: "ready", commit }, entries);
+        await finishCopy(session, { ...from, state: "ready", commit, size }, entries);
         return true;
       },
       { ttlMs: LEASE_TTL_MS },
@@ -429,10 +524,11 @@ async function copyConversation(session: Session, from: SessionMovedFrom, size: 
     logger.info({ sessionId: session.id }, "session move: copied");
   } catch (err) {
     logger.warn({ err, sessionId: session.id }, "session move: failed");
-    if (handle) await removeTranscript(handle, from, cwd);
     await failMove(
       session.id,
+      from.copyId,
       err instanceof MoveError ? err.message : "Could not copy the conversation to the pod.",
+      handle,
     );
   } finally {
     if (exportId)
@@ -535,25 +631,32 @@ async function finishCopy(
   // Someone's own conversation, stored where it wasn't before: always mask tokens.
   const redactor = new Redactor(new Map(), true);
   const latest = session.createdAt.getTime();
-  const rows = entries.slice(0, HISTORY_MAX).flatMap((e) => {
-    if (e?.kind !== "text" || typeof e.text !== "string" || !e.text.trim()) return [];
-    if (e.role !== "user" && e.role !== "assistant") return [];
-    // Postgres text holds no NUL.
-    const said = redactor.redact(e.text.replaceAll("\0", ""));
-    const type = e.role === "user" ? "user_message" : "text";
-    const content = type === "text" ? said + "\n" : said;
-    const at = Date.parse(e.at ?? "");
-    return [
-      {
-        sessionId: session.id,
-        stream: "stdout",
-        logType: type,
-        content,
-        metadata: { frame: { type, content }, movedFrom: true },
-        timestamp: new Date(Number.isNaN(at) ? latest : Math.min(at, latest)),
-      },
-    ];
-  });
+  let room = HISTORY_MAX_BYTES;
+  // The newest that fit.
+  const rows = entries
+    .slice(-HISTORY_MAX)
+    .reverse()
+    .flatMap((e) => {
+      if (e.kind !== "text" || !e.text.trim()) return [];
+      if (e.role !== "user" && e.role !== "assistant") return [];
+      const said = redactor.redact(e.text);
+      room -= 2 * Buffer.byteLength(said);
+      if (room < 0) return [];
+      const type = e.role === "user" ? "user_message" : "text";
+      const content = type === "text" ? said + "\n" : said;
+      const at = Date.parse(e.at ?? "");
+      return [
+        {
+          sessionId: session.id,
+          stream: "stdout",
+          logType: type,
+          content,
+          metadata: { frame: { type, content }, movedFrom: true },
+          timestamp: new Date(Number.isNaN(at) ? latest : Math.min(at, latest)),
+        },
+      ];
+    });
+  rows.reverse();
   // The chat reads by time first: keep the order they came in.
   for (let i = rows.length - 2; i >= 0; i--)
     if (rows[i].timestamp > rows[i + 1].timestamp) rows[i].timestamp = rows[i + 1].timestamp;
@@ -565,48 +668,87 @@ async function finishCopy(
         and(
           eq(interactiveSessions.id, session.id),
           eq(interactiveSessions.state, "active"),
-          sql`${interactiveSessions.movedFrom}->>'state' = 'copying'`,
+          copyIs(movedFrom.copyId, "copying"),
         ),
       )
       .returning({ id: interactiveSessions.id });
     if (!ready) throw new MoveError("The session was ended", 409);
+    if (movedFrom.again) {
+      // The machine's conversation as it is now, above what was said here.
+      await tx
+        .delete(sessionChatEvents)
+        .where(
+          and(
+            eq(sessionChatEvents.sessionId, session.id),
+            sql`${sessionChatEvents.metadata}->>'movedFrom' = 'true'`,
+          ),
+        );
+    }
     for (let i = 0; i < rows.length; i += 200)
       await tx.insert(sessionChatEvents).values(rows.slice(i, i + 200));
   });
 }
 
-/** Say why, and end the session: it never got its conversation. */
-async function failMove(sessionId: string, error: string) {
+const copyIs = (copyId: string, state: SessionMovedFrom["state"]) =>
+  and(
+    sql`${interactiveSessions.movedFrom}->>'copyId' = ${copyId}`,
+    sql`${interactiveSessions.movedFrom}->>'state' = ${state}`,
+  );
+
+/**
+ * Say why, take what was copied out of the pod, and end the session: it
+ * never got its conversation. One that had it before stays, still `lost`.
+ *
+ * Only for the copy that is still the session's own: another server may have
+ * failed this one already, and the pod may hold a newer copy at the same path.
+ */
+async function failMove(sessionId: string, copyId: string, error: string, pod?: ContainerHandle) {
   const [failed] = await db
     .update(interactiveSessions)
     .set({
-      movedFrom: sql`${interactiveSessions.movedFrom} || ${JSON.stringify({ state: "failed", error })}::jsonb`,
+      movedFrom: sql`${interactiveSessions.movedFrom} || jsonb_build_object(
+        'state', CASE WHEN ${interactiveSessions.movedFrom} ? 'again' THEN 'lost' ELSE 'failed' END,
+        'error', ${error}::text)`,
     })
-    .where(
-      and(
-        eq(interactiveSessions.id, sessionId),
-        sql`${interactiveSessions.movedFrom}->>'state' = 'copying'`,
-      ),
-    )
-    .returning({ state: interactiveSessions.state });
-  if (failed?.state === "active") await endSession(sessionId);
+    .where(and(eq(interactiveSessions.id, sessionId), copyIs(copyId, "copying")))
+    .returning();
+  if (!failed) return;
+  const handle = pod ?? (await boundSessionPod(failed).then(podHandle, () => undefined));
+  if (handle) await removeTranscript(handle, failed.movedFrom!, sessionCwd(failed));
+  if (failed.state === "active" && failed.movedFrom!.state === "failed")
+    await endSession(sessionId);
+}
+
+/** The pod doesn't have the conversation, or the CLI can't go on with it. */
+export async function markMoveLost(sessionId: string, copyId: string, error: string) {
+  await db
+    .update(interactiveSessions)
+    .set({
+      movedFrom: sql`${interactiveSessions.movedFrom} || jsonb_build_object('state', 'lost', 'error', ${error}::text)`,
+    })
+    .where(and(eq(interactiveSessions.id, sessionId), copyIs(copyId, "ready")));
 }
 
 /**
  * Fails the copies no live instance is making (their lease missing or
- * expired). Never restarted: the person asks again. Runs with
- * `recoverSessionTurns`, at boot and on the housekeeping sweep.
+ * expired), and deletes what they left in the pod. Never restarted: the
+ * person asks again. Runs with `recoverSessionTurns`, at boot and on the
+ * housekeeping sweep.
  */
 export async function recoverSessionMoves(): Promise<number> {
-  const rows = await db.execute<{ id: string }>(sql`
-    SELECT s."id" FROM "interactive_sessions" AS s
+  const rows = await db.execute<{ id: string; copy_id: string }>(sql`
+    SELECT s."id", s."moved_from"->>'copyId' AS "copy_id" FROM "interactive_sessions" AS s
     WHERE s."moved_from"->>'state' = 'copying'
       AND NOT EXISTS (
         SELECT 1 FROM "leases" AS l
-        WHERE l."key" = 'session-move:' || s."id"::text AND l."expires_at" > now()
+        WHERE l."key" = 'session-move:' || (s."moved_from"->>'copyId') AND l."expires_at" > now()
       )`);
-  for (const { id } of rows)
-    await failMove(id, "Optio restarted while the conversation was being copied. Move it again.");
+  for (const row of rows)
+    await failMove(
+      row.id,
+      row.copy_id,
+      "Optio restarted while the conversation was being copied. Move it again.",
+    );
   return rows.length;
 }
 
@@ -619,7 +761,8 @@ export async function settledMove<S extends Session>(
   for (;;) {
     const current = await getSession(session.id);
     const from = current?.movedFrom;
-    if (from?.state === "failed") throw new Error(from.error ?? "The conversation was not copied.");
+    if (from?.state === "failed" || from?.state === "lost")
+      throw new Error(from.error ?? "The conversation is not in the pod.");
     if (!from || current.state !== "active") throw new Error("Session is not active");
     if (from.state === "ready") return { ...session, ...current };
     if (await cancelled()) throw new Error("Session turn cancelled before startup.");
@@ -630,9 +773,9 @@ export async function settledMove<S extends Session>(
 }
 
 /** The agent has read the first message after the move, and what it says about the pod. */
-export async function markMoveContinued(sessionId: string) {
+export async function markMoveContinued(sessionId: string, copyId: string) {
   await db
     .update(interactiveSessions)
     .set({ movedFrom: sql`${interactiveSessions.movedFrom} || '{"continued":true}'::jsonb` })
-    .where(eq(interactiveSessions.id, sessionId));
+    .where(and(eq(interactiveSessions.id, sessionId), copyIs(copyId, "ready")));
 }

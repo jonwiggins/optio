@@ -3144,8 +3144,34 @@ data class LocalSessionMovePreview(
     val unpushedCommits: Double? = null,
     /** The workspace's repos, to pick from when none matched. */
     val repos: List<String>,
+    /**
+     * Whose sign-in the pod's agent would use, and so whose account the
+     * conversation is sent to the model with; null when Optio can't say.
+     */
+    val signIn: SignIn? = null,
     /** The open pod session this one was already moved to. */
-    val existingSessionId: String? = null,
+    val existing: LocalSessionMoveExisting? = null,
+) {
+    @Serializable(with = SignIn.Companion::class)
+    enum class SignIn(override val raw: String) : RawEnum {
+        OWN("own"),
+        ORGANIZATION("organization"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<SignIn>("dev.optio.core.model.LocalSessionMovePreview.SignIn", entries, UNKNOWN)
+    }
+}
+
+@Serializable
+data class LocalSessionMoveExisting(
+    val sessionId: String,
+    /** Its pod no longer has the conversation: moving copies it into this session again. */
+    val lost: Boolean,
+    /** Messages the agent answered in the pod, which the machine doesn't have. */
+    val turns: Double,
+    /** The machine's conversation is not the one that was copied any more. */
+    val machineChanged: Boolean,
 )
 
 /** On a pod session continued from one on a machine. */
@@ -3158,8 +3184,18 @@ data class SessionMovedFrom(
     val sessionId: String,
     /** The directory it worked in on the machine. */
     val dir: String,
-    /** `copying` until the pod has the conversation; the session is ended when it `failed`. */
+    /**
+     * `copying` until the pod has the conversation; the session is ended when
+     * that `failed`. `lost`: the pod had it and no longer does, and it can be
+     * copied again.
+     */
     val state: State,
+    /** Which copy this is: a new one for each. */
+    val copyId: String,
+    /** Copied into this session before, by an earlier copy that was lost. */
+    val again: Boolean? = null,
+    /** The machine's transcript as it was copied, in bytes. */
+    val size: Double? = null,
     val error: String? = null,
     val machineBranch: String? = null,
     val machineCommit: String? = null,
@@ -3174,6 +3210,7 @@ data class SessionMovedFrom(
     enum class State(override val raw: String) : RawEnum {
         COPYING("copying"),
         READY("ready"),
+        LOST("lost"),
         FAILED("failed"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");

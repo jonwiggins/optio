@@ -47,7 +47,13 @@ import {
   buildMovedSessionPrompt,
   buildSessionPrompt,
 } from "./session-prompt.js";
-import { markMoveContinued, sessionCwd, settledMove } from "./session-move-service.js";
+import {
+  markMoveContinued,
+  markMoveLost,
+  sessionCwd,
+  settledMove,
+} from "./session-move-service.js";
+import { TRANSCRIPT_LOST } from "../utils/session-transcript.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -145,6 +151,7 @@ async function runHarnessSessionTurn(
   };
   let blocked: "error" | "credentials" | undefined;
   let podId: string | undefined;
+  let copyId: string | undefined;
   let stopWatch: (() => void) | undefined;
   let stopRun: (() => Promise<void>) | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -192,6 +199,7 @@ async function runHarnessSessionTurn(
       session = await settledMove(session, () => turnShouldStop(turnId));
     }
     const { movedFrom } = session;
+    copyId = movedFrom?.copyId;
     const fullPrompt = movedFrom
       ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt)
       : buildSessionPrompt(
@@ -316,10 +324,11 @@ async function runHarnessSessionTurn(
         const id = announcedSession(value);
         // A CLI that starts another conversation must not pass for this one.
         if (id !== undefined && id !== movedFrom.sessionId)
-          throw new Error(
-            `${runtime === "codex" ? "Codex" : "Claude Code"} did not continue the moved conversation. Move it again.`,
-          );
+          throw new UnusableTranscript(runtime, movedFrom.hostName);
         resumed = id !== undefined;
+        // Claude Code can't read it: a result, and no conversation before it.
+        if (value.startsWith('{"type":"result"') && !value.includes(TRANSCRIPT_LOST))
+          throw new UnusableTranscript(runtime, movedFrom.hostName);
       }
       if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
       for (const entry of parse(value, sessionId).entries) {
@@ -366,12 +375,14 @@ async function runHarnessSessionTurn(
         result.success &&
         resumed &&
         (!native || !(await turnShouldStop(turnId)));
+      if (movedFrom && !resumed && result.error === TRANSCRIPT_LOST)
+        await markMoveLost(sessionId, movedFrom.copyId, TRANSCRIPT_LOST);
       if (!completed)
         throw new Error(
           result.error ||
             `The ${runtime} session stopped. Check its credentials in Settings and its session history before retrying.`,
         );
-      if (movedFrom && !movedFrom.continued) await markMoveContinued(sessionId);
+      if (movedFrom && !movedFrom.continued) await markMoveContinued(sessionId, movedFrom.copyId);
     } finally {
       attached.close();
     }
@@ -379,6 +390,8 @@ async function runHarnessSessionTurn(
     await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
     const message = err instanceof Error ? err.message : "Session failed";
+    if (err instanceof UnusableTranscript && copyId)
+      await markMoveLost(sessionId, copyId, message).catch(() => {});
     blocked =
       /Secret not found|no .* secret found|auth failed|credential .*removed|missing (?:api key|credential)/i.test(
         message,
@@ -404,6 +417,14 @@ async function runHarnessSessionTurn(
       blocked,
       recoverStart: !completed && sessionId === requestId,
     });
+  }
+}
+
+class UnusableTranscript extends Error {
+  constructor(runtime: string, hostName: string) {
+    super(
+      `${runtime === "codex" ? "Codex" : "Claude Code"} could not go on with the copied conversation. It may be damaged, or forked from another one. Copy it again, or continue it on ${hostName}.`,
+    );
   }
 }
 

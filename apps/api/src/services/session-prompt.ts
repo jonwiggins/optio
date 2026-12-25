@@ -73,6 +73,9 @@ export function buildMovedSessionPrompt(
     from.dirty && "The machine had uncommitted changes when the session was moved.",
     from.unpushedCommits &&
       `The machine had ${from.unpushedCommits} unpushed commit${from.unpushedCommits === 1 ? "" : "s"} when the session was moved.`,
+    from.again &&
+      "The pod lost an earlier copy of this conversation. Anything the user and you said in the pod since the first move is not in it, and work done there may be gone.",
+    from.machineCommit && !from.machineBranch && "The machine was on that commit without a branch.",
     "Nothing you started before is running here. Do not repeat earlier commands or resume interrupted work on your own. Do only what the current request asks.",
   ];
   return [

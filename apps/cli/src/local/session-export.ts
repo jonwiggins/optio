@@ -41,6 +41,8 @@ type Answer = Omit<Result, "type" | "requestId">;
 /** Base64 of this, in its frame, stays under the server's 1 MB limit. */
 const PART_BYTES = 512 * 1024;
 const HISTORY_BATCH = 40;
+/** Of a page's entries as JSON: a few long texts can pass the frame limit by themselves. */
+const HISTORY_BATCH_BYTES = 512 * 1024;
 /** What the chat view shows of the earlier conversation; the agent has all of it. */
 const HISTORY_MAX = 1000;
 const IDLE_MS = 2 * 60_000;
@@ -73,6 +75,7 @@ class Refusal extends Error {
     super(message);
   }
 }
+/** The server words the answer to the person, the same for every reason (`notFound` there). */
 const notFound = () =>
   new Refusal("not_found", "No such session in the folders this machine shares");
 const changed = () => new Refusal("changed", "The session changed while it was being copied");
@@ -235,7 +238,13 @@ export class SessionExporter {
         .slice(-HISTORY_MAX);
       this.assertUnchanged(current);
     }
-    const entries = current.history.slice(offset, offset + HISTORY_BATCH);
+    const entries: LocalTranscriptEntry[] = [];
+    let bytes = 0;
+    for (const entry of current.history.slice(offset, offset + HISTORY_BATCH)) {
+      bytes += Buffer.byteLength(JSON.stringify(entry));
+      if (entries.length && bytes > HISTORY_BATCH_BYTES) break;
+      entries.push(entry);
+    }
     return { entries, done: offset + entries.length >= current.history.length };
   }
 

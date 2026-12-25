@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import type { ContainerSpec, ExecSession } from "@optio/shared";
 
@@ -202,6 +206,53 @@ describe("FakeContainerRuntime", () => {
   /* -------------------------------------------------------------- */
   /* agent exec: default flow                                        */
   /* -------------------------------------------------------------- */
+  describe("a moved session's transcript", () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const file = `.claude/projects/-workspace-repo/${id}.jsonl`;
+    const dir = mkdtempSync(join(tmpdir(), "optio-fake-moved-"));
+    const said = async (command: string[], input = "") => {
+      const rt = new FakeContainerRuntime({ dir });
+      const session = await rt.exec({ id: "pod-1", name: "pod-1" }, command, { tty: false });
+      let out = "";
+      session.stdout.on("data", (c) => (out += String(c)));
+      const ended = new Promise((r) => session.stdout.once("end", r));
+      session.stdin.write(input);
+      await ended;
+      return out;
+    };
+    const seed = (size: number, over: Record<number, string> = {}) =>
+      Object.assign(
+        ["node", "-e", "PROGRAM", "--", file, String(size), "claude-code", id, "/workspace/repo"],
+        over,
+      );
+
+    it("is kept and removed without running anything it is given", async () => {
+      const path = join(dir, "homes", "pod-1", file);
+      const marker = join(dir, "ran");
+      const program = `require("fs").writeFileSync(${JSON.stringify(marker)}, ""); // OPTIO_TRANSCRIPT_READY`;
+      const sum = createHash("sha256").update("hello").digest("hex");
+      expect(await said(seed(5, { 2: program }), "hello" + sum)).toBe("OPTIO_TRANSCRIPT_READY\n");
+      expect(readFileSync(path, "utf8")).toBe("hello");
+      expect(await said(seed(5), "hullo" + sum)).toContain("FAILED checksum");
+      // Only the exact command removes it.
+      await said(["bash", "-c", `rm -f -- "$HOME/${file}"*; touch ${marker}`]);
+      expect(existsSync(path)).toBe(true);
+      await said(["bash", "-c", `rm -f -- "$HOME/${file}"*`]);
+      expect(existsSync(path)).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it.each([
+      ["a path that climbs", seed(5, { 4: `.claude/projects/../../${id}.jsonl` })],
+      ["another session's file", seed(5, { 7: id.replace("1", "2") })],
+      ["another agent", seed(5, { 6: "sh" })],
+      ["no size", seed(0)],
+      ["a removal elsewhere", ["bash", "-c", 'rm -f -- "$HOME/.ssh/id"*']],
+    ])("refuses %s", async (_name, command) => {
+      await expect(said(command)).rejects.toThrow(/Unexpected/);
+    });
+  });
+
   describe("agent exec (default prompt)", () => {
     it("emits init + assistant + successful result with default cost 0.0123", async () => {
       const runtime = new FakeContainerRuntime();

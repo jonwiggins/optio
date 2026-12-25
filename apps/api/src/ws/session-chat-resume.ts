@@ -1,4 +1,5 @@
 import { shellQuote } from "@optio/shared";
+import { printPriorClaudeUsage } from "../utils/prior-usage.js";
 
 /**
  * Pure helpers for the interactive session chat's conversation continuity.
@@ -33,7 +34,8 @@ export function buildClaudeChatCommand(opts: ClaudeChatCommandOptions): string {
   parts.push("--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions");
   // `< /dev/null`: the prompt is on the command line; without this claude waits
   // 3s on the exec's open stdin and prints a "no stdin data" warning each turn.
-  return `rc=0; ${parts.join(" ")} < /dev/null 2>&1 || rc=$?; echo "${CHAT_EXIT_SENTINEL}$rc"`;
+  const prior = opts.resumeSessionId ? `${printPriorClaudeUsage(opts.resumeSessionId)}\n` : "";
+  return `${prior}rc=0; ${parts.join(" ")} < /dev/null 2>&1 || rc=$?; echo "${CHAT_EXIT_SENTINEL}$rc"`;
 }
 
 /** Parse the exit sentinel line; `null` when the line is ordinary output. */

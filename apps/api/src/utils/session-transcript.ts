@@ -117,6 +117,10 @@ export function removeTranscriptCommand(
   return ["bash", "-c", `rm -f -- "$HOME/${transcriptPath(agent, sessionId, cwd)}"*`];
 }
 
+/** What a turn ends with when the conversation isn't in the pod any more. */
+export const TRANSCRIPT_LOST =
+  "The pod no longer has this conversation. Copy it from the machine again to go on.";
+
 /**
  * Shell lines before a CLI that resumes `sessionId`: the conversation has to
  * be there, or the turn ends with an error the chat shows. Codex also reads
@@ -128,8 +132,7 @@ export function requireTranscript(
   cwd: string,
 ): string[] {
   const path = `"$HOME/${transcriptPath(agent, sessionId, cwd)}"`;
-  const message =
-    "The conversation moved from the machine is no longer in this pod. Move it again.";
+  const message = TRANSCRIPT_LOST;
   const event =
     agent === "codex"
       ? { type: "error", message }

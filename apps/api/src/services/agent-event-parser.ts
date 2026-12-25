@@ -32,6 +32,7 @@ export function parseClaudeEvent(
     };
   }
 
+  if (event?.type === "optio.prior-usage") return { entries: [] };
   if (event?.type === "optio.subagent") return { entries: subagentLog(event.batch, taskId) };
   const sessionId = event.session_id as string | undefined;
   const timestamp = new Date().toISOString();

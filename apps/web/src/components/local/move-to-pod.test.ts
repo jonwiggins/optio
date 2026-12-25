@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LocalSessionMovePreview } from "@optio/shared";
-import { leftBehind } from "./move-to-pod";
+import { leftBehind, sinceTheMove, startsFrom, whatIsCopied } from "./move-to-pod";
 
 const move = (over: Partial<LocalSessionMovePreview>) =>
   ({
@@ -11,6 +11,44 @@ const move = (over: Partial<LocalSessionMovePreview>) =>
     unpushedCommits: 0,
     ...over,
   }) as LocalSessionMovePreview;
+
+describe("where the pod starts", () => {
+  const pod = { repoUrl: "https://github.com/acme/app", branch: "main" };
+  it("says so when the folder is on no branch, or one the remote doesn't have", () => {
+    expect(startsFrom(move({ ...pod, machineBranch: "main" }))).toBeNull();
+    expect(startsFrom(move({ ...pod, machineBranch: "feat/x" }))).toMatch(
+      /^feat\/x isn't on the remote, so the pod starts from main/,
+    );
+    expect(startsFrom(move({ ...pod, machineBranch: null, commit: "c0ffee".repeat(6) }))).toMatch(
+      /on commit c0ffeec0ff with no branch checked out. The pod starts from main/,
+    );
+  });
+});
+
+describe("a session that was moved before", () => {
+  const since = (turns: number, machineChanged: boolean, lost = false) =>
+    sinceTheMove(move({ existing: { sessionId: "s", lost, turns, machineChanged } }));
+  it("says when the two are separate conversations", () => {
+    expect(since(0, false)).toBeNull();
+    expect(since(2, true)).toMatch(/Both have gone on.* separate conversations now/);
+    expect(since(1, false)).toMatch(/answered 1 message in the pod.* separate now/);
+    expect(since(0, true)).toMatch(/on laptop has gone on.* separate now/);
+  });
+  it("says what copying it again loses", () => {
+    expect(since(0, false, true)).toMatch(/no longer has the conversation/);
+    expect(since(3, false, true)).toMatch(/won't know about the 3 messages it answered/);
+  });
+});
+
+it("says what is kept, what isn't masked, and whose sign-in goes on with it", () => {
+  const said = (signIn: LocalSessionMovePreview["signIn"]) =>
+    whatIsCopied(move({ agent: "codex", signIn })).join(" ");
+  expect(said("own")).toMatch(/1,000 recent messages is also kept in Optio's database, even after/);
+  expect(said("own")).toMatch(/any other secret in the chat stays readable/);
+  expect(said("own")).toContain("your own Codex sign-in");
+  expect(said("organization")).toContain("your organization's Codex sign-in");
+  expect(said(null)).toContain("Optio's default Codex sign-in");
+});
 
 describe("what a move leaves behind", () => {
   it("names it before anything is copied", () => {

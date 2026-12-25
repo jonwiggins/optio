@@ -82,7 +82,7 @@
  * are played from the inline prompt. If no prompt ever arrives, the run
  * fails loudly — silent success would mask broken prompt delivery.
  */
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
@@ -100,7 +100,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough, Readable, Writable } from "node:stream";
 import type { ContainerSpec, ContainerHandle, ContainerStatus, ExecSession } from "@optio/shared";
@@ -164,6 +164,10 @@ export interface FakeRuntimeOptions {
    */
   dir?: string;
 }
+
+/** Where a moved session's transcript may be, under the container's home. */
+const MOVED_TRANSCRIPT =
+  /^\.(?:claude\/projects\/[A-Za-z0-9-]+|codex\/sessions\/\d{4}\/\d\d\/\d\d)\/[A-Za-z0-9-]+\.jsonl$/;
 
 export class FakeContainerRuntime implements ContainerRuntime {
   private containers = new Map<string, FakeContainer>();
@@ -390,6 +394,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
         specEnv: container.spec.env ?? {},
         initialPrompt,
         sessionId: randomUUID(),
+        // The script's own check that a moved conversation is still there.
+        ended: this.missingTranscript(handle, script),
         promptTimeoutMs: PROMPT_TIMEOUT_MS,
         eofTimeoutMs: Number(process.env.OPTIO_FAKE_EOF_TIMEOUT_MS ?? 60_000),
         // Distinct across processes sharing a directory: no counter to race on.
@@ -638,48 +644,74 @@ export class FakeContainerRuntime implements ContainerRuntime {
     return { stdin, stdout, stderr, resize: () => {}, close: () => stdout.end() };
   }
 
-  /** Empty session for non-agent shell execs: ends immediately, exit-ok. */
-  /**
-   * What moving a machine's session to a pod asks of it: the checkout is
-   * always there, and the script that takes the transcript really runs, with
-   * a home of the container's own (`<dir>/homes/<id>`).
-   */
-  private movedSessionExec(handle: ContainerHandle, command: string[]): ExecSession | null {
-    if (command.join(" ") === "bash -s") {
-      const session = this.utilitySession();
-      const stdout = new PassThrough();
-      const stdin = new Writable({
-        write: (chunk, _encoding, done) => {
-          stdout.end(
-            String(chunk).includes("echo OPTIO_CHECKOUT_READY") ? "OPTIO_CHECKOUT_READY\n" : "",
-          );
-          done();
-        },
-      });
-      return { ...session, stdin, stdout };
-    }
-    if (command[0] === "git" && command.includes("rev-parse"))
-      return this.utilitySession(`${"c0ffee".padEnd(40, "0")}\n`);
-    if (
-      !command.some(
-        (c) => c.includes("OPTIO_TRANSCRIPT_READY") || c.startsWith('rm -f -- "$HOME/.'),
-      )
-    )
-      return null;
-    const home = join(this.dir, "homes", handle.id);
-    mkdirSync(home, { recursive: true });
-    const child = spawn(command[0] === "node" ? process.execPath : command[0], command.slice(1), {
-      env: { PATH: process.env.PATH, HOME: home },
-    });
-    return {
-      stdin: child.stdin,
-      stdout: child.stdout,
-      stderr: child.stderr,
-      resize: () => {},
-      close: () => child.kill(),
-    };
+  /** `file` (a transcript's path under home) in the container's own home. */
+  private transcriptFile(handle: ContainerHandle, file: string): string {
+    if (!/^[\w.-]+$/.test(handle.id) || /^\.+$/.test(handle.id))
+      throw new Error("Unexpected container id");
+    if (!MOVED_TRANSCRIPT.test(file)) throw new Error("Unexpected transcript path");
+    return join(this.dir, "homes", handle.id, file);
   }
 
+  /** What a script that needs a moved transcript prints when it isn't in the pod. */
+  private missingTranscript(handle: ContainerHandle, script: string): string | null {
+    const guard = /if \[ ! -f "\$HOME\/([^"]+)" \].*?; then echo '([^']*)'; exit 1; fi/.exec(
+      script,
+    );
+    return guard && !existsSync(this.transcriptFile(handle, guard[1])) ? guard[2] : null;
+  }
+
+  /**
+   * What moving a machine's session to a pod asks of it
+   * (apps/api/src/utils/session-transcript.ts): the checkout is always
+   * there, and the transcript is kept, as it was sent, in a home of the
+   * container's own (`<dir>/homes/<id>`). Played here: no command is run.
+   */
+  private movedSessionExec(handle: ContainerHandle, command: string[]): ExecSession | null {
+    if (command.join(" ") === "bash -s")
+      return this.answeringSession((sent) =>
+        sent.includes("echo OPTIO_CHECKOUT_READY") ? "OPTIO_CHECKOUT_READY\n" : "",
+      );
+    if (command[0] === "git" && command.includes("rev-parse"))
+      return this.utilitySession(`${"c0ffee".padEnd(40, "0")}\n`);
+    const [program, flag, script, end, file, bytes, agent, id, cwd, ...rest] = command;
+    const removed = /^rm -f -- "\$HOME\/([^"]+)"\*$/.exec(script ?? "")?.[1];
+    if (program === "bash" && flag === "-c" && removed && command.length === 3) {
+      rmSync(this.transcriptFile(handle, removed), { force: true });
+      return this.utilitySession();
+    }
+    if (program !== "node" || flag !== "-e" || end !== "--" || rest.length || !cwd) return null;
+    const size = Number(bytes);
+    if (!["claude-code", "codex"].includes(agent) || !file.endsWith(`${id}.jsonl`) || !(size > 0))
+      throw new Error("Unexpected transcript command");
+    const target = this.transcriptFile(handle, file);
+    return this.answeringSession((sent) => {
+      if (sent.length < size + 64) return null;
+      const transcript = sent.subarray(0, size);
+      const sum = createHash("sha256").update(transcript).digest("hex");
+      if (sum !== sent.toString("latin1", size)) return "OPTIO_TRANSCRIPT_FAILED checksum\n";
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, transcript, { mode: 0o600 });
+      return "OPTIO_TRANSCRIPT_READY\n";
+    });
+  }
+
+  /** Ends with what `answer` makes of everything sent so far, once it isn't null. */
+  private answeringSession(answer: (sent: Buffer) => string | null): ExecSession {
+    const session = this.utilitySession();
+    const stdout = new PassThrough();
+    let sent = Buffer.alloc(0);
+    const stdin = new Writable({
+      write: (chunk, _encoding, done) => {
+        sent = Buffer.concat([sent, Buffer.from(chunk)]);
+        const said = answer(sent);
+        if (said !== null) stdout.end(said);
+        done();
+      },
+    });
+    return { ...session, stdin, stdout, close: () => stdout.end() };
+  }
+
+  /** Empty session for non-agent shell execs: ends immediately, exit-ok. */
   private utilitySession(output = ""): ExecSession {
     const stdout = new PassThrough();
     const stderr = new PassThrough();

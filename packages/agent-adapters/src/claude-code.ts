@@ -149,6 +149,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     let lastResultSubtype: string | undefined;
     // Cumulative cost reported by the most recent result event (last wins).
     let lastResultCostUsd: number | undefined;
+    // What a resumed conversation had already cost, which its results include
+    // (apps/api/src/utils/prior-usage.ts). Only from before the CLI's own output.
+    let started = false;
+    let priorCostUsd = 0;
     // Synthetic assistant text Claude Code emits when an API call fails
     // ("API Error: ..."). Only used as a failure signal when the run never
     // produced a result event (i.e. the error was terminal, not recovered).
@@ -162,6 +166,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       }
       try {
         const event = JSON.parse(line);
+
+        if (event.type === "optio.prior-usage") {
+          if (!started && event.totalCostUSD > 0) priorCostUsd = event.totalCostUSD;
+          return;
+        }
+        started = true;
 
         // Extract model from system init event
         if (event.type === "system" && event.subtype === "init" && event.model && !model) {
@@ -261,10 +271,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         summary = "Agent completed successfully";
       }
 
+      const total = lastResultCostUsd ?? costFromRegex;
+
       return {
         success,
         prUrl: pr.value?.[0],
-        costUsd: lastResultCostUsd ?? costFromRegex,
+        // Less than before: the CLI started counting again.
+        costUsd:
+          priorCostUsd && total !== undefined && total >= priorCostUsd
+            ? Number((total - priorCostUsd).toFixed(10))
+            : total,
         costBasis: "reported",
         cacheReadTokens,
         cacheWriteTokens,

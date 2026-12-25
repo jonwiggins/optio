@@ -45,6 +45,7 @@ import { PrIcon } from "@/components/brand-icon";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
+import { MoveToPodButton } from "@/components/local/move-to-pod";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import dynamic from "next/dynamic";
@@ -132,7 +133,8 @@ export function PodWorkDetail({ id }: { id: string }) {
 
   // Poll for PR updates while session is active
   const sessionState = session?.state;
-  const copying = sessionState === "active" && session.movedFrom?.state === "copying";
+  const moveState = sessionState === "active" ? session.movedFrom?.state : undefined;
+  const copying = moveState === "copying";
   useEffect(() => {
     if (sessionState !== "active") return;
     const interval = setInterval(
@@ -145,10 +147,11 @@ export function PodWorkDetail({ id }: { id: string }) {
           })
           .catch(() => {});
       },
-      copying ? 2000 : 30000,
+      // A turn that finds the conversation gone from the pod says so here too.
+      copying ? 2000 : moveState === "ready" ? 10_000 : 30_000,
     );
     return () => clearInterval(interval);
-  }, [sessionState, copying, id]);
+  }, [sessionState, copying, moveState, id]);
 
   const handleLinks = useCallback((incoming: WorkLink[]) => {
     setMentionedLinks((previous) => {
@@ -276,10 +279,11 @@ export function PodWorkDetail({ id }: { id: string }) {
           <span
             key="moved"
             className="inline-flex items-center gap-1"
-            title={`From ${session.movedFrom.dir}`}
+            title={`From ${session.movedFrom.dir}${session.movedFrom.continued ? `. This conversation and the one on ${session.movedFrom.hostName} no longer match.` : ""}`}
           >
             <Laptop className="w-3 h-3" />
             Moved from {session.movedFrom.hostName}
+            {session.movedFrom.continued && ", now separate"}
           </span>
         ),
         <>
@@ -384,6 +388,26 @@ export function PodWorkDetail({ id }: { id: string }) {
             </p>
           </div>
         </Dialog>
+      )}
+
+      {moveState === "lost" && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-3 text-sm"
+        >
+          <p className="min-w-0 flex-1 basis-64 text-error">{session.movedFrom.error}</p>
+          {owner && canMutate && (
+            <MoveToPodButton
+              hostId={session.movedFrom.hostId}
+              sessionId={session.movedFrom.sessionId}
+              agent={session.movedFrom.agent}
+              label="Copy again"
+              size="sm"
+              variant="secondary"
+              onMoved={() => void fetchSession()}
+            />
+          )}
+        </div>
       )}
 
       {/* Main content — split pane for active sessions */}

@@ -787,7 +787,8 @@ export async function localRoutes(rawApp: FastifyInstance) {
           "409 `no_repo` with `repos` when the workspace doesn't have the folder's repo and " +
           "`repoUrl` doesn't say what to use (null for none); 409 `session_live` while it is " +
           "open on the machine, `offline` / `unsupported` when the machine can't be asked. A " +
-          "session already moved and still open is returned with 200 and `reused`.",
+          "session already moved and still open is returned with 200 and `reused`, unless its " +
+          "pod lost the conversation (`lost`): then it is copied into that same session again.",
         tags: ["Local"],
         params: moveParams,
         body: z.object({
@@ -811,7 +812,11 @@ export async function localRoutes(rawApp: FastifyInstance) {
             workspaceId: input.workspaceId,
             userId: req.user?.id,
             action: "session.create",
-            params: { movedFromHost: input.host.id, repoUrl: session.repoUrl },
+            params: {
+              movedFromHost: input.host.id,
+              repoUrl: session.repoUrl,
+              ...(session.movedFrom?.again ? { again: true } : {}),
+            },
             result: { id: session.id },
             success: true,
           }).catch(() => {});

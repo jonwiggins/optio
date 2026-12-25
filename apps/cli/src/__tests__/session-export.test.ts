@@ -28,7 +28,11 @@ afterEach(() => {
 type Request = Extract<LocalServerMessage, { type: "session-export" }>;
 
 /** A scratch machine with one closed Claude Code session in a shared repo. */
-function machine(over: Partial<ExporterOptions> = {}, cwd = "repos/app") {
+function machine(
+  over: Partial<ExporterOptions> = {},
+  cwd = "repos/app",
+  more: Array<[role: string, text: string]> = [],
+) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "optio-export-")));
   roots.push(root);
   const shared = join(root, "repos", "app");
@@ -52,6 +56,7 @@ function machine(over: Partial<ExporterOptions> = {}, cwd = "repos/app") {
       turn("assistant", [{ type: "tool_use", id: "t1", name: "Agent", input: {} }], 2),
       turn("user", [{ type: "tool_result", tool_use_id: "t1", content: "child says hi" }], 3),
       turn("assistant", [{ type: "text", text: "x".repeat(700_000) }], 4),
+      ...more.map(([role, text], i) => turn(role, [{ type: "text", text }], 5 + i)),
     ]
       .map((l) => JSON.stringify(l))
       .join("\n") + "\n",
@@ -111,6 +116,24 @@ describe("handing a session over", () => {
     ]);
     await m.ask("close", { exportId });
     expect(await m.ask("read", { exportId, offset: 0 })).toMatchObject({ code: "changed" });
+  });
+
+  it("keeps every page of the history under the frame limit, however long the texts", async () => {
+    const texts = Array.from({ length: 60 }, (_, i): [string, string] => [
+      i % 2 ? "assistant" : "user",
+      `${i} ` + "\u6f22".repeat(9_000),
+    ]);
+    const m = machine({}, undefined, texts);
+    const { exportId } = await m.ask("open");
+    const said: string[] = [];
+    for (let done = false; !done;) {
+      const page = await m.ask("history", { exportId, offset: said.length });
+      expect(page.entries!.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(1024 * 1024);
+      said.push(...page.entries!.map((e) => e.text));
+      done = page.done!;
+    }
+    expect(said.slice(2).map((t) => t.split(" ")[0])).toEqual(texts.map((_, i) => String(i)));
   });
 
   it("describes the checkout without the login in its remote", async () => {

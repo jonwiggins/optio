@@ -1,3 +1,4 @@
+import { printPriorClaudeUsage } from "../utils/prior-usage.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -1300,9 +1301,10 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // what the task already recorded — once, whichever instance gets here
   // (`settleRun` is a CAS on the exit). Each launch — a first run, a retry
   // (issue #580: a failed attempt's tokens were still spent), a resume or
-  // force-restart (issue #541: `claude --resume` reports only its own
-  // turns) — is a distinct process reporting only its own spend, so prior +
-  // this run is always the true total. Postgres does the addition.
+  // force-restart — is a distinct process, and the result holds only its own
+  // spend (a resumed CLI reports the whole conversation's; the parser takes
+  // off what came before, utils/prior-usage.ts), so prior + this run is
+  // always the true total. Postgres does the addition.
   const settled = await settleRun(hold, {
     ...addUsage(workRuns, result),
     ...runResultColumns(result),
@@ -1813,6 +1815,7 @@ export function buildAgentCommand(
         // the boolean --print flag and deliver the initial prompt to stdin from
         // the task worker (see writeInitialClaudeMessage).
         observeSubagents("claude"),
+        ...(opts?.resumeSessionId ? [printPriorClaudeUsage(opts.resumeSessionId)] : []),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
         `  --input-format stream-json \\`,

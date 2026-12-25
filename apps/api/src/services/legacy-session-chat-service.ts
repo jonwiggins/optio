@@ -129,16 +129,6 @@ export async function createLegacySessionChat(
   const emitEntry = (entry: AgentLogEntry) => {
     broadcast({ type: "chat_event", event: entry });
     persist(chatEventRow(sessionId, entry), "session chat event");
-
-    // Extract cost from result events
-    if (entry.metadata?.cost && typeof entry.metadata.cost === "number") {
-      const turnCost = entry.metadata.cost;
-      cumulativeCost += turnCost;
-      broadcast({ type: "cost_update", costUsd: cumulativeCost });
-
-      // Add this turn to the stored total (never overwrite it with this
-      // socket's view, which would drop spend from earlier connections).
-    }
   };
 
   /**
@@ -192,8 +182,15 @@ export async function createLegacySessionChat(
     let rawOutput = "";
     let heldBack: AgentLogEntry[] = [];
     const usageParser = getAdapter("claude-code").createResultParser();
+    const costBefore = cumulativeCost;
+    // Adds this turn to the stored total (never overwrites it with this
+    // socket's view, which would drop spend from earlier connections).
     const saveUsage = () => {
       const usage = usageParser.finish(exitCode ?? 0);
+      if (usage.costUsd && cumulativeCost !== costBefore + usage.costUsd) {
+        cumulativeCost = costBefore + usage.costUsd;
+        broadcast({ type: "cost_update", costUsd: cumulativeCost });
+      }
       persistChain = persistChain
         .then(() => recordSessionUsage(turnId, sessionId, usage))
         .catch((err) => log.warn({ err }, "Failed to record session usage"));

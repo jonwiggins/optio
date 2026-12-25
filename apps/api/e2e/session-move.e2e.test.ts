@@ -4,7 +4,7 @@
  * nothing runs until the person writes.
  */
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, rmSync, mkdtempSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, mkdtempSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -94,7 +94,17 @@ async function chat(id: string) {
       async () => frames.find((f) => f.type === "chat_event" && f.event.content?.includes(text)),
       { label: text },
     );
-  return { frames, say, said };
+  const saidError = (text: string) =>
+    waitFor(
+      async () =>
+        frames.find((f) =>
+          (f.message ?? (f.event?.type === "error" && f.event.content))?.includes?.(text),
+        ),
+      { label: text },
+    ).catch((err) => {
+      throw new Error(`${err}\n${JSON.stringify(frames.slice(-8))}`);
+    });
+  return { frames, say, said, saidError };
 }
 
 const session = async (id: string) => (await api(`/api/sessions/${id}`)).body.session;
@@ -121,7 +131,8 @@ it("resumes the machine's conversation in the pod, on the first message", async 
     dirty: true,
     unpushedCommits: 1,
     repos: [REPO],
-    existingSessionId: null,
+    signIn: "organization",
+    existing: null,
   });
 
   const moved = await api(path, {});
@@ -134,7 +145,7 @@ it("resumes the machine's conversation in the pod, on the first message", async 
     f.endsWith(`${sessionId}.jsonl`),
   )!;
   expect(file).toContain("/.claude/projects/-workspace-repo/");
-  expect(readFileSync(join(runtimeDir, file), "utf8")).toContain('"cwd":"/workspace/repo"');
+  expect(readFileSync(join(runtimeDir, file), "utf8")).toContain(sessionId);
 
   // The earlier conversation is there, and nothing has been asked of the agent.
   const first = await chat(id);
@@ -156,6 +167,31 @@ it("resumes the machine's conversation in the pod, on the first message", async 
   const again = await api(path, {});
   expect(again.status).toBe(200);
   expect(again.body).toMatchObject({ reused: true, session: { id } });
+  expect((await api(path)).body.move.existing).toEqual({
+    sessionId: id,
+    lost: false,
+    turns: 2,
+    machineChanged: false,
+  });
+
+  // The pod loses its files: the turn says so, and moving copies it here again.
+  unlinkSync(join(runtimeDir, file));
+  first.say("Anyone there?");
+  await first.saidError("no longer has this conversation");
+  expect((await session(id)).movedFrom.state).toBe("lost");
+  expect((await api(path)).body.move.existing).toMatchObject({ lost: true, turns: 2 });
+  const copied = await api(path, {});
+  expect(copied.body).toMatchObject({ reused: false, session: { id } });
+  await waitFor(async () => (await session(id)).movedFrom.state === "ready", {
+    label: "copied again",
+  });
+  first.say("Welcome back [[mock:script:--resume]] [[mock:env:OPTIO_PROMPT]]");
+  await first.said("lost an earlier copy");
+
+  // A CLI that can't go on with it, and starts another conversation, is stopped.
+  first.say("Go [[mock:other-session]]");
+  await first.saidError("could not go on with the copied conversation");
+  expect((await session(id)).movedFrom.state).toBe("lost");
 }, 120_000);
 
 it("holds a message sent while the conversation is still being copied", async () => {

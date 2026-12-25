@@ -59,8 +59,8 @@ export function exportingMachine(input: {
           ...(done ? { sha256: createHash("sha256").update(transcript).digest("hex") } : {}),
         });
       }
-      const all = (input.entries ?? []).map((e, seq) => ({
-        seq,
+      const all = (input.entries ?? []).map((e, i) => ({
+        seq: i + 1,
         role: "user",
         kind: "text",
         text: "",

@@ -62,8 +62,8 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
             : op === "history"
               ? {
                   entries: [
-                    { seq: 0, role: "user", kind: "text", text: "Why does login flake?", at },
-                    { seq: 1, role: "assistant", kind: "text", text: "A race in the timer.", at },
+                    { seq: 1, role: "user", kind: "text", text: "Why does login flake?", at },
+                    { seq: 2, role: "assistant", kind: "text", text: "A race in the timer.", at },
                   ],
                   done: true,
                 }
@@ -79,7 +79,10 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
   try {
     const dialog = await move();
     await expect(dialog.getByText(/uncommitted changes and 2 unpushed commits/)).toBeVisible();
-    await expect(dialog.getByText(/will be copied to Optio's pod/)).toBeVisible();
+    await expect(
+      dialog.getByText(/kept in Optio's database, even after the pod is gone/),
+    ).toBeVisible();
+    await expect(dialog.getByText(/Claude Code sign-in, not the one on E2E laptop/)).toBeVisible();
     // The folder's repo isn't in this workspace: nothing is chosen for the person.
     const confirm = dialog.getByRole("button", { name: "Copy and move" });
     await expect(confirm).toBeDisabled();

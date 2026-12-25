@@ -1,7 +1,8 @@
 import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { shellQuote } from "@optio/shared";
-import { requireTranscript } from "../utils/session-transcript.js";
+import { printPriorClaudeUsage, printPriorCodexUsage } from "../utils/prior-usage.js";
+import { requireTranscript, transcriptPath } from "../utils/session-transcript.js";
 import {
   checkCodexAuthMode,
   OPENCODE_AUTO_APPROVE_FLAG,
@@ -72,7 +73,12 @@ export function buildPooledAgentCommand(
       return [
         ...authSetup,
         `echo "[optio] Running ${label} (Claude Code)..."`,
-        ...(resume ? requireTranscript("claude-code", resume.sessionId, resume.cwd) : []),
+        ...(resume
+          ? [
+              ...requireTranscript("claude-code", resume.sessionId, resume.cwd),
+              printPriorClaudeUsage(resume.sessionId),
+            ]
+          : []),
         observeSubagents("claude"),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
@@ -85,7 +91,14 @@ export function buildPooledAgentCommand(
     }
     case "codex": {
       checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
-      const transcript = resume ? requireTranscript("codex", resume.sessionId, resume.cwd) : [];
+      const transcript = resume
+        ? [
+            ...requireTranscript("codex", resume.sessionId, resume.cwd),
+            printPriorCodexUsage(
+              `"$HOME/${transcriptPath("codex", resume.sessionId, resume.cwd)}"`,
+            ),
+          ]
+        : [];
       // `resume` takes `exec`'s flags before it.
       const resumed = resume ? ` resume ${q(resume.sessionId)}` : "";
       if (env.OPTIO_PAIRED_CODEX) {

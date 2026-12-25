@@ -27,7 +27,9 @@ source's counters. Database triggers cover Repo Tasks, Job runs, PR-review runs,
 persistent-agent turns, Local terminals and pod chat turns. Linked Local
 terminals are counted through their Task or Job run, not twice. Local runs sum
 all their terminal attempts; repeated, older and regressing daemon snapshots
-cannot lower stored totals. Pod attempts add exact numeric costs in SQL.
+cannot lower stored totals. Pod attempts add exact numeric costs in SQL. A CLI that resumes a
+conversation reports the total for all of it; the run records only what it added
+(`apps/api/src/utils/prior-usage.ts`).
 
 The ledger retains attribution, model and work names when the source disappears.
 Deleting a run does not erase recorded usage. Historical totals are backfilled

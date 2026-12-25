@@ -6578,6 +6578,20 @@ public enum LocalSessionExportError: String, Codable, Hashable, Sendable, CaseIt
 
 /// What `GET .../sessions/:sessionId/move` shows before a session is moved to a pod.
 public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
+    public enum SignIn: String, Codable, Hashable, Sendable, CaseIterable {
+        case own = "own"
+        case organization = "organization"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [SignIn] = [.own, .organization]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = SignIn(rawValue: raw) ?? .unknown
+        }
+    }
+
     public let agent: LocalClaimAgent
     public let sessionId: String
     public let hostName: String
@@ -6599,8 +6613,11 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
     public let unpushedCommits: Double?
     /// The workspace's repos, to pick from when none matched.
     public let repos: [String]
+    /// Whose sign-in the pod's agent would use, and so whose account the
+    /// conversation is sent to the model with; null when Optio can't say.
+    public let signIn: SignIn?
     /// The open pod session this one was already moved to.
-    public let existingSessionId: String?
+    public let existing: LocalSessionMoveExisting?
 
     private enum CodingKeys: String, CodingKey {
         case agent = "agent"
@@ -6617,7 +6634,8 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         case dirty = "dirty"
         case unpushedCommits = "unpushedCommits"
         case repos = "repos"
-        case existingSessionId = "existingSessionId"
+        case signIn = "signIn"
+        case existing = "existing"
     }
 
     public init(
@@ -6635,7 +6653,8 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         dirty: Bool? = nil,
         unpushedCommits: Double? = nil,
         repos: [String],
-        existingSessionId: String? = nil
+        signIn: SignIn? = nil,
+        existing: LocalSessionMoveExisting? = nil
     ) {
         self.agent = agent
         self.sessionId = sessionId
@@ -6651,7 +6670,32 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         self.dirty = dirty
         self.unpushedCommits = unpushedCommits
         self.repos = repos
-        self.existingSessionId = existingSessionId
+        self.signIn = signIn
+        self.existing = existing
+    }
+}
+
+public struct LocalSessionMoveExisting: Codable, Hashable, Sendable {
+    public let sessionId: String
+    /// Its pod no longer has the conversation: moving copies it into this session again.
+    public let lost: Bool
+    /// Messages the agent answered in the pod, which the machine doesn't have.
+    public let turns: Double
+    /// The machine's conversation is not the one that was copied any more.
+    public let machineChanged: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId = "sessionId"
+        case lost = "lost"
+        case turns = "turns"
+        case machineChanged = "machineChanged"
+    }
+
+    public init(sessionId: String, lost: Bool, turns: Double, machineChanged: Bool) {
+        self.sessionId = sessionId
+        self.lost = lost
+        self.turns = turns
+        self.machineChanged = machineChanged
     }
 }
 
@@ -6660,11 +6704,12 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
     public enum State: String, Codable, Hashable, Sendable, CaseIterable {
         case copying = "copying"
         case ready = "ready"
+        case lost = "lost"
         case failed = "failed"
         /// Fallback for raw values this client does not know about yet.
         case unknown = "__unknown__"
 
-        public static let allCases: [State] = [.copying, .ready, .failed]
+        public static let allCases: [State] = [.copying, .ready, .lost, .failed]
 
         public init(from decoder: any Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
@@ -6679,8 +6724,16 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
     public let sessionId: String
     /// The directory it worked in on the machine.
     public let dir: String
-    /// `copying` until the pod has the conversation; the session is ended when it `failed`.
+    /// `copying` until the pod has the conversation; the session is ended when
+    /// that `failed`. `lost`: the pod had it and no longer does, and it can be
+    /// copied again.
     public let state: State
+    /// Which copy this is: a new one for each.
+    public let copyId: String
+    /// Copied into this session before, by an earlier copy that was lost.
+    public let again: Bool?
+    /// The machine's transcript as it was copied, in bytes.
+    public let size: Double?
     public let error: String?
     public let machineBranch: String?
     public let machineCommit: String?
@@ -6698,6 +6751,9 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         case sessionId = "sessionId"
         case dir = "dir"
         case state = "state"
+        case copyId = "copyId"
+        case again = "again"
+        case size = "size"
         case error = "error"
         case machineBranch = "machineBranch"
         case machineCommit = "machineCommit"
@@ -6714,6 +6770,9 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         sessionId: String,
         dir: String,
         state: State,
+        copyId: String,
+        again: Bool? = nil,
+        size: Double? = nil,
         error: String? = nil,
         machineBranch: String? = nil,
         machineCommit: String? = nil,
@@ -6728,6 +6787,9 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         self.sessionId = sessionId
         self.dir = dir
         self.state = state
+        self.copyId = copyId
+        self.again = again
+        self.size = size
         self.error = error
         self.machineBranch = machineBranch
         self.machineCommit = machineCommit

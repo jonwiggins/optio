@@ -941,8 +941,23 @@ export interface LocalSessionMovePreview {
   unpushedCommits: number | null;
   /** The workspace's repos, to pick from when none matched. */
   repos: string[];
+  /**
+   * Whose sign-in the pod's agent would use, and so whose account the
+   * conversation is sent to the model with; null when Optio can't say.
+   */
+  signIn: "own" | "organization" | null;
   /** The open pod session this one was already moved to. */
-  existingSessionId: string | null;
+  existing: LocalSessionMoveExisting | null;
+}
+
+export interface LocalSessionMoveExisting {
+  sessionId: string;
+  /** Its pod no longer has the conversation: moving copies it into this session again. */
+  lost: boolean;
+  /** Messages the agent answered in the pod, which the machine doesn't have. */
+  turns: number;
+  /** The machine's conversation is not the one that was copied any more. */
+  machineChanged: boolean;
 }
 
 /** On a pod session continued from one on a machine. */
@@ -954,8 +969,18 @@ export interface SessionMovedFrom {
   sessionId: string;
   /** The directory it worked in on the machine. */
   dir: string;
-  /** `copying` until the pod has the conversation; the session is ended when it `failed`. */
-  state: "copying" | "ready" | "failed";
+  /**
+   * `copying` until the pod has the conversation; the session is ended when
+   * that `failed`. `lost`: the pod had it and no longer does, and it can be
+   * copied again.
+   */
+  state: "copying" | "ready" | "lost" | "failed";
+  /** Which copy this is: a new one for each. */
+  copyId: string;
+  /** Copied into this session before, by an earlier copy that was lost. */
+  again?: boolean;
+  /** The machine's transcript as it was copied, in bytes. */
+  size?: number;
   error?: string;
   machineBranch: string | null;
   machineCommit: string | null;

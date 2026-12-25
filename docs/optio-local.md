@@ -259,15 +259,7 @@ where it ran; `codex resume` switches to the session's recorded directory itself
 look only under their own config dir (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): the daemon reads
 the same ones the agents it spawns will use.
 
-**Not yet: claiming into a pod.** A session on your laptop can't continue in an Optio pod
-today. That would need the transcript uploaded (by the daemon or the CLI), stored, and
-written into the pod's agent home under Claude Code's encoded path for the pod's
-checkout (`/workspace/...`), with the repo at the same branch and commit. Transcripts carry
-whatever the agent read — file contents, command output, pasted secrets — so the upload
-would need a size cap, encryption at rest like secrets, owner-only visibility, and deletion
-when the session is; and Claude Code's transcript lines record absolute paths (`cwd`, tool
-inputs) that would point at the laptop. Local-first covers the common case (the files are
-already where the agent runs); the pod path is a follow-up.
+To continue it in an Optio pod instead, see [Move a session to a pod](#move-a-session-to-a-pod).
 
 ## The sessions on a machine
 
@@ -323,44 +315,56 @@ itself. The session on the machine is not changed.
 
 **Code does not move.** The pod gets a fresh checkout of the folder's git remote, when the
 workspace has that repo, on the machine's branch if the remote has it and on the repo's
-default branch if not. The dialog says when the folder has uncommitted changes or unpushed
-commits, and the agent is told with the first message. When no repo matches, the person
+default branch if not. The dialog says when that isn't what the folder has checked out (a
+branch the remote lacks, or a commit with no branch) and when the folder has uncommitted
+changes or unpushed commits, and the agent is told with the first message. When no repo matches, the person
 picks one or none. A repo that needs a secret proxy or a restricted network can't be used,
 as for any pod session.
 
-**The conversation is copied**, secrets and all, only when the person confirms; the dialog
-says so. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
+**The conversation is copied**, secrets and all, only when the person confirms. The dialog
+says first what is kept and where, and whose sign-in the agent goes on with (`signIn`: the
+person's own or the organization's), because the conversation is sent to the model under that
+account. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
 reading any of it, `POST` does it (`services/session-move-service.ts`).
 
 - **Who.** The machine's owner, as a member, in the workspace the machine is paired with.
   The pod session is private to them. A session already moved and still open is returned
-  instead of a second copy (a unique index holds that across API instances).
+  instead of a second copy (a unique index holds that across API instances). Once either
+  has gone on, they are separate conversations; the dialog and the pod session say so. One
+  moved through an earlier pairing of the machine is a 409 that says nothing about it.
 - **The machine's half** (`apps/cli/src/local/session-export.ts`) accepts what a claim
   accepts, and needs `execute`. The server asks for one part at a time (512 KB, 64 MB in
   all). Before each, the daemon checks again that the session is this pairing's, that every
   folder it ran in is shared, and that the file is the one it opened, unchanged; the server
   checks the owner, folder and pod session. A session outside the shared folders gets the
-  same answer as one that doesn't exist. The git remote is sent without any login in it.
+  same answer as one that doesn't exist, is damaged or was forked from another. The git remote is sent without any login in it.
 - **The pod's half** (`utils/session-transcript.ts`). The transcript goes over stdin into
   the pod's home, mode 600, under a path made from the session id alone, after its SHA-256
   matched. Its recorded directory becomes the pod's, and Codex's recorded model provider
   becomes `openai`. Codex's sealed reasoning items are dropped, because another account can't
   use them. Subagents' own transcripts stay on the machine; neither CLI needs them to resume.
-- **What Optio keeps**: the text of the last 1,000 things said, for the chat view, with
-  token shapes always masked (`docs/log-redaction.md`). Tool calls and output are not
-  stored. The transcript is not written to Postgres or Redis; when the machine is connected
+- **What Optio keeps**: the text of the last 1,000 things said, for the chat view, at most
+  16,384 characters each and 4 MB in all. Known token shapes are masked
+  (`docs/log-redaction.md`); any other secret in the chat stays readable. Tool calls and
+  output are not stored. This text outlives the pod: it goes only with run retention, when the
+  deployment sets it (`docs/log-retention.md`), and a person can't delete it themselves yet. The transcript is not written to Postgres or Redis; when the machine is connected
   to another API instance its parts pass through Redis pub/sub, which keeps nothing.
 - **Nothing runs by itself.** The agent starts with the person's first message, which tells
   it that it is in a fresh checkout, at which commit, and not to pick interrupted work up.
 - **It never starts over.** `interactive_sessions.moved_from` says how the copy goes
-  (`copying`, `ready`, `failed`). A copy that fails removes what it wrote and ends the pod
-  session with the reason; one whose API instance went away is failed by the housekeeping
-  sweep. A turn fails, rather than begin a blank conversation, when the transcript is gone
-  from the pod or the CLI announces another session id.
+  (`copying`, `ready`, `lost`, `failed`). A copy that fails removes what it wrote and ends
+  the pod session with the reason. One whose API instance went away is failed by the
+  housekeeping sweep, which removes what it left in the pod while the pod can be reached. A
+  turn fails, rather than begin a blank conversation, when the transcript is gone from the pod
+  or the CLI can't go on with it. The session is then `lost`, and moving it again copies the
+  machine's conversation, as it is now, into the same pod session. What the agent did in the
+  pod is not in that copy; the dialog says how many messages that is before it is confirmed.
+- **Usage** counts only what the pod's turns use, not what the conversation cost on the
+  machine (`docs/usage.md`).
 
 Limits: the chat view only (no agent terminal, `OPTIO_AGENT_TERMINAL`), Claude Code and Codex
-only, and the pod uses the deployment's default sign-in for the agent. The conversation lives
-in the pod's home, so losing the pod means moving the session again.
+only, and the pod uses the default sign-in for the agent. The conversation lives in the pod's
+home, so losing the pod loses what was said there.
 
 ## Claude token refresh from your machine
 

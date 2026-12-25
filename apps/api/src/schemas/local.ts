@@ -391,5 +391,17 @@ export const SessionMovePreviewSchema = z.object({
   dirty: z.boolean().nullable().describe("Uncommitted changes; null when unknown"),
   unpushedCommits: z.number().nullable(),
   repos: z.array(z.string()).describe("The repos to pick from when none matched"),
-  existingSessionId: z.string().nullable().describe("The open pod session it was moved to"),
+  signIn: z
+    .enum(["own", "organization"])
+    .nullable()
+    .describe("Whose sign-in the pod's agent uses; null when unknown"),
+  existing: z
+    .object({
+      sessionId: z.string(),
+      lost: z.boolean().describe("Its pod lost the conversation: moving copies it there again"),
+      turns: z.number().describe("Messages answered in the pod, which the machine doesn't have"),
+      machineChanged: z.boolean().describe("The machine's conversation changed since the copy"),
+    })
+    .nullable()
+    .describe("The open pod session it was moved to"),
 });

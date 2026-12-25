@@ -23,6 +23,7 @@ import {
   localHosts,
   repos,
   sessionChatEvents,
+  sessionChatTurns,
   users,
   workspaceMembers,
 } from "../db/schema.js";
@@ -30,14 +31,16 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { exportingMachine } from "../test-utils/session-export.js";
 import { registerHost } from "./local-host-service.js";
+import { storeSecret } from "./secret-service.js";
 import * as relay from "./local-relay.js";
 import {
   deliverSessionExportResult,
   moveSession,
   previewMove,
+  markMoveLost,
   recoverSessionMoves,
 } from "./session-move-service.js";
-import { acquireLease, releaseLease } from "./lease-service.js";
+import { acquireLease, releaseLease, seizeLease } from "./lease-service.js";
 import { listSessionChatEvents } from "./interactive-session-service.js";
 
 const DIR = "/home/dev/app";
@@ -161,7 +164,7 @@ describe("moving a session to a pod", () => {
       branch: "feat/x",
       dirty: true,
       unpushedCommits: 2,
-      existingSessionId: null,
+      existing: null,
     });
     // Looking takes nothing of the conversation.
     expect(machine.asked.map((m) => m.op)).toEqual(["inspect"]);
@@ -188,15 +191,15 @@ describe("moving a session to a pod", () => {
       unpushedCommits: 2,
     });
     const file = podFiles().find((f) => f.endsWith(`-workspace-repo/${sessionId}.jsonl`))!;
-    expect(JSON.parse(readFileSync(join(runtimeDir, "homes", file), "utf8")).cwd).toBe(
-      "/workspace/repo",
+    expect(JSON.parse(readFileSync(join(runtimeDir, "homes", file), "utf8")).sessionId).toBe(
+      sessionId,
     );
     // What was said is there to read, without the token, in order, and not as a turn to run.
     const events = await listSessionChatEvents(session.id);
     expect(events.map((e) => [e.logType, e.content.trim()])).toEqual([
       ["user_message", expect.stringMatching(/^deploy with \[redacted:/)],
       ["text", "Deployed."],
-      ["user_message", "Now the docs"],
+      ["user_message", "Now the docs\uFFFD"],
     ]);
     expect(JSON.stringify(events)).not.toContain(TOKEN);
     expect(events.at(-1)!.timestamp.getTime()).toBeLessThanOrEqual(session.createdAt.getTime());
@@ -206,7 +209,12 @@ describe("moving a session to a pod", () => {
     const asked = machine.asked.length;
     expect(await moveSession(input)).toMatchObject({ reused: true, session: { id: session.id } });
     expect(machine.asked).toHaveLength(asked);
-    expect((await previewMove(input)).existingSessionId).toBe(session.id);
+    expect((await previewMove(input)).existing).toEqual({
+      sessionId: session.id,
+      lost: false,
+      turns: 0,
+      machineChanged: false,
+    });
   });
 
   it("makes one session of two clicks", async () => {
@@ -262,6 +270,12 @@ describe("moving a session to a pod", () => {
     const elsewhere = await setup({ dir: "/home/dev/private" });
     const refused = await moveSession(elsewhere.input).catch((e) => e);
     expect(refused).toMatchObject({ status: 404, details: "not_found" });
+    // The same words whether it is missing, damaged or somewhere unshared.
+    const missing = await setup();
+    missing.machine.override = () => ({ error: "Damaged at /home/dev/private", code: "not_found" });
+    const absent = await moveSession(missing.input).catch((e) => e);
+    expect(absent.message).toBe(refused.message);
+    expect(refused.message).toMatch(/damaged.*forked.*doesn't share/);
     expect(refused.message).not.toContain("private");
     const other = await setup();
     await expect(
@@ -274,7 +288,7 @@ describe("moving a session to a pod", () => {
     [
       "stops at the machine",
       { error: "It was withdrawn", code: "not_found" as const },
-      /withdrawn/,
+      /no session it can hand over/,
     ],
   ])("ends the session and leaves nothing in the pod when the copy %s", async (_n, answer, why) => {
     const { input, machine, sessionId } = await setup();
@@ -329,11 +343,12 @@ describe("moving a session to a pod", () => {
     const { session } = await moveSession(input);
     await settled(session.id);
     const copying = { ...(await row(session.id)).movedFrom!, state: "copying" as const };
+    expect(podFiles().some((f) => f.includes(input.sessionId))).toBe(true);
     await db
       .update(interactiveSessions)
       .set({ movedFrom: copying })
       .where(eq(interactiveSessions.id, session.id));
-    const key = `session-move:${session.id}`;
+    const key = `session-move:${copying.copyId}`;
     // Free once the copy has let go of it; then another live server's.
     await vi.waitFor(async () =>
       expect(await acquireLease(key, 60_000, "other-server")).toBe(true),
@@ -345,6 +360,155 @@ describe("moving a session to a pod", () => {
       state: "ended",
       movedFrom: { state: "failed", error: expect.stringContaining("Move it again") },
     });
+    // What the dead server had already written to the pod is gone with it.
+    expect(podFiles().filter((f) => f.includes(input.sessionId))).toEqual([]);
+  });
+
+  it("deletes a transcript already in the pod when a later step fails", async () => {
+    const { input, machine, sessionId } = await setup();
+    let there = false;
+    machine.override = (msg) => {
+      if (msg.op !== "history") return undefined;
+      there = podFiles().some((f) => f.includes(sessionId));
+      return { error: "Gone", code: "changed" };
+    };
+    const { session } = await moveSession(input);
+    expect((await settled(session.id)).movedFrom!.state).toBe("failed");
+    expect(there).toBe(true);
+    await vi.waitFor(() => expect(podFiles().filter((f) => f.includes(sessionId))).toEqual([]));
+  });
+
+  it("copies a lost conversation into the same session again", async () => {
+    const entries = [{ role: "user" as const, text: "Before the move" }];
+    const { input, machine, sessionId } = await setup({ entries });
+    const { session } = await moveSession(input);
+    const first = (await settled(session.id)).movedFrom!;
+    await db.insert(sessionChatTurns).values({
+      sessionId: session.id,
+      requestId: randomUUID(),
+      promptHash: "x",
+      state: "completed",
+    });
+    await db.insert(sessionChatEvents).values({
+      sessionId: session.id,
+      logType: "text",
+      content: "Said in the pod",
+      stream: "stdout",
+    });
+    await markMoveLost(session.id, randomUUID(), "Another copy's problem");
+    expect((await row(session.id)).movedFrom!.state).toBe("ready");
+    await markMoveLost(session.id, first.copyId, "Gone from the pod");
+    entries.push({ role: "user", text: "Since then" });
+    expect((await previewMove(input)).existing).toMatchObject({ lost: true, turns: 1 });
+
+    // Two clicks, one copy.
+    const both = await Promise.all([moveSession(input), moveSession(input)]);
+    expect(both.map((m) => m.session.id)).toEqual([session.id, session.id]);
+    expect(both.filter((m) => m.reused)).toHaveLength(1);
+    const again = await settled(session.id);
+    expect(again).toMatchObject({ state: "active", movedFrom: { state: "ready", again: true } });
+    expect(again.movedFrom!.continued).toBeUndefined();
+    expect(again.movedFrom!.error).toBeUndefined();
+    expect(podFiles().filter((f) => f.includes(sessionId))).toHaveLength(1);
+    expect((await listSessionChatEvents(session.id)).map((e) => e.content.trim())).toEqual([
+      "Before the move",
+      "Since then",
+      "Said in the pod",
+    ]);
+
+    // A second copy that fails leaves the session, still lost, to try once more.
+    await markMoveLost(session.id, again.movedFrom!.copyId, "Gone again");
+    machine.override = (msg) =>
+      msg.op === "open" ? { error: "Changed", code: "changed" } : undefined;
+    await moveSession(input);
+    const failed = await settled(session.id);
+    expect(failed).toMatchObject({
+      state: "active",
+      movedFrom: { state: "lost", error: "Changed" },
+    });
+  });
+
+  it("leaves the newer copy alone when an older one gives up late", async () => {
+    const { input, machine, sessionId } = await setup();
+    let release!: () => void;
+    const original = machine.answer;
+    let reads = 0;
+    machine.answer = (msg) => {
+      // The first copy hangs on its history, with its transcript in the pod.
+      if (msg.op !== "history" || ++reads > 1) return original(msg);
+      release = () => deliverSessionExportResult(input.host.id, original(msg));
+      return { type: "session-export-result", requestId: "none" };
+    };
+    const { session } = await moveSession(input);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const first = (await row(session.id)).movedFrom!;
+    // Another server took it for dead and the person has copied it since.
+    const second = { ...first, copyId: randomUUID() };
+    await seizeLease(`session-move:${second.copyId}`, 60_000, "other-server");
+    await db
+      .update(interactiveSessions)
+      .set({ movedFrom: second })
+      .where(eq(interactiveSessions.id, session.id));
+    release();
+    await vi.waitFor(() => expect(machine.asked.at(-1)!.op).toBe("close"));
+    expect((await row(session.id)).movedFrom).toEqual(second);
+    expect(podFiles().some((f) => f.includes(sessionId))).toBe(true);
+  });
+
+  it("answers 409 for one moved through a pairing the caller can't see, and names nothing", async () => {
+    const { input, user, host } = await setup();
+    const { session } = await moveSession(input);
+    await settled(session.id);
+    const elsewhere = await insertWorkspace();
+    await db
+      .insert(workspaceMembers)
+      .values({ workspaceId: elsewhere.id, userId: user.id, role: "member" });
+    await db
+      .update(localHosts)
+      .set({ workspaceId: elsewhere.id })
+      .where(eq(localHosts.id, host.id));
+    const app = await buildRouteTestApp(localRoutes, {
+      user: { id: user.id, workspaceId: elsewhere.id, workspaceRole: "member" },
+    });
+    const url = `/api/local/hosts/${host.id}/sessions/${input.sessionId}/move`;
+    for (const res of [
+      await app.inject({ method: "GET", url }),
+      await app.inject({ method: "POST", url, payload: { repoUrl: null } }),
+    ]) {
+      expect(res.statusCode).toBe(409);
+      expect(res.body).not.toMatch(new RegExp(`${session.id}|${input.workspaceId}|workspace|acme`));
+    }
+  });
+
+  it("bounds what it stores of the history, whatever the machine sends", async () => {
+    const { input } = await setup({
+      entries: Array.from({ length: 400 }, (_, i) => ({
+        role: "user" as const,
+        text: `${i} ` + "\u6f22".repeat(10_000),
+      })).concat({ role: "user", text: "last " + "x".repeat(900_000) }),
+    });
+    const { session } = await moveSession(input);
+    expect((await settled(session.id)).movedFrom!.state).toBe("ready");
+    const events = await db
+      .select()
+      .from(sessionChatEvents)
+      .where(eq(sessionChatEvents.sessionId, session.id));
+    const stored = events.reduce((n, e) => n + Buffer.byteLength(e.content), 0);
+    // Each text is in its row and in the row's frame.
+    expect(2 * stored).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(events.length).toBeGreaterThan(20);
+    // The newest are the ones kept.
+    const last = events.find((e) => e.content.startsWith("last "))!;
+    expect(last.content.length).toBe(16 * 1024);
+  });
+
+  it("says whose sign-in the pod would use", async () => {
+    const { input, user } = await setup();
+    expect((await previewMove(input)).signIn).toBeNull();
+    await storeSecret("ANTHROPIC_API_KEY", "org", "global");
+    expect((await previewMove(input)).signIn).toBe("organization");
+    await storeSecret("ANTHROPIC_API_KEY", "mine", "user", undefined, user.id);
+    expect((await previewMove(input)).signIn).toBe("own");
   });
 
   it("is the machine owner's alone, and needs a member", async () => {

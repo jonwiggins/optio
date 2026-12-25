@@ -160,6 +160,11 @@ async function playCommand() {
 }
 
 async function playAgent() {
+  if (tape.ended) {
+    emitRaw(tape.ended);
+    finish(1);
+    return;
+  }
   const script = tape.script ?? "";
   const specEnv = tape.specEnv ?? {};
   let echoStdin = false;
