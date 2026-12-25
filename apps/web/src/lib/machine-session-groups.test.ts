@@ -5,6 +5,7 @@ import {
   groupByDay,
   isInFolder,
   sessionDay,
+  sessionTime,
 } from "./machine-session-groups";
 
 describe("sessionDay", () => {
@@ -29,6 +30,17 @@ describe("sessionDay", () => {
       ["This week", 1],
       ["Earlier", 1],
     ]);
+  });
+});
+
+describe("sessionTime", () => {
+  it("says how long ago for today, else the date, with the year when it isn't this one", () => {
+    const now = new Date();
+    expect(sessionTime(now.toISOString(), now)).toBe("just now");
+    const fixed = new Date(2026, 11, 24, 9);
+    expect(sessionTime(new Date(2026, 11, 23, 22).toISOString(), fixed)).toBe("Dec 23");
+    expect(sessionTime(new Date(2026, 11, 15).toISOString(), fixed)).toBe("Dec 15");
+    expect(sessionTime(new Date(2025, 11, 15).toISOString(), fixed)).toBe("Dec 15, 2025");
   });
 });
 

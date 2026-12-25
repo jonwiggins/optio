@@ -1,6 +1,6 @@
 import { commandPairing } from "../../local/pairing.js";
 import { Command, InvalidArgumentError, Option } from "commander";
-import type { LocalMachineSessionsResponse } from "@optio/shared";
+import { agentNames, type LocalMachineSessionsResponse } from "@optio/shared";
 import { printable } from "../../local/session-list.js";
 import { dim, red, yellow } from "../../output/colors.js";
 import { isJsonMode, outputJson } from "../../output/formatter.js";
@@ -92,14 +92,17 @@ export const localSessionsCommand = new Command("sessions")
                 ? `in Optio: ${s.work.id}`
                 : s.open
                   ? "open now"
-                  : s.live
+                  : s.live && !s.openUnknown
                     ? `can't resume yet: ${s.live}`
                     : "",
             ),
           })),
         );
       const soFar = page.nextCursor ? " so far" : "";
+      const unchecked = page.sessions.filter((s) => s.openUnknown && !s.work);
       const notes = [
+        unchecked.length > 0 &&
+          `Couldn't check which ${agentNames(unchecked)} sessions are open, so they can't be claimed yet. Try again`,
         page.hiddenCount &&
           `${page.hiddenCount} more in folders this machine doesn't share${soFar}`,
         page.missingCount && `${page.missingCount} more in folders that no longer exist${soFar}`,

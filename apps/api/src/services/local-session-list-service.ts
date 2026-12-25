@@ -124,6 +124,7 @@ function checked(s: LocalMachineSession, titlesHidden: boolean): LocalMachineSes
     lastActivityAt: at.toISOString(),
     open: s.open === true,
     live: text(s.live, 300),
+    ...(s.openUnknown === true ? { openUnknown: true } : {}),
     ...(s.scripted === true ? { scripted: true } : {}),
   };
 }

@@ -271,13 +271,17 @@ and each online machine on the Machines page links to its own (`&host=<id>`); on
 itself it is `optio local sessions [words]`. **Resume** claims the session (above) with every
 check the claim makes, and a refusal stays on its row; a session Optio already has shows
 **Open** instead. One that is open on the machine, or was written to in the last minute, says
-so in place of Resume, and why when you ask.
+so in place of Resume, and why when you ask. When the machine can't check at all which sessions
+are open (`ps` or `lsof` failed: `openUnknown`), one line above the list says so with a
+**Retry**, and those sessions have no Resume until it can.
 
 Filters (`agent`, `folder`, `scripted`) are kept in the address. The folder filter narrows the
 answers in the browser; the machine isn't sent it. A session id, resume command or transcript
-path pasted into the search box searches for the bare id only, past the filters. When that
-session isn't listed the page says no more than that, and offers to claim it: only then is the
-machine asked to look outside the list, with the claim's checks and errors.
+path pasted into the search box searches for the bare id only, past the filters. Until a row for
+it shows, the page offers to claim it, also while the list is being read or when it can't be; it
+says no more than that the session isn't in the list. Only pressing **Resume** (or Enter, once
+the list is known not to have it) asks the machine to look outside the list, with the claim's
+checks and errors.
 
 `GET /api/local/hosts/:id/sessions` (`services/local-session-list-service.ts`) asks the
 daemon (`session-list`, `apps/cli/src/local/session-list.ts`) for one page. Like a claim it

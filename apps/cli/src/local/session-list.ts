@@ -547,6 +547,7 @@ export class SessionLister {
           lastActivityAt: new Date(e.mtimeMs).toISOString(),
           open: live?.open ?? false,
           ...(live ? { live: live.reason } : {}),
+          ...(live?.unknown ? { openUnknown: true } : {}),
           ...(e.edges.scripted ? { scripted: true } : {}),
         };
       }),

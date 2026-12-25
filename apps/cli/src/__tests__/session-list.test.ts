@@ -362,7 +362,24 @@ describe("open now", () => {
         throw new Error("no ps");
       },
     });
-    expect(unchecked.sessions[0].live).toMatch(/could not verify/);
+    expect(unchecked.sessions[0]).toMatchObject({
+      open: false,
+      openUnknown: true,
+      live: expect.stringMatching(/could not verify/),
+    });
+  });
+
+  it("marks every Codex session unchecked when lsof fails, and only those", async () => {
+    const m = machine();
+    m.claude(1, [m.repo]);
+    m.codex(2, [m.repo]);
+    m.codex(3, [m.repo]);
+    const { sessions } = await m.list({
+      openersOfAll: async () => {
+        throw new Error("lsof failed");
+      },
+    });
+    expect(sessions.map((s) => s.openUnknown)).toEqual([undefined, true, true]);
   });
 });
 

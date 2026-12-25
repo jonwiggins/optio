@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import type { LocalMachineSessionEntry, LocalMachineSessionsResponse } from "@optio/shared";
 
 const api = vi.hoisted(() => ({
@@ -11,25 +11,24 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/api-client", () => ({ api }));
 const push = vi.hoisted(() => vi.fn());
-// The address bar: `replace` moves it, and the view follows.
-const url = vi.hoisted(() => ({ search: "", listeners: new Set<() => void>() }));
+// The address bar, as Next follows it: `replaceState` moves it, `useSearchParams` hears.
 vi.mock("next/navigation", async () => {
   const { useMemo, useSyncExternalStore } = await import("react");
-  const router = {
-    push,
-    replace: (href: string) => {
-      url.search = href.split("?")[1] ?? "";
-      url.listeners.forEach((l) => l());
-    },
+  const listeners = new Set<() => void>();
+  const replace = window.history.replaceState.bind(window.history);
+  window.history.replaceState = (...args) => {
+    replace(...args);
+    listeners.forEach((l) => l());
   };
   const subscribe = (l: () => void) => {
-    url.listeners.add(l);
-    return () => url.listeners.delete(l);
+    listeners.add(l);
+    return () => listeners.delete(l);
   };
+  const router = { push };
   return {
     useRouter: () => router,
     useSearchParams: () => {
-      const search = useSyncExternalStore(subscribe, () => url.search);
+      const search = useSyncExternalStore(subscribe, () => window.location.search);
       return useMemo(() => new URLSearchParams(search), [search]);
     },
   };
@@ -87,12 +86,13 @@ const page = (
 const refusal = (details: string, error: string, session?: unknown) =>
   Object.assign(new Error(error), { details, body: { error, details, session } });
 
+const address = () => window.location.search.slice(1);
 const lastQuery = () => api.listMachineSessions.mock.lastCall![1];
 const search = (value: string) =>
   fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
 
 async function mount(hosts: unknown[] = [laptop], params = "view=machine") {
-  url.search = params;
+  window.history.replaceState(null, "", `/work?${params}`);
   api.listLocalHosts.mockResolvedValue({ hosts });
   const view = render(<MachineSessionsView />);
   await waitFor(() => expect(screen.queryByLabelText("Loading work")).toBeNull());
@@ -149,7 +149,80 @@ describe("what a machine can do", () => {
     expect(picker.value).toBe("h1");
     fireEvent.change(picker, { target: { value: "h2" } });
     await waitFor(() => expect(api.listMachineSessions.mock.lastCall![0]).toBe("h2"));
-    expect(url.search).toBe("view=machine&host=h2");
+    expect(address()).toBe("view=machine&host=h2");
+  });
+});
+
+describe("while the page is open", () => {
+  /** What the next poll of the machines answers. */
+  async function poll(hosts: unknown[] | Error) {
+    if (hosts instanceof Error) api.listLocalHosts.mockRejectedValue(hosts);
+    else api.listLocalHosts.mockResolvedValue({ hosts });
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+  }
+  beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => void vi.useRealTimers());
+
+  /** A refusal on the first session, with a search typed. */
+  async function refused() {
+    api.listMachineSessions.mockResolvedValue(page([session(1)]));
+    api.claimLocalSession.mockRejectedValue(refusal("session_live", "That still looks open"));
+    await mount();
+    search("session");
+    fireEvent.click(await screen.findByRole("button", { name: "Resume Session 1" }));
+    await screen.findByText("That still looks open");
+    await waitFor(() => expect(lastQuery().search).toBe("session"));
+  }
+  const kept = () => {
+    expect(screen.getByText("That still looks open")).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("session");
+    expect(api.listMachineSessions.mock.lastCall![0]).toBe("h1");
+  };
+
+  it("stays on its machine when another, sorted before it, comes online", async () => {
+    await refused();
+    await poll([desk, laptop]);
+    kept();
+    expect(screen.getByLabelText<HTMLSelectElement>("Machine").value).toBe("h1");
+  });
+
+  it("keeps the list, the search and a refusal while the machine is offline", async () => {
+    await refused();
+    const asked = api.listMachineSessions.mock.calls.length;
+    await poll([{ ...laptop, state: "offline", listSessions: false, claimSessions: false }]);
+    expect(screen.getByText(/laptop is offline/)).toBeTruthy();
+    kept();
+    await poll([laptop]);
+    expect(screen.queryByText(/laptop is offline/)).toBeNull();
+    kept();
+    expect(api.listMachineSessions).toHaveBeenCalledTimes(asked);
+  });
+
+  it("says the machines couldn't be loaded, not that there are none", async () => {
+    api.listLocalHosts.mockRejectedValue(new Error("502"));
+    window.history.replaceState(null, "", "/work?view=machine");
+    render(<MachineSessionsView />);
+    await screen.findByText("Couldn’t load your machines");
+    expect(screen.queryByText("No machine paired yet")).toBeNull();
+    await poll([laptop]);
+    expect(screen.getByRole("searchbox")).toBeTruthy();
+    await poll(new Error("502"));
+    expect(screen.getByRole("searchbox")).toBeTruthy();
+  });
+
+  it("keeps both of two filters changed at once", async () => {
+    await mount();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+      fireEvent.change(screen.getByLabelText("Folder"), { target: { value: SITE } });
+    });
+    expect(Object.fromEntries(new URLSearchParams(address()))).toEqual({
+      view: "machine",
+      agent: "codex",
+      folder: SITE,
+    });
+    expect(screen.getByLabelText<HTMLSelectElement>("Folder").value).toBe(SITE);
+    await waitFor(() => expect(lastQuery()).toMatchObject({ agent: "codex" }));
   });
 });
 
@@ -216,6 +289,48 @@ describe("the list", () => {
     expect(within(recent).getByRole("button", { name: /Can.t resume yet/ })).toBeTruthy();
   });
 
+  it("offers the move to a pod where a session can be moved, from a CLI that can", async () => {
+    api.listMachineSessions.mockResolvedValue(
+      page([
+        session(1),
+        session(2, { open: true, live: "Claude Code (pid 1) has this session open" }),
+        session(3, { live: "could not verify that this session has closed", openUnknown: true }),
+      ]),
+    );
+    await mount([{ ...laptop, exportSessions: true }]);
+    await screen.findByRole("button", { name: "Move Session 1 to a pod" });
+    expect(screen.getAllByRole("button", { name: /to a pod/ })).toHaveLength(1);
+    cleanup();
+    await mount();
+    await screen.findByRole("button", { name: "Resume Session 1" });
+    expect(screen.queryByRole("button", { name: /to a pod/ })).toBeNull();
+  });
+
+  it("says once that the machine couldn't check, with a retry and no Resume", async () => {
+    const live = "could not verify that this session has closed";
+    const unknown = { agent: "codex", live, openUnknown: true } as const;
+    api.listMachineSessions.mockResolvedValue(
+      page([
+        session(1),
+        session(2, unknown),
+        session(3, { ...unknown, work: { id: "t9", title: "Mine", state: "running" } }),
+        session(4, unknown),
+      ]),
+    );
+    await mount();
+    await screen.findByText(/laptop couldn't check which Codex sessions are open/);
+    expect(screen.queryByText(/could not verify|Can.t resume yet/)).toBeNull();
+    const row = screen.getByRole("listitem", { name: "Session 2" });
+    expect(within(row).queryByRole("button")).toBeNull();
+    // What isn't affected still works.
+    expect(screen.getByRole("button", { name: "Resume Session 1" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Session 3" })).toBeTruthy();
+    api.listMachineSessions.mockResolvedValue(page([session(2, { agent: "codex" })]));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("button", { name: "Resume Session 2" });
+    expect(screen.queryByText(/couldn't check/)).toBeNull();
+  });
+
   it("groups by day under headings, and names where each one ran", async () => {
     const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
     api.listMachineSessions.mockResolvedValue(
@@ -249,7 +364,7 @@ describe("the list", () => {
     await waitFor(() => expect(lastQuery()).toMatchObject({ includeScripted: true }));
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ agent: "codex" }));
-    expect(url.search).toContain("scripted=1&agent=codex");
+    expect(address()).toContain("scripted=1&agent=codex");
 
     api.listMachineSessions.mockResolvedValue(page([]));
     search("login");
@@ -257,7 +372,7 @@ describe("the list", () => {
     expect(lastQuery()).toMatchObject({ search: "login" });
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await screen.findByText("No sessions to continue");
-    expect(url.search).toBe("view=machine");
+    expect(address()).toBe("view=machine");
   });
 
   it("pages on past a page the machine had no time to fill", async () => {
@@ -345,7 +460,7 @@ describe("a pasted session", () => {
     await mount();
     search(command);
     const card = await screen.findByRole("region", { name: /^Claude Code session c1545b8e/ });
-    expect(within(card).getByText(/It isn't in the list/)).toBeTruthy();
+    expect(await within(card).findByText(/It isn't in the list/)).toBeTruthy();
     expect(screen.queryByText("No matching sessions")).toBeNull();
     expect(api.claimLocalSession).not.toHaveBeenCalled();
     api.claimLocalSession.mockRejectedValueOnce(
@@ -356,7 +471,10 @@ describe("a pasted session", () => {
     api.claimLocalSession.mockResolvedValue({ terminal: { id: "t1" }, reused: true });
     fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
-    expect(api.claimLocalSession).toHaveBeenLastCalledWith("h1", { key: command });
+    expect(api.claimLocalSession).toHaveBeenLastCalledWith("h1", {
+      key: id(7),
+      agent: "claude-code",
+    });
   });
 
   it("can share the folder it ran in, then resumes", async () => {
@@ -369,9 +487,65 @@ describe("a pasted session", () => {
       .mockResolvedValueOnce({ terminal: { id: "t3" }, reused: false });
     api.addLocalHostDir.mockResolvedValue({ host: laptop });
     fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Add /home/dev/new and resume" }));
+    const add = await screen.findByRole("button", { name: "Add /home/dev/new and resume" });
+    add.focus();
+    fireEvent.click(add);
+    // That button is gone; the focus isn't.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t3"));
     expect(api.addLocalHostDir).toHaveBeenCalledWith("h1", "/home/dev/new");
+  });
+
+  it("can be claimed when the list fails after it worked, with no leftover rows", async () => {
+    api.listMachineSessions.mockResolvedValueOnce(page([session(1)]));
+    await mount();
+    await screen.findByText("Session 1");
+    api.listMachineSessions.mockRejectedValue(new Error("The machine did not answer in time"));
+    search(command);
+    await screen.findByText(/The list couldn't be read/);
+    expect(screen.queryByText("Session 1")).toBeNull();
+    api.claimLocalSession.mockResolvedValue({ terminal: { id: "t1" }, reused: false });
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
+  });
+
+  it("can be claimed while the list is still being read", async () => {
+    await mount();
+    api.listMachineSessions.mockReturnValue(new Promise(() => {}));
+    search(command);
+    await screen.findByText(/Looking for it in the list/);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(api.claimLocalSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be claimed when the machine couldn't check what is open: the claim checks", async () => {
+    await mount();
+    const live = "could not verify that this session has closed";
+    api.listMachineSessions.mockResolvedValue(page([session(7, { live, openUnknown: true })]));
+    search(command);
+    api.claimLocalSession.mockRejectedValue(refusal("session_live", `It looks open: ${live}`));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume Session 7" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/could not verify/);
+    expect(screen.queryByText(/couldn't check/)).toBeNull();
+  });
+
+  it("is resumed by Enter when it isn't listed, and only then", async () => {
+    await mount();
+    const enter = () => fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+    api.claimLocalSession.mockResolvedValue({ terminal: { id: "t1" }, reused: false });
+    search("login");
+    enter();
+    await screen.findByText("No matching sessions");
+    api.listMachineSessions.mockResolvedValue(page([session(7)]));
+    search(id(7));
+    enter();
+    await screen.findByText("Session 7");
+    expect(api.claimLocalSession).not.toHaveBeenCalled();
+    api.listMachineSessions.mockResolvedValue(page([]));
+    search(id(8));
+    enter();
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/work/t1"));
+    expect(api.claimLocalSession.mock.calls).toEqual([["h1", { key: id(8), agent: undefined }]]);
   });
 
   it("works on a machine that can claim but not list, without asking it to list", async () => {

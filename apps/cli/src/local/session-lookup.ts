@@ -65,6 +65,8 @@ export interface LiveCheckOptions {
 export interface LiveState {
   open: boolean;
   reason: string;
+  /** The check itself failed, so whether it is open isn't known. */
+  unknown?: true;
 }
 
 export interface LookupOptions extends LiveCheckOptions {
@@ -329,6 +331,7 @@ export async function liveState(
   return checkLive(agent, sessionId, path, mtimeMs, opts).catch(() => ({
     open: false,
     reason: "could not verify that this session has closed",
+    unknown: true,
   }));
 }
 
@@ -424,7 +427,9 @@ function run(file: string, args: string[], partialExit1 = false): Promise<string
       args,
       { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (err, stdout, stderr) => {
-        // Only a clean lsof "no matches" exit is absence. Never trust partial
+        // Only a clean lsof "no matches" exit is absence. Its warnings, such as a
+        // network volume it can't stat, are about other files: `-w` turns them
+        // off, and an error about a file asked for still comes on stderr. Never trust partial
         // output after a timeout or a buffer overflow.
         // Asked about several files, lsof also exits 1 when some are not open.
         const absent =
@@ -448,7 +453,7 @@ export async function listProcesses(): Promise<ProcessInfo[]> {
 }
 
 async function openersOf(path: string): Promise<ProcessInfo[]> {
-  const out = await run("lsof", ["-t", "--", path]);
+  const out = await run("lsof", ["-w", "-t", "--", path]);
   if (!out.trim()) return [];
   const pids = out.trim().split("\n").map(Number);
   if (!pids.every((n) => Number.isInteger(n) && n > 0)) throw new Error("Unexpected lsof response");
@@ -459,7 +464,7 @@ async function openersOf(path: string): Promise<ProcessInfo[]> {
 export async function openersOfAll(paths: string[]): Promise<Map<string, number[]>> {
   const found = new Map<string, number[]>();
   if (!paths.length) return found;
-  const out = await run("lsof", ["-Fn", "--", ...paths], true);
+  const out = await run("lsof", ["-w", "-Fn", "--", ...paths], true);
   let pid = 0;
   for (const line of out.split("\n")) {
     if (line[0] === "p") pid = Number(line.slice(1));

@@ -1,5 +1,7 @@
 /** How "Continue a session" sorts a machine's sessions: by day, and by shared folder. */
 
+import { formatRelativeTime } from "@/lib/utils";
+
 const DAYS = ["Today", "Yesterday", "This week", "Earlier"] as const;
 type SessionDay = (typeof DAYS)[number];
 
@@ -12,6 +14,17 @@ export function sessionDay(at: string, now = new Date()): SessionDay {
   if (time >= daysAgo(1)) return "Yesterday";
   if (time >= daysAgo((now.getDay() + 6) % 7)) return "This week";
   return "Earlier";
+}
+
+/** Within its heading: how long ago for today, else the date, with the year when it isn't this one. */
+export function sessionTime(at: string, now = new Date()): string {
+  if (sessionDay(at, now) === "Today") return formatRelativeTime(at);
+  const date = new Date(at);
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() !== now.getFullYear() && { year: "numeric" }),
+  });
 }
 
 /** `sessions` under their headings, in order, without the empty ones. */

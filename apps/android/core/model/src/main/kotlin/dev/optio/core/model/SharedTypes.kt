@@ -2991,6 +2991,8 @@ data class LocalMachineSession(
     val open: Boolean,
     /** Why it can't be resumed yet (it is open, or was just written to). */
     val live: String? = null,
+    /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+    val openUnknown: Boolean? = null,
     /** A scripted run (`claude -p`, `codex exec`). */
     val scripted: Boolean? = null,
 )
@@ -3050,6 +3052,8 @@ data class LocalMachineSessionEntry(
     val open: Boolean,
     /** Why it can't be resumed yet (it is open, or was just written to). */
     val live: String? = null,
+    /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+    val openUnknown: Boolean? = null,
     /** A scripted run (`claude -p`, `codex exec`). */
     val scripted: Boolean? = null,
     val work: LocalMachineSessionWork? = null,

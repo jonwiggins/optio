@@ -83,6 +83,16 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
     await expect(open.getByText(/Codex \(pid 4242\) has this session open/)).toBeVisible();
     await expect(open.getByRole("button", { name: /Resume/ })).toHaveCount(0);
 
+    // A machine that can't check what is open says so once, and is asked again.
+    const before = { openUnknown: undefined, ...all[0] };
+    Object.assign(all[0], { open: false, live: "could not verify", openUnknown: true });
+    await main.getByRole("button", { name: "Refresh sessions" }).click();
+    await expect(main.getByText(/couldn't check which Codex sessions are open/)).toBeVisible();
+    await expect(open.getByRole("button")).toHaveCount(0);
+    Object.assign(all[0], before);
+    await main.getByRole("button", { name: "Retry" }).click();
+    await expect(open.getByRole("button", { name: "Open in another terminal" })).toBeVisible();
+
     // Filters are in the address, and the menu works from the keyboard.
     await main.getByLabel("More filters").focus();
     await page.keyboard.press("Enter");
@@ -112,7 +122,7 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
     expect(asked).toEqual([all[2].sessionId]);
     await searchbox.fill(`claude --resume ${randomUUID()}`);
     const miss = main.getByRole("region", { name: /^Claude Code session/ });
-    await miss.getByRole("button", { name: "Resume" }).click();
+    await searchbox.press("Enter");
     await expect(miss.getByRole("alert")).toContainText("found no such session");
 
     await searchbox.fill("login");
