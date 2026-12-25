@@ -28,11 +28,11 @@ import {
   PrReviewRunState,
   PrReviewState,
   type PresetImageId,
-  describeError,
   PR_REVIEW_OUTPUT_PATH,
   sanitizeJson,
   stripNul,
 } from "@optio/shared";
+import { describeError } from "../utils/log-errors.js";
 import { getAdapter, OPENCODE_PROVIDER_KEYS, PI_PROVIDER_KEYS } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
 import { prReviews, prReviewRuns, secrets } from "../db/schema.js";

@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { LdapSignInSettings } from "@optio/shared";
 import { ldapSearchGroups } from "./auth/ldap.js";
 import { qualifiedGroupParts } from "@optio/shared";
@@ -90,7 +91,7 @@ export async function searchSignInGroups(q: string, limit = MAX_LIMIT): Promise<
       for (const hit of hits)
         for (const group of qualifyGroups("ldap", s, [hit.name])) add(group, "ldap");
     } catch (err) {
-      ldapError = err instanceof Error ? err.message : String(err);
+      ldapError = errorMessage(err);
       logger.debug({ err }, "LDAP group search failed; answering the groups seen");
     }
   }

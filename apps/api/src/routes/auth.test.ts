@@ -286,7 +286,7 @@ describe("POST /api/auth/exchange-code", () => {
       payload: {},
     });
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 
   it("returns 400 for an invalid code", async () => {

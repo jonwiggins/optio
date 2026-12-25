@@ -8,6 +8,7 @@
  * value, since those can hold secrets.
  */
 
+import { errorMessage } from "../utils/log-errors.js";
 import { STSClient, GetCallerIdentityCommand } from "@aws-sdk/client-sts";
 import { SsrfError } from "@optio/shared/ssrf";
 import { guardedFetch, type OutboundOptions } from "../utils/outbound-url.js";
@@ -130,7 +131,7 @@ export async function httpHealthCheck(
     if (isTimeoutError(err)) {
       return { status: "error", message: `${shown} timed out after ${formatTimeout(timeoutMs)}` };
     }
-    const reason = err instanceof Error ? err.message : String(err);
+    const reason = errorMessage(err);
     return { status: "error", message: `${shown} failed: ${reason}` };
   }
 
@@ -178,7 +179,7 @@ export async function awsStsHealthCheck(
     return { status: "healthy", message: `Signed in as ${arn}${suffix}` };
   } catch (err) {
     const name = err instanceof Error && err.name ? err.name : "Error";
-    const raw = err instanceof Error ? err.message : String(err);
+    const raw = errorMessage(err);
     const message =
       raw.length > MAX_AWS_MESSAGE_LENGTH ? `${raw.slice(0, MAX_AWS_MESSAGE_LENGTH)}…` : raw;
     return { status: "error", message: `AWS STS: ${name}: ${message}` };

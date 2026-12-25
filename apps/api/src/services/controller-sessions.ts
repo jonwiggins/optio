@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -161,7 +162,7 @@ export async function sendControllerSessionMessage(
         err instanceof Error &&
         /Session is not active|Request ID|queue is full/.test(err.message)
       )
-        throw new ControllerError(409, err.message);
+        throw new ControllerError(409, errorMessage(err));
       throw err;
     }
     return { id, requestId, delivery: "queued", href: `/work/${id}` };
@@ -229,7 +230,7 @@ export async function controlControllerSession(
     try {
       resumed = await resumeTerminal(target.row);
     } catch (err) {
-      throw new ControllerError(409, err instanceof Error ? err.message : "Unable to resume");
+      throw new ControllerError(409, errorMessage(err, "Unable to resume"));
     }
     return {
       id,

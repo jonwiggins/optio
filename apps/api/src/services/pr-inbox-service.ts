@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { stripTrailingSlashes } from "@optio/shared";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import {
@@ -385,7 +386,7 @@ export async function getPrInbox(input: {
 }
 
 function describeError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorMessage(err);
   if (/401|bad credentials/i.test(msg)) return "Optio's token for this repository was rejected";
   if (/403|not accessible|rate limit/i.test(msg))
     return msg.includes("rate")
@@ -615,7 +616,7 @@ export async function runPrQuickAction(input: {
   } catch (err) {
     if (err instanceof PrQuickActionError) throw new PrInboxError(err.message, err.status);
     if (err instanceof PrInboxError) throw err;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     throw new PrInboxError(msg.length > 300 ? `${msg.slice(0, 300)}…` : msg, 502);
   } finally {
     invalidatePrInboxRepo(repo.repoUrl);

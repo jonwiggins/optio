@@ -4,6 +4,7 @@
  * mirrored into `config_sources` so it has an id, a status and a place in
  * Settings, read every interval by the sync worker, and applied.
  */
+import { errorMessage } from "../../utils/log-errors.js";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { ConfigApplyResult, ConfigSourceView, ConfigStatus } from "@optio/shared";
 import { db } from "../../db/client.js";
@@ -176,7 +177,7 @@ export async function syncEnvSource(
           priorErrors: read.errors,
         });
       } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
+        error = errorMessage(err);
         logger.error({ err, dir: source.path }, "config directory: sync failed");
         result = {
           dryRun,

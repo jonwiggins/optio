@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { agentTerminalEnabled } from "../services/agent-terminal.js";
 import {
   subagentHistoryParams,
@@ -393,7 +394,7 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ session: updated });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

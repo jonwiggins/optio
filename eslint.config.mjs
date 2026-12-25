@@ -3,6 +3,24 @@ import reactHooks from "eslint-plugin-react-hooks";
 
 // `pnpm lint` is a gate (CI's Lint step, check:push): it runs with --max-warnings 0, so every rule
 // here is effectively an error. Build output and generated files are ignored, not linted.
+const CAST_REQUEST = {
+  selector:
+    "TSAsExpression > MemberExpression[object.name='req'][property.name=/^(body|params|query)$/]",
+  message: "Validate request input with a Zod schema instead of casting with `as`.",
+};
+// The ways a caught error's own message gets copied; a failed query's holds the row it was writing.
+const RAW_ERROR_MESSAGE = [
+  "ConditionalExpression[test.operator='instanceof'][test.right.name='Error'] > MemberExpression.consequent[property.name='message']",
+  "MemberExpression[property.name='message'][object.type='TSAsExpression'][object.typeAnnotation.typeName.name='Error']",
+  "Property[key.name='err'] > MemberExpression.value[property.name='message']",
+  "CallExpression[callee.name='String'][arguments.0.name=/^(err|error)$/]",
+  "LogicalExpression[operator=/^(\\?\\?|\\|\\|)$/] > MemberExpression.left[object.name=/^(err|error|e)$/][property.name='message']",
+  "ImportDeclaration[source.value='@optio/shared'] > ImportSpecifier[imported.name='describeError']",
+].map((selector) => ({
+  selector,
+  message: "Use errorMessage, errorText or describeError (apps/api/src/utils/log-errors.ts).",
+}));
+
 export default tseslint.config(
   {
     ignores: [
@@ -64,14 +82,7 @@ export default tseslint.config(
           ],
         },
       ],
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "TSAsExpression > MemberExpression[object.name='req'][property.name=/^(body|params|query)$/]",
-          message: "Validate request input with a Zod schema instead of casting with `as`.",
-        },
-      ],
+      "no-restricted-syntax": ["error", CAST_REQUEST],
     },
   },
   {
@@ -104,6 +115,11 @@ export default tseslint.config(
       "@typescript-eslint/no-unnecessary-type-assertion": "error",
       "@typescript-eslint/no-for-in-array": "error",
     },
+  },
+  {
+    files: ["apps/api/src/**/*.ts"],
+    ignores: ["**/*.test.ts", "apps/api/src/test-utils/**", "apps/api/src/utils/log-errors.ts"],
+    rules: { "no-restricted-syntax": ["error", CAST_REQUEST, ...RAW_ERROR_MESSAGE] },
   },
   {
     // React: hooks called unconditionally, effects declaring what they read.

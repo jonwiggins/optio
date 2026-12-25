@@ -1,3 +1,4 @@
+import { errorText } from "../utils/log-errors.js";
 import { isPodNotFound } from "../utils/pod-status.js";
 /**
  * The verbs every agent pod pool shares, over the one pod table
@@ -437,7 +438,7 @@ export async function markPodProvisioning(podId: string): Promise<AgentPod | nul
 export async function markPodError(podId: string, err: unknown): Promise<void> {
   await db
     .update(agentPods)
-    .set({ state: "error", errorMessage: String(err), updatedAt: new Date() })
+    .set({ state: "error", errorMessage: errorText(err), updatedAt: new Date() })
     .where(and(eq(agentPods.id, podId), ne(agentPods.state, "terminating")));
 }
 

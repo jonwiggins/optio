@@ -22,6 +22,7 @@
  *
  * See docs/redis.md.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import fs from "node:fs";
 import type { ConnectionOptions } from "bullmq";
 import { Cluster, Redis, type ClusterNode, type ClusterOptions, type RedisOptions } from "ioredis";
@@ -292,7 +293,10 @@ export function clusterOptions(connectionName?: string): ClusterOptions {
  */
 function logErrors<T extends RedisClient>(client: T, name: string): T {
   client.on("error", (err: Error) => {
-    logger.warn({ err: err.message, client: name, mode }, "Redis client error (will reconnect)");
+    logger.warn(
+      { err: errorMessage(err), client: name, mode },
+      "Redis client error (will reconnect)",
+    );
   });
   return client;
 }

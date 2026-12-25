@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { logger } from "../../logger.js";
 import { buildMessage, isEmailAddress } from "./mime.js";
 import { smtpSend, type SmtpResult } from "./smtp.js";
@@ -84,14 +85,14 @@ export async function sendEmail(
   try {
     config = opts.config !== undefined ? opts.config : await smtpConfig();
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   }
   if (!config || !config.enabled) return { ok: false, error: "Email isn't set up on this Optio" };
   try {
     const r = await (override ?? smtpTransport).send(config, { ...email, to });
     return { ok: true, accepted: r.accepted, rejected: r.rejected, response: r.response };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = errorMessage(err);
     logger.warn({ to: to.length, host: config.host, error }, "notify: email not sent");
     return { ok: false, error };
   }

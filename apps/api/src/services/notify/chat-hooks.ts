@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { CHAT_FORMAT_IDS, detectChatFormat } from "@optio/shared";
@@ -393,7 +394,7 @@ export async function postToHook(row: ChatHookRow, msg: ChatMessage): Promise<Ch
   try {
     url = hookUrlOf(row);
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err), permanent: true };
+    return { ok: false, error: errorMessage(err), permanent: true };
   }
   const result = await postChat({ url, format: row.format }, msg);
   const now = new Date();

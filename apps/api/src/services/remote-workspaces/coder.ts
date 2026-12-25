@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { remoteWorkspacesEnabled } from "../remote-workspace-policy.js";
 /**
  * Coder (https://coder.com/docs/reference/api): a workspace made from a
@@ -147,7 +148,7 @@ export class CoderClient {
         },
       });
     } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
+      const why = errorMessage(err);
       throw new RemoteWorkspaceError(`Couldn't reach Coder at ${hostOf(this.base)}: ${why}`, 502);
     }
     if (!res.ok) {

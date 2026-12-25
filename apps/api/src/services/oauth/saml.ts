@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { X509Certificate } from "node:crypto";
 import type { CacheItem, CacheProvider, Profile, SAML } from "@node-saml/node-saml";
 import type { SamlSettings } from "@optio/shared";
@@ -105,7 +106,7 @@ async function parseXml(xml: string) {
     }
     if (doc.documentElement) return doc;
   } catch (err) {
-    problem ??= err instanceof Error ? err.message : String(err);
+    problem ??= errorMessage(err);
   }
   throw new Error(problem ?? "empty document");
 }

@@ -5,6 +5,7 @@ import * as sharedDirService from "../services/shared-directory-service.js";
 import { ErrorResponseSchema, IdParamsSchema } from "../schemas/common.js";
 import { SharedDirectorySchema } from "../schemas/integration.js";
 import { requireRole } from "../plugins/auth.js";
+import { errorMessage } from "../utils/log-errors.js";
 
 const dirIdParamsSchema = z
   .object({
@@ -147,8 +148,9 @@ export async function sharedDirectoryRoutes(rawApp: FastifyInstance) {
             error: `A shared directory named '${input.name}' already exists for this repo`,
           });
         }
-        if (e?.message?.includes("total cache size")) {
-          return reply.status(400).send({ error: e.message });
+        const message = errorMessage(err);
+        if (message.includes("total cache size")) {
+          return reply.status(400).send({ error: message });
         }
         throw err;
       }

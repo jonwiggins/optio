@@ -39,6 +39,7 @@
  *
  * What a run's exit means is the workers' business, as before.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
@@ -718,7 +719,7 @@ export async function onStreamError(
 
 /** The error a run is failed with once attach jobs failed it too often. */
 export function attachFailedMessage(err: unknown): string {
-  const detail = err instanceof Error ? err.message : String(err);
+  const detail = errorMessage(err);
   return `Attaching to the run failed ${MAX_ATTACH_FAILURES} times in a row; last error: ${detail}`;
 }
 

@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -187,7 +188,7 @@ export async function ticketRoundTripRoutes(rawApp: FastifyInstance) {
       try {
         reply.send(await found.rt.statuses(config));
       } catch (err) {
-        reply.status(502).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(502).send({ error: errorMessage(err) });
       }
     },
   );
@@ -248,7 +249,7 @@ export async function ticketRoundTripRoutes(rawApp: FastifyInstance) {
         reply.send({
           ok: false,
           issueKey,
-          error: err instanceof Error ? err.message : String(err),
+          error: errorMessage(err),
         });
       }
     },

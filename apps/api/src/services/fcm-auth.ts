@@ -6,6 +6,7 @@
  * share one exchange, and a failed exchange is remembered briefly so a broken
  * key doesn't turn every push into a token request.
  */
+import { errorMessage, errorText } from "../utils/log-errors.js";
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -173,10 +174,7 @@ export class GoogleAccessTokenProvider {
           signal: AbortSignal.timeout(this.opts.requestTimeoutMs ?? 10_000),
         });
       } catch (err) {
-        throw new TokenExchangeError(
-          `token endpoint unreachable: ${err instanceof Error ? err.message : String(err)}`,
-          0,
-        );
+        throw new TokenExchangeError(`token endpoint unreachable: ${errorMessage(err)}`, 0);
       }
       const body = (await res.json().catch(() => ({}))) as {
         access_token?: string;
@@ -201,7 +199,7 @@ export class GoogleAccessTokenProvider {
       return body.access_token;
     } catch (err) {
       const error =
-        err instanceof TokenExchangeError ? err : new TokenExchangeError(String(err), 0);
+        err instanceof TokenExchangeError ? err : new TokenExchangeError(errorText(err), 0);
       this.failure = { error, until: this.now().getTime() + TOKEN_FAILURE_BACKOFF_MS };
       throw error;
     }
