@@ -304,6 +304,9 @@ async function main() {
   enableLocalCluster();
   const { recoverSessionTurns } = await import("./services/session-turn-service.js");
   await recoverSessionTurns();
+  const { recoverSessionMoves } = await import("./services/session-move-service.js");
+  // Not awaited: it may have to reach pods that don't answer.
+  void recoverSessionMoves().catch((err) => logger.warn({ err }, "session move recovery failed"));
   // Runs in flight are left alone: their agents keep going in their pods
   // under the run protocol, and the attach sweep re-attaches them to
   // whichever instance is up (docs/plans/scale-out.md §2).

@@ -1,6 +1,7 @@
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 import { TASK_BRANCH_PREFIX } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
+import { ConversationMeter, type ConversationUsage } from "./conversation-usage.js";
 import { firstPrMatch, parseAllLines } from "./types.js";
 
 export class ClaudeCodeAdapter implements AgentAdapter {
@@ -118,7 +119,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return parseAllLines(this.createResultParser(), exitCode, logs);
   }
 
-  createResultParser(): AgentResultParser {
+  createResultParser(recorded?: ConversationUsage | null): AgentResultParser {
     // Match both GitHub PR URLs and GitLab MR URLs (web URLs only, not API URLs)
     const pr = firstPrMatch(
       /^https:\/\/(?![\w.-]+\/api\/)[^\s"]+\/(?:pull\/\d+|-\/merge_requests\/\d+)/,
@@ -149,6 +150,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     let lastResultSubtype: string | undefined;
     // Cumulative cost reported by the most recent result event (last wins).
     let lastResultCostUsd: number | undefined;
+    // A resumed conversation's results hold its whole cost.
+    const meter = new ConversationMeter(recorded);
+    const total = () => {
+      const costUsd = lastResultCostUsd ?? costFromRegex;
+      return costUsd === undefined ? undefined : { costUsd };
+    };
     // Synthetic assistant text Claude Code emits when an API call fails
     // ("API Error: ..."). Only used as a failure signal when the run never
     // produced a result event (i.e. the error was terminal, not recovered).
@@ -162,6 +169,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       }
       try {
         const event = JSON.parse(line);
+
+        if (event.type === "optio.prior-usage") {
+          if (event.totalCostUSD > 0) meter.prior({ costUsd: event.totalCostUSD });
+          return;
+        }
+        meter.output(
+          event.type === "system" && event.subtype === "init" ? event.session_id : undefined,
+        );
 
         // Extract model from system init event
         if (event.type === "system" && event.subtype === "init" && event.model && !model) {
@@ -261,10 +276,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         summary = "Agent completed successfully";
       }
 
+      const spent = total();
+
       return {
         success,
         prUrl: pr.value?.[0],
-        costUsd: lastResultCostUsd ?? costFromRegex,
+        costUsd: spent && meter.own(spent).costUsd,
         costBasis: "reported",
         cacheReadTokens,
         cacheWriteTokens,
@@ -276,6 +293,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       };
     };
 
-    return { push, finish };
+    return { push, finish, conversation: () => meter.conversation(total()) };
   }
 }

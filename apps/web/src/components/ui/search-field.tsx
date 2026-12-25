@@ -34,6 +34,7 @@ export function SearchField({
   className,
   inputClassName,
   autoFocus,
+  onEnter,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -46,6 +47,7 @@ export function SearchField({
   /** Extra classes on the `<input>` (background, radius). */
   inputClassName?: string;
   autoFocus?: boolean;
+  onEnter?: () => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   const s = SIZES[size];
@@ -66,6 +68,9 @@ export function SearchField({
         value={value}
         autoFocus={autoFocus}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) onEnter?.();
+        }}
         className={inputClass({
           size,
           className: cn(

@@ -104,15 +104,16 @@ import { localDaemonWs } from "./ws/local-daemon.js";
 import { localTerminalStreamWs } from "./ws/local-terminal-stream.js";
 import authPlugin, { SESSION_COOKIE_NAME } from "./plugins/auth.js";
 import { httpMetricsPlugin } from "./plugins/http-metrics.js";
+import { serializeError } from "./utils/log-errors.js";
 import { rateLimitExempt, trustProxySetting } from "./utils/trust-proxy.js";
 
-const loggerConfig =
-  process.env.NODE_ENV !== "production"
-    ? {
-        level: process.env.LOG_LEVEL ?? "info",
-        transport: { target: "pino-pretty", options: { colorize: true } },
-      }
-    : { level: process.env.LOG_LEVEL ?? "info" };
+const loggerConfig = {
+  level: process.env.LOG_LEVEL ?? "info",
+  serializers: { err: serializeError },
+  ...(process.env.NODE_ENV !== "production"
+    ? { transport: { target: "pino-pretty", options: { colorize: true } } }
+    : {}),
+};
 
 /** The web app's HSTS value (apps/web/next.config.ts), sent by both on one host. */
 const HSTS_HEADER_VALUE = "max-age=31536000; includeSubDomains; preload";

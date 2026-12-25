@@ -1,3 +1,5 @@
+import type { SessionMovedFrom } from "./local.js";
+
 export enum InteractiveSessionState {
   ACTIVE = "active",
   ENDED = "ended",
@@ -14,6 +16,8 @@ export interface InteractiveSession {
   state: InteractiveSessionState;
   podId: string | null;
   costUsd: string | null;
+  /** Set when the session was moved here from a machine. */
+  movedFrom?: SessionMovedFrom | null;
   createdAt: string;
   endedAt: string | null;
 }

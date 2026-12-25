@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLAIM_SESSION_ID_RE, parseSessionKey } from "./claim-session.js";
+import { CLAIM_SESSION_ID_RE, agentNames, parseSessionKey } from "./claim-session.js";
 
 const CLAUDE_ID = "8672b843-21cc-417c-b448-d94edc82df7d";
 const CODEX_ID = "01a2678a-cf0b-7f40-a927-7eb53fd4b797";
@@ -48,5 +48,14 @@ describe("parseSessionKey", () => {
     expect(parsed?.sessionId).toBe(CLAUDE_ID);
     expect(CLAIM_SESSION_ID_RE.test(parsed!.sessionId)).toBe(true);
     expect(CLAIM_SESSION_ID_RE.test(`${CLAUDE_ID};`)).toBe(false);
+  });
+});
+
+describe("agentNames", () => {
+  it("names each agent once", () => {
+    expect(agentNames([{ agent: "codex" }, { agent: "codex" }])).toBe("Codex");
+    expect(agentNames([{ agent: "codex" }, { agent: "claude-code" }])).toBe(
+      "Claude Code and Codex",
+    );
   });
 });

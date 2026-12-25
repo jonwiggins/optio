@@ -996,6 +996,18 @@ export class GitLabPlatform implements GitPlatform {
       type: item.type === "tree" ? "dir" : "file",
     }));
   }
+  async hasBranch(ri: RepoIdentifier, branch: string): Promise<boolean> {
+    try {
+      await this.fetchJson(this.url(ri, `/repository/branches/${encodeURIComponent(branch)}`), {
+        headers: this.headers(),
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof GitLabApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
   async listBranches(
     ri: RepoIdentifier,
     opts?: { search?: string; perPage?: number },

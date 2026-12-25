@@ -123,7 +123,12 @@ export function planCommandRun(script) {
  */
 export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessionId }) {
   const haystack = collectDirectiveHaystack(script, prompt);
-  const sid = sessionId ?? randomUUID();
+  // `claude --resume <id>` goes on in the same session, unless
+  // [[mock:other-session]] plays a CLI that starts another one.
+  const resumed = directive(haystack, "other-session")
+    ? null
+    : script.match(/\s--resume\W{1,6}([0-9a-f-]{36})/)?.[1];
+  const sid = resumed ?? sessionId ?? randomUUID();
   if (directive(haystack, "silent")) return { kind: "silent", sessionId: sid };
 
   const init = { type: "system", subtype: "init", session_id: sid, model: "fake-model", tools: [] };
@@ -265,9 +270,14 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     session_id: sid,
   });
 
+  // [[mock:prior:X]] → a resumed conversation that had already cost $X, as the
+  // script prints it before the CLI (apps/api/src/utils/prior-usage.ts).
+  const prior = script.includes("optio.prior-usage") ? directiveArg(haystack, "prior") : null;
+
   return {
     kind: "play",
     sessionId: sid,
+    prior: prior && { type: "optio.prior-usage", totalCostUSD: Number(prior) },
     init,
     hang,
     sleepMs,

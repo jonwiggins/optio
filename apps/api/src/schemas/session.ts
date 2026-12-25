@@ -23,6 +23,28 @@ export const InteractiveSessionSchema = z
     podId: z.string().nullable().describe("Pod ID backing this session"),
     costUsd: z.string().nullable().describe("Aggregate cost in USD (decimal string)"),
     workspaceId: z.string().nullable(),
+    movedFrom: z
+      .object({
+        hostId: z.string(),
+        hostName: z.string(),
+        agent: z.enum(["claude-code", "codex"]),
+        sessionId: z.string().describe("The agent CLI's own session id"),
+        dir: z.string(),
+        state: z.enum(["copying", "ready", "lost", "failed"]),
+        copyId: z.string(),
+        again: z.boolean().optional(),
+        size: z.number().optional().describe("The transcript's size in bytes when copied"),
+        error: z.string().optional(),
+        machineBranch: z.string().nullable(),
+        machineCommit: z.string().nullable(),
+        dirty: z.boolean().nullable(),
+        unpushedCommits: z.number().nullable(),
+        commit: z.string().nullable().optional().describe("The commit the pod checked out"),
+        continued: z.boolean().optional(),
+      })
+      .nullable()
+      .optional()
+      .describe("The machine's session this one continues"),
     createdAt: z.date(),
     endedAt: z.date().nullable(),
   })

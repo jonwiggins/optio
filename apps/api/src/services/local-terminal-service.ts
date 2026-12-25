@@ -27,7 +27,7 @@ import {
   codexQuestions,
   collectWorkLinks,
   dedupeWorkLinks,
-  stripNul,
+  clipText,
   type WorkLink,
   type LocalTranscriptEntry,
   type LocalTranscriptKind,
@@ -1318,15 +1318,11 @@ export function sanitizeTranscriptEntries(input: unknown): LocalTranscriptEntry[
       source: TRANSCRIPT_SOURCES.has(e.source as LocalTranscriptSource)
         ? (e.source as LocalTranscriptSource)
         : null,
-      // A NUL in the text would fail the whole batch's insert (Postgres text
-      // cannot hold one): it reads as U+FFFD instead.
-      text: stripNul(e.text.slice(0, LOCAL_TRANSCRIPT_TEXT_MAX)),
-      detail:
-        typeof e.detail === "string"
-          ? stripNul(e.detail.slice(0, LOCAL_TRANSCRIPT_DETAIL_MAX))
-          : null,
-      toolName: typeof e.toolName === "string" ? e.toolName.slice(0, 100) : null,
-      toolUseId: typeof e.toolUseId === "string" ? e.toolUseId.slice(0, 200) : null,
+      // One character Postgres refuses would fail the whole batch's insert.
+      text: clipText(e.text, LOCAL_TRANSCRIPT_TEXT_MAX),
+      detail: typeof e.detail === "string" ? clipText(e.detail, LOCAL_TRANSCRIPT_DETAIL_MAX) : null,
+      toolName: typeof e.toolName === "string" ? clipText(e.toolName, 100) : null,
+      toolUseId: typeof e.toolUseId === "string" ? clipText(e.toolUseId, 200) : null,
       isError: e.isError === true,
       at: at && !isNaN(at.getTime()) ? at.toISOString() : null,
     });

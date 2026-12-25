@@ -160,6 +160,11 @@ async function playCommand() {
 }
 
 async function playAgent() {
+  if (tape.ended) {
+    emitRaw(tape.ended);
+    finish(1);
+    return;
+  }
   const script = tape.script ?? "";
   const specEnv = tape.specEnv ?? {};
   let echoStdin = false;
@@ -214,6 +219,7 @@ async function playAgent() {
   }
   echoStdin = plan.echoStdin;
 
+  if (plan.prior) emitRaw(JSON.stringify(plan.prior));
   emit(plan.init);
 
   for (let i = 1; i <= (plan.ticks?.count ?? 0); i++) {

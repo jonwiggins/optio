@@ -20,6 +20,7 @@ import { servePairing } from "./daemon.js";
 interface DaemonOptions {
   connection: PairOptions;
   remoteDirs?: boolean;
+  sessionTitles?: boolean;
   dirs?: string[];
   name?: string;
   pairing?: string;
@@ -38,6 +39,7 @@ export interface Connection {
   dirs?: string[];
   name?: string;
   remoteDirs: boolean;
+  sessionTitles: boolean;
 }
 
 interface OwnerPage {
@@ -123,7 +125,12 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
       await pairServer(
         opts.pairing ?? "default",
         opts.connection,
-        { execute: true, remoteDirs: opts.remoteDirs !== false, refreshClaude: false },
+        {
+          execute: true,
+          remoteDirs: opts.remoteDirs !== false,
+          refreshClaude: false,
+          sessionTitles: opts.sessionTitles !== false,
+        },
         "first",
       );
     }
@@ -175,6 +182,7 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
           dirs: scoped?.id === pair.id ? opts.dirs : undefined,
           name: scoped?.id === pair.id ? opts.name : undefined,
           remoteDirs: opts.remoteDirs !== false,
+          sessionTitles: opts.sessionTitles !== false,
           current: () => {
             try {
               return read().find((p) => p.id === pair.id);

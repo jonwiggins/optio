@@ -25,6 +25,7 @@ import {
 } from "./pooled-agent-command.js";
 import { buildPooledStartScript } from "../utils/pod-env.js";
 import { runHome } from "../utils/harness-config.js";
+import { readRunStderr } from "./run-attachment.js";
 import { getEventParser } from "./event-parsers.js";
 import {
   claimSessionTurn,
@@ -41,8 +42,20 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
-import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
+import {
+  assistantInstructions,
+  buildMovedSessionPrompt,
+  buildSessionPrompt,
+} from "./session-prompt.js";
+import {
+  markMoveContinued,
+  markMoveLost,
+  sessionCwd,
+  settledMove,
+} from "./session-move-service.js";
+import { TRANSCRIPT_LOST } from "../utils/session-transcript.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -140,6 +153,7 @@ async function runHarnessSessionTurn(
   };
   let blocked: "error" | "credentials" | undefined;
   let podId: string | undefined;
+  let copyId: string | undefined;
   let stopWatch: (() => void) | undefined;
   let stopRun: (() => Promise<void>) | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -182,8 +196,19 @@ async function runHarnessSessionTurn(
     });
     if (hold) throw new Error(hold);
     const runtime = session.agentRuntime!;
-    const history = await listSessionChatEvents(sessionId, { limit: 1000 });
-    const fullPrompt = buildSessionPrompt(session, history, prompt);
+    if (session.movedFrom) {
+      broadcastSessionChat(sessionId, { type: "status", status: "thinking", provisioning: true });
+      session = await settledMove(session, () => turnShouldStop(turnId));
+    }
+    const { movedFrom } = session;
+    copyId = movedFrom?.copyId;
+    const fullPrompt = movedFrom
+      ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt)
+      : buildSessionPrompt(
+          session,
+          await listSessionChatEvents(sessionId, { limit: 1000 }),
+          prompt,
+        );
     await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
     broadcastSessionChat(sessionId, {
       type: "status",
@@ -235,7 +260,13 @@ async function runHarnessSessionTurn(
       : (repo?.maxTurnsCoding ?? DEFAULT_MAX_TURNS_CODING);
     const command = native
       ? agentTerminalCommand(runtime, env, turnId, maxTurns)
-      : buildPooledAgentCommand(runtime, env, { maxTurns, label: "interactive session" });
+      : buildPooledAgentCommand(runtime, env, {
+          maxTurns,
+          label: "interactive session",
+          ...(movedFrom
+            ? { resume: { sessionId: movedFrom.sessionId, cwd: sessionCwd(session) } }
+            : {}),
+        });
     const runDir = runHome(turnId).podDir;
     const initialStdin =
       (!native && runtime === "claude-code" ? buildInitialClaudeStreamMessage(fullPrompt) : "") +
@@ -286,11 +317,33 @@ async function runHarnessSessionTurn(
       ? terminalReader(publishTerminal, (event) => emitOutput(event))
       : undefined;
     const parse = getEventParser(runtime);
-    const usage = getAdapter(runtime).createResultParser();
+    const usage = getAdapter(runtime).createResultParser(
+      movedFrom ? session.conversationUsage : null,
+    );
     let buffer = "";
+    let resumed = !movedFrom;
+    let measured = false;
     const line = async (value: string) => {
       if (terminal) return terminal.line(value);
+      if (movedFrom && !resumed) {
+        const id = announcedSession(value);
+        // A CLI that starts another conversation must not pass for this one.
+        if (id !== undefined && id !== movedFrom.sessionId)
+          throw new UnusableTranscript(runtime, movedFrom.hostName);
+        resumed = id !== undefined;
+        // Claude Code can't read it: a result, and no conversation before it.
+        if (value.startsWith('{"type":"result"') && !value.includes(TRANSCRIPT_LOST))
+          throw new UnusableTranscript(runtime, movedFrom.hostName);
+      }
       if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
+      if (movedFrom && resumed && !measured) {
+        // From here a turn that never reports is still counted by the next.
+        measured = true;
+        await db
+          .update(interactiveSessions)
+          .set({ conversationUsage: usage.conversation?.() })
+          .where(eq(interactiveSessions.id, sessionId));
+      }
       for (const entry of parse(value, sessionId).entries) {
         if (entry.metadata?.subagent) {
           await emitOutput({
@@ -326,26 +379,44 @@ async function runHarnessSessionTurn(
       buffer += decoder.decode();
       if (buffer) await line(buffer);
       const exit = await attached.exit;
+      if (
+        movedFrom &&
+        !resumed &&
+        runtime === "codex" &&
+        unreadableRollout(await readRunStderr(rt, handle, runDir))
+      )
+        throw new UnusableTranscript(runtime, movedFrom.hostName);
       const result = (terminal ?? usage).finish(exit.kind === "exited" ? exit.code : 1);
       const { recordSessionUsage } = await import("../ws/session-chat.js");
-      await recordSessionUsage(turnId, sessionId, result);
+      await recordSessionUsage(
+        turnId,
+        sessionId,
+        result,
+        movedFrom && !terminal ? usage.conversation?.() : undefined,
+      );
       completed =
         exit.kind === "exited" &&
         exit.code === 0 &&
         result.success &&
+        resumed &&
         (!native || !(await turnShouldStop(turnId)));
+      if (movedFrom && !resumed && result.error === TRANSCRIPT_LOST)
+        await markMoveLost(sessionId, movedFrom.copyId, TRANSCRIPT_LOST);
       if (!completed)
         throw new Error(
           result.error ||
             `The ${runtime} session stopped. Check its credentials in Settings and its session history before retrying.`,
         );
+      if (movedFrom && !movedFrom.continued) await markMoveContinued(sessionId, movedFrom.copyId);
     } finally {
       attached.close();
     }
   } catch (err) {
     await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
-    const message = err instanceof Error ? err.message : "Session failed";
+    const message = errorMessage(err, "Session failed");
+    if (err instanceof UnusableTranscript && copyId)
+      await markMoveLost(sessionId, copyId, message).catch(() => {});
     blocked =
       /Secret not found|no .* secret found|auth failed|credential .*removed|missing (?:api key|credential)/i.test(
         message,
@@ -372,4 +443,40 @@ async function runHarnessSessionTurn(
       recoverStart: !completed && sessionId === requestId,
     });
   }
+}
+
+class UnusableTranscript extends Error {
+  constructor(runtime: string, hostName: string) {
+    super(
+      `${runtime === "codex" ? "Codex" : "Claude Code"} could not go on with the copied conversation. It may be damaged, or forked from another one. Copy it again, or continue it on ${hostName}.`,
+    );
+  }
+}
+
+/**
+ * Codex says so on stderr alone, and never starts the thread: `Error:
+ * thread/resume: thread/resume failed: failed to read thread: … rollout at …
+ * is empty`. A sign-in or network failure comes after `thread.started`.
+ */
+function unreadableRollout(stderr: string): boolean {
+  return stderr
+    .split("\n")
+    .some(
+      (line) =>
+        line.includes("thread/resume failed") &&
+        /rollout|failed to read (?:thread|session)/.test(line),
+    );
+}
+
+/** The CLI's own id for its conversation, from the event that announces it. */
+function announcedSession(line: string): string | undefined {
+  if (!/"(?:session_id|thread_id)"/.test(line)) return undefined;
+  try {
+    const event = JSON.parse(line) as Record<string, unknown>;
+    if (event.type === "system" && event.subtype === "init") return String(event.session_id);
+    if (event.type === "thread.started") return String(event.thread_id);
+  } catch {
+    // Not an event.
+  }
+  return undefined;
 }

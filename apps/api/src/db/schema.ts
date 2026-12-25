@@ -20,10 +20,12 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { ConversationUsage } from "@optio/agent-adapters";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
   AgentPolicy,
   ConfigApplyResult,
+  SessionMovedFrom,
   WorkLink,
   ConnectionHealthCheck,
   WorkDefinitionKind,
@@ -162,6 +164,9 @@ function runColumns() {
     agentType: text("agent_type").notNull(),
     containerId: text("container_id"),
     sessionId: text("session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     // Only set for coding tasks (taskType="coding"): the PR this task
     // opened. External pr_review tasks reference a PR via review_drafts
     // instead — do NOT write prUrl/prNumber for them, or the reconciler
@@ -724,12 +729,17 @@ export const interactiveSessions = pgTable(
     // pass `--resume <id>` so the chat is one conversation across WS connects.
     links: jsonb("links").$type<WorkLink[]>().notNull().default([]),
     agentSessionId: text("agent_session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     agentRuntime: text("agent_runtime"),
     agentOptions: jsonb("agent_options").$type<Record<string, string | boolean>>(),
     initialPrompt: text("initial_prompt").notNull().default(""),
     settings: jsonb("settings").$type<WorkSettings>(),
     assistant: boolean("assistant").notNull().default(false),
     assistantDefault: boolean("assistant_default").notNull().default(false),
+    // The machine's session this one continues (session-move-service.ts).
+    movedFrom: jsonb("moved_from").$type<SessionMovedFrom>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
@@ -738,6 +748,10 @@ export const interactiveSessions = pgTable(
     index("interactive_sessions_state_idx").on(table.state),
     index("interactive_sessions_user_id_idx").on(table.userId),
     index("interactive_sessions_workspace_id_idx").on(table.workspaceId),
+    // One open copy of a machine's session at a time.
+    uniqueIndex("interactive_sessions_moved_from_key")
+      .on(sql`(${table.movedFrom}->>'hostId')`, sql`(${table.movedFrom}->>'sessionId')`)
+      .where(sql`${table.movedFrom} IS NOT NULL AND ${table.state} = 'active'`),
     uniqueIndex("interactive_sessions_assistant_owner_key")
       .on(
         sql`COALESCE(${table.workspaceId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
@@ -1839,6 +1853,9 @@ export const prReviewRuns = pgTable(
     state: prReviewRunStateEnum("state").notNull().default("queued"),
     prompt: text("prompt"),
     sessionId: text("session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     resumeSessionId: text("resume_session_id"),
     containerId: text("container_id"),
     podId: uuid("pod_id"),

@@ -16,7 +16,7 @@ import type {
 import type { ApiClient } from "../api/client.js";
 import { CLI_VERSION } from "../version.js";
 import { claudeHookSettingsPath } from "../config/paths.js";
-import { audit, editPairing, setStatus } from "../config/pairings.js";
+import { audit, editPairing, setStatus, titlesCommand } from "../config/pairings.js";
 import { verifiedClient, challenge, verifyIdentity, IdentityError } from "./pairing.js";
 import type { Connection } from "./supervisor.js";
 import { dim, green, red, yellow } from "../output/colors.js";
@@ -37,6 +37,8 @@ import { CodexSessionFinder } from "./codex-sessions.js";
 import { codexThreadIdFromPath } from "./codex-transcript.js";
 import { readSessionTranscript } from "./transcript-backfill.js";
 import { lookupSession } from "./session-lookup.js";
+import { machineSessions } from "./session-list.js";
+import { SessionExporter } from "./session-export.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
 import { freshCodexCredentials, hasCodexCredentials } from "./codex-credentials.js";
@@ -81,7 +83,11 @@ export async function servePairing(opts: Connection): Promise<void> {
   let ws: WebSocket | null = null;
   let wake: (() => void) | undefined;
   let backoff = BACKOFF_INITIAL_MS;
-  const grants = () => ({ ...pair.grants, remoteDirs: pair.grants.remoteDirs && opts.remoteDirs });
+  const grants = () => ({
+    ...pair.grants,
+    remoteDirs: pair.grants.remoteDirs && opts.remoteDirs,
+    sessionTitles: pair.grants.sessionTitles === true && opts.sessionTitles,
+  });
   const active = () => !shuttingDown && !pair.paused && opts.current()?.revision === pair.revision;
   const connected = (socket: WebSocket) =>
     socket === ws && verified && socket.readyState === WebSocket.OPEN && active();
@@ -286,6 +292,11 @@ export async function servePairing(opts: Connection): Promise<void> {
     onStatus: (line) => status(JSON.stringify(line)),
   });
 
+  const exporter = new SessionExporter({
+    allowedDirs: () => allowedDirs().map((d) => d.path),
+    available: (id) => owners.available(owner, id),
+  });
+
   // Agent session ids already reported, so each terminal sends its id once.
   const reportedSessions = new Map<string, string>();
   const reportSession = (terminalId: string, agentSessionId: string) => {
@@ -434,6 +445,17 @@ export async function servePairing(opts: Connection): Promise<void> {
             code: "not_found",
           });
           break;
+        case "session-list":
+          sendRaw({ type: "session-list-result", requestId: msg.requestId, error });
+          break;
+        case "session-export":
+          sendRaw({
+            type: "session-export-result",
+            requestId: msg.requestId,
+            error,
+            code: "not_found",
+          });
+          break;
         case "transcript-request":
           sendRaw({
             type: "transcript-backfill",
@@ -500,6 +522,10 @@ export async function servePairing(opts: Connection): Promise<void> {
         return answerLimitsRefresh(msg.requestId, valid);
       case "session-lookup":
         return answerSessionLookup(msg, valid);
+      case "session-list":
+        return answerSessionList(msg, valid);
+      case "session-export":
+        return answerSessionExport(msg, valid);
       case "pong":
         return;
     }
@@ -544,6 +570,74 @@ export async function servePairing(opts: Connection): Promise<void> {
         code: "not_found",
       });
     }
+  }
+
+  /**
+   * Optio asked which Claude Code and Codex sessions are on this machine
+   * (see session-list.ts): read-only, only those that ran in shared folders,
+   * and none that belongs to another pairing. Titles only if allowed here.
+   */
+  async function answerSessionList(
+    msg: Extract<LocalServerMessage, { type: "session-list" }>,
+    valid: () => boolean,
+  ): Promise<void> {
+    const { requestId } = msg;
+    try {
+      const query = msg.query ?? {};
+      const titles = grants().sessionTitles;
+      const dirs = allowedDirs().map((d) => d.path);
+      const page = await machineSessions.list({
+        search: typeof query.search === "string" ? query.search : undefined,
+        agent: query.agent === "claude-code" || query.agent === "codex" ? query.agent : undefined,
+        includeScripted: query.includeScripted === true,
+        cursor: typeof query.cursor === "string" ? query.cursor : undefined,
+        limit: Number.isFinite(query.limit) ? query.limit : undefined,
+        titles,
+        allowedDirs: dirs,
+        available: (id) => owners.available(owner, id),
+        active: valid,
+      });
+      if (!valid()) return;
+      // Folders or titles withdrawn, or a session taken by another pairing, while it was
+      // reading: this page may say too much.
+      const now = allowedDirs().map((d) => d.path);
+      if (
+        titles !== grants().sessionTitles ||
+        dirs.some((d) => !now.includes(d)) ||
+        page.sessions.some((s) => !owners.available(owner, s.sessionId))
+      )
+        throw new Error("Settings changed");
+      sendRaw({
+        type: "session-list-result",
+        requestId,
+        page: {
+          ...page,
+          // With another deployment on this machine, how much runs elsewhere is about that one.
+          ...(opts.canInferRollout()
+            ? {}
+            : { hiddenCount: null, missingCount: null, unverifiedCount: null }),
+          // A provisioned workspace has no pairing of its own to change.
+          ...(titles || opts.provisioned ? {} : { titlesCommand: titlesCommand(pair) }),
+        },
+      });
+    } catch {
+      if (!valid()) return;
+      sendRaw({
+        type: "session-list-result",
+        requestId,
+        error: "Could not list this machine's sessions. Try again.",
+      });
+    }
+  }
+
+  /** The person moves a session to a pod: hand its transcript over (session-export.ts). */
+  async function answerSessionExport(
+    msg: Extract<LocalServerMessage, { type: "session-export" }>,
+    valid: () => boolean,
+  ): Promise<void> {
+    const answer = await exporter.answer(msg);
+    if (!valid()) return exporter.closeAll();
+    sendRaw({ type: "session-export-result", requestId: msg.requestId, ...answer });
   }
 
   /**
@@ -850,6 +944,8 @@ export async function servePairing(opts: Connection): Promise<void> {
           modelProviders: execute,
           refreshLimits: execute,
           claimSessions: execute,
+          listSessions: execute,
+          exportSessions: execute,
           answersQueries: execute,
           awsProfiles: execute ? listAwsProfiles() : [],
         };
@@ -922,6 +1018,7 @@ export async function servePairing(opts: Connection): Promise<void> {
         }
         if (ws === socket) {
           manager.cancelPendingClaims();
+          exporter.closeAll();
           ws = null;
         }
         if (!shuttingDown) {

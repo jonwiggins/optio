@@ -1,3 +1,4 @@
+import { printPriorClaudeUsage } from "../utils/prior-usage.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -1166,7 +1167,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // `create_pull_request`, …), each paired with its call's result by id. A
   // PR URL the agent merely mentions is never adopted.
   const prTracker = new PrToolCallTracker();
-  const digest = new RunOutputDigest(task.agentType);
+  const digest = new RunOutputDigest(task.agentType, task.conversationUsage);
   let lastHeartbeat = Date.now();
   const HEARTBEAT_INTERVAL_MS = 60_000;
   // Stall detection: debounced activity timestamp flush
@@ -1201,7 +1202,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       if (!isReviewTask) ingestPrToolCallLine(prTracker, task.agentType, line);
     },
     async onSession(id) {
-      await taskService.updateTaskSession(taskId, id);
+      await taskService.updateTaskSession(taskId, id, digest.conversation());
       log.info({ sessionId: id }, "Session ID captured");
     },
     onEntries(entries) {
@@ -1300,11 +1301,13 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // what the task already recorded — once, whichever instance gets here
   // (`settleRun` is a CAS on the exit). Each launch — a first run, a retry
   // (issue #580: a failed attempt's tokens were still spent), a resume or
-  // force-restart (issue #541: `claude --resume` reports only its own
-  // turns) — is a distinct process reporting only its own spend, so prior +
-  // this run is always the true total. Postgres does the addition.
+  // force-restart — is a distinct process, and the result holds only its own
+  // spend (a resumed CLI reports the whole conversation's; the parser takes
+  // off what was already recorded, `conversation_usage`), so prior + this run
+  // is always the true total. Postgres does the addition.
   const settled = await settleRun(hold, {
     ...addUsage(workRuns, result),
+    ...digest.conversation(),
     ...runResultColumns(result),
     updatedAt: new Date(),
   });
@@ -1813,6 +1816,7 @@ export function buildAgentCommand(
         // the boolean --print flag and deliver the initial prompt to stdin from
         // the task worker (see writeInitialClaudeMessage).
         observeSubagents("claude"),
+        ...(opts?.resumeSessionId ? [printPriorClaudeUsage(opts.resumeSessionId)] : []),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
         `  --input-format stream-json \\`,

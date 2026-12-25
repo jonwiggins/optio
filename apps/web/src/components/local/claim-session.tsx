@@ -1,15 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { FolderPlus, Import, Loader2 } from "lucide-react";
-import { parseSessionKey } from "@optio/shared";
+import { FolderPlus, Loader2, Play } from "lucide-react";
+import type { LocalClaimAgent, ParsedSessionKey } from "@optio/shared";
 import { api } from "@/lib/api-client";
-import { useLocalHosts } from "@/hooks/use-local-hosts";
-import { Button, ButtonLink } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
-import { inputClass } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 
 /**
  * Why a machine can't take a claim right now, or null when it can. A claim
@@ -21,243 +18,155 @@ export function claimBlockedReason(host: {
   claimSessions?: boolean;
 }): string | null {
   if (host.state !== "online") return "offline";
-  if (!host.claimSessions) return "update its Optio CLI to claim sessions";
+  if (!host.claimSessions) return "update its Optio CLI to continue sessions";
   return null;
 }
 
-/** What the pasted text says, as a hint under the field. */
-export function describeSessionKey(key: string): string | null {
-  if (!key.trim()) return null;
-  const parsed = parseSessionKey(key);
-  if (!parsed)
-    return "No session id in that — paste the id from `claude --resume <id>` or `codex resume <id>`";
-  if (parsed.agent === "codex") return `Codex session ${parsed.sessionId.slice(0, 8)}…`;
-  if (parsed.agent === "claude-code") return `Claude Code session ${parsed.sessionId.slice(0, 8)}…`;
-  return `Session ${parsed.sessionId.slice(0, 8)}… — the machine finds whether it is Claude Code's or Codex's`;
-}
-
-/** A refusal the person can act on from the dialog. */
-type Problem =
-  | { kind: "message"; text: string }
-  | { kind: "outside"; text: string; cwd: string; canAdd: boolean };
+/** Why the last claim was refused; `outside` can be put right from here. */
+export type ClaimProblem = { sessionId: string; text: string } & (
+  { kind: "message" } | { kind: "outside"; cwd: string }
+);
 
 /**
- * "Claim a session": bring a Claude Code or Codex conversation started in a
- * terminal outside Optio into Optio. The person pastes its resume key; the
- * machine's daemon finds it in the agent's own transcripts and Optio opens
- * it as a terminal resuming it (`claude --resume <id>` / `codex resume <id>`)
- * in the directory it ran in. Opens the session when done.
+ * Continues a machine's session in Optio (`POST /api/local/hosts/:id/claim`):
+ * its daemon finds it in the agent's own transcripts and Optio opens it as a
+ * terminal resuming it, in the directory it ran in. Goes to it when done.
  */
-export function ClaimSessionDialog({
-  hosts,
-  defaultHostId,
-  onClose,
-  onHostChanged,
-}: {
-  hosts: any[];
-  defaultHostId?: string;
-  onClose: () => void;
-  /** A directory was added to a machine on the way (the host row it returned). */
-  onHostChanged?: (host: any) => void;
-}) {
+export function useClaimSession(host: any, onHostChanged: (host: any) => void) {
   const router = useRouter();
-  const ordered = useMemo(
-    () =>
-      [...hosts].sort(
-        (a, b) =>
-          Number(!claimBlockedReason(b)) - Number(!claimBlockedReason(a)) ||
-          String(a.name).localeCompare(String(b.name)),
-      ),
-    [hosts],
-  );
-  const [hostId, setHostId] = useState<string>(
-    defaultHostId ?? ordered.find((h) => !claimBlockedReason(h))?.id ?? ordered[0]?.id ?? "",
-  );
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
-  const host = hosts.find((h) => h.id === hostId);
-  const blocked = host ? claimBlockedReason(host) : "pick a machine";
-  const hint = describeSessionKey(key);
-  const parsed = parseSessionKey(key);
+  const [claiming, setClaiming] = useState<string | null>(null);
+  const [problem, setProblem] = useState<ClaimProblem | null>(null);
 
-  async function claim() {
-    if (!host || !parsed) return;
-    setBusy(true);
+  async function claim({ sessionId, agent }: ParsedSessionKey, share?: string) {
+    if (claiming) return;
+    setClaiming(sessionId);
     setProblem(null);
     try {
-      const { terminal, reused } = await api.claimLocalSession(host.id, {
-        key,
-      });
-      toast.success(reused ? "That session is already in Optio" : "Session claimed");
-      onClose();
+      if (share) {
+        const { host: updated } = await api.addLocalHostDir(host.id, share);
+        onHostChanged(updated);
+        toast.success(`Added ${share} to ${host.name}`);
+      }
+      const { terminal, reused } = await api.claimLocalSession(host.id, { key: sessionId, agent });
+      toast.success(reused ? "That session is already in Optio" : "Session resumed");
       router.push(`/work/${terminal.id}`);
     } catch (err: any) {
       const text = err instanceof Error ? err.message : String(err);
-      const session = err?.body?.session;
-      if (err?.details === "outside_allowlist" && session?.cwd)
-        setProblem({ kind: "outside", text, cwd: session.cwd, canAdd: !!host.manageDirs });
-      else setProblem({ kind: "message", text });
-    } finally {
-      setBusy(false);
+      const cwd = err?.details === "outside_allowlist" && err?.body?.session?.cwd;
+      setProblem(
+        cwd && host.manageDirs
+          ? { sessionId, text, kind: "outside", cwd }
+          : { sessionId, text, kind: "message" },
+      );
+      setClaiming(null);
     }
   }
 
-  async function addDirAndClaim(cwd: string) {
-    if (!host) return;
-    setBusy(true);
-    try {
-      const { host: updated } = await api.addLocalHostDir(host.id, cwd);
-      onHostChanged?.(updated);
-      toast.success(`Added ${cwd} to ${host.name}`);
-    } catch (err) {
-      setBusy(false);
-      setProblem({ kind: "message", text: err instanceof Error ? err.message : String(err) });
-      return;
-    }
-    await claim();
-  }
+  return { claiming, problem, claim };
+}
 
+/** A refusal, where the session is; a folder that isn't shared can be added on the spot. */
+export function ClaimRefusal({
+  problem,
+  onShare,
+}: {
+  problem: ClaimProblem;
+  onShare: (dir: string) => void;
+}) {
   return (
-    <Dialog
-      title="Claim a session"
-      description={
-        <>
-          Started Claude Code or Codex in your own terminal? Paste its session id and continue it
-          here — Optio resumes it on that machine, in the directory it ran in, so you can watch and
-          chat with it from anywhere.
-        </>
-      }
-      onClose={onClose}
-      busy={busy}
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            onClick={() => claim()}
-            disabled={busy || !parsed || !!blocked}
-            title={blocked ? `${host?.name ?? "Machine"}: ${blocked}` : undefined}
-          >
-            {busy ? <Loader2 className="animate-spin" /> : <Import />}
-            Claim
-          </Button>
-        </>
-      }
-    >
-      <form
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!busy && parsed && !blocked) void claim();
-        }}
-      >
-        <label className="block">
-          <span className="block text-xs font-medium text-text-muted mb-1.5">Machine</span>
-          <select
-            className={inputClass()}
-            value={hostId}
-            onChange={(e) => {
-              setHostId(e.target.value);
-              setProblem(null);
-            }}
-            disabled={busy}
-          >
-            {ordered.map((h) => {
-              const reason = claimBlockedReason(h);
-              return (
-                <option key={h.id} value={h.id}>
-                  {h.name}
-                  {reason ? ` (${reason})` : ""}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-        <label className="block">
-          <span className="block text-xs font-medium text-text-muted mb-1.5">Session</span>
-          <input
-            autoFocus
-            className={inputClass({ className: "font-mono" })}
-            placeholder="claude --resume 8672b843-… or codex resume 01a2678a-…"
-            value={key}
-            onChange={(e) => {
-              setKey(e.target.value);
-              setProblem(null);
-            }}
-            disabled={busy}
-            spellCheck={false}
-            autoComplete="off"
-            aria-describedby="claim-session-hint"
-          />
-          <span id="claim-session-hint" className="block text-[11px] text-text-muted mt-1.5">
-            {hint ??
-              "Claude Code prints it when you exit (`claude --resume <id>`); Codex's is in `codex resume`. The id alone works too."}
-          </span>
-        </label>
-        {problem && (
-          <div
-            role="alert"
-            className="rounded-lg border border-error/20 bg-error/5 px-3 py-2 text-sm text-error space-y-2"
-          >
-            <p>{problem.text}</p>
-            {problem.kind === "outside" && problem.canAdd && (
-              <Button size="sm" variant="secondary" onClick={() => addDirAndClaim(problem.cwd)}>
-                <FolderPlus />
-                Add {problem.cwd} and claim
-              </Button>
-            )}
-          </div>
-        )}
-      </form>
-    </Dialog>
+    <div role="alert" className="mt-2 space-y-2 text-xs text-error">
+      <p className="break-words">{problem.text}</p>
+      {problem.kind === "outside" && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={(e) => {
+            // This button goes away with the refusal: the focus moves to Resume.
+            const place = e.currentTarget.closest("li, section");
+            place?.querySelector<HTMLElement>("[data-resume]")?.focus();
+            onShare(problem.cwd);
+          }}
+          className="max-w-full"
+        >
+          <FolderPlus />
+          <span className="truncate">Add {problem.cwd} and resume</span>
+        </Button>
+      )}
+    </div>
   );
 }
+
+const NAMED: Record<LocalClaimAgent, string> = {
+  "claude-code": "Claude Code session",
+  codex: "Codex session",
+};
+
+const LIST_NOTE: Record<"none" | "loading" | "failed" | "missing", (host: string) => string> = {
+  none: () => "",
+  loading: () => "Looking for it in the list. ",
+  failed: () => "The list couldn't be read. ",
+  missing: (host) => `It isn't in the list, which leaves out folders ${host} doesn't share. `,
+};
 
 /**
- * "Claim a session" as a page action (the Work list): loads the caller's
- * machines only once opened.
+ * A pasted session without a row: the machine can still be asked for it, which
+ * only happens on the button (or Enter). Says nothing about whether it exists.
+ * It is there while the list is read, and when it can't be: a claim doesn't
+ * depend on the list.
  */
-export function ClaimSessionButton() {
-  const [open, setOpen] = useState(false);
+export function ClaimPasted({
+  session,
+  host,
+  list,
+  busy,
+  problem,
+  onClaim,
+  actions,
+}: {
+  session: ParsedSessionKey;
+  host: any;
+  /** Whether the list was asked for it, and how that went. */
+  list: "none" | "loading" | "failed" | "missing";
+  busy: boolean;
+  problem: ClaimProblem | null;
+  onClaim: (share?: string) => void;
+  /** More actions, before Resume. */
+  actions?: ReactNode;
+}) {
+  const blocked = claimBlockedReason(host);
+  const name = `${session.agent ? NAMED[session.agent] : "Session"} ${session.sessionId.slice(0, 8)}…`;
   return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => setOpen(true)}
-        title="Continue a Claude Code or Codex session you started outside Optio"
-      >
-        <Import />
-        Claim a session
-      </Button>
-      {open && <ClaimSessionWithHosts onClose={() => setOpen(false)} />}
-    </>
+    <section
+      aria-label={name}
+      className="flex flex-wrap items-start gap-x-4 gap-y-3 rounded-xl border border-border/70 bg-bg-card/40 px-4 py-4 sm:px-5"
+    >
+      <div className="min-w-0 flex-1 basis-56">
+        <h2 className="text-sm font-medium text-text-heading">{name}</h2>
+        <p className="mt-1 text-xs leading-relaxed text-text-muted">
+          {blocked
+            ? `${host.name}: ${blocked}.`
+            : `${LIST_NOTE[list](host.name)}Resume asks ${host.name} to find it and continue it here.`}
+        </p>
+        {busy && <ClaimProgress text={`Looking for it on ${host.name}…`} />}
+        {problem && <ClaimRefusal problem={problem} onShare={onClaim} />}
+      </div>
+      {!blocked && (
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          {actions}
+          <Button size="sm" data-resume onClick={() => onClaim()} aria-disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" /> : <Play />}
+            Resume
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 
-function ClaimSessionWithHosts({ onClose }: { onClose: () => void }) {
-  const { hosts, loading, replaceHost } = useLocalHosts();
-  if (loading) return null;
-  if (hosts.length === 0) {
-    return (
-      <Dialog
-        title="Claim a session"
-        description="A session is claimed on the machine it runs on, through Optio Local — and no machine is paired yet."
-        onClose={onClose}
-        footer={
-          <ButtonLink href="/machines?pair=1" onClick={onClose}>
-            Pair a machine
-          </ButtonLink>
-        }
-      >
-        <p className="text-sm text-text-muted">
-          Run <code className="font-mono">optio local up</code> on the computer where you started
-          Claude Code or Codex, then claim the session from here.
-        </p>
-      </Dialog>
-    );
-  }
-  return <ClaimSessionDialog hosts={hosts} onClose={onClose} onHostChanged={replaceHost} />;
+export function ClaimProgress({ text }: { text: string }) {
+  return (
+    <p role="status" className="mt-2 text-xs text-text">
+      {text}
+    </p>
+  );
 }

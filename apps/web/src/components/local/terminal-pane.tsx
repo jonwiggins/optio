@@ -41,6 +41,7 @@ import {
 import { StatusDot, attentionLabel, statusDescriptor } from "./terminal-card";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { collectWorkLinks, WorkLinkBadges } from "./work-links";
+import { MoveToPodButton } from "./move-to-pod";
 import type { SplitLayout } from "./split-state";
 import { useBellStore } from "./bell-store";
 import { ensureNotificationPermission } from "./attention-watcher";
@@ -483,6 +484,16 @@ export function TerminalPane({
         </Button>
       )}
       {queued && <QueueActions terminal={terminal} host={host} onChanged={setTerminal} compact />}
+      {canResume && host?.exportSessions && !terminal.resumedByTerminalId && (
+        <MoveToPodButton
+          size="sm"
+          variant="secondary"
+          hostId={terminal.hostId}
+          sessionId={terminal.agentSessionId.toLowerCase()}
+          agent={terminal.spec.agent}
+          disabled={busy}
+        />
+      )}
       {canResume && (
         <Button
           size="sm"

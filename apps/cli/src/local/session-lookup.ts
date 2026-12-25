@@ -1,5 +1,12 @@
 import { execFile } from "node:child_process";
-import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  createReadStream,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
 import { basename, join, sep } from "node:path";
 import {
   CLAIM_SESSION_ID_RE,
@@ -36,19 +43,14 @@ import { claudeConfigDir, findClaudeTranscript } from "./transcript-backfill.js"
  */
 
 /** A process on the machine: its pid and full command line. */
-interface ProcessInfo {
+export interface ProcessInfo {
   pid: number;
   args: string;
 }
 
-export interface LookupOptions {
-  sessionId: string;
-  /** Search only this agent's transcripts. */
-  agent?: LocalClaimAgent;
-  /** The daemon's allowlist. */
-  allowedDirs: string[];
+/** What checking whether a session is open needs. */
+export interface LiveCheckOptions {
   claudeDir?: string;
-  codexHome?: string;
   now?: number;
   /** Every process on the machine (`ps`). Injected by tests. */
   listProcesses?: () => Promise<ProcessInfo[]>;
@@ -60,6 +62,22 @@ export interface LookupOptions {
   selfPid?: number;
 }
 
+export interface LiveState {
+  open: boolean;
+  reason: string;
+  /** The check itself failed, so whether it is open isn't known. */
+  unknown?: true;
+}
+
+export interface LookupOptions extends LiveCheckOptions {
+  sessionId: string;
+  /** Search only this agent's transcripts. */
+  agent?: LocalClaimAgent;
+  /** The daemon's allowlist. */
+  allowedDirs: string[];
+  codexHome?: string;
+}
+
 export type LookupResult =
   | { session: LocalClaimableSession; path: string; error?: undefined; code?: undefined }
   | {
@@ -68,11 +86,21 @@ export type LookupResult =
       code: LocalSessionLookupError;
     };
 
+/** A session that was found, with what the daemon keeps to itself, like `path`. */
+export type FoundSession = Extract<LookupResult, { path: string }> & {
+  /** The file as it was checked. */
+  stat: Stats;
+  /** Every working directory it recorded, all of them shared. */
+  directories: string[];
+};
+
 /** A transcript written to more recently than this looks open somewhere. */
 const RECENT_WRITE_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 3000;
 
-export async function lookupSession(opts: LookupOptions): Promise<LookupResult> {
+export async function lookupSession(
+  opts: LookupOptions,
+): Promise<FoundSession | Exclude<LookupResult, { path: string }>> {
   const sessionId = opts.sessionId.trim().toLowerCase();
   if (!CLAIM_SESSION_ID_RE.test(sessionId)) {
     return { error: "Not a session id", code: "not_found" };
@@ -133,9 +161,7 @@ export async function lookupSession(opts: LookupOptions): Promise<LookupResult> 
     dir,
     lastActivityAt: stat.mtime.toISOString(),
   };
-  const live = await liveReason(agent, sessionId, path, stat.mtimeMs, opts).catch(
-    () => "could not verify that this session has closed",
-  );
+  const live = (await liveState(agent, sessionId, path, stat.mtimeMs, opts))?.reason;
   const after = lstatSync(path);
   if (
     stat.dev !== after.dev ||
@@ -147,7 +173,7 @@ export async function lookupSession(opts: LookupOptions): Promise<LookupResult> 
   } else if (live) {
     session.live = live;
   }
-  return { session, path };
+  return { session, path, stat, directories: [...directories] };
 }
 
 // A CLI may resume in a different directory. Check the whole history before
@@ -158,21 +184,65 @@ async function sessionHistory(
   path: string,
   sessionId: string,
 ): Promise<{ cwd: string; directories: Set<string> } | { error: string }> {
-  const invalid = { error: "Could not verify the session's identity and working directory" };
-  const directories = new Set<string>();
-  let cwd = "";
-  let identified = false;
-  const scan = (line: string) => {
-    if (!line.trim()) return;
+  const history = new SessionHistory(agent, sessionId);
+  try {
+    const input = createReadStream(path, { encoding: "utf8", flags: "r" });
+    let carry = "";
+    for await (const chunk of input) {
+      const lines = (carry + chunk).split("\n");
+      carry = lines.pop()!;
+      if (carry.length > MAX_LINE) return UNVERIFIED;
+      for (const line of lines) {
+        const error = history.scan(line);
+        if (error) return error;
+      }
+    }
+    const error = history.scan(carry);
+    if (error) return error;
+  } catch {
+    return UNVERIFIED;
+  }
+  return history.verified ? history : UNVERIFIED;
+}
+
+/** The longest transcript line read; a longer one leaves the session unverified. */
+export const MAX_LINE = 16 * 1024 * 1024;
+const UNVERIFIED = { error: "Could not verify the session's identity and working directory" };
+
+/**
+ * The identity and every working directory a transcript records, fed its
+ * lines in order. The claim's check and the session list (session-list.ts)
+ * read a transcript by these same rules.
+ */
+export class SessionHistory {
+  readonly directories = new Set<string>();
+  /** The latest directory. */
+  cwd = "";
+  private identified = false;
+
+  constructor(
+    private readonly agent: LocalClaimAgent,
+    private readonly sessionId: string,
+  ) {}
+
+  get verified(): boolean {
+    return this.identified && !!this.cwd;
+  }
+
+  /** Throws on a line that isn't JSON; an answer means the session is refused. */
+  scan(line: string): { error: string } | undefined {
+    const { agent, sessionId } = this;
+    if (line.length > MAX_LINE) return UNVERIFIED;
+    if (!line.trim()) return undefined;
     const data = JSON.parse(line);
     let dir: unknown;
     if (agent === "codex") {
-      if (!identified || data.type === "session_meta") {
+      if (!this.identified || data.type === "session_meta") {
         const meta = codexSessionMeta(line);
-        if (!meta || meta.id.toLowerCase() !== sessionId || !meta.cwd) return invalid;
+        if (!meta || meta.id.toLowerCase() !== sessionId || !meta.cwd) return UNVERIFIED;
         if (meta.subagent)
           return { error: "That is a Codex subagent's thread — claim the session that started it" };
-        identified = true;
+        this.identified = true;
         dir = meta.cwd;
       } else if (data.type === "turn_context") {
         dir = data.payload?.cwd;
@@ -180,36 +250,18 @@ async function sessionHistory(
     } else {
       if (data.sessionId !== undefined) {
         if (typeof data.sessionId !== "string" || data.sessionId.toLowerCase() !== sessionId)
-          return invalid;
-        identified = true;
+          return UNVERIFIED;
+        this.identified = true;
       }
       dir = data.cwd;
     }
     if (dir !== undefined) {
-      if (typeof dir !== "string" || !dir.startsWith("/")) return invalid;
-      directories.add(dir);
-      cwd = dir;
+      if (typeof dir !== "string" || !dir.startsWith("/")) return UNVERIFIED;
+      this.directories.add(dir);
+      this.cwd = dir;
     }
     return undefined;
-  };
-  try {
-    const input = createReadStream(path, { encoding: "utf8", flags: "r" });
-    let carry = "";
-    for await (const chunk of input) {
-      const lines = (carry + chunk).split("\n");
-      carry = lines.pop()!;
-      if (carry.length > 16 * 1024 * 1024) return invalid;
-      for (const line of lines) {
-        const error = scan(line);
-        if (error) return error;
-      }
-    }
-    const error = scan(carry);
-    if (error) return error;
-  } catch {
-    return invalid;
   }
-  return identified && cwd ? { cwd, directories } : invalid;
 }
 
 const AGENT_NAME: Record<LocalClaimAgent, string> = {
@@ -257,7 +309,8 @@ export function allowlistedSpelling(resolved: string, allowedDirs: string[]): st
 }
 
 /**
- * Why the session looks open in another terminal right now, or null.
+ * Why the session looks open in another terminal right now, or null;
+ * `open` when a process on the machine was found holding it.
  * A failed process check also blocks the claim. Signals include:
  *
  * - Claude Code registers every running `claude` in
@@ -268,32 +321,50 @@ export function allowlistedSpelling(resolved: string, allowedDirs: string[]): st
  *   represent an idle client, so treat that as busy too.
  * - The transcript was written in the last minute.
  */
-async function liveReason(
+export async function liveState(
   agent: LocalClaimAgent,
   sessionId: string,
   path: string,
   mtimeMs: number,
-  opts: LookupOptions,
-): Promise<string | null> {
+  opts: LiveCheckOptions,
+): Promise<LiveState | null> {
+  return checkLive(agent, sessionId, path, mtimeMs, opts).catch(() => ({
+    open: false,
+    reason: "could not verify that this session has closed",
+    unknown: true,
+  }));
+}
+
+async function checkLive(
+  agent: LocalClaimAgent,
+  sessionId: string,
+  path: string,
+  mtimeMs: number,
+  opts: LiveCheckOptions,
+): Promise<LiveState | null> {
+  const held = (reason: string) => ({ open: true, reason });
   const alive = opts.isAlive ?? pidAlive;
   const self = opts.selfPid ?? process.pid;
   if (agent === "claude-code") {
     const pid = registeredClaudePid(sessionId, opts.claudeDir ?? claudeConfigDir(), alive);
-    if (pid !== null && pid !== self) return `Claude Code (pid ${pid}) has this session open`;
+    if (pid !== null && pid !== self) return held(`Claude Code (pid ${pid}) has this session open`);
   }
   const processes = await (opts.listProcesses ?? listProcesses)();
   const named = processes.find(
     (p) => p.pid !== self && p.args.toLowerCase().includes(sessionId) && isAgentCommand(p.args),
   );
-  if (named) return `${commandName(named.args)} (pid ${named.pid}) is running this session`;
+  if (named) return held(`${commandName(named.args)} (pid ${named.pid}) is running this session`);
   if (agent === "codex") {
     const openers = await (opts.openersOf ?? openersOf)(path);
     const holder = openers.find((p) => p.pid !== self);
-    if (holder) return `Codex (pid ${holder.pid}) has this session open`;
+    if (holder) return held(`Codex (pid ${holder.pid}) has this session open`);
   }
   const age = (opts.now ?? Date.now()) - mtimeMs;
   if (age < RECENT_WRITE_MS) {
-    return `its transcript was written ${Math.max(1, Math.round(age / 1000))}s ago`;
+    return {
+      open: false,
+      reason: `its transcript was written ${Math.max(1, Math.round(age / 1000))}s ago`,
+    };
   }
   return null;
 }
@@ -349,23 +420,28 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function run(file: string, args: string[]): Promise<string> {
+function run(file: string, args: string[], partialExit1 = false): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
       { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (err, stdout, stderr) => {
-        // Only a clean lsof "no matches" exit is absence. Never trust partial
+        // Only a clean lsof "no matches" exit is absence. Its warnings, such as a
+        // network volume it can't stat, are about other files: `-w` turns them
+        // off, and an error about a file asked for still comes on stderr. Never trust partial
         // output after a timeout or a buffer overflow.
-        if (err && !(file === "lsof" && err.code === 1 && !stdout && !stderr)) reject(err);
+        // Asked about several files, lsof also exits 1 when some are not open.
+        const absent =
+          file === "lsof" && err?.code === 1 && !err.killed && !stderr && (partialExit1 || !stdout);
+        if (err && !absent) reject(err);
         else resolve(stdout);
       },
     );
   });
 }
 
-async function listProcesses(): Promise<ProcessInfo[]> {
+export async function listProcesses(): Promise<ProcessInfo[]> {
   const out = await run("ps", ["-axww", "-o", "pid=,args="]);
   const rows: ProcessInfo[] = [];
   for (const line of out.split("\n")) {
@@ -377,9 +453,25 @@ async function listProcesses(): Promise<ProcessInfo[]> {
 }
 
 async function openersOf(path: string): Promise<ProcessInfo[]> {
-  const out = await run("lsof", ["-t", "--", path]);
+  const out = await run("lsof", ["-w", "-t", "--", path]);
   if (!out.trim()) return [];
   const pids = out.trim().split("\n").map(Number);
   if (!pids.every((n) => Number.isInteger(n) && n > 0)) throw new Error("Unexpected lsof response");
   return pids.map((pid) => ({ pid, args: "codex" }));
+}
+
+/** `openersOf` for many files with one `lsof`: path → the pids holding it. */
+export async function openersOfAll(paths: string[]): Promise<Map<string, number[]>> {
+  const found = new Map<string, number[]>();
+  if (!paths.length) return found;
+  const out = await run("lsof", ["-w", "-Fn", "--", ...paths], true);
+  let pid = 0;
+  for (const line of out.split("\n")) {
+    if (line[0] === "p") pid = Number(line.slice(1));
+    else if (line[0] === "n" && pid > 0) {
+      const path = line.slice(1);
+      found.set(path, [...(found.get(path) ?? []), pid]);
+    }
+  }
+  return found;
 }

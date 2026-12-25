@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeJson, stripNul } from "./nul-bytes.js";
+import { clipText, sanitizeJson, stripNul } from "./nul-bytes.js";
 
 describe("stripNul", () => {
   it("replaces every NUL with U+FFFD", () => {
@@ -11,6 +11,20 @@ describe("stripNul", () => {
     const s = "plain text, émojis 🎉, and \\u0000 spelled out";
     expect(stripNul(s)).toBe(s);
     expect(stripNul("")).toBe("");
+  });
+});
+
+describe("half of a surrogate pair, which jsonb refuses", () => {
+  it("is replaced on its own and left alone in a pair", () => {
+    expect(stripNul("a\ud83d")).toBe("a\uFFFD");
+    expect(stripNul("\ude00b 😀")).toBe("\uFFFDb 😀");
+    expect(sanitizeJson({ a: ["x\ud83d"] })).toEqual({ a: ["x\uFFFD"] });
+  });
+
+  it("is never what clipping leaves", () => {
+    expect(clipText("ab😀", 3)).toBe("ab");
+    expect(clipText("ab😀", 4)).toBe("ab😀");
+    expect(clipText("a\u0000😀", 3)).toBe("a\uFFFD");
   });
 });
 

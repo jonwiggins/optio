@@ -5,7 +5,7 @@
  * A worker never holds a run's whole output; an instance that attaches to a
  * run later rebuilds the digest from byte 0 by replaying the output file.
  */
-import { getAdapter, type AgentResultParser } from "@optio/agent-adapters";
+import { getAdapter, type AgentResultParser, type ConversationUsage } from "@optio/agent-adapters";
 import type { AgentResult } from "@optio/shared";
 import { detectAuthFailureInLine, type AuthFailureDetection } from "./auth-failure-detector.js";
 
@@ -22,8 +22,9 @@ export class RunOutputDigest {
   private readonly inference: ExitCodeInference;
   private auth: AuthFailureDetection = { matched: false };
 
-  constructor(agentType: string) {
-    this.parser = getAdapter(agentType).createResultParser();
+  /** `recorded`: the row's `conversation_usage`, for a run that resumes a conversation. */
+  constructor(agentType: string, recorded?: ConversationUsage | null) {
+    this.parser = getAdapter(agentType).createResultParser(recorded);
     this.inference = new ExitCodeInference(agentType);
   }
 
@@ -32,6 +33,12 @@ export class RunOutputDigest {
     this.parser.push(line);
     this.inference.push(line);
     if (!this.auth.matched) this.auth = detectAuthFailureInLine(line);
+  }
+
+  /** What to keep in the row's `conversation_usage`, with the spend or when the CLI starts. */
+  conversation(): { conversationUsage?: ConversationUsage } {
+    const usage = this.parser.conversation?.();
+    return usage ? { conversationUsage: usage } : {};
   }
 
   /**

@@ -11,7 +11,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
-  Import,
+  History,
   Laptop,
   Merge,
   Plus,
@@ -40,9 +40,9 @@ import { likelySameComputer, mergeTargets } from "@/components/local/host-merge"
 import { PairMachineGuide } from "@/components/local/pair-machine";
 import { AddDirForm, HostDirList, dirsLockedReason } from "@/components/local/host-dirs";
 import { HostConcurrency } from "@/components/local/host-concurrency";
-import { ClaimSessionDialog, claimBlockedReason } from "@/components/local/claim-session";
+import { machineSessionsHref } from "@/components/local/machine-sessions";
 import { RemoteWorkspaceBadge, StopRemoteWorkspace } from "@/components/remote-workspaces/machine";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
 
 /**
@@ -299,9 +299,7 @@ function MachineSection({
   const online = host.state === "online";
   const dirs: any[] = host.dirs ?? [];
   const [dirsOpen, setDirsOpen] = useState(dirs.length === 0);
-  const [claiming, setClaiming] = useState(false);
   const summary = nowSummary(work);
-  const claimBlocked = claimBlockedReason(host);
   return (
     <section aria-label={host.name} className="rounded-xl border border-border/70 overflow-hidden">
       <header className="flex items-start justify-between gap-3 px-4 py-3 bg-bg-card/40">
@@ -333,33 +331,19 @@ function MachineSection({
           )}
           {online && (
             <IfCanMutate>
-              <Button
+              <ButtonLink
                 size="sm"
                 variant="ghost"
-                onClick={() => setClaiming(true)}
-                disabled={!!claimBlocked}
-                title={
-                  claimBlocked
-                    ? `Can't claim a session here: ${claimBlocked}`
-                    : "Continue a Claude Code or Codex session you started outside Optio on this machine"
-                }
+                href={machineSessionsHref(host.id)}
+                aria-label={`Continue a session from ${host.name}`}
               >
-                <Import />
-                Claim a session
-              </Button>
+                <History />
+                Continue a session
+              </ButtonLink>
             </IfCanMutate>
           )}
         </div>
       </header>
-      {claiming && (
-        <ClaimSessionDialog
-          hosts={hosts}
-          defaultHostId={host.id}
-          onClose={() => setClaiming(false)}
-          onHostChanged={onHostChanged}
-        />
-      )}
-
       {loadingWork && placeSize(work) === 0 ? (
         <div className="h-12 skeleton-shimmer border-t border-border/60" />
       ) : (
