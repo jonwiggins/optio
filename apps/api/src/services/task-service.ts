@@ -1,6 +1,7 @@
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
+import { FRESH_PROVISIONING } from "./provisioning-retry.js";
 import { tasks, taskEvents, taskLogs, users, repos, workRuns } from "../db/schema.js";
 import * as runLogService from "./run-log-service.js";
 import {
@@ -571,13 +572,22 @@ async function writeTransition(
     updateFields.containerId = null;
   }
 
+  // Its wait is over once it is picked up.
+  if (toState === TaskState.PROVISIONING) updateFields.reconcileBackoffUntil = null;
+  // Queued out of `provisioning` is a retry of the same start; from anywhere
+  // else its agent had started, or a person asked.
+  const fresh =
+    toState === TaskState.QUEUED && currentState !== TaskState.PROVISIONING
+      ? FRESH_PROVISIONING
+      : {};
+
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
   // (and, back to queued, if the run retention hasn't cleared the prompt since:
   // its sweep may mark the row between our read and this write).
   const update = (extra: Record<string, unknown> = {}) =>
     exec
       .update(tasks)
-      .set({ ...extraFields, ...updateFields, ...extra })
+      .set({ ...fresh, ...extraFields, ...updateFields, ...extra })
       .where(
         and(
           eq(tasks.id, id),
@@ -978,6 +988,7 @@ export async function forceRedoTask(id: string) {
             errorMessage: null,
             startedAt: null,
             completedAt: null,
+            ...FRESH_PROVISIONING,
             ...fresh,
             updatedAt: new Date(),
           })

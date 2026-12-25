@@ -123,6 +123,7 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   // A transient provisioning error still uses the normal delayed retry.
   expect(getOrCreateWorkflowPod).toHaveBeenCalledOnce();
   expect(await workflowRunQueue.getDelayed()).toMatchObject([
-    { data: { workflowRunId: run.id, provisioningRetryCount: 1 } },
+    { data: { workflowRunId: run.id }, opts: { delay: expect.any(Number) } },
   ]);
+  expect(await getWorkflowRun(run.id)).toMatchObject({ state: "queued", provisioningRetries: 1 });
 });

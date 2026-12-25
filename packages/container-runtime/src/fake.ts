@@ -203,6 +203,7 @@ export class FakeContainerRuntime implements ContainerRuntime {
 
   async create(spec: ContainerSpec): Promise<ContainerHandle> {
     if (CREATE_DELAY_MS > 0) await new Promise((r) => setTimeout(r, CREATE_DELAY_MS));
+    if (process.env.OPTIO_FAKE_CREATE_ERROR) throw new Error(process.env.OPTIO_FAKE_CREATE_ERROR);
     const id = `fake-${randomBytes(6).toString("hex")}`;
     const name = spec.name ?? id;
     const container = { spec, createdAt: new Date() };

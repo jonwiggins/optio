@@ -88,6 +88,11 @@ import { RunOutputDigest } from "../services/run-output-digest.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import { logger } from "../logger.js";
 import {
+  MAX_PROVISIONING_RETRIES,
+  nextProvisioningRetry,
+  provisioningWaitMs,
+} from "../services/provisioning-retry.js";
+import {
   recordTaskComplete,
   recordTaskDuration,
   recordTaskCost,
@@ -151,14 +156,12 @@ export function startTaskWorker() {
         restartFromBranch,
         reuseWorktree,
         reviewOverride: queuedReview,
-        provisioningRetryCount = 0,
       } = job.data as {
         taskId: string;
         resumeSessionId?: string;
         resumePrompt?: string;
         restartFromBranch?: boolean;
         reuseWorktree?: boolean;
-        provisioningRetryCount?: number;
         reviewOverride?: {
           renderedPrompt: string;
           taskFileContent: string;
@@ -206,6 +209,18 @@ export function startTaskWorker() {
             PROMPT_PRUNED_MESSAGE,
           );
           await taskService.updateTaskResult(taskId, undefined, PROMPT_PRUNED_MESSAGE);
+          return;
+        }
+
+        // Another job for a task whose provisioning just failed: it waits too.
+        const waitMs = provisioningWaitMs(currentTask);
+        if (waitMs > 0) {
+          await taskQueue.add(job.name, job.data, {
+            jobId: `${taskId}-provwait-${job.id}`,
+            priority: currentTask.priority ?? 100,
+            delay: waitMs,
+            removeOnComplete: true,
+          });
           return;
         }
 
@@ -981,18 +996,18 @@ export function startTaskWorker() {
             // If the task is still provisioning (pod never started), check if
             // the error is recoverable and we haven't exceeded the retry cap.
             if (currentTask.state === "provisioning" && !startAttempted) {
-              const MAX_PROVISIONING_RETRIES = 3;
+              const { provisioningRetries } = currentTask;
               const errStr = describeError(err);
               const classified = classifyError(errStr);
               const isUnrecoverable = !classified.retryable;
-              const retriesExhausted = provisioningRetryCount >= MAX_PROVISIONING_RETRIES;
+              const retriesExhausted = provisioningRetries >= MAX_PROVISIONING_RETRIES;
 
               if (isUnrecoverable || retriesExhausted) {
                 const reason = isUnrecoverable
                   ? `Unrecoverable provisioning error (${classified.title})`
-                  : `Provisioning failed after ${provisioningRetryCount} retries`;
+                  : `Provisioning failed after ${provisioningRetries} retries`;
                 log.error(
-                  { err: errStr, provisioningRetryCount, classified: classified.title },
+                  { err: errStr, provisioningRetries, classified: classified.title },
                   reason,
                 );
                 await taskService.updateTaskResult(taskId, undefined, errStr);
@@ -1005,9 +1020,11 @@ export function startTaskWorker() {
                 return;
               }
 
-              // Recoverable — re-queue with incremented retry counter
+              // Recoverable — re-queue, the count and the wait on the row: the
+              // reconciler sees the task queued too (provisioning-retry.ts).
+              const retry = nextProvisioningRetry(currentTask);
               log.warn(
-                { err: errStr, provisioningRetryCount: provisioningRetryCount + 1 },
+                { err: errStr, provisioningRetries: retry.fields.provisioningRetries },
                 "Pod provisioning failed, re-queuing task",
               );
               await taskService.updateTaskResult(taskId, undefined, errStr);
@@ -1016,20 +1033,14 @@ export function startTaskWorker() {
                 TaskState.QUEUED,
                 "provisioning_retry",
                 errStr,
+                undefined,
+                retry.fields,
               );
-              const jitter = Math.floor(Math.random() * 5000);
-              await taskQueue.add(
-                "process-task",
-                {
-                  ...job.data,
-                  provisioningRetryCount: provisioningRetryCount + 1,
-                },
-                {
-                  jobId: `${taskId}-provretry-${Date.now()}`,
-                  priority: currentTask.priority ?? 100,
-                  delay: 30_000 + jitter,
-                },
-              );
+              await taskQueue.add("process-task", job.data, {
+                jobId: `${taskId}-provretry-${Date.now()}`,
+                priority: currentTask.priority ?? 100,
+                delay: retry.delayMs,
+              });
               return;
             }
             await taskService.updateTaskResult(taskId, undefined, describeError(err));

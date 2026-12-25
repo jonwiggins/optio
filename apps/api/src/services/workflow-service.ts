@@ -13,6 +13,7 @@ import {
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
 import { db } from "../db/client.js";
+import { FRESH_PROVISIONING } from "./provisioning-retry.js";
 import { workDefinitions, workflowRuns, workflowTriggers } from "../db/schema.js";
 import * as runLogs from "./run-log-service.js";
 import { WorkflowRunState, canTransitionWorkflowRun } from "@optio/shared";
@@ -523,7 +524,12 @@ export async function retryWorkflowRun(id: string) {
     id,
     run.state as WorkflowRunState,
     WorkflowRunState.QUEUED,
-    { retryCount: (run.retryCount ?? 0) + 1, errorMessage: null, finishedAt: null },
+    {
+      ...FRESH_PROVISIONING,
+      retryCount: (run.retryCount ?? 0) + 1,
+      errorMessage: null,
+      finishedAt: null,
+    },
   );
   if (!updated) throw new Error(`Cannot retry workflow run in state "${run.state}"`);
 

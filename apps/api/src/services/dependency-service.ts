@@ -1,8 +1,9 @@
-import { eq, and, inArray, isNull, or, sql, type Column } from "drizzle-orm";
+import { eq, and, desc, inArray, isNull, or, sql, type Column } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
-import { taskDependencies, tasks } from "../db/schema.js";
+import { taskDependencies, taskEvents, tasks } from "../db/schema.js";
 import { TaskState, detectCycle, type DagEdge, getOffPeakInfo, parseIntEnv } from "@optio/shared";
+import { provisioningWaitMs, provisioningWaitReason } from "./provisioning-retry.js";
 import * as taskService from "./task-service.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { canUse } from "./ownership.js";
@@ -239,6 +240,18 @@ export async function computePendingReason(taskId: string): Promise<string | nul
         }
       }
     }
+  }
+
+  // Waiting to be started again after its pod couldn't be made
+  const { reconcileBackoffUntil } = task;
+  if (task.state === "queued" && reconcileBackoffUntil && provisioningWaitMs(task) > 0) {
+    const [failed] = await db
+      .select({ message: taskEvents.message })
+      .from(taskEvents)
+      .where(and(eq(taskEvents.taskId, taskId), eq(taskEvents.trigger, "provisioning_retry")))
+      .orderBy(desc(taskEvents.createdAt))
+      .limit(1);
+    return provisioningWaitReason({ ...task, reconcileBackoffUntil }, failed?.message ?? null);
   }
 
   // Check off-peak hold for queued tasks
