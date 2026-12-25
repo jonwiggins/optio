@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const platform = vi.hoisted(() => ({ hasBranch: vi.fn() }));
@@ -40,6 +40,10 @@ import {
   markMoveLost,
   recoverSessionMoves,
 } from "./session-move-service.js";
+import { logger } from "../logger.js";
+import { serializeError } from "../utils/log-errors.js";
+import { getRuntime } from "./container-service.js";
+import { pooledAgentEnv } from "./pooled-agent-env.js";
 import { acquireLease, releaseLease, seizeLease } from "./lease-service.js";
 import { listSessionChatEvents } from "./interactive-session-service.js";
 
@@ -126,6 +130,13 @@ const settled = (id: string) =>
       return session;
     },
     { timeout: 20_000, interval: 50 },
+  );
+
+/** What these rows take: the text, and its frame as JSON. */
+const stored = (events: Array<{ content: string; metadata: unknown }>) =>
+  events.reduce(
+    (n, e) => n + Buffer.byteLength(e.content) + Buffer.byteLength(JSON.stringify(e.metadata)),
+    0,
   );
 
 /** Every file the pods' homes hold, by path. */
@@ -477,6 +488,7 @@ describe("moving a session to a pod", () => {
     ]) {
       expect(res.statusCode).toBe(409);
       expect(res.body).not.toMatch(new RegExp(`${session.id}|${input.workspaceId}|workspace|acme`));
+      expect(res.json().error).toMatch(/End the pod session .* or pair the machine that way again/);
     }
   });
 
@@ -493,13 +505,168 @@ describe("moving a session to a pod", () => {
       .select()
       .from(sessionChatEvents)
       .where(eq(sessionChatEvents.sessionId, session.id));
-    const stored = events.reduce((n, e) => n + Buffer.byteLength(e.content), 0);
-    // Each text is in its row and in the row's frame.
-    expect(2 * stored).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(stored(events)).toBeLessThanOrEqual(4 * 1024 * 1024);
     expect(events.length).toBeGreaterThan(20);
     // The newest are the ones kept.
     const last = events.find((e) => e.content.startsWith("last "))!;
     expect(last.content.length).toBe(16 * 1024);
+  });
+
+  it("counts what escaping adds to the stored history", async () => {
+    // In JSON each of these is six bytes.
+    const { input } = await setup({
+      entries: Array.from({ length: 400 }, () => ({
+        role: "user" as const,
+        text: "x" + "\u0001".repeat(16_000),
+      })),
+    });
+    const { session } = await moveSession(input);
+    expect((await settled(session.id)).movedFrom!.state).toBe("ready");
+    const events = await db
+      .select()
+      .from(sessionChatEvents)
+      .where(eq(sessionChatEvents.sessionId, session.id));
+    expect(events.length).toBeGreaterThan(10);
+    expect(stored(events)).toBeLessThanOrEqual(4 * 1024 * 1024);
+  });
+
+  it("copies a conversation whose text is cut in the middle of an emoji", async () => {
+    const { input } = await setup({
+      entries: [
+        { role: "user", text: "x".repeat(16 * 1024 - 1) + "\u{1F600} tail" },
+        { role: "assistant", text: "half \ud83d and nul \0" },
+      ],
+    });
+    const { session } = await moveSession(input);
+    expect((await settled(session.id)).movedFrom).toMatchObject({ state: "ready" });
+    const events = await listSessionChatEvents(session.id);
+    expect(events.map((e) => e.content.trim())).toEqual([
+      "x".repeat(16 * 1024 - 1),
+      "half \uFFFD and nul \uFFFD",
+    ]);
+  });
+
+  it("never logs, keeps or returns the conversation when saving it fails", async () => {
+    const said = `between us ${randomUUID()}`;
+    const { input, user, workspace, sessionId } = await setup({
+      entries: [{ role: "user", text: said }],
+    });
+    const logs: unknown[] = [];
+    for (const level of ["debug", "info", "warn", "error"] as const)
+      vi.spyOn(logger, level).mockImplementation(((o: Record<string, unknown>) => {
+        // As the logger writes it (log-errors.test.ts).
+        logs.push(o?.err instanceof Error ? { ...o, err: serializeError(o.err) } : o);
+      }) as never);
+    await db.execute(
+      sql`ALTER TABLE session_chat_events ADD CONSTRAINT refuse_all CHECK (false) NOT VALID`,
+    );
+    try {
+      const { session } = await moveSession(input);
+      const failed = await settled(session.id);
+      expect(failed.movedFrom).toMatchObject({
+        state: "failed",
+        error: "Could not copy the conversation to the pod.",
+      });
+      const written = JSON.stringify(logs);
+      expect(written).toContain("Database query failed (23514)");
+      expect(written).not.toContain("between us");
+      expect(written).not.toContain("insert into");
+      expect(podFiles().filter((f) => f.includes(sessionId))).toEqual([]);
+      const app = await buildRouteTestApp(localRoutes, {
+        user: { id: user.id, workspaceId: workspace.id, workspaceRole: "member" },
+      });
+      const res = await app.inject({
+        method: "GET",
+        url: `/api/local/hosts/${input.host.id}/sessions/${sessionId}/move`,
+      });
+      expect(res.body).not.toContain("between us");
+    } finally {
+      await db.execute(sql`ALTER TABLE session_chat_events DROP CONSTRAINT refuse_all`);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("deletes a failed copy before anyone can start another, however slow the pod", async () => {
+    const { input, machine } = await setup();
+    machine.override = (msg) => (msg.op === "history" ? { error: "Gone" } : undefined);
+    const runtime = getRuntime();
+    const exec = runtime.exec.bind(runtime);
+    let asked = 0;
+    // A pod that is gone: the exec never opens.
+    vi.spyOn(runtime, "exec").mockImplementation((handle, command, opts) => {
+      if (!String(command[2]).includes("-ef")) return exec(handle, command, opts);
+      asked++;
+      return new Promise(() => {});
+    });
+    try {
+      const { session } = await moveSession(input);
+      await vi.waitFor(() => expect(asked).toBe(1), { timeout: 10_000 });
+      expect((await row(session.id)).movedFrom!.state).toBe("copying");
+      expect(await moveSession(input)).toMatchObject({ reused: true, session: { id: session.id } });
+      const started = Date.now();
+      await settled(session.id);
+      expect(Date.now() - started).toBeLessThan(20_000);
+      await vi.waitFor(async () => expect((await row(session.id)).state).toBe("ended"));
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 45_000);
+
+  it("ends a session whose copy failed just before its server went", async () => {
+    const { input } = await setup();
+    const { session } = await moveSession(input);
+    const from = (await settled(session.id)).movedFrom!;
+    await db
+      .update(interactiveSessions)
+      .set({ movedFrom: { ...from, state: "failed", error: "Changed" } })
+      .where(eq(interactiveSessions.id, session.id));
+    await vi.waitFor(async () => {
+      await recoverSessionMoves();
+      expect(await row(session.id)).toMatchObject({
+        state: "ended",
+        movedFrom: { state: "failed", error: "Changed" },
+      });
+    });
+  });
+
+  it("names the machine whose Codex sign-in the pod would borrow, as the run does", async () => {
+    const { input, user, workspace, host } = await setup(
+      { info: { agent: "codex" } },
+      { exportSessions: true, codexCredentials: true },
+    );
+    const run = (owner: string | null) =>
+      pooledAgentEnv(
+        { agentRuntime: "codex", agentOptions: null },
+        "x",
+        workspace.id,
+        owner,
+        "job",
+      );
+    expect(await previewMove(input)).toMatchObject({ signIn: "machine", signInMachine: "laptop" });
+    // Two machines: the run refuses to choose, so neither is named.
+    const second = await registerHost({
+      userId: user.id,
+      workspaceId: workspace.id,
+      name: "desk",
+      hostname: `it-move-${randomUUID().slice(0, 8)}`,
+      platform: "darwin",
+      dirs: [],
+    });
+    relay.registerDaemon(
+      second.id,
+      user.id,
+      { readyState: 1, close() {}, send() {} },
+      { codexCredentials: true },
+    );
+    await expect(run(user.id)).rejects.toThrow(/Multiple machines/);
+    const unsure = await previewMove(input);
+    expect(unsure.signIn).toBeNull();
+    expect(unsure.signInMachine).toBeUndefined();
+    // A key goes before any machine.
+    await storeSecret("OPENAI_API_KEY", "org-key", "global");
+    expect((await run(user.id)).OPENAI_API_KEY).toBe("org-key");
+    expect((await previewMove(input)).signIn).toBe("organization");
+    expect(host.id).not.toBe(second.id);
   });
 
   it("says whose sign-in the pod would use", async () => {

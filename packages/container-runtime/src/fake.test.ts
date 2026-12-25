@@ -209,6 +209,7 @@ describe("FakeContainerRuntime", () => {
   describe("a moved session's transcript", () => {
     const id = "11111111-2222-4333-8444-555555555555";
     const file = `.claude/projects/-workspace-repo/${id}.jsonl`;
+    const copy = ".optio-session-copies/99999999-2222-4333-8444-555555555555";
     const dir = mkdtempSync(join(tmpdir(), "optio-fake-moved-"));
     const said = async (command: string[], input = "") => {
       const rt = new FakeContainerRuntime({ dir });
@@ -222,7 +223,10 @@ describe("FakeContainerRuntime", () => {
     };
     const seed = (size: number, over: Record<number, string> = {}) =>
       Object.assign(
-        ["node", "-e", "PROGRAM", "--", file, String(size), "claude-code", id, "/workspace/repo"],
+        [
+          ...["node", "-e", "PROGRAM", "--", file, copy],
+          ...[String(size), "claude-code", id, "/workspace/repo"],
+        ],
         over,
       );
 
@@ -235,19 +239,27 @@ describe("FakeContainerRuntime", () => {
       expect(readFileSync(path, "utf8")).toBe("hello");
       expect(await said(seed(5), "hullo" + sum)).toContain("FAILED checksum");
       // Only the exact command removes it.
-      await said(["bash", "-c", `rm -f -- "$HOME/${file}"*; touch ${marker}`]);
+      await said(["bash", "-c", `rm -f -- "$HOME/${file}"; touch ${marker}`]);
       expect(existsSync(path)).toBe(true);
-      await said(["bash", "-c", `rm -f -- "$HOME/${file}"*`]);
+      const remove = (own: string) =>
+        said(["bash", "-c", `if [ "$HOME/${file}" -ef "$HOME/${own}" ]; then rm -f -- x; fi`]);
+      // Another copy's removal leaves it.
+      await remove(copy.replaceAll("9", "8"));
+      expect(existsSync(path)).toBe(true);
+      await remove(copy);
       expect(existsSync(path)).toBe(false);
       expect(existsSync(marker)).toBe(false);
     });
 
     it.each([
       ["a path that climbs", seed(5, { 4: `.claude/projects/../../${id}.jsonl` })],
-      ["another session's file", seed(5, { 7: id.replace("1", "2") })],
-      ["another agent", seed(5, { 6: "sh" })],
+      ["another session's file", seed(5, { 8: id.replace("1", "2") })],
+      ["another agent", seed(5, { 7: "sh" })],
       ["no size", seed(0)],
-      ["a removal elsewhere", ["bash", "-c", 'rm -f -- "$HOME/.ssh/id"*']],
+      [
+        "a removal elsewhere",
+        ["bash", "-c", 'if [ "$HOME/.ssh/id" -ef "$HOME/x" ]; then rm -f -- x; fi'],
+      ],
     ])("refuses %s", async (_name, command) => {
       await expect(said(command)).rejects.toThrow(/Unexpected/);
     });

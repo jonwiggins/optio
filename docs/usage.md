@@ -28,8 +28,17 @@ persistent-agent turns, Local terminals and pod chat turns. Linked Local
 terminals are counted through their Task or Job run, not twice. Local runs sum
 all their terminal attempts; repeated, older and regressing daemon snapshots
 cannot lower stored totals. Pod attempts add exact numeric costs in SQL. A CLI that resumes a
-conversation reports the total for all of it; the run records only what it added
-(`apps/api/src/utils/prior-usage.ts`).
+conversation reports the total for all of it, so the run records the increase over the total
+Optio last recorded for that conversation (`conversation_usage` on the run or session, written
+in the same transaction as the spend; `packages/agent-adapters/src/conversation-usage.ts`).
+When none was recorded, as after a move from a machine or for a run from before this was kept,
+the start is the total in the CLI's own transcript (`apps/api/src/utils/prior-usage.ts`).
+
+A run stopped midway reports no cost. What it spent is recorded with the next run that
+resumes the conversation, under that run's model price for Codex. It is not recorded if none
+does, or if the CLI was killed before it wrote its total to the transcript (it then doesn't
+know it either). When a CLI starts counting again from zero, its count is taken as the run's
+own; nothing is ever recorded twice.
 
 The ledger retains attribution, model and work names when the source disappears.
 Deleting a run does not erase recorded usage. Historical totals are backfilled

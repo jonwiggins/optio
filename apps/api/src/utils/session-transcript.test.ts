@@ -25,13 +25,18 @@ import {
 
 const ID = "019b0000-1111-7222-8333-444444444444";
 const CWD = "/workspace/repo";
+const COPY = "aaaaaaaa-1111-4222-8333-444444444444";
 const homes: string[] = [];
 afterEach(() => {
   for (const d of homes.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function seed(agent: "claude-code" | "codex", rows: unknown[], tamper?: (sent: Buffer) => Buffer) {
-  const home = mkdtempSync(join(tmpdir(), "optio-seed-"));
+function seed(
+  agent: "claude-code" | "codex",
+  rows: unknown[],
+  tamper?: (sent: Buffer) => Buffer,
+  { home = mkdtempSync(join(tmpdir(), "optio-seed-")), copyId = COPY } = {},
+) {
   homes.push(home);
   const raw = Buffer.from(
     rows.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n",
@@ -39,6 +44,7 @@ function seed(agent: "claude-code" | "codex", rows: unknown[], tamper?: (sent: B
   const [cmd, ...args] = seedTranscriptCommand({
     agent,
     sessionId: ID,
+    copyId,
     size: raw.length,
     cwd: CWD,
   });
@@ -55,6 +61,16 @@ function seed(agent: "claude-code" | "codex", rows: unknown[], tamper?: (sent: B
       .split("\n")
       .map((l) => JSON.parse(l));
   return { run, home, path, read };
+}
+
+function remove(home: string, copyId: string) {
+  const [cmd, ...args] = removeTranscriptCommand({
+    agent: "claude-code",
+    sessionId: ID,
+    copyId,
+    cwd: CWD,
+  });
+  execFileSync(cmd, args, { env: { PATH: process.env.PATH, HOME: home } });
 }
 
 describe("a machine's transcript in the pod", () => {
@@ -117,7 +133,7 @@ describe("a machine's transcript in the pod", () => {
     expect(run.status).toBe(1);
     expect(run.stdout).toMatch(/^OPTIO_TRANSCRIPT_FAILED (checksum|short)\n$/);
     const files = existsSync(home) ? readdirSync(home, { recursive: true }) : [];
-    expect(files.filter((f) => String(f).includes(".jsonl"))).toEqual([]);
+    expect(files.filter((f) => !statSync(join(home, String(f))).isDirectory())).toEqual([]);
   });
 
   it("refuses a rollout that says it is another session", () => {
@@ -133,10 +149,26 @@ describe("a machine's transcript in the pod", () => {
 
   it("removes the copy", () => {
     const { home, path } = seed("claude-code", [{ type: "user" }]);
-    writeFileSync(`${path}.partial`, "x");
-    const [cmd, ...args] = removeTranscriptCommand("claude-code", ID, CWD);
-    execFileSync(cmd, args, { env: { PATH: process.env.PATH, HOME: home } });
+    const copies = join(home, ".optio-session-copies");
+    writeFileSync(join(copies, `${COPY}.partial`), "x");
+    remove(home, COPY);
     expect(readdirSync(join(path, ".."))).toEqual([]);
+    expect(readdirSync(copies)).toEqual([]);
+  });
+
+  it("removes only its own when a newer copy has taken its place", () => {
+    const { home } = seed("claude-code", [{ type: "user", n: 1 }]);
+    const newer = "bbbbbbbb-1111-4222-8333-444444444444";
+    const { read, path } = seed("claude-code", [{ type: "user", n: 2 }], undefined, {
+      home,
+      copyId: newer,
+    });
+    // The text of the first is in the pod once at most, wherever it was.
+    expect(readdirSync(join(home, ".optio-session-copies"))).toEqual([newer]);
+    remove(home, COPY);
+    expect(read()).toEqual([{ type: "user", n: 2 }]);
+    remove(home, newer);
+    expect(existsSync(path)).toBe(false);
   });
 });
 

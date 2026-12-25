@@ -883,8 +883,15 @@ export async function updateTaskPr(
   if (current) await ensurePrimaryPrRow(id, current.repoUrl, prUrl, source);
 }
 
-export async function updateTaskSession(id: string, sessionId: string) {
-  await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
+export async function updateTaskSession(
+  id: string,
+  sessionId: string,
+  patch: Partial<Pick<typeof tasks.$inferInsert, "conversationUsage">> = {},
+) {
+  await db
+    .update(tasks)
+    .set({ sessionId, ...patch, updatedAt: new Date() })
+    .where(eq(tasks.id, id));
 }
 
 export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {

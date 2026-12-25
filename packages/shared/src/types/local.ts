@@ -943,9 +943,12 @@ export interface LocalSessionMovePreview {
   repos: string[];
   /**
    * Whose sign-in the pod's agent would use, and so whose account the
-   * conversation is sent to the model with; null when Optio can't say.
+   * conversation is sent to the model with: the person's own, the
+   * organization's, or the ChatGPT one on `signInMachine`; null when Optio
+   * can't say.
    */
-  signIn: "own" | "organization" | null;
+  signIn: "own" | "organization" | "machine" | null;
+  signInMachine?: string;
   /** The open pod session this one was already moved to. */
   existing: LocalSessionMoveExisting | null;
 }

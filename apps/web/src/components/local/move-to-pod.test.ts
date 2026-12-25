@@ -41,13 +41,16 @@ describe("a session that was moved before", () => {
 });
 
 it("says what is kept, what isn't masked, and whose sign-in goes on with it", () => {
-  const said = (signIn: LocalSessionMovePreview["signIn"]) =>
-    whatIsCopied(move({ agent: "codex", signIn })).join(" ");
+  const said = (signIn: LocalSessionMovePreview["signIn"], signInMachine?: string) =>
+    whatIsCopied(move({ agent: "codex", signIn, signInMachine })).join(" ");
   expect(said("own")).toMatch(/1,000 recent messages is also kept in Optio's database, even after/);
   expect(said("own")).toMatch(/any other secret in the chat stays readable/);
   expect(said("own")).toContain("your own Codex sign-in");
   expect(said("organization")).toContain("your organization's Codex sign-in");
-  expect(said(null)).toContain("Optio's default Codex sign-in");
+  // The run borrows it: saying "not the one on laptop" would be false.
+  expect(said("machine", "laptop")).toContain("goes on with the ChatGPT sign-in on laptop");
+  expect(said("machine", "laptop")).not.toMatch(/not the one on/);
+  expect(said(null)).toContain("Optio can't tell which Codex sign-in the pod will use");
 });
 
 describe("what a move leaves behind", () => {

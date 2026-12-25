@@ -60,6 +60,8 @@
  *                          before the agent launches, as a slow setup in the
  *                          start exec would: a window to cancel a run that
  *                          is still being set up
+ *   [[mock:prior:X]]     → (run protocol only) a resumed conversation that had
+ *                          already cost X, which its reported cost includes
  *   [[mock:stderr:TEXT]] → (run protocol only) the agent's stderr.log holds
  *                          TEXT; a utility exec reading the tail of a run's
  *                          stderr.log (as the API does for a failed run)
@@ -89,6 +91,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -97,6 +100,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -167,7 +171,7 @@ export interface FakeRuntimeOptions {
 
 /** Where a moved session's transcript may be, under the container's home. */
 const MOVED_TRANSCRIPT =
-  /^\.(?:claude\/projects\/[A-Za-z0-9-]+|codex\/sessions\/\d{4}\/\d\d\/\d\d)\/[A-Za-z0-9-]+\.jsonl$/;
+  /^\.(?:(?:claude\/projects\/[A-Za-z0-9-]+|codex\/sessions\/\d{4}\/\d\d\/\d\d)\/[A-Za-z0-9-]+\.jsonl|optio-session-copies\/[0-9a-f-]{36})$/;
 
 export class FakeContainerRuntime implements ContainerRuntime {
   private containers = new Map<string, FakeContainer>();
@@ -654,10 +658,15 @@ export class FakeContainerRuntime implements ContainerRuntime {
 
   /** What a script that needs a moved transcript prints when it isn't in the pod. */
   private missingTranscript(handle: ContainerHandle, script: string): string | null {
-    const guard = /if \[ ! -f "\$HOME\/([^"]+)" \].*?; then echo '([^']*)'; exit 1; fi/.exec(
-      script,
-    );
-    return guard && !existsSync(this.transcriptFile(handle, guard[1])) ? guard[2] : null;
+    const between = (from: string, to: string, at = 0): [string, number] | null => {
+      const start = script.indexOf(from, at);
+      const end = start < 0 ? -1 : script.indexOf(to, start + from.length);
+      return end < 0 ? null : [script.slice(start + from.length, end), end];
+    };
+    const file = between('if [ ! -f "$HOME/', '"');
+    const message = file && between("; then echo '", "'; exit 1; fi", file[1]);
+    if (!message) return null;
+    return existsSync(this.transcriptFile(handle, file[0])) ? null : message[0];
   }
 
   /**
@@ -673,10 +682,15 @@ export class FakeContainerRuntime implements ContainerRuntime {
       );
     if (command[0] === "git" && command.includes("rev-parse"))
       return this.utilitySession(`${"c0ffee".padEnd(40, "0")}\n`);
-    const [program, flag, script, end, file, bytes, agent, id, cwd, ...rest] = command;
-    const removed = /^rm -f -- "\$HOME\/([^"]+)"\*$/.exec(script ?? "")?.[1];
+    const [program, flag, script, end, file, copy, bytes, agent, id, cwd, ...rest] = command;
+    const removed = /^if \[ "\$HOME\/([^"]+)" -ef "\$HOME\/([^"]+)" \]; then rm -f /.exec(
+      script ?? "",
+    );
     if (program === "bash" && flag === "-c" && removed && command.length === 3) {
-      rmSync(this.transcriptFile(handle, removed), { force: true });
+      const [target, own] = [removed[1], removed[2]].map((f) => this.transcriptFile(handle, f));
+      const inode = (f: string) => statSync(f, { throwIfNoEntry: false })?.ino;
+      if (inode(own) !== undefined && inode(own) === inode(target)) rmSync(target);
+      rmSync(own, { force: true });
       return this.utilitySession();
     }
     if (program !== "node" || flag !== "-e" || end !== "--" || rest.length || !cwd) return null;
@@ -684,13 +698,16 @@ export class FakeContainerRuntime implements ContainerRuntime {
     if (!["claude-code", "codex"].includes(agent) || !file.endsWith(`${id}.jsonl`) || !(size > 0))
       throw new Error("Unexpected transcript command");
     const target = this.transcriptFile(handle, file);
+    const own = this.transcriptFile(handle, copy);
     return this.answeringSession((sent) => {
       if (sent.length < size + 64) return null;
       const transcript = sent.subarray(0, size);
       const sum = createHash("sha256").update(transcript).digest("hex");
       if (sum !== sent.toString("latin1", size)) return "OPTIO_TRANSCRIPT_FAILED checksum\n";
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, transcript, { mode: 0o600 });
+      for (const f of [target, own]) mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(own, transcript, { mode: 0o600, flag: "wx" });
+      rmSync(target, { force: true });
+      linkSync(own, target);
       return "OPTIO_TRANSCRIPT_READY\n";
     });
   }

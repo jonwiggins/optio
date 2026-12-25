@@ -6581,10 +6581,11 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
     public enum SignIn: String, Codable, Hashable, Sendable, CaseIterable {
         case own = "own"
         case organization = "organization"
+        case machine = "machine"
         /// Fallback for raw values this client does not know about yet.
         case unknown = "__unknown__"
 
-        public static let allCases: [SignIn] = [.own, .organization]
+        public static let allCases: [SignIn] = [.own, .organization, .machine]
 
         public init(from decoder: any Decoder) throws {
             let raw = try decoder.singleValueContainer().decode(String.self)
@@ -6614,8 +6615,11 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
     /// The workspace's repos, to pick from when none matched.
     public let repos: [String]
     /// Whose sign-in the pod's agent would use, and so whose account the
-    /// conversation is sent to the model with; null when Optio can't say.
+    /// conversation is sent to the model with: the person's own, the
+    /// organization's, or the ChatGPT one on `signInMachine`; null when Optio
+    /// can't say.
     public let signIn: SignIn?
+    public let signInMachine: String?
     /// The open pod session this one was already moved to.
     public let existing: LocalSessionMoveExisting?
 
@@ -6635,6 +6639,7 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         case unpushedCommits = "unpushedCommits"
         case repos = "repos"
         case signIn = "signIn"
+        case signInMachine = "signInMachine"
         case existing = "existing"
     }
 
@@ -6654,6 +6659,7 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         unpushedCommits: Double? = nil,
         repos: [String],
         signIn: SignIn? = nil,
+        signInMachine: String? = nil,
         existing: LocalSessionMoveExisting? = nil
     ) {
         self.agent = agent
@@ -6671,6 +6677,7 @@ public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
         self.unpushedCommits = unpushedCommits
         self.repos = repos
         self.signIn = signIn
+        self.signInMachine = signInMachine
         self.existing = existing
     }
 }

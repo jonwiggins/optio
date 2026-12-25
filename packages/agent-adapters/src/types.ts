@@ -1,3 +1,4 @@
+import type { ConversationUsage } from "./conversation-usage.js";
 import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/shared";
 
 /**
@@ -9,6 +10,12 @@ import type { AgentTaskInput, AgentContainerConfig, AgentResult } from "@optio/s
 export interface AgentResultParser {
   push(line: string): void;
   finish(exitCode: number): AgentResult;
+  /**
+   * The running total to remember for the conversation the CLI named, with
+   * this run's result once it has one (conversation-usage.ts). Undefined
+   * before the CLI named one, and for agents that report only a run's own.
+   */
+  conversation?(): ConversationUsage | undefined;
 }
 
 export interface AgentAdapter {
@@ -24,8 +31,11 @@ export interface AgentAdapter {
   /** Parse agent output to determine the result (a whole output: `createResultParser` fed every line) */
   parseResult(exitCode: number, logs: string): AgentResult;
 
-  /** A parser to feed the agent's output line by line as it streams */
-  createResultParser(): AgentResultParser;
+  /**
+   * A parser to feed the agent's output line by line as it streams.
+   * `recorded`: the total last remembered for the conversation it resumes.
+   */
+  createResultParser(recorded?: ConversationUsage | null): AgentResultParser;
 }
 
 /** Feeds a whole output to a line parser: what every adapter's `parseResult` is. */

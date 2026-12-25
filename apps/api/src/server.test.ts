@@ -1,3 +1,5 @@
+import pino from "pino";
+import { serializeError } from "./utils/log-errors.js";
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { buildServer, servedOverTls } from "./server.js";
 import type { FastifyInstance } from "fastify";
@@ -13,6 +15,13 @@ afterAll(async () => {
 });
 
 describe("CORS configuration", () => {
+  it("logs errors without the values of a failed query (utils/log-errors.ts)", () => {
+    const serializers = (app.log as unknown as Record<symbol, { err: unknown }>)[
+      pino.symbols.serializersSym
+    ];
+    expect(serializers.err).toBe(serializeError);
+  });
+
   it("allows PATCH method in preflight response", async () => {
     const res = await app.inject({
       method: "OPTIONS",

@@ -322,16 +322,19 @@ picks one or none. A repo that needs a secret proxy or a restricted network can'
 as for any pod session.
 
 **The conversation is copied**, secrets and all, only when the person confirms. The dialog
-says first what is kept and where, and whose sign-in the agent goes on with (`signIn`: the
-person's own or the organization's), because the conversation is sent to the model under that
-account. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
+says first what is kept and where, and whose sign-in the agent goes on with (`signIn`),
+because the conversation is sent to the model under that account: the person's own, the
+organization's, or the ChatGPT sign-in on a machine that lets Optio borrow it. It is looked up
+as a run looks it up (`defaultSignIn` in `services/pooled-agent-env.ts`), and when that can't
+say, for instance because two machines offer one, the dialog says so. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
 reading any of it, `POST` does it (`services/session-move-service.ts`).
 
 - **Who.** The machine's owner, as a member, in the workspace the machine is paired with.
   The pod session is private to them. A session already moved and still open is returned
   instead of a second copy (a unique index holds that across API instances). Once either
   has gone on, they are separate conversations; the dialog and the pod session say so. One
-  moved through an earlier pairing of the machine is a 409 that says nothing about it.
+  moved through an earlier pairing of the machine is a 409 that says to end that pod session
+  or pair the machine that way again, and not where or whose it is.
 - **The machine's half** (`apps/cli/src/local/session-export.ts`) accepts what a claim
   accepts, and needs `execute`. The server asks for one part at a time (512 KB, 64 MB in
   all). Before each, the daemon checks again that the session is this pairing's, that every
@@ -344,7 +347,7 @@ reading any of it, `POST` does it (`services/session-move-service.ts`).
   becomes `openai`. Codex's sealed reasoning items are dropped, because another account can't
   use them. Subagents' own transcripts stay on the machine; neither CLI needs them to resume.
 - **What Optio keeps**: the text of the last 1,000 things said, for the chat view, at most
-  16,384 characters each and 4 MB in all. Known token shapes are masked
+  16,384 characters each and 4 MB in all, counted as stored. Known token shapes are masked
   (`docs/log-redaction.md`); any other secret in the chat stays readable. Tool calls and
   output are not stored. This text outlives the pod: it goes only with run retention, when the
   deployment sets it (`docs/log-retention.md`), and a person can't delete it themselves yet. The transcript is not written to Postgres or Redis; when the machine is connected
@@ -352,11 +355,15 @@ reading any of it, `POST` does it (`services/session-move-service.ts`).
 - **Nothing runs by itself.** The agent starts with the person's first message, which tells
   it that it is in a fresh checkout, at which commit, and not to pick interrupted work up.
 - **It never starts over.** `interactive_sessions.moved_from` says how the copy goes
-  (`copying`, `ready`, `lost`, `failed`). A copy that fails removes what it wrote and ends
-  the pod session with the reason. One whose API instance went away is failed by the
-  housekeeping sweep, which removes what it left in the pod while the pod can be reached. A
+  (`copying`, `ready`, `lost`, `failed`). A copy that fails removes what it wrote, then
+  ends the pod session with the reason; until then it is still `copying`, so no other copy can
+  start. Each copy is also a file of its own name in the pod (`~/.optio-session-copies`), so
+  one that gives up late removes only its own. One whose API instance went away is failed by the
+  housekeeping sweep, which removes what it left in the pod if the pod answers within 15
+  seconds. A failed query is logged without its values, which would be the conversation
+  (`utils/log-errors.ts`). A
   turn fails, rather than begin a blank conversation, when the transcript is gone from the pod
-  or the CLI can't go on with it. The session is then `lost`, and moving it again copies the
+  or the CLI can't read it or go on with it (a failure to sign in or connect is not that). The session is then `lost`, and moving it again copies the
   machine's conversation, as it is now, into the same pod session. What the agent did in the
   pod is not in that copy; the dialog says how many messages that is before it is confirmed.
 - **Usage** counts only what the pod's turns use, not what the conversation cost on the

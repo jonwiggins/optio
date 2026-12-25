@@ -1,4 +1,4 @@
-import { getAdapter } from "@optio/agent-adapters";
+import { getAdapter, type ConversationUsage } from "@optio/agent-adapters";
 import type { AgentResult, AgentLogEntry, ExecSession } from "@optio/shared";
 import { shellQuote } from "@optio/shared";
 import {
@@ -181,18 +181,21 @@ export async function createLegacySessionChat(
     let exitCode: number | null = null;
     let rawOutput = "";
     let heldBack: AgentLogEntry[] = [];
-    const usageParser = getAdapter("claude-code").createResultParser();
+    const usageParser = getAdapter("claude-code").createResultParser(
+      (await getSession(sessionId))?.conversationUsage,
+    );
     const costBefore = cumulativeCost;
     // Adds this turn to the stored total (never overwrites it with this
     // socket's view, which would drop spend from earlier connections).
     const saveUsage = () => {
       const usage = usageParser.finish(exitCode ?? 0);
+      const conversation = usageParser.conversation?.();
       if (usage.costUsd && cumulativeCost !== costBefore + usage.costUsd) {
         cumulativeCost = costBefore + usage.costUsd;
         broadcast({ type: "cost_update", costUsd: cumulativeCost });
       }
       persistChain = persistChain
-        .then(() => recordSessionUsage(turnId, sessionId, usage))
+        .then(() => recordSessionUsage(turnId, sessionId, usage, conversation))
         .catch((err) => log.warn({ err }, "Failed to record session usage"));
     };
 
@@ -461,7 +464,13 @@ async function buildAuthEnv(
  * SQL, so connections that overlap (a reconnect racing the old socket, two
  * tabs) all add rather than overwrite each other's totals.
  */
-export async function recordSessionUsage(turnId: string, sessionId: string, usage: AgentResult) {
+export async function recordSessionUsage(
+  turnId: string,
+  sessionId: string,
+  usage: AgentResult,
+  /** The CLI's running total this usage was measured up to. */
+  conversationUsage?: ConversationUsage,
+) {
   await db.transaction(async (tx) => {
     const [turn] = await tx
       .select()
@@ -498,6 +507,11 @@ export async function recordSessionUsage(turnId: string, sessionId: string, usag
         },
       })
       .where(eq(sessionChatTurns.id, turnId));
+    if (conversationUsage)
+      await tx
+        .update(interactiveSessions)
+        .set({ conversationUsage })
+        .where(eq(interactiveSessions.id, sessionId));
     if (addsCost)
       await tx
         .update(interactiveSessions)

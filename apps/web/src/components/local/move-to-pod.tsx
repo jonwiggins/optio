@@ -68,14 +68,22 @@ export function sinceTheMove(move: LocalSessionMovePreview): string | null {
   return null;
 }
 
-const SIGN_IN = { own: "your own", organization: "your organization's" };
+/** Whose account the conversation goes to the model under. */
+function signsInWith(move: LocalSessionMovePreview, agent: string): string {
+  const under = "so the conversation is sent to the model under that account.";
+  if (move.signIn === "machine")
+    return `The agent goes on with the ChatGPT sign-in on ${move.signInMachine ?? "your machine"}, which you let Optio use, ${under}`;
+  if (move.signIn)
+    return `The agent goes on with ${move.signIn === "own" ? "your own" : "your organization's"} ${agent} sign-in in Optio, not the one on ${move.hostName}, ${under}`;
+  return `Optio can't tell which ${agent} sign-in the pod will use, or whether it has one. The conversation is sent to the model under whichever it is.`;
+}
 
 /** What happens to the conversation: said before anything is copied. */
 export function whatIsCopied(move: LocalSessionMovePreview): string[] {
   const agent = move.agent === "codex" ? "Codex" : "Claude Code";
   return [
     "The conversation is copied to the pod. The text of up to 1,000 recent messages is also kept in Optio's database, even after the pod is gone. Only token formats Optio recognizes are masked there: any other secret in the chat stays readable.",
-    `The agent goes on with ${move.signIn ? SIGN_IN[move.signIn] : "Optio's default"} ${agent} sign-in, not the one on ${move.hostName}, so the conversation is sent to the model under that account.`,
+    signsInWith(move, agent),
     "Code isn't copied. The agent waits for your next message.",
   ];
 }

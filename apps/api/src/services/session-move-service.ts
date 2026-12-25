@@ -15,6 +15,7 @@ import {
   CLAIM_SESSION_ID_RE,
   LOCAL_SESSION_EXPORT_MAX_BYTES,
   normalizeRepoUrl,
+  stripNul,
   type ContainerHandle,
   type GitPlatformType,
   type LocalClaimAgent,
@@ -46,9 +47,9 @@ import { HostRequests } from "./local-host-requests.js";
 import { canAccessHost, getHost, isDirAllowed, type LocalHostRow } from "./local-host-service.js";
 import * as relay from "./local-relay.js";
 import { sanitizeTranscriptEntries } from "./local-terminal-service.js";
-import { claudeDefaultAuthMode, listAgentCredentials } from "./agent-credential-service.js";
 import { Redactor } from "./log-redaction.js";
 import { getDefaultWorkspaceId, listRepos, type RepoRecord } from "./repo-service.js";
+import { defaultSignIn } from "./pooled-agent-env.js";
 import { boundSessionPod, prepareSessionShell, sessionPod, sessionRepo } from "./session-pod.js";
 
 type Session = typeof interactiveSessions.$inferSelect;
@@ -57,10 +58,14 @@ type ExportRequest = Extract<LocalServerMessage, { type: "session-export" }>;
 
 const LEASE_TTL_MS = 60_000;
 const SEED_TIMEOUT_MS = 60_000;
+/** For a pod to delete a copy: it may not be there to answer. */
+const REMOVE_TIMEOUT_MS = 15_000;
+/** Recovered at a time, so one sweep stays short. */
+const RECOVER_MAX = 20;
 /** A turn sent while the copy runs waits this long: a cold pod and a large clone. */
 const SETTLE_TIMEOUT_MS = 15 * 60_000;
 const HISTORY_MAX = 1000;
-/** Of the stored history, which holds each text twice (the row, and its frame). */
+/** Of the stored history, as it is written: each text twice (the row, and its frame as JSON). */
 const HISTORY_MAX_BYTES = 4 * 1024 * 1024;
 
 /** One per copy, so a copy that lost its lease has nothing to do with the next one's. */
@@ -233,7 +238,12 @@ async function openMove(input: MoveInput): Promise<Session | null> {
     );
   if (!row) return null;
   if (row.userId !== input.userId || row.workspaceId !== input.workspaceId)
-    throw new MoveError("This session can't be moved from the machine as it is paired now.", 409);
+    // Says nothing of where or whose that session is.
+    throw new MoveError(
+      "This session can't be moved while the machine is paired the way it is now. End the pod " +
+        "session it was moved to under the earlier pairing, or pair the machine that way again.",
+      409,
+    );
   return row;
 }
 
@@ -290,7 +300,7 @@ export async function previewMove(input: MoveInput): Promise<LocalSessionMovePre
     dirty: info.dirty,
     unpushedCommits: info.unpushedCommits,
     repos: repos.map((r) => r.repoUrl).sort(),
-    signIn: await signInOwner(input, info.agent),
+    ...(await signIn(input, info.agent, existing)),
     existing: existing && {
       sessionId: existing.id,
       lost: existing.movedFrom!.state === "lost",
@@ -300,17 +310,23 @@ export async function previewMove(input: MoveInput): Promise<LocalSessionMovePre
   };
 }
 
-/** Whose sign-in a pod session of theirs runs the agent with (`pooledAgentEnv`, no pick). */
-async function signInOwner({ userId, workspaceId }: MoveInput, agent: LocalClaimAgent) {
-  if ((await claudeDefaultAuthMode(agent, workspaceId, userId)) === "max-subscription")
-    return "organization";
-  const { credentials } = await listAgentCredentials(
-    { userId, workspaceId, isAdmin: false },
+/** Whose sign-in the pod session's turns will use, found the way a turn finds it. */
+async function signIn(
+  { userId, workspaceId }: MoveInput,
+  agent: LocalClaimAgent,
+  existing: Session | null,
+): Promise<Pick<LocalSessionMovePreview, "signIn" | "signInMachine">> {
+  const found = await defaultSignIn(
     agent,
-    "me",
+    workspaceId,
+    userId,
+    // A session shared since may not borrow a machine's; a new one isn't shared.
+    existing ? { sessionId: existing.id } : "job",
   );
-  const used = credentials.find((c) => c.default);
-  return used ? (used.owner === "me" ? "own" : "organization") : null;
+  if (!found) return { signIn: null };
+  return "machine" in found
+    ? { signIn: "machine", signInMachine: found.machine }
+    : { signIn: found.owner };
 }
 
 async function answeredTurns(sessionId: string): Promise<number> {
@@ -540,7 +556,11 @@ async function copyConversation(session: Session, from: SessionMovedFrom, size: 
 async function podCommand(
   handle: ContainerHandle,
   command: string[],
-  opts: { until?: RegExp; feed?: (stdin: NodeJS.WritableStream) => Promise<void> } = {},
+  opts: {
+    until?: RegExp;
+    feed?: (stdin: NodeJS.WritableStream) => Promise<void>;
+    timeoutMs?: number;
+  } = {},
 ): Promise<string> {
   const exec = await getRuntime().exec(handle, command, { tty: false });
   let timer: NodeJS.Timeout | undefined;
@@ -548,7 +568,7 @@ async function podCommand(
   let expire!: () => void;
   /** From when everything has been sent; each part before that has its own limit. */
   const startClock = () => {
-    timer = setTimeout(expire, SEED_TIMEOUT_MS);
+    timer = setTimeout(expire, opts.timeoutMs ?? SEED_TIMEOUT_MS);
     timer.unref();
   };
   try {
@@ -605,21 +625,32 @@ async function seedTranscript(
     }
   };
   try {
-    const out = await podCommand(
-      handle,
-      seedTranscriptCommand({ agent: from.agent, sessionId: from.sessionId, size, cwd }),
-      { until: /OPTIO_TRANSCRIPT_(READY|FAILED \w+)\s/, feed },
-    );
+    const out = await podCommand(handle, seedTranscriptCommand({ ...from, size, cwd }), {
+      until: /OPTIO_TRANSCRIPT_(READY|FAILED \w+)\s/,
+      feed,
+    });
     if (!out.includes(TRANSCRIPT_READY)) throw new Error(`pod: ${out.trim().slice(-100)}`);
   } finally {
     stopped = true;
   }
 }
 
+/** An exec into a pod that is gone may never even open. */
+async function answeredWithin<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The pod did not answer")), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 async function removeTranscript(handle: ContainerHandle, from: SessionMovedFrom, cwd: string) {
-  await podCommand(handle, removeTranscriptCommand(from.agent, from.sessionId, cwd)).catch((err) =>
-    logger.warn({ err }, "session move: could not remove the copy from the pod"),
-  );
+  await answeredWithin(
+    REMOVE_TIMEOUT_MS,
+    podCommand(handle, removeTranscriptCommand({ ...from, cwd }), {
+      timeoutMs: REMOVE_TIMEOUT_MS,
+    }),
+  ).catch((err) => logger.warn({ err }, "session move: could not remove the copy from the pod"));
 }
 
 /** The conversation so far, for the chat view, and the session is ready for its first message. */
@@ -639,11 +670,12 @@ async function finishCopy(
     .flatMap((e) => {
       if (e.kind !== "text" || !e.text.trim()) return [];
       if (e.role !== "user" && e.role !== "assistant") return [];
-      const said = redactor.redact(e.text);
-      room -= 2 * Buffer.byteLength(said);
-      if (room < 0) return [];
+      const said = stripNul(redactor.redact(e.text));
       const type = e.role === "user" ? "user_message" : "text";
       const content = type === "text" ? said + "\n" : said;
+      const metadata = { frame: { type, content }, movedFrom: true };
+      room -= Buffer.byteLength(content) + Buffer.byteLength(JSON.stringify(metadata));
+      if (room < 0) return [];
       const at = Date.parse(e.at ?? "");
       return [
         {
@@ -651,7 +683,7 @@ async function finishCopy(
           stream: "stdout",
           logType: type,
           content,
-          metadata: { frame: { type, content }, movedFrom: true },
+          metadata,
           timestamp: new Date(Number.isNaN(at) ? latest : Math.min(at, latest)),
         },
       ];
@@ -663,7 +695,8 @@ async function finishCopy(
   await db.transaction(async (tx) => {
     const [ready] = await tx
       .update(interactiveSessions)
-      .set({ movedFrom, agentSessionId: movedFrom.sessionId })
+      // What was recorded of an earlier copy says nothing about this one's total.
+      .set({ movedFrom, agentSessionId: movedFrom.sessionId, conversationUsage: null })
       .where(
         and(
           eq(interactiveSessions.id, session.id),
@@ -696,27 +729,37 @@ const copyIs = (copyId: string, state: SessionMovedFrom["state"]) =>
   );
 
 /**
- * Say why, take what was copied out of the pod, and end the session: it
+ * Take what was copied out of the pod, say why, and end the session: it
  * never got its conversation. One that had it before stays, still `lost`.
  *
- * Only for the copy that is still the session's own: another server may have
- * failed this one already, and the pod may hold a newer copy at the same path.
+ * In that order, under the copy's own lease: until the copy is gone the
+ * session is still `copying`, so nobody can start another, and a server that
+ * dies here leaves a row the next sweep finds. Only for the copy that is
+ * still the session's own: another server may have failed this one already.
  */
 async function failMove(sessionId: string, copyId: string, error: string, pod?: ContainerHandle) {
-  const [failed] = await db
-    .update(interactiveSessions)
-    .set({
-      movedFrom: sql`${interactiveSessions.movedFrom} || jsonb_build_object(
-        'state', CASE WHEN ${interactiveSessions.movedFrom} ? 'again' THEN 'lost' ELSE 'failed' END,
-        'error', ${error}::text)`,
-    })
-    .where(and(eq(interactiveSessions.id, sessionId), copyIs(copyId, "copying")))
-    .returning();
-  if (!failed) return;
-  const handle = pod ?? (await boundSessionPod(failed).then(podHandle, () => undefined));
-  if (handle) await removeTranscript(handle, failed.movedFrom!, sessionCwd(failed));
-  if (failed.state === "active" && failed.movedFrom!.state === "failed")
-    await endSession(sessionId);
+  await withLease(
+    leaseKey(copyId),
+    async () => {
+      const session = await getSession(sessionId);
+      const from = session?.movedFrom;
+      if (!from || from.copyId !== copyId || from.state !== "copying") return;
+      const handle = pod ?? (await boundSessionPod(session).then(podHandle, () => undefined));
+      if (handle) await removeTranscript(handle, from, sessionCwd(session));
+      const [failed] = await db
+        .update(interactiveSessions)
+        .set({
+          movedFrom: sql`${interactiveSessions.movedFrom} || jsonb_build_object(
+            'state', CASE WHEN ${interactiveSessions.movedFrom} ? 'again' THEN 'lost' ELSE 'failed' END,
+            'error', ${error}::text)`,
+        })
+        .where(and(eq(interactiveSessions.id, sessionId), copyIs(copyId, "copying")))
+        .returning();
+      if (failed?.state === "active" && failed.movedFrom!.state === "failed")
+        await endSession(sessionId);
+    },
+    { ttlMs: LEASE_TTL_MS },
+  );
 }
 
 /** The pod doesn't have the conversation, or the CLI can't go on with it. */
@@ -732,23 +775,37 @@ export async function markMoveLost(sessionId: string, copyId: string, error: str
 /**
  * Fails the copies no live instance is making (their lease missing or
  * expired), and deletes what they left in the pod. Never restarted: the
- * person asks again. Runs with `recoverSessionTurns`, at boot and on the
+ * person asks again. Also ends a session whose copy failed just before its
+ * server went. Runs with `recoverSessionTurns`, at boot and on the
  * housekeeping sweep.
  */
 export async function recoverSessionMoves(): Promise<number> {
-  const rows = await db.execute<{ id: string; copy_id: string }>(sql`
-    SELECT s."id", s."moved_from"->>'copyId' AS "copy_id" FROM "interactive_sessions" AS s
-    WHERE s."moved_from"->>'state' = 'copying'
+  const rows = await db.execute<{ id: string; copy_id: string; state: string }>(sql`
+    SELECT s."id", s."moved_from"->>'copyId' AS "copy_id", s."moved_from"->>'state' AS "state"
+    FROM "interactive_sessions" AS s
+    WHERE (s."moved_from"->>'state' = 'copying'
+        OR (s."moved_from"->>'state' = 'failed' AND s."state" = 'active'))
       AND NOT EXISTS (
         SELECT 1 FROM "leases" AS l
         WHERE l."key" = 'session-move:' || (s."moved_from"->>'copyId') AND l."expires_at" > now()
-      )`);
-  for (const row of rows)
-    await failMove(
-      row.id,
-      row.copy_id,
-      "Optio restarted while the conversation was being copied. Move it again.",
-    );
+      )
+    LIMIT ${RECOVER_MAX}`);
+  await Promise.all(
+    rows.map((row) =>
+      answeredWithin(
+        2 * REMOVE_TIMEOUT_MS,
+        row.state === "failed"
+          ? endSession(row.id).then(() => undefined)
+          : failMove(
+              row.id,
+              row.copy_id,
+              "Optio restarted while the conversation was being copied. Move it again.",
+            ),
+      ).catch((err) =>
+        logger.warn({ err, sessionId: row.id }, "session move: could not recover it"),
+      ),
+    ),
+  );
   return rows.length;
 }
 

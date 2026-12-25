@@ -25,6 +25,7 @@ import {
 } from "./pooled-agent-command.js";
 import { buildPooledStartScript } from "../utils/pod-env.js";
 import { runHome } from "../utils/harness-config.js";
+import { readRunStderr } from "./run-attachment.js";
 import { getEventParser } from "./event-parsers.js";
 import {
   claimSessionTurn,
@@ -41,6 +42,7 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import {
   assistantInstructions,
@@ -315,9 +317,12 @@ async function runHarnessSessionTurn(
       ? terminalReader(publishTerminal, (event) => emitOutput(event))
       : undefined;
     const parse = getEventParser(runtime);
-    const usage = getAdapter(runtime).createResultParser();
+    const usage = getAdapter(runtime).createResultParser(
+      movedFrom ? session.conversationUsage : null,
+    );
     let buffer = "";
     let resumed = !movedFrom;
+    let measured = false;
     const line = async (value: string) => {
       if (terminal) return terminal.line(value);
       if (movedFrom && !resumed) {
@@ -331,6 +336,14 @@ async function runHarnessSessionTurn(
           throw new UnusableTranscript(runtime, movedFrom.hostName);
       }
       if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
+      if (movedFrom && resumed && !measured) {
+        // From here a turn that never reports is still counted by the next.
+        measured = true;
+        await db
+          .update(interactiveSessions)
+          .set({ conversationUsage: usage.conversation?.() })
+          .where(eq(interactiveSessions.id, sessionId));
+      }
       for (const entry of parse(value, sessionId).entries) {
         if (entry.metadata?.subagent) {
           await emitOutput({
@@ -366,9 +379,21 @@ async function runHarnessSessionTurn(
       buffer += decoder.decode();
       if (buffer) await line(buffer);
       const exit = await attached.exit;
+      if (
+        movedFrom &&
+        !resumed &&
+        runtime === "codex" &&
+        unreadableRollout(await readRunStderr(rt, handle, runDir))
+      )
+        throw new UnusableTranscript(runtime, movedFrom.hostName);
       const result = (terminal ?? usage).finish(exit.kind === "exited" ? exit.code : 1);
       const { recordSessionUsage } = await import("../ws/session-chat.js");
-      await recordSessionUsage(turnId, sessionId, result);
+      await recordSessionUsage(
+        turnId,
+        sessionId,
+        result,
+        movedFrom && !terminal ? usage.conversation?.() : undefined,
+      );
       completed =
         exit.kind === "exited" &&
         exit.code === 0 &&
@@ -389,7 +414,7 @@ async function runHarnessSessionTurn(
   } catch (err) {
     await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
-    const message = err instanceof Error ? err.message : "Session failed";
+    const message = errorMessage(err, "Session failed");
     if (err instanceof UnusableTranscript && copyId)
       await markMoveLost(sessionId, copyId, message).catch(() => {});
     blocked =
@@ -426,6 +451,21 @@ class UnusableTranscript extends Error {
       `${runtime === "codex" ? "Codex" : "Claude Code"} could not go on with the copied conversation. It may be damaged, or forked from another one. Copy it again, or continue it on ${hostName}.`,
     );
   }
+}
+
+/**
+ * Codex says so on stderr alone, and never starts the thread: `Error:
+ * thread/resume: thread/resume failed: failed to read thread: … rollout at …
+ * is empty`. A sign-in or network failure comes after `thread.started`.
+ */
+function unreadableRollout(stderr: string): boolean {
+  return stderr
+    .split("\n")
+    .some(
+      (line) =>
+        line.includes("thread/resume failed") &&
+        /rollout|failed to read (?:thread|session)/.test(line),
+    );
 }
 
 /** The CLI's own id for its conversation, from the event that announces it. */

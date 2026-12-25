@@ -392,9 +392,10 @@ export const SessionMovePreviewSchema = z.object({
   unpushedCommits: z.number().nullable(),
   repos: z.array(z.string()).describe("The repos to pick from when none matched"),
   signIn: z
-    .enum(["own", "organization"])
+    .enum(["own", "organization", "machine"])
     .nullable()
     .describe("Whose sign-in the pod's agent uses; null when unknown"),
+  signInMachine: z.string().optional().describe("With `machine`: the machine whose sign-in it is"),
   existing: z
     .object({
       sessionId: z.string(),

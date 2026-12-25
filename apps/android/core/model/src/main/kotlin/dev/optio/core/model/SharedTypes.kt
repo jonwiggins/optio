@@ -3146,9 +3146,12 @@ data class LocalSessionMovePreview(
     val repos: List<String>,
     /**
      * Whose sign-in the pod's agent would use, and so whose account the
-     * conversation is sent to the model with; null when Optio can't say.
+     * conversation is sent to the model with: the person's own, the
+     * organization's, or the ChatGPT one on `signInMachine`; null when Optio
+     * can't say.
      */
     val signIn: SignIn? = null,
+    val signInMachine: String? = null,
     /** The open pod session this one was already moved to. */
     val existing: LocalSessionMoveExisting? = null,
 ) {
@@ -3156,6 +3159,7 @@ data class LocalSessionMovePreview(
     enum class SignIn(override val raw: String) : RawEnum {
         OWN("own"),
         ORGANIZATION("organization"),
+        MACHINE("machine"),
         /** Fallback for raw values this client does not know about yet. */
         UNKNOWN("__unknown__");
 

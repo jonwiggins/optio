@@ -219,6 +219,7 @@ async function playAgent() {
   }
   echoStdin = plan.echoStdin;
 
+  if (plan.prior) emitRaw(JSON.stringify(plan.prior));
   emit(plan.init);
 
   for (let i = 1; i <= (plan.ticks?.count ?? 0); i++) {

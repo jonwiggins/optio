@@ -20,6 +20,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { ConversationUsage } from "@optio/agent-adapters";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
   AgentPolicy,
@@ -163,6 +164,9 @@ function runColumns() {
     agentType: text("agent_type").notNull(),
     containerId: text("container_id"),
     sessionId: text("session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     // Only set for coding tasks (taskType="coding"): the PR this task
     // opened. External pr_review tasks reference a PR via review_drafts
     // instead — do NOT write prUrl/prNumber for them, or the reconciler
@@ -725,6 +729,9 @@ export const interactiveSessions = pgTable(
     // pass `--resume <id>` so the chat is one conversation across WS connects.
     links: jsonb("links").$type<WorkLink[]>().notNull().default([]),
     agentSessionId: text("agent_session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     agentRuntime: text("agent_runtime"),
     agentOptions: jsonb("agent_options").$type<Record<string, string | boolean>>(),
     initialPrompt: text("initial_prompt").notNull().default(""),
@@ -1846,6 +1853,9 @@ export const prReviewRuns = pgTable(
     state: prReviewRunStateEnum("state").notNull().default("queued"),
     prompt: text("prompt"),
     sessionId: text("session_id"),
+    // The running total of the CLI's conversation as last recorded: what the
+    // next run that resumes it is measured from (agent-adapters, conversation-usage.ts).
+    conversationUsage: jsonb("conversation_usage").$type<ConversationUsage>(),
     resumeSessionId: text("resume_session_id"),
     containerId: text("container_id"),
     podId: uuid("pod_id"),

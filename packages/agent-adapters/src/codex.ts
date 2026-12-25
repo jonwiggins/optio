@@ -11,6 +11,7 @@ import {
   CODEX_AUTH_MODE_ERROR,
 } from "@optio/shared";
 import type { AgentAdapter, AgentResultParser } from "./types.js";
+import { ConversationMeter, type ConversationUsage } from "./conversation-usage.js";
 import { firstPrMatch, inOrder, parseAllLines } from "./types.js";
 
 /**
@@ -121,11 +122,12 @@ export class CodexAdapter implements AgentAdapter {
     return parseAllLines(this.createResultParser(), exitCode, logs);
   }
 
-  createResultParser(): AgentResultParser {
+  createResultParser(recorded?: ConversationUsage | null): AgentResultParser {
     // Extract the PR URL from anywhere in the output (its first mention)
     const pr = firstPrMatch(/^https:\/\/github\.com\/[^\s"]+\/pull\/\d+/);
-    const parsed = this.logParser();
+    const parsed = this.logParser(recorded);
     return {
+      conversation: parsed.conversation,
       push(line) {
         pr.push(line);
         parsed.push(line);
@@ -166,8 +168,9 @@ export class CodexAdapter implements AgentAdapter {
     };
   }
 
-  private logParser(): {
+  private logParser(recorded?: ConversationUsage | null): {
     push(line: string): void;
+    conversation(): ConversationUsage | undefined;
     done(): {
       model?: string;
       costUsd?: number;
@@ -183,10 +186,16 @@ export class CodexAdapter implements AgentAdapter {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let totalCachedTokens = 0;
-    // What a resumed conversation had already used, which its usage includes
-    // (apps/api/src/utils/prior-usage.ts). Only from before the CLI's own output.
-    let started = false;
-    let prior: { input: number; output: number; cached: number } | undefined;
+    // A resumed thread's usage is the whole thread's.
+    const meter = new ConversationMeter(recorded);
+    const total = () =>
+      totalInputTokens || totalOutputTokens
+        ? {
+            inputTokens: totalInputTokens,
+            outputTokens: totalOutputTokens,
+            cachedTokens: totalCachedTokens,
+          }
+        : undefined;
     let directCost: number | undefined;
     let model: string | undefined;
     let errorMessage: string | undefined;
@@ -212,15 +221,15 @@ export class CodexAdapter implements AgentAdapter {
 
       if (event.type === "optio.prior-usage") {
         const usage = event.total_token_usage;
-        if (!started && usage)
-          prior = {
-            input: usage.input_tokens || 0,
-            output: usage.output_tokens || 0,
-            cached: usage.cached_input_tokens || 0,
-          };
+        if (usage)
+          meter.prior({
+            inputTokens: usage.input_tokens || 0,
+            outputTokens: usage.output_tokens || 0,
+            cachedTokens: usage.cached_input_tokens || 0,
+          });
         return;
       }
-      started = true;
+      meter.output(event.type === "thread.started" ? event.thread_id : undefined);
 
       // Extract model name
       if (event.model && !model) {
@@ -279,16 +288,15 @@ export class CodexAdapter implements AgentAdapter {
     };
 
     const done = () => {
-      // Less than before: the CLI started counting again.
-      if (prior && totalInputTokens >= prior.input && totalOutputTokens >= prior.output) {
-        totalInputTokens -= prior.input;
-        totalOutputTokens -= prior.output;
-        totalCachedTokens = Math.max(0, totalCachedTokens - prior.cached);
-        prior = undefined;
-      }
+      const thread = total();
+      const {
+        inputTokens = 0,
+        outputTokens = 0,
+        cachedTokens = 0,
+      } = thread ? meter.own(thread) : {};
       // Prefer direct cost from the agent over token-calculated cost
       let costUsd: number | undefined = directCost;
-      if (costUsd == null && (totalInputTokens > 0 || totalOutputTokens > 0)) {
+      if (costUsd == null && (inputTokens > 0 || outputTokens > 0)) {
         const shared = priceForModel(model);
         const pricing = shared
           ? { ...shared, cachedInput: shared.cacheRead }
@@ -296,21 +304,21 @@ export class CodexAdapter implements AgentAdapter {
             ? CODEX_MODEL_PRICING[model]
             : undefined;
         // Cached tokens are a subset of input tokens and charged at a discounted rate
-        const nonCachedInputTokens = Math.max(0, totalInputTokens - totalCachedTokens);
+        const nonCachedInputTokens = Math.max(0, inputTokens - cachedTokens);
         const cachedRate = pricing ? (pricing.cachedInput ?? pricing.input * 0.25) : 0;
         costUsd = pricing
           ? (nonCachedInputTokens / 1_000_000) * pricing.input +
-            (totalCachedTokens / 1_000_000) * cachedRate +
-            (totalOutputTokens / 1_000_000) * pricing.output
+            (cachedTokens / 1_000_000) * cachedRate +
+            (outputTokens / 1_000_000) * pricing.output
           : undefined;
       }
 
       return {
         costUsd,
         model,
-        inputTokens: totalInputTokens || undefined,
-        outputTokens: totalOutputTokens || undefined,
-        cacheReadTokens: totalCachedTokens,
+        inputTokens: inputTokens || undefined,
+        outputTokens: outputTokens || undefined,
+        cacheReadTokens: cachedTokens,
         costBasis: directCost == null ? ("estimated" as const) : ("reported" as const),
         errorMessage,
         hasError,
@@ -318,7 +326,7 @@ export class CodexAdapter implements AgentAdapter {
       };
     };
 
-    return { push, done };
+    return { push, done, conversation: () => meter.conversation(total()) };
   }
 
   private buildPrompt(input: AgentTaskInput): string {

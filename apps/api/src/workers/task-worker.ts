@@ -1167,7 +1167,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // `create_pull_request`, …), each paired with its call's result by id. A
   // PR URL the agent merely mentions is never adopted.
   const prTracker = new PrToolCallTracker();
-  const digest = new RunOutputDigest(task.agentType);
+  const digest = new RunOutputDigest(task.agentType, task.conversationUsage);
   let lastHeartbeat = Date.now();
   const HEARTBEAT_INTERVAL_MS = 60_000;
   // Stall detection: debounced activity timestamp flush
@@ -1202,7 +1202,7 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
       if (!isReviewTask) ingestPrToolCallLine(prTracker, task.agentType, line);
     },
     async onSession(id) {
-      await taskService.updateTaskSession(taskId, id);
+      await taskService.updateTaskSession(taskId, id, digest.conversation());
       log.info({ sessionId: id }, "Session ID captured");
     },
     onEntries(entries) {
@@ -1303,10 +1303,11 @@ async function finishTaskRun(input: FinishTaskRunInput): Promise<RunEnd> {
   // (issue #580: a failed attempt's tokens were still spent), a resume or
   // force-restart — is a distinct process, and the result holds only its own
   // spend (a resumed CLI reports the whole conversation's; the parser takes
-  // off what came before, utils/prior-usage.ts), so prior + this run is
-  // always the true total. Postgres does the addition.
+  // off what was already recorded, `conversation_usage`), so prior + this run
+  // is always the true total. Postgres does the addition.
   const settled = await settleRun(hold, {
     ...addUsage(workRuns, result),
+    ...digest.conversation(),
     ...runResultColumns(result),
     updatedAt: new Date(),
   });

@@ -1,4 +1,5 @@
 export type { AgentAdapter, AgentResultParser } from "./types.js";
+export type { ConversationUsage } from "./conversation-usage.js";
 export { ClaudeCodeAdapter } from "./claude-code.js";
 export { CodexAdapter, CODEX_APP_SERVER_ERROR, checkCodexAuthMode } from "./codex.js";
 export { CopilotAdapter } from "./copilot.js";

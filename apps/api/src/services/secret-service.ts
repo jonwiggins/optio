@@ -805,17 +805,17 @@ export async function mayUseDeploymentSecrets(
  * taken only where `mayUseDeploymentSecrets` allows it. `deployment: false`
  * never takes step 3 (the caller decided the deployment's row may not be used).
  */
-export async function retrieveSecretWithFallback(
+async function findSecretWithFallback(
   name: string,
   scope = "global",
   workspaceId?: string | null,
   userId?: string | null,
   opts?: { pickedByWork?: boolean; deployment?: boolean },
-): Promise<string> {
+): Promise<{ value: string; owner: "own" | "organization" }> {
   // Step 1: try user-scoped lookup if userId is provided
   if (userId) {
     try {
-      return await retrieveSecret(name, "user", undefined, userId);
+      return { value: await retrieveSecret(name, "user", undefined, userId), owner: "own" };
     } catch {
       // Not found at user scope — fall through
     }
@@ -823,7 +823,7 @@ export async function retrieveSecretWithFallback(
   // Step 2: try workspace-scoped lookup
   if (workspaceId) {
     try {
-      return await retrieveSecret(name, scope, workspaceId);
+      return { value: await retrieveSecret(name, scope, workspaceId), owner: "organization" };
     } catch {
       // Not found in workspace — fall through to global
     }
@@ -835,7 +835,24 @@ export async function retrieveSecretWithFallback(
   ) {
     throw new Error(`Secret not found: ${name} (scope: ${scope})`);
   }
-  return retrieveSecret(name, scope);
+  return { value: await retrieveSecret(name, scope), owner: "organization" };
+}
+
+/** `findSecretWithFallback`'s value. */
+export async function retrieveSecretWithFallback(
+  ...args: Parameters<typeof findSecretWithFallback>
+): Promise<string> {
+  return (await findSecretWithFallback(...args)).value;
+}
+
+/** Whose secret `retrieveSecretWithFallback` returns; null when there is none it can read. */
+export async function resolvedSecretOwner(
+  ...args: Parameters<typeof findSecretWithFallback>
+): Promise<"own" | "organization" | null> {
+  return findSecretWithFallback(...args).then(
+    ({ owner }) => owner,
+    () => null,
+  );
 }
 
 export async function resolveSecretsForTask(

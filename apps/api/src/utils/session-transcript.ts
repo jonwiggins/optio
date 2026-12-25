@@ -18,10 +18,20 @@ export function transcriptPath(agent: LocalClaimAgent, sessionId: string, cwd: s
     : `.claude/projects/${cwd.replace(/[^A-Za-z0-9]/g, "-")}/${sessionId}.jsonl`;
 }
 
+/**
+ * Each copy is also a file of its own name, the same file by a hard link: a
+ * copy that is given up can tell its own transcript from a newer one there.
+ */
+function copyPath(copyId: string): string {
+  if (!SESSION_ID.test(copyId)) throw new Error("Invalid copy id");
+  return `.optio-session-copies/${copyId}`;
+}
+
 export const TRANSCRIPT_READY = "OPTIO_TRANSCRIPT_READY";
 
 /**
- * `node -e` in the pod: <path under home> <size> <agent> <session id> <cwd>,
+ * `node -e` in the pod: <path under home> <its copy's own path>
+ * <size> <agent> <session id> <cwd>,
  * then the transcript and its SHA-256 (hex) on stdin.
  *
  * Checks the copy, then makes it fit the pod. Codex goes back to the
@@ -34,9 +44,9 @@ export const TRANSCRIPT_READY = "OPTIO_TRANSCRIPT_READY";
 const SEED = String.raw`
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
-const [file, bytes, agent, id, cwd] = process.argv.slice(1);
-const size = Number(bytes), target = path.join(os.homedir(), file), temp = target + "." + randomUUID();
-const fail = (why) => { try { fs.unlinkSync(temp); } catch {} console.log("OPTIO_TRANSCRIPT_FAILED " + why); process.exit(1); };
+const [file, copy, bytes, agent, id, cwd] = process.argv.slice(1);
+const size = Number(bytes), target = path.join(os.homedir(), file), own = path.join(os.homedir(), copy), temp = own + "." + randomUUID();
+const fail = (why) => { for (const f of [temp, own]) try { fs.unlinkSync(f); } catch {} console.log("OPTIO_TRANSCRIPT_FAILED " + why); process.exit(1); };
 process.on("uncaughtException", () => fail("write"));
 for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => fail("stopped"));
 function fit(line) {
@@ -80,9 +90,13 @@ process.stdin.on("data", (part) => {
   if (got !== size + 64 || createHash("sha256").update(raw).digest("hex") !== all.toString("latin1", size))
     fail("checksum");
   const lines = raw.toString("utf8").split("\n").map(fit).filter((l) => l !== null);
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(temp, lines.join("\n"), { mode: 0o600, flag: "wx" });
+  for (const f of [target, own]) fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(own, lines.join("\n"), { mode: 0o600, flag: "wx" });
+  fs.linkSync(own, temp);
   fs.renameSync(temp, target);
+  // The copies before this one: nothing reads them any more.
+  for (const f of fs.readdirSync(path.dirname(own)))
+    if (f !== path.basename(own)) fs.rmSync(path.join(path.dirname(own), f), { force: true });
   console.log("${TRANSCRIPT_READY}");
   process.exit(0);
 });
@@ -91,16 +105,18 @@ process.stdin.on("data", (part) => {
 export function seedTranscriptCommand(input: {
   agent: LocalClaimAgent;
   sessionId: string;
+  copyId: string;
   size: number;
   cwd: string;
 }): string[] {
-  const { agent, sessionId, size, cwd } = input;
+  const { agent, sessionId, copyId, size, cwd } = input;
   return [
     "node",
     "-e",
     SEED,
     "--",
     transcriptPath(agent, sessionId, cwd),
+    copyPath(copyId),
     String(size),
     agent,
     sessionId,
@@ -108,13 +124,20 @@ export function seedTranscriptCommand(input: {
   ];
 }
 
-/** Everything a copy may have left in the pod, finished or not. */
-export function removeTranscriptCommand(
-  agent: LocalClaimAgent,
-  sessionId: string,
-  cwd: string,
-): string[] {
-  return ["bash", "-c", `rm -f -- "$HOME/${transcriptPath(agent, sessionId, cwd)}"*`];
+/** Everything a copy may have left in the pod, finished or not, and nothing of another copy. */
+export function removeTranscriptCommand(input: {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  copyId: string;
+  cwd: string;
+}): string[] {
+  const target = `"$HOME/${transcriptPath(input.agent, input.sessionId, input.cwd)}"`;
+  const own = `"$HOME/${copyPath(input.copyId)}"`;
+  return [
+    "bash",
+    "-c",
+    `if [ ${target} -ef ${own} ]; then rm -f -- ${target}; fi; rm -f -- ${own} ${own}.*`,
+  ];
 }
 
 /** What a turn ends with when the conversation isn't in the pod any more. */

@@ -270,9 +270,14 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     session_id: sid,
   });
 
+  // [[mock:prior:X]] → a resumed conversation that had already cost $X, as the
+  // script prints it before the CLI (apps/api/src/utils/prior-usage.ts).
+  const prior = script.includes("optio.prior-usage") ? directiveArg(haystack, "prior") : null;
+
   return {
     kind: "play",
     sessionId: sid,
+    prior: prior && { type: "optio.prior-usage", totalCostUSD: Number(prior) },
     init,
     hang,
     sleepMs,
