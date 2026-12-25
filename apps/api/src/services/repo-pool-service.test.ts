@@ -1364,6 +1364,34 @@ describe("the task start script (the run protocol)", () => {
     );
   });
 
+  it("hides Optio's run files from git in the task's worktree", async () => {
+    const { execFileSync } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const dir = mkdtempSync(join(tmpdir(), "repo-pool-exclude-"));
+    try {
+      const lines = buildTaskStartScript(taskId, env, agent, { runToken: "tok" }).split("\n");
+      const exclude = lines.filter((line) => line.includes("EXCLUDE_FILE")).join("\n");
+      const status = execFileSync(
+        "bash",
+        [
+          "-ec",
+          `git init -q repo
+          git -C repo -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+          git -C repo worktree add -q ../task
+          cd task
+          ${exclude}
+          mkdir .optio .optio-cache
+          touch .optio/task.md .optio-cache/x .optio-run-token kept.txt
+          git status --porcelain`,
+        ],
+        { cwd: dir, encoding: "utf8" },
+      );
+      expect(status).toBe("?? kept.txt\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("configures the credential helper before the run's first git network operation", () => {
     // On a freshly cloned pod the checkout carries no [credential] section
     // and root's global config has no helper (repo init registers it for

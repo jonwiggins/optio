@@ -1033,7 +1033,7 @@ function taskSetupLines(
     ...commitTrailerHookSetup(),
     // Exclude Optio runtime files from git tracking using the local exclude file
     // (never committed, unlike .gitignore modifications)
-    `EXCLUDE_FILE="$(git rev-parse --git-dir)/info/exclude"`,
+    `EXCLUDE_FILE="$(git rev-parse --git-path info/exclude)"`,
     `mkdir -p "$(dirname "$EXCLUDE_FILE")"`,
     `grep -qxF '.optio/' "$EXCLUDE_FILE" 2>/dev/null || echo '.optio/' >> "$EXCLUDE_FILE"`,
     `grep -qxF '.optio-run-token' "$EXCLUDE_FILE" 2>/dev/null || echo '.optio-run-token' >> "$EXCLUDE_FILE"`,
