@@ -225,15 +225,57 @@ export async function expose(
 /** Rows one call may create. Creating more is refused (db/work-id.ts). */
 const RESERVED = 8;
 
-/** Writes whose text no listing shows: reading the work itself counts, listing it doesn't. */
-const NOT_LISTED = new Set(["create_trigger", "update_trigger", "update_review"]);
+/** Writes that carry no text into the work they name. Any tool not here marks it. */
+const TEXTLESS = new Set([
+  "set_work_enabled",
+  "set_schedule",
+  // Parameters go to the run it starts, which is marked as new work.
+  "run_work",
+  "control_agent",
+  "control_session",
+  "control_review",
+  "delete_work",
+  "delete_schedule",
+  "delete_trigger",
+  "delete_prompt",
+  "merge_pr",
+]);
 
-/** The arguments of a write that decide what it marks. */
-interface WriteArgs {
-  id?: unknown;
-  prUrl?: unknown;
-  prompt?: unknown;
-  params?: unknown;
+/** Writes whose text is read with the work itself; no listing shows it. */
+const UNLISTED = new Set([
+  "send_message",
+  "send_session_message",
+  "send_review_message",
+  "write_task_comment",
+  "control_run",
+  "update_review",
+]);
+
+type Args = Record<string, unknown>;
+
+/** Where a write's text ends up: nowhere, in the work it names, or in what listings show too. */
+function textOf(tool: string, args: Args): "none" | "unlisted" | "listed" {
+  if (TEXTLESS.has(tool)) return "none";
+  if (tool === "control_run" && !args.prompt) return "none";
+  if (tool === "write_task_comment" && args.action === "delete") return "none";
+  if (tool === "create_trigger" || tool === "update_trigger") {
+    const {
+      type,
+      config = {},
+      paramMapping,
+    } = (args.trigger ?? args.changes ?? {}) as {
+      type?: string;
+      config?: Args;
+      paramMapping?: Args;
+    };
+    // Parameters of every run it starts, so their titles may repeat them.
+    if (paramMapping && Object.keys(paramMapping).length) return "listed";
+    // A schedule is checked to be one. Other settings are free text, which
+    // only matches events: it reaches no prompt or title.
+    const plain = type === "schedule" ? ["cronExpression", "timezone"] : [];
+    return Object.keys(config).every((key) => plain.includes(key)) ? "none" : "unlisted";
+  }
+  return UNLISTED.has(tool) ? "unlisted" : "listed";
 }
 
 /**
@@ -245,19 +287,17 @@ interface WriteArgs {
 export async function writeExposed<T>(
   principal: ControllerPrincipal,
   tool: string,
-  args: WriteArgs,
+  args: Args,
   call: () => Promise<T>,
 ): Promise<T> {
-  const stores = /^(create|update)_/.test(tool) && !NOT_LISTED.has(tool);
-  // A message goes into the work it names; so does a trigger's or draft's text.
-  const named = /^(create|update|send)_/.test(tool) || !!args.prompt;
-  const authored = stores || (tool === "run_work" && (await titledByParams(args)));
+  const text = textOf(tool, args);
+  let authored = text === "listed" || (tool === "run_work" && (await titledByParams(args)));
   const ids = Array.from({ length: RESERVED }, () => randomUUID());
   await expose(ids, { authored });
-  // Launching a pull request's review again adds nothing to the old one's name.
-  const existing = named ? await changeable(principal, args) : [];
+  const existing = text === "none" ? [] : await changeable(principal, args);
   const callId = randomUUID();
-  await expose(existing, { authored: stores && tool !== "create_review", callId });
+  // Launching a pull request's review again adds nothing to the old one's name.
+  await expose(existing, { authored: authored && tool !== "create_review", callId });
   const before = await versions(existing);
   const result = await withWorkIds(ids, call, async (unused) => {
     // Nothing has these ids, so leaving one behind does no harm.
@@ -272,10 +312,17 @@ export async function writeExposed<T>(
       await unmark(callId, existing, before).catch(() => {});
     throw err;
   });
-  // Rows that were given an id some other way.
-  const given = new Set(idsIn(args));
-  const made = idsIn(result).filter((id) => !given.has(id));
-  if (made.length) await expose([...(await step(made)).own], { authored });
+  // The Job may have been given such a title in between.
+  authored ||= tool === "run_work" && (await titledByParams(args));
+  // Rows that were given an id some other way, and work named by another name.
+  const spared = new Set(text === "none" ? idsIn(args) : []);
+  const touched = idsIn([text === "none" ? null : [args.id, args.to], result]).filter(
+    (id) => !spared.has(id),
+  );
+  if (touched.length)
+    await expose([...(await step(touched)).own], {
+      authored: authored && tool !== "create_review",
+    });
   return result;
 }
 
@@ -323,7 +370,7 @@ async function unmark(callId: string, ids: string[], before: Map<string, string>
 }
 
 /** Do the parameters of this run end up in its title, which listings show? */
-async function titledByParams(args: WriteArgs) {
+async function titledByParams(args: Args) {
   if (!args.params || !Object.keys(args.params).length) return false;
   const [work] = await db
     .select({ title: workDefinitions.runTitle })
@@ -333,7 +380,7 @@ async function titledByParams(args: WriteArgs) {
 }
 
 /** The work a write names, if this caller can see it: nobody marks other people's. */
-async function changeable(principal: ControllerPrincipal, args: WriteArgs) {
+async function changeable(principal: ControllerPrincipal, args: Args) {
   const visible = (
     rows: { id: string; workspaceId: string | null; ownerUserId: string | null }[],
   ) =>
@@ -345,7 +392,7 @@ async function changeable(principal: ControllerPrincipal, args: WriteArgs) {
         return false;
       }
     });
-  const ids = idsIn(args.id);
+  const ids = idsIn([args.id, args.to]);
   const none = sql<string | null>`NULL`;
   const owned = [workRuns, workDefinitions, persistentAgents, promptTemplates].map((t) =>
     db
