@@ -197,7 +197,7 @@ The queue dedups by `${kind}__${id}`, so multiple producers do not amplify load.
 
 ## Schema
 
-The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each carry the same reconcile columns (the last only `tasks` and `workflow_runs`) (`tasks` and `workflow_runs` got them via migration `1776686400_reconcile_columns.sql`; `persistent_agents` includes them in its own migration):
+The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each carry the same three reconcile columns, and `tasks` and `workflow_runs` three `provisioning_*` ones more (`tasks` and `workflow_runs` got them via migration `1776686400_reconcile_columns.sql`; `persistent_agents` includes them in its own migration):
 
 | Column                    | Type          | Purpose                                                     |
 | ------------------------- | ------------- | ----------------------------------------------------------- |
@@ -205,8 +205,14 @@ The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each 
 | `reconcile_backoff_until` | `timestamptz` | Defer further reconciliation until this time                |
 | `reconcile_attempts`      | `integer`     | Backoff exponent counter                                    |
 | `provisioning_retries`    | `integer`     | Failed starts in a row, before the agent started            |
+| `provisioning_retry_at`   | `timestamptz` | When a run that couldn't start is tried again               |
+| `provisioning_error`      | `text`        | Why it couldn't start                                       |
 
-A task or Job run that can't be provisioned (its pod, its secrets, the write that records them) goes back to `queued` with `provisioning_retries` and `reconcile_backoff_until` set in the same write: every job that could start it, the worker's own or the reconciler's, waits until then. The waits grow, 30 seconds, 1, 2, 5 and 10 minutes; after the fifth retry, about 18 minutes in all, the run fails (`services/provisioning-retry.ts`). A failure that a retry can't fix, such as an image that isn't on the node, isn't retried this way. While it waits, a task's pending reason and a Job run's error message say why and when it tries again. If the queue loses the delayed job, the resync starts the run once the wait is over. The count starts over when an agent starts or a person retries; waiting for capacity leaves it alone.
+A task or Job run that can't be provisioned (its pod, its secrets, the write that records them) goes back to `queued` with the three `provisioning_*` columns and `reconcile_backoff_until` set in the same write: every job that could start it, the worker's own or the reconciler's, waits until `provisioning_retry_at`. The waits grow, 30 seconds, 1, 2, 5 and 10 minutes; after the fifth retry, about 18 minutes in all, the run fails (`services/provisioning-retry.ts`). A failure that a retry can't fix, such as an image that isn't on the node, isn't retried this way. If the queue loses the delayed job, the resync starts the run once the wait is over.
+
+- While it waits, the run's `pendingReason` says why and when it tries again; its error message stays empty, and no failure is reported (`workflow_run.failed`, email) until the last try. Once the wait is over it says nothing of the kind, whatever holds it then: capacity, a usage budget, the agent-work pause. Those set `reconcile_backoff_until` too, which is why the wait has a column of its own.
+- A person's Retry (or Run now, for a task) starts it now, with every retry again.
+- The count starts over when an agent starts or a person retries. Waiting for capacity leaves it alone, and so does waiting for a pod another run is starting: if that pod isn't up in time or fails, the run goes back to `queued` and picks again at once, without spending a retry.
 
 All are nullable / default zero, so no backfill was required.
 

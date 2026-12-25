@@ -149,6 +149,18 @@ describe("pickPod", () => {
     expect(picked.state).toBe("ready");
   });
 
+  it("waitForProvisioning tells another run's pod that isn't up from a failure of one's own", async () => {
+    const coming = await pod(nextKey(), { state: "provisioning", podName: null });
+    // Still coming up when the wait ends.
+    await expect(podPool.waitForProvisioning(coming, 1_000)).rejects.toBeInstanceOf(
+      podPool.OtherPodNotReadyError,
+    );
+    await podPool.markPodError(coming.id, new Error("no quota"));
+    await expect(podPool.waitForProvisioning(coming, 1_000)).rejects.toBeInstanceOf(
+      podPool.OtherPodNotReadyError,
+    );
+  });
+
   it("waitForProvisioning returns the pod its live creator finishes, and null for an abandoned one", async () => {
     const k = nextKey();
     const coming = await pod(k, { state: "provisioning", podName: null });

@@ -91,6 +91,7 @@ import {
   MAX_PROVISIONING_RETRIES,
   nextProvisioningRetry,
   provisioningWaitMs,
+  requeueSoon,
 } from "../services/provisioning-retry.js";
 import {
   recordTaskComplete,
@@ -996,6 +997,27 @@ export function startTaskWorker() {
             // If the task is still provisioning (pod never started), check if
             // the error is recoverable and we haven't exceeded the retry cap.
             if (currentTask.state === "provisioning" && !startAttempted) {
+              // Another run's pod isn't up yet, or its creator failed: this
+              // task picks again, and spends no retry.
+              if (err instanceof podPool.OtherPodNotReadyError) {
+                const again = requeueSoon();
+                log.info({ reason: err.message }, "Another run's pod isn't ready, picking again");
+                await taskService.transitionTask(
+                  taskId,
+                  TaskState.QUEUED,
+                  "pod_not_ready",
+                  err.message,
+                  undefined,
+                  again.fields,
+                );
+                await taskQueue.add("process-task", job.data, {
+                  jobId: `${taskId}-podwait-${Date.now()}`,
+                  priority: currentTask.priority ?? 100,
+                  delay: again.delayMs,
+                });
+                return;
+              }
+
               const { provisioningRetries } = currentTask;
               const errStr = describeError(err);
               const classified = classifyError(errStr);
@@ -1022,7 +1044,7 @@ export function startTaskWorker() {
 
               // Recoverable — re-queue, the count and the wait on the row: the
               // reconciler sees the task queued too (provisioning-retry.ts).
-              const retry = nextProvisioningRetry(currentTask);
+              const retry = nextProvisioningRetry(currentTask, errStr);
               log.warn(
                 { err: errStr, provisioningRetries: retry.fields.provisioningRetries },
                 "Pod provisioning failed, re-queuing task",

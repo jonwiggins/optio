@@ -1,6 +1,6 @@
 /** Shared by the HTTP controls and MCP; authorization belongs to the caller. */
 import { TaskState } from "@optio/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { FRESH_PROVISIONING } from "./provisioning-retry.js";
 import { tasks } from "../db/schema.js";
@@ -55,6 +55,8 @@ export async function controlTask(
       .update(tasks)
       .set({ ignoreOffPeak: true, ...FRESH_PROVISIONING, updatedAt: new Date() })
       .where(eq(tasks.id, id));
+  } else if (action === "retry" && task.state === TaskState.QUEUED) {
+    return startWaitingTask(id);
   } else if (action === "retry") {
     updated = await taskService.transitionTask(
       id,
@@ -82,6 +84,40 @@ export async function controlTask(
     ...(action === "run-now" ? { priority: task.priority ?? 100 } : { attempts: 1 }),
   });
   return updated ?? taskService.getTask(id);
+}
+
+/** Retry on a task that waits to be tried again (provisioning-retry.ts): it starts now. */
+async function startWaitingTask(id: string) {
+  const [task] = await db
+    .update(tasks)
+    .set({ ...FRESH_PROVISIONING, updatedAt: new Date() })
+    .where(
+      and(
+        eq(tasks.id, id),
+        eq(tasks.state, TaskState.QUEUED),
+        gt(tasks.provisioningRetryAt, new Date()),
+      ),
+    )
+    .returning();
+  if (!task) throw new TaskControlError("Task is already queued");
+  // The waiting job, brought forward: it may carry a resume's prompt. A new
+  // one when the queue lost it.
+  for (const job of await taskQueue.getDelayed()) {
+    if (job.data?.taskId !== id) continue;
+    if (
+      await job.promote().then(
+        () => true,
+        () => false,
+      )
+    )
+      return task;
+  }
+  await taskQueue.add(
+    "process-task",
+    { taskId: id },
+    { jobId: `${id}-retry-${Date.now()}`, attempts: 1 },
+  );
+  return task;
 }
 
 function buildRestartPrompt(task: {

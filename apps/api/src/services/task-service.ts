@@ -1,7 +1,7 @@
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
-import { FRESH_PROVISIONING } from "./provisioning-retry.js";
+import { FRESH_PROVISIONING, PROVISIONING_WAIT_OVER } from "./provisioning-retry.js";
 import { tasks, taskEvents, taskLogs, users, repos, workRuns } from "../db/schema.js";
 import * as runLogService from "./run-log-service.js";
 import {
@@ -573,7 +573,7 @@ async function writeTransition(
   }
 
   // Its wait is over once it is picked up.
-  if (toState === TaskState.PROVISIONING) updateFields.reconcileBackoffUntil = null;
+  if (toState === TaskState.PROVISIONING) Object.assign(updateFields, PROVISIONING_WAIT_OVER);
   // Queued out of `provisioning` is a retry of the same start; from anywhere
   // else its agent had started, or a person asked.
   const fresh =

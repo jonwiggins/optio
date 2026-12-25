@@ -716,7 +716,8 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         operationId: "retryWorkflowRun",
         summary: "Retry a workflow run",
         description:
-          "Re-queue a failed workflow run. Returns 400 if the run is not retryable, 403 if " +
+          "Re-queue a failed workflow run, or start one now that is queued and waits to be " +
+          "tried again. Returns 400 if the run is not retryable, 403 if " +
           "the Job is someone else's personal work. Requires `member` role.",
         tags: ["Workflows"],
         params: IdParamsSchema,

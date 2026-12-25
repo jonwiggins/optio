@@ -76,9 +76,10 @@ import {
 import { logger } from "../logger.js";
 import {
   MAX_PROVISIONING_RETRIES,
+  PROVISIONING_WAIT_OVER,
   nextProvisioningRetry,
   provisioningWaitMs,
-  provisioningWaitReason,
+  requeueSoon,
 } from "../services/provisioning-retry.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
@@ -296,9 +297,7 @@ export function startWorkflowWorker() {
               startedAt: now,
               lastActivityAt: now,
               lastProgressAt: null,
-              // Why it waited, and until when, is over.
-              errorMessage: null,
-              reconcileBackoffUntil: null,
+              ...PROVISIONING_WAIT_OVER,
             },
           );
         });
@@ -485,44 +484,34 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // An unusable image, an MCP conflict or a broken Codex default
-            // needs a configuration change: waiting won't help. Leave the
-            // normal retry budget intact for a manual retry.
             const message = describeError(err);
-            if (
-              fromState === WorkflowRunState.RUNNING &&
-              !executionAttempted &&
-              classifyError(message).retryable
-            ) {
-              if (currentRun.provisioningRetries < MAX_PROVISIONING_RETRIES) {
-                // The count and the wait go on the row: the reconciler sees
-                // the run queued too (provisioning-retry.ts).
-                const retry = nextProvisioningRetry(currentRun);
-                log.warn(
-                  { provisioningRetries: retry.fields.provisioningRetries },
-                  "Provisioning error, re-queuing",
-                );
+            if (fromState === WorkflowRunState.RUNNING && !executionAttempted) {
+              // Another run's pod isn't up yet, or its creator failed: this
+              // run picks again, and spends no retry. Otherwise it is tried
+              // again after a wait, unless waiting can't help: an unusable
+              // image, an MCP conflict or a broken Codex default needs a
+              // configuration change.
+              const again =
+                err instanceof podPool.OtherPodNotReadyError
+                  ? requeueSoon()
+                  : classifyError(message).retryable &&
+                      currentRun.provisioningRetries < MAX_PROVISIONING_RETRIES
+                    ? nextProvisioningRetry(currentRun, message)
+                    : null;
+              if (again) {
+                log.warn({ err: message, delayMs: again.delayMs }, "Pod not ready, re-queuing");
                 // Only while this attempt still owns the run: a cancel or the
                 // reconciler may have failed it meanwhile, and that stands.
-                const failed = await transitionWorkflowRunCas(
+                const queued = await workflowService.requeueUnstartedRun(
                   workflowRunId,
-                  fromState,
-                  WorkflowRunState.FAILED,
-                  { errorMessage: message },
-                  // Not a failed run to retry: it is queued again right below.
-                  { startedAt: attemptStartedAt, wakeReconciler: false },
+                  attemptStartedAt,
+                  again.fields,
                 );
-                if (!failed) throw err;
-                await transitionWorkflowRunCas(
-                  workflowRunId,
-                  WorkflowRunState.FAILED,
-                  WorkflowRunState.QUEUED,
-                  { ...retry.fields, errorMessage: provisioningWaitReason(retry.fields, message) },
-                );
+                if (!queued) throw err;
                 await workflowRunQueue.add(
                   "process-workflow-run",
                   { workflowRunId },
-                  { jobId: `${workflowRunId}-provretry-${Date.now()}`, delay: retry.delayMs },
+                  { jobId: `${workflowRunId}-provretry-${Date.now()}`, delay: again.delayMs },
                 );
                 return;
               }

@@ -241,8 +241,11 @@ function runColumns() {
     // Control plane: durable reconcile backoff for transient world-read failures.
     reconcileBackoffUntil: timestamp("reconcile_backoff_until", { withTimezone: true }),
     reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
-    // Failed provisioning attempts in a row (services/provisioning-retry.ts).
+    // Failed provisioning attempts in a row, the next start, and the last cause
+    // (services/provisioning-retry.ts).
     provisioningRetries: integer("provisioning_retries").notNull().default(0),
+    provisioningRetryAt: timestamp("provisioning_retry_at", { withTimezone: true }),
+    provisioningError: text("provisioning_error"),
     // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
     // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
     // set) | "exited". consumed_bytes: how much of the pod-side output file
@@ -1098,8 +1101,11 @@ export const workflowRuns = pgTable("workflow_runs", {
   // Control plane: durable reconcile backoff.
   reconcileBackoffUntil: timestamp("reconcile_backoff_until", { withTimezone: true }),
   reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
-  // Failed provisioning attempts in a row (services/provisioning-retry.ts).
+  // Failed provisioning attempts in a row, the next start, and the last cause
+  // (services/provisioning-retry.ts).
   provisioningRetries: integer("provisioning_retries").notNull().default(0),
+  provisioningRetryAt: timestamp("provisioning_retry_at", { withTimezone: true }),
+  provisioningError: text("provisioning_error"),
   // Scoping and identity, from the Job when the run is made.
   workspaceId: uuid("workspace_id"),
   ownerUserId: uuid("owner_user_id"),

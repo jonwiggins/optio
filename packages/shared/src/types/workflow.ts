@@ -95,6 +95,8 @@ export interface WorkflowRun {
   outputTokens?: number | null;
   modelUsed?: string | null;
   errorMessage?: string | null;
+  /** Why a queued run waits to be tried again, and when; null otherwise. */
+  pendingReason?: string | null;
   sessionId?: string | null;
   podName?: string | null;
   /** Local runs: the `local_terminals` row executing this run. */

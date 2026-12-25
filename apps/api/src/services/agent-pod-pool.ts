@@ -93,10 +93,17 @@ async function abandonAgain(pod: AgentPod): Promise<void> {
 }
 
 /**
+ * Another job's pod didn't become ready for a job that waited for it: it
+ * still is coming up, or its creator failed. Nothing the waiting run tried
+ * went wrong, so it may simply pick again.
+ */
+export class OtherPodNotReadyError extends Error {}
+
+/**
  * Waits for another job's pod to finish provisioning — at most until the
  * row would count as abandoned (and never longer than `timeoutMs`). Null
  * when it timed out and the row is abandoned by now: the caller removes it
- * and makes a pod of its own.
+ * and makes a pod of its own. Otherwise `OtherPodNotReadyError`.
  */
 export async function waitForProvisioning(
   pod: AgentPod,
@@ -372,12 +379,12 @@ async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<Agen
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const pod = await getPod(podId);
-    if (!pod) throw new Error(`Pod record ${podId} disappeared`);
+    if (!pod) throw new OtherPodNotReadyError(`Pod record ${podId} disappeared`);
     if (pod.state === "ready" && pod.podName) return pod;
-    if (pod.state === "error") throw new Error(`Pod failed: ${pod.errorMessage}`);
+    if (pod.state === "error") throw new OtherPodNotReadyError(`Pod failed: ${pod.errorMessage}`);
     await new Promise((r) => setTimeout(r, 2000));
   }
-  throw new Error(`Timed out waiting for pod ${podId}`);
+  throw new OtherPodNotReadyError(`Timed out waiting for pod ${podId}`);
 }
 
 // ── The row's lifecycle ─────────────────────────────────────────────────────
