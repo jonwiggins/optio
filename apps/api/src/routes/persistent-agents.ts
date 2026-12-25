@@ -10,6 +10,7 @@ import {
   workChangeError,
 } from "../services/work-ownership.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as paService from "../services/persistent-agent-service.js";
@@ -311,17 +312,19 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
             })
           : null;
       if (promptRefusal) return reply.code(400).send({ error: promptRefusal });
-      const updated = await paService.updatePersistentAgent(
-        id,
-        {
-          ...fields,
-          ...(controllerAccess ? { settings: { ...existing.settings, controllerAccess } } : {}),
-          ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
-          ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
-          podLifecycle: body.podLifecycle as PersistentAgentPodLifecycle | undefined,
-        },
-        workspaceId,
-      );
+      const save = () =>
+        paService.updatePersistentAgent(
+          id,
+          {
+            ...fields,
+            ...(controllerAccess ? { settings: { ...existing.settings, controllerAccess } } : {}),
+            ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
+            ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
+            podLifecycle: body.podLifecycle as PersistentAgentPodLifecycle | undefined,
+          },
+          workspaceId,
+        );
+      const updated = await editAsPerson(id, body.enabled === true, save);
       if (!updated) return reply.code(404).send({ error: "Not found" });
       reply.send({ agent: updated });
     },
@@ -393,16 +396,18 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
               })
             : buildSenderId({ type: senderType, label: body.senderName ?? "external" });
 
-      await paService.wakeAgent({
-        agentId: id,
-        source: senderType === "user" ? "user" : senderType === "agent" ? "agent" : "system",
-        body: body.body,
-        senderType,
-        senderId,
-        senderName: body.senderName ?? req.user?.email ?? null,
-        broadcasted: body.broadcasted ?? false,
-        structuredPayload: body.structuredPayload,
-      });
+      await runAsPerson(senderType === "user" ? [id] : [], () =>
+        paService.wakeAgent({
+          agentId: id,
+          source: senderType === "user" ? "user" : senderType === "agent" ? "agent" : "system",
+          body: body.body,
+          senderType,
+          senderId,
+          senderName: body.senderName ?? req.user?.email ?? null,
+          broadcasted: body.broadcasted ?? false,
+          structuredPayload: body.structuredPayload,
+        }),
+      );
 
       reply.code(202).send({ ok: true });
     },
@@ -532,14 +537,16 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       const configError = triggerService.validateTriggerConfig(body.type, body.config);
       if (configError) return reply.code(400).send({ error: configError });
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: "persistent_agent",
-          targetId: id,
-          type: body.type,
-          config: body.config,
-          paramMapping: body.paramMapping,
-          enabled: body.enabled,
-        });
+        const trigger = await editAsPerson(id, body.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: "persistent_agent",
+            targetId: id,
+            type: body.type,
+            config: body.config,
+            paramMapping: body.paramMapping,
+            enabled: body.enabled,
+          }),
+        );
         reply.code(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, body)) return;
@@ -571,7 +578,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       // (or another tenant) can't be removed via a valid-for-caller :id.
       const existing = await triggerService.getTriggerFor("persistent_agent", id, triggerId);
       if (!existing) return reply.code(404).send({ error: "Not found" });
-      await triggerService.deleteTrigger(triggerId);
+      await editAsPerson(id, false, () => triggerService.deleteTrigger(triggerId));
       reply.code(204).send();
     },
   );
@@ -598,7 +605,10 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
         const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "run");
         if (changeErr) return reply.code(403).send({ error: changeErr });
       }
-      await paService.setControlIntent(id, intent, workspaceId);
+      const control = () => paService.setControlIntent(id, intent, workspaceId);
+      // Pausing or archiving it isn't asking it to go on.
+      if (intent === "resume" || intent === "restart") await runAsPerson([id], control);
+      else await editAsPerson(id, false, control);
       // Wake the reconciler so it observes the intent immediately.
       const { enqueueReconcile } = await import("../services/reconcile-queue.js");
       await enqueueReconcile(

@@ -20,6 +20,7 @@ import { accessNotingDeploymentAdmin } from "./deployment-admin-audit.js";
 import { isAuthDisabled } from "./oauth/index.js";
 import { mayPreviewInstance, type PreviewOrigin } from "./instance-preview-access.js";
 import type { Actor } from "./ownership.js";
+import { startedByPerson, writesNeedApproval, type TurnOrigin } from "./turn-origin.js";
 
 export interface ControllerPrincipal {
   actor: Actor;
@@ -27,7 +28,17 @@ export interface ControllerPrincipal {
   motePost?: { address: string; channels: (MotePostChannel & { enrolled: boolean })[] };
   access: "read" | "manage";
   name: string;
-  sessionPolicy?: { confirmWrites: boolean; enabledTools: string[]; instancePreview?: boolean };
+  /** `confirmWrites` is already true for a turn no person started (turn-origin.ts). */
+  sessionPolicy?: {
+    confirmWrites: boolean;
+    enabledTools: string[];
+    instancePreview?: boolean;
+    origin: TurnOrigin;
+  };
+  /** Its open membership of an agent team, when an agent started it (agent-teams.ts). */
+  teamMemberId?: string;
+  /** Its credential reports to its team and reads its own inbox, and does nothing else. */
+  teamOnly?: boolean;
   run?: {
     kind: "work-run" | "turn" | "session-turn";
     sessionId?: string;
@@ -43,7 +54,7 @@ const Grant = z
     id: z.string().uuid(),
     workspaceId: z.string().uuid().nullable(),
     ownerUserId: z.string().uuid().nullable(),
-    access: z.enum(["read", "manage", "messages", "motepost"]),
+    access: z.enum(["read", "manage", "messages", "motepost", "team"]),
     nonce: z.string().uuid(),
     exp: z.number().int(),
   })
@@ -166,6 +177,7 @@ async function liveControllerPrincipal(
   let settings: WorkSettings | null;
   let name: string;
   let previewOrigin: PreviewOrigin | undefined;
+  let assistant = false;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
   let run: NonNullable<ControllerPrincipal["run"]> = { kind: g.kind, id: g.id };
   if (g.kind === "session-turn") {
@@ -181,11 +193,16 @@ async function liveControllerPrincipal(
     workspace = session.workspaceId;
     settings = session.settings;
     name = session.title ?? "Interactive session";
+    assistant = session.assistant;
     const { getSettings } = await import("./optio-settings-service.js");
-    if (session.assistant) previewOrigin = turn;
+    if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
-      confirmWrites: policy?.confirmWrites ?? true,
+      confirmWrites:
+        writesNeedApproval(policy?.confirmWrites ?? true, turn.origin) ||
+        // It has read what a team member wrote, which may be what it acts on.
+        !!turn.readMemberTextAt,
+      origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };
     run = { ...run, sessionId: session.id };
@@ -234,6 +251,19 @@ async function liveControllerPrincipal(
     }
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
+  // A member's credential is worth what its part in the team is worth now, on
+  // this call: nothing once it is over, its last report while it is being ended.
+  const { standingOf } = await import("./agent-teams.js");
+  const { standing, member } = await standingOf(g.kind, g.id);
+  if (standing === "over") return null;
+  if (
+    standing !== "none" &&
+    standing !== "active" &&
+    (purpose !== "mcp" || g.access === "motepost")
+  )
+    return null;
+  const finishing = standing === "finishing";
+  const teamMemberId = standing === "active" || finishing ? member?.id : undefined;
   let motePost: ControllerPrincipal["motePost"];
   if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
     const agent = await getPersistentAgentUnscoped(run.agentId);
@@ -257,6 +287,8 @@ async function liveControllerPrincipal(
     );
     if (!allowed?.length) return null;
     motePost = { address: settings.motePostAddress, channels: allowed };
+  } else if (g.access === "team") {
+    if (!teamMemberId) return null;
   } else if (
     purpose === "mcp" &&
     settings?.controllerAccess !== "manage" &&
@@ -266,12 +298,18 @@ async function liveControllerPrincipal(
   // A removed member or a newly read-only owner cannot keep delegating writes.
   const role = owner && workspace ? await getUserRole(workspace, owner) : null;
   if (owner && workspace && (!role || role === "viewer")) return null;
-  if (previewOrigin && sessionPolicy) {
-    sessionPolicy.instancePreview = await mayPreviewInstance(previewOrigin, owner, workspace, role);
+  if (assistant && sessionPolicy) {
+    sessionPolicy.instancePreview =
+      !!previewOrigin && (await mayPreviewInstance(previewOrigin, owner, workspace, role));
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
-    access: g.access === "read" || g.access === "motepost" ? "read" : "manage",
+    access:
+      (g.access === "manage" || g.access === "messages") && !finishing && standing !== "released"
+        ? "manage"
+        : "read",
+    ...(teamMemberId ? { teamMemberId } : {}),
+    ...(g.access === "team" || finishing ? { teamOnly: true } : {}),
     ...(motePost ? { motePost } : {}),
     name,
     run,

@@ -60,6 +60,9 @@ vi.mock("./work-definition-service.js", () => ({
   deleteDefinition: vi.fn(),
 }));
 
+// The team check has its own tests against a real database (agent-team-limits.int.test.ts).
+vi.mock("./agent-teams.js", () => ({ admitRun: vi.fn().mockResolvedValue(null) }));
+
 vi.mock("../logger.js", () => ({
   logger: {
     info: vi.fn(),

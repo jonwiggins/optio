@@ -8,6 +8,10 @@ import { mockTask } from "../test-utils/fixtures.js";
 const mockGetTask = vi.fn();
 const mockTransitionTask = vi.fn();
 
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/task-service.js", () => ({
   getTask: (...args: unknown[]) => mockGetTask(...args),
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),

@@ -1,3 +1,4 @@
+import type { TeamPlan } from "@optio/shared";
 import { and, eq, exists, isNull, ne } from "drizzle-orm";
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../db/client.js";
@@ -6,6 +7,8 @@ import { broadcastSessionChat } from "./session-turn-service.js";
 import { WorkSpecSchema } from "../schemas/work.js";
 
 export class SessionApprovalError extends Error {}
+/** What a card says besides the tool's arguments. No tool has an argument of this name. */
+export const APPROVAL_NOTE = "optioNote";
 
 /** Same durable conversation and bus for the page and the assistant panel. */
 export async function sessionFrame(sessionId: string, frame: Record<string, unknown>) {
@@ -52,6 +55,38 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         String(row.args.text),
       ],
     };
+  if (row.tool === "start_team") {
+    const plan = row.args as unknown as TeamPlan;
+    return {
+      type: "action_proposal",
+      actionId: row.id,
+      description: `Start ${plan.members.length} agent${plan.members.length === 1 ? "" : "s"}: ${plan.summary}`,
+      // The web draws the plan; older clients show the lines below, which say the same.
+      plan,
+      work: [],
+      items: [
+        ...plan.members.map((m) =>
+          [
+            `${m.name} (${m.role})`,
+            `Goal: ${m.goal}`,
+            `Finished when: ${m.acceptance}`,
+            `${m.runtime}${m.agentOptions ? ` ${JSON.stringify(m.agentOptions)}` : ""}, ${m.whereText}`,
+            `${m.lifetime === "persistent" ? "Waits for messages" : "Runs once"}, at most ${m.expiresInHours} h`,
+            ...(m.controllerAccess === "off"
+              ? []
+              : [
+                  `Optio access: ${m.controllerAccess === "read" ? "can read" : "can read and change work"}`,
+                ]),
+            ...(m.connectionNames.length
+              ? [`Extra connections: ${m.connectionNames.join(", ")}`]
+              : []),
+            ...(m.podSecrets?.length ? [`Secrets: ${m.podSecrets.join(", ")}`] : []),
+          ].join("\n"),
+        ),
+        `Limits: ${plan.limits.members} members at once (${plan.limits.active} working now), ${plan.limits.depth} level${plan.limits.depth === 1 ? "" : "s"} deep, $${plan.limits.spendUsd} (${plan.limits.spent} so far)`,
+      ],
+    };
+  }
   if (row.tool === "send_session_message")
     return {
       type: "action_proposal",
@@ -78,13 +113,25 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         ...(row.args.requestId ? [`Queued message: ${String(row.args.requestId)}`] : []),
       ],
     };
+  const { [APPROVAL_NOTE]: note, ...args } = row.args;
   const spec = row.tool === "create_work" ? WorkSpecSchema.safeParse(row.args.spec) : null;
   return {
     type: "action_proposal",
     actionId: row.id,
     description: spec?.success ? "Ready to create this work" : `Review ${row.tool}`,
     work: spec?.success ? [spec.data] : [],
-    items: spec?.success ? [] : [`${row.tool}(${JSON.stringify(row.args)})`],
+    items: spec?.success
+      ? [
+          ...(row.args.keep === true
+            ? ["Kept until you archive it, even after this conversation"]
+            : []),
+          ...(spec.data.then === "waits-for-messages" && row.args.keep !== true
+            ? [
+                `Archived after ${row.args.expiresInHours ? `${String(row.args.expiresInHours)} h` : "your workspace's default time"} at most`,
+              ]
+            : []),
+        ]
+      : [...(note ? [String(note)] : []), `${row.tool}(${JSON.stringify(args)})`],
   };
 }
 

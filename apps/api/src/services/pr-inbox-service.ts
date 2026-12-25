@@ -1,4 +1,5 @@
 import { stripTrailingSlashes } from "@optio/shared";
+import { runAsPerson } from "./agent-team-person.js";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import {
   comparePrInboxItems,
@@ -521,11 +522,15 @@ export async function sendPrToAgent(input: {
     if (changeErr) throw new PrInboxError(changeErr, 403);
     const prompt = prAgentInstructions(facts, input.action);
     if (["needs_attention", "failed"].includes(task.state)) {
-      await controlTask(task.id, "resume", { prompt, userId: actor.userId ?? undefined, task });
+      await runAsPerson([task.id], () =>
+        controlTask(task.id, "resume", { prompt, userId: actor.userId ?? undefined, task }),
+      );
       return { taskId: task.id, mode: "resumed" };
     }
     if (task.state === "pr_opened") {
-      await controlTask(task.id, "restart", { prompt, userId: actor.userId ?? undefined, task });
+      await runAsPerson([task.id], () =>
+        controlTask(task.id, "restart", { prompt, userId: actor.userId ?? undefined, task }),
+      );
       return { taskId: task.id, mode: "restarted" };
     }
     throw new PrInboxError("An agent is already working on this pull request", 409);

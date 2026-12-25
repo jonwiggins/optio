@@ -5,6 +5,10 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 const mockListWork = vi.fn();
 const mockResolveWork = vi.fn();
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/work-service.js", () => ({
   listWork: (...args: unknown[]) => mockListWork(...args),
   resolveWork: (...args: unknown[]) => mockResolveWork(...args),

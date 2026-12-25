@@ -11,6 +11,7 @@
 
 /** What happens when a turn ends — the form's **Then**. */
 import type { WorkOrigin } from "./origin.js";
+import type { WorkStartedBy } from "./team.js";
 import type { WorkLink } from "../utils/extract-work-links.js";
 import type { ManagedBy } from "../types/config.js";
 export const WORK_THENS = ["exits", "until-merged", "waits-for-me", "waits-for-messages"] as const;
@@ -106,6 +107,8 @@ export interface WorkRow {
    */
   recurring: boolean;
   editHref: string | null;
+  /** The conversation, agent or run whose agent started it (agent teams). */
+  startedBy?: WorkStartedBy;
   /** Runs spawned from a definition. */
   spawned: boolean;
   /**

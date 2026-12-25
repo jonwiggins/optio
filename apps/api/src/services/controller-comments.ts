@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { ControllerError, requireChange } from "./controller-access.js";
+import { ControllerError } from "./controller-access.js";
+import { mayRun } from "./agent-team-reach.js";
 import { getControllerWork } from "./controller-service.js";
 import { db } from "../db/client.js";
 import { taskComments, taskEvents } from "../db/schema.js";
@@ -10,7 +11,7 @@ async function task(p: ControllerPrincipal, id: string, write = false) {
   const work = await getControllerWork(p, id);
   if (work.kind !== "run" || work.data.kind !== "repo")
     throw new ControllerError(400, "Comments and activity require a task run id");
-  if (write) requireChange(p, work.data);
+  if (write) await mayRun(p, work.data);
 }
 export async function controllerActivity(
   p: ControllerPrincipal,

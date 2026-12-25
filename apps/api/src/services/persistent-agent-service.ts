@@ -110,6 +110,8 @@ export async function getPersistentAgentBySlug(workspaceId: string | null, slug:
 }
 
 export interface CreatePersistentAgentInput {
+  /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+  id?: string;
   slug: string;
   name: string;
   description?: string | null;
@@ -146,6 +148,7 @@ export async function createPersistentAgent(
   const [row] = await tx
     .insert(persistentAgents)
     .values({
+      ...(input.id ? { id: input.id } : {}),
       slug: input.slug,
       name: input.name,
       description: input.description ?? null,

@@ -217,6 +217,7 @@ export default function AgentDetailPage() {
 
   return (
     <RunWorkspace
+      workId={agentId}
       backHref="/work?view=agents"
       icon={
         <AgentAvatar

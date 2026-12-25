@@ -280,13 +280,16 @@ export async function handleSlackAction(
       if (!task) return { text: `:x: Task not found: ${taskId}` };
 
       try {
-        await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
         const { taskQueue } = await import("../workers/task-worker.js");
-        await taskQueue.add(
-          "process-task",
-          { taskId },
-          { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
-        );
+        const { runAsPerson } = await import("./agent-team-person.js");
+        await runAsPerson([taskId], async () => {
+          await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
+          await taskQueue.add(
+            "process-task",
+            { taskId },
+            { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
+          );
+        });
         return {
           text: `:arrows_counterclockwise: Task *${task.title}* has been queued for retry.`,
         };

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
@@ -75,41 +76,51 @@ export async function createTask(
   // No branch given = the repo's default branch, not "main" (#643).
   const repoBranch =
     input.repoBranch?.trim() || (await repoDefaultBranch(input.repoUrl, input.workspaceId));
-  const [task] = await db
-    .insert(tasks)
-    .values({
-      ...(input.id ? { id: input.id } : {}),
-      title: input.title,
-      prompt: input.prompt,
-      repoUrl: normalizeRepoUrl(input.repoUrl),
-      repoBranch,
-      agentType: input.agentType,
-      ticketSource: input.ticketSource,
-      ticketExternalId: input.ticketExternalId,
-      // `retention` is the run retention's own marker (services/pruned-run.ts):
-      // never taken from a caller, who could otherwise lock their own task.
-      metadata: withoutRetentionMarker(input.metadata),
-      maxRetries: input.maxRetries ?? 3,
-      priority: input.priority ?? 100,
-      createdBy: input.createdBy ?? undefined,
-      workspaceId: input.workspaceId ?? undefined,
-      // Run location (validated upstream by local-run-service.validateRunLocation).
-      runTarget: input.runTarget ?? "cluster",
-      localHostId: input.runTarget === "local" ? (input.localHostId ?? null) : null,
-      localDir: input.runTarget === "local" ? (input.localDir ?? null) : null,
-      localSessionMode: input.runTarget === "local" ? (input.localSessionMode ?? "headless") : null,
-      ownerUserId: input.ownerUserId ?? null,
-      podSecrets: input.podSecrets ?? null,
-      settings: input.settings ?? null,
-      autoResume: input.autoResume ?? null,
-      autoMerge: input.autoMerge ?? null,
-      // Kept only with merging on (the reconciler reads it while the
-      // deployment's merge confirmation is on).
-      autoMergeConfirmedAt: input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
-      autoMergeConfirmedBy: input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
-      workId: input.workId ?? null,
-    })
-    .returning();
+  const id = input.id ?? randomUUID();
+  const { admitRun } = await import("./agent-teams.js");
+  const admit = await admitRun({ id, workId: input.workId });
+  const task = await db.transaction(async (tx) => {
+    await admit?.(tx);
+    const [made] = await tx
+      .insert(tasks)
+      .values({
+        id,
+        title: input.title,
+        prompt: input.prompt,
+        repoUrl: normalizeRepoUrl(input.repoUrl),
+        repoBranch,
+        agentType: input.agentType,
+        ticketSource: input.ticketSource,
+        ticketExternalId: input.ticketExternalId,
+        // `retention` is the run retention's own marker (services/pruned-run.ts):
+        // never taken from a caller, who could otherwise lock their own task.
+        metadata: withoutRetentionMarker(input.metadata),
+        maxRetries: input.maxRetries ?? 3,
+        priority: input.priority ?? 100,
+        createdBy: input.createdBy ?? undefined,
+        workspaceId: input.workspaceId ?? undefined,
+        // Run location (validated upstream by local-run-service.validateRunLocation).
+        runTarget: input.runTarget ?? "cluster",
+        localHostId: input.runTarget === "local" ? (input.localHostId ?? null) : null,
+        localDir: input.runTarget === "local" ? (input.localDir ?? null) : null,
+        localSessionMode:
+          input.runTarget === "local" ? (input.localSessionMode ?? "headless") : null,
+        ownerUserId: input.ownerUserId ?? null,
+        podSecrets: input.podSecrets ?? null,
+        settings: input.settings ?? null,
+        autoResume: input.autoResume ?? null,
+        autoMerge: input.autoMerge ?? null,
+        // Kept only with merging on (the reconciler reads it while the
+        // deployment's merge confirmation is on).
+        autoMergeConfirmedAt:
+          input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
+        autoMergeConfirmedBy:
+          input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
+        workId: input.workId ?? null,
+      })
+      .returning();
+    return made;
+  });
 
   await publishEvent({
     type: "task:created",
@@ -159,6 +170,8 @@ export async function resolveTaskAgent(input: {
  */
 export async function submitTask(
   input: Omit<CreateTaskInput, "agentType" | "dependsOn"> & {
+    /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+    id?: string;
     agentType?: string | null;
     workspaceId?: string | null;
     ownerUserId?: string | null;

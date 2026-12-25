@@ -1243,8 +1243,10 @@ async function applyLaunchReviewRun(
   }
   const prReviewId = snapshot.run.ref.id;
   const { enqueueReviewRun } = await import("./pr-review-service.js");
+  const { spec, status } = snapshot.run;
   try {
     await enqueueReviewRun(prReviewId, action.runKind, {
+      auto: spec.origin === "auto" && !status.controlIntent,
       prompt: action.prompt,
       resumeSessionId: action.resumeSessionId,
     });

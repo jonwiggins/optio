@@ -12,6 +12,7 @@ import type { TriggerFiring, TriggerFireResult } from "./trigger-dispatch.js";
 import type { EventTriggerType } from "@optio/shared";
 import { logger } from "../logger.js";
 import { agentWorkPauseHold } from "./agent-work-pause.js";
+import { TeamRefusal } from "./controller-access.js";
 
 const MAX_ATTEMPTS = 8;
 export const deliveryKey = (body: unknown) =>
@@ -157,6 +158,20 @@ async function dispatchOccurrence(id?: string): Promise<TriggerFireResult | null
       return fired;
     } catch (err) {
       failure = err;
+      if (err instanceof TeamRefusal) {
+        // The same answer would come every time, so it is told once, as it is.
+        logger.info({ occurrenceId: row.id, reason: err.message }, "Agent team refused a firing");
+        await tx
+          .update(triggerOccurrences)
+          .set({
+            state: "failed",
+            attempts: row.attempts + 1,
+            error: err.message,
+            finishedAt: new Date(),
+          })
+          .where(eq(triggerOccurrences.id, row.id));
+        return null;
+      }
       // Errors can contain provider responses; retain only a bounded diagnostic.
       logger.warn({ err, occurrenceId: row.id }, "Trigger delivery will retry");
       await tx
@@ -221,8 +236,12 @@ export async function drainTriggerDeliveries(): Promise<void> {
 }
 
 export class DeliveryPendingError extends Error {
-  constructor(public readonly deliveryId: string) {
-    super("Delivery saved for retry");
+  constructor(
+    public readonly deliveryId: string,
+    /** False: refused for good, with the reason in the delivery history. */
+    public readonly queued = true,
+  ) {
+    super(queued ? "Delivery saved for retry" : "Delivery refused");
   }
 }
 export async function fireTriggerDurably(
@@ -234,8 +253,8 @@ export async function fireTriggerDurably(
   let result: TriggerFireResult | null;
   try {
     result = await deliverOccurrence(row.id);
-  } catch {
-    throw new DeliveryPendingError(row.id);
+  } catch (err) {
+    throw new DeliveryPendingError(row.id, !(err instanceof TeamRefusal));
   }
   if (!result) {
     const [current] = await db

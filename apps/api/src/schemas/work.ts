@@ -67,6 +67,14 @@ const WorkRowSchema = z
     recurring: z.boolean().describe("A definition that spawns runs"),
     editHref: z.string().nullable(),
     spawned: z.boolean().describe("A run spawned from a definition"),
+    startedBy: z
+      .object({
+        name: z.string(),
+        href: z.string(),
+        role: z.string().nullable(),
+      })
+      .optional()
+      .describe("The conversation, agent or run whose agent started this (agent teams)"),
     ownerUserId: z
       .string()
       .nullable()

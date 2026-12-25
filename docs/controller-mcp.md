@@ -137,7 +137,16 @@ Organization work sees organization resources; private work sees its owner's
 resources and organization resources. Child work created by a run keeps the
 same owner and defaults to controller access **off**. A managing agent may
 explicitly delegate controller access when it creates child work; it cannot
-change the workspace or give the child another person’s identity. Tool writes appear in
+change the workspace or give the child another person’s identity.
+
+An agent acting on its own changes only work its [team](agent-teams.md#your-own-work)
+made, until a person saves, enables, edits or applies it. That covers
+`update_work`, `set_work_enabled`, `delete_work`, every schedule and trigger tool,
+`update_prompt` and `delete_prompt` for a prompt saved work uses, and a new prompt
+for a run. Anyone else's work it can read and run. It can also change its own
+schedule and pause itself. Work with no recorded creator, such as definitions
+from before Optio recorded teams, counts as a person's. API keys and a person's
+own Optio Agent conversation aren't limited this way. Tool writes appear in
 the Activity audit with the calling run/agent id; prompts, messages and tokens
 are not copied into the audit.
 
@@ -149,6 +158,9 @@ are not copied into the audit.
 | `optio_list_work` / `optio_get_work`           | Discover work; inspect configuration, state, results, PR checks and usage                                       |
 | `optio_list_repos`                             | Find configured repositories and default branches                                                               |
 | `optio_create_work` / `optio_update_work`      | Create work or replace a recurring definition's attributes                                                      |
+| `optio_start_team` / `optio_team_status`       | Start a team from one approved plan and read its state; see [Agent teams](agent-teams.md)                       |
+| `optio_message_team` / `optio_wait_for_team`   | Message members and collect their reports                                                                       |
+| `optio_stop_team` / `optio_report`             | End a member or the team; a member's report to whoever started it                                               |
 | `optio_run_work`                               | Start an enabled recurring definition with template parameters                                                  |
 | `optio_set_work_enabled`                       | Pause or enable future runs; existing runs finish                                                               |
 | `optio_list_triggers`                          | Inspect triggers, secrets omitted                                                                               |

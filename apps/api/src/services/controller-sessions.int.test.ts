@@ -207,7 +207,7 @@ describe("Controller interactive session tools", () => {
       ).toMatchObject({ delivery: "queued", requestId });
       await sendControllerSessionMessage(s.p, s.target.id, "Continue here", requestId);
       expect(await queuedSessionMessages(s.target.id)).toEqual([
-        { requestId, content: "Continue here" },
+        { requestId, content: "Continue here", origin: "agent" },
       ]);
       await expect(
         sendControllerSessionMessage(s.p, s.target.id, "Different", requestId),
@@ -393,7 +393,7 @@ describe("Controller interactive session tools", () => {
     const s = await setup();
     const server = createControllerMcp({
       ...s.p,
-      sessionPolicy: { confirmWrites: true, enabledTools: [] },
+      sessionPolicy: { confirmWrites: true, enabledTools: [], origin: "person" },
     });
     const client = new Client({ name: "test", version: "1" });
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -670,8 +670,8 @@ describe("Optio Agent instance preview", () => {
       settings: { controllerAccess: "manage" },
     });
     await enqueueSessionMessage(session.id, randomUUID(), "Check for updates", {
-      loginSessionId,
-      localPreview: local,
+      origin: "person",
+      previewOrigin: { loginSessionId, localPreview: local },
     });
     const turn = await claimQueuedSessionTurn(session.id);
     if (!turn) throw new Error("Expected a queued turn");

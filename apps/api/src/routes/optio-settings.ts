@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as optioSettingsService from "../services/optio-settings-service.js";
 import { logAction } from "../services/optio-action-service.js";
-import { AGENT_TYPES, ANTHROPIC_CATALOG } from "@optio/shared";
+import { AGENT_TYPES, ANTHROPIC_CATALOG, TEAM_MAX_EXPIRY_HOURS } from "@optio/shared";
 import { modelBelongsToAgent } from "../services/agent-options-service.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
 import { requireRole } from "../plugins/auth.js";
@@ -28,6 +28,33 @@ const updateSettingsSchema = z
       .describe("Subset of controller MCP tools; an empty array enables all"),
     confirmWrites: z.boolean().optional().describe("If true, prompt before write operations"),
     maxTurns: z.number().int().min(5).max(50).optional(),
+    teamMaxMembers: z
+      .number()
+      .int()
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("Agent teams: members working at once, per team"),
+    teamMaxDepth: z
+      .number()
+      .int()
+      .min(1)
+      .max(5)
+      .optional()
+      .describe("Agent teams: how many levels of agents starting agents"),
+    teamMaxSpendUsd: z
+      .number()
+      .positive()
+      .max(100_000)
+      .optional()
+      .describe("Agent teams: nothing new starts once a team has spent this much (USD)"),
+    teamDefaultExpiryHours: z
+      .number()
+      .int()
+      .min(1)
+      .max(TEAM_MAX_EXPIRY_HOURS)
+      .optional()
+      .describe("Agent teams: how long a member lasts unless its plan says otherwise"),
     defaultReviewAgentType: z
       .enum([...AGENT_TYPES] as [string, ...string[]])
       .nullable()

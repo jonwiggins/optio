@@ -17,6 +17,7 @@ import {
 } from "../db/schema.js";
 import { authenticateController, issueControllerToken } from "./controller-auth.js";
 import { sendControllerReviewMessage } from "./controller-reviews.js";
+import { madeBy } from "../test-utils/integration/agent-teams.js";
 import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { prReviewRunQueue, startPrReviewWorker } from "../workers/pr-review-worker.js";
 import { storeSecret } from "./secret-service.js";
@@ -295,10 +296,14 @@ async function organizationRun(workspaceId: string) {
   return { task, issue, principal, token };
 }
 
-it("lets a signed organization run continue its workspace's organization review", async () => {
+it("lets a signed organization run continue a review it asked for, not a person's", async () => {
   const { review, root, sessionId } = await draft();
   const { task, principal, token } = await organizationRun(review.workspaceId!);
   const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+  await expect(
+    sendControllerReviewMessage(principal, review.id, "What tests were run?"),
+  ).rejects.toThrow("This is a person's work");
+  await madeBy(principal, "pr-review", review.id);
   await sendControllerReviewMessage(principal, review.id, "What tests were run?");
   const chat = await dispatch(add.mock.calls[0][1].runId);
   expect(chat.podId).toBe(root.podId);
@@ -320,6 +325,7 @@ it.each(["private", "unsigned", "wrong workspace", "sign-in disabled", "supersed
   async (reason) => {
     const { review } = await draft("run", reason === "private" ? "personal" : "organization");
     const { principal, issue } = await organizationRun(review.workspaceId!);
+    await madeBy(principal, "pr-review", review.id);
     if (reason === "wrong workspace") principal.actor.workspaceId = (await insertWorkspace()).id;
     if (reason === "wrong run") principal.run!.id = randomUUID();
     if (reason === "sign-in disabled") vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
@@ -352,6 +358,7 @@ it.each([
 ])("rechecks the signed organization run at dispatch (%s)", async (reason) => {
   const { review, other } = await draft();
   const { task, principal, issue } = await organizationRun(review.workspaceId!);
+  await madeBy(principal, "pr-review", review.id);
   const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
   await sendControllerReviewMessage(principal, review.id, "What tests were run?");
   const { runId } = add.mock.calls[0][1];

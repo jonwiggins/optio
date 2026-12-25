@@ -13,6 +13,7 @@
  *   DELETE /api/tasks/:id/triggers/:tid
  */
 import { workActor, workChangeError } from "../services/work-ownership.js";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -152,9 +153,11 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
       const body = req.body ?? { params: undefined };
 
       if (parent.type === "repo-blueprint") {
-        const task = await taskConfigService.instantiateTask(parent.data.id as string, {
-          params: body.params ?? undefined,
-        });
+        const task = await runAsPerson([id], () =>
+          taskConfigService.instantiateTask(parent.data.id as string, {
+            params: body.params ?? undefined,
+          }),
+        );
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -167,9 +170,11 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
       }
 
       // standalone
-      const run = await workflowService.createWorkflowRun(parent.data.id as string, {
-        params: body.params ?? undefined,
-      });
+      const run = await runAsPerson([id], () =>
+        workflowService.createWorkflowRun(parent.data.id as string, {
+          params: body.params ?? undefined,
+        }),
+      );
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -300,14 +305,16 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
       if (configError) return reply.status(400).send({ error: configError });
 
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: unifiedTaskService.targetTypeFor(parent),
-          targetId: parent.data.id as string,
-          type: input.type,
-          config: input.config,
-          paramMapping: input.paramMapping,
-          enabled: input.enabled,
-        });
+        const trigger = await editAsPerson(id, input.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: unifiedTaskService.targetTypeFor(parent),
+            targetId: parent.data.id as string,
+            type: input.type,
+            config: input.config,
+            paramMapping: input.paramMapping,
+            enabled: input.enabled,
+          }),
+        );
         return reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
@@ -370,7 +377,9 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
       }
 
       try {
-        const trigger = await triggerService.updateTrigger(triggerId, req.body);
+        const trigger = await editAsPerson(id, req.body.enabled === true, () =>
+          triggerService.updateTrigger(triggerId, req.body),
+        );
         if (!trigger) return reply.status(404).send({ error: "Trigger not found" });
         return reply.send({ trigger: triggerService.publicTrigger(trigger) });
       } catch (err) {
@@ -425,7 +434,7 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
       );
       if (!existing) return reply.status(404).send({ error: "Trigger not found" });
 
-      await triggerService.deleteTrigger(triggerId);
+      await editAsPerson(id, false, () => triggerService.deleteTrigger(triggerId));
       reply.status(204).send(null);
     },
   );

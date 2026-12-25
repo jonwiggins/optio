@@ -1,3 +1,4 @@
+import { relayedOrigin } from "../services/turn-origin.js";
 import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
@@ -61,6 +62,21 @@ export async function attachHarnessChat(
             type: "system",
             content: frame.content,
             metadata: { subagent: frame.batch },
+          },
+        }),
+      );
+      return;
+    }
+    if (!panel && relayedOrigin(frame)) {
+      socket.send(
+        JSON.stringify({
+          type: "chat_event",
+          event: {
+            taskId: sessionId,
+            timestamp: new Date().toISOString(),
+            type: "info",
+            content: frame.content,
+            metadata: { frame },
           },
         }),
       );
@@ -192,18 +208,18 @@ export async function attachHarnessChat(
         const msg = JSON.parse(String(data));
         if (typeof msg.requestId === "string") requestId = msg.requestId;
         if (msg.type === "start" && !panel) {
-          await enqueueSessionMessage(sessionId, sessionId, session.initialPrompt.trim());
+          await enqueueSessionMessage(sessionId, sessionId, session.initialPrompt.trim(), {
+            origin: "person",
+          });
         } else if (msg.type === "message") {
           if (typeof msg.content !== "string" || !msg.content.trim())
             throw new Error("Empty message");
           const requestId =
             msg.requestId === undefined ? randomUUID() : z.string().uuid().parse(msg.requestId);
-          await enqueueSessionMessage(
-            sessionId,
-            requestId,
-            msg.content.trim(),
-            panel && (await previewAccess()) ? panel.origin : undefined,
-          );
+          await enqueueSessionMessage(sessionId, requestId, msg.content.trim(), {
+            origin: "person",
+            previewOrigin: panel && (await previewAccess()) ? panel.origin : undefined,
+          });
         } else if (msg.type === "cancel_queued") {
           const requestId = z.string().uuid().parse(msg.requestId);
           if (!(await cancelQueuedSessionMessage(sessionId, requestId)))

@@ -222,6 +222,7 @@ export function PodWorkDetail({ id }: { id: string }) {
 
   return (
     <RunWorkspace
+      workId={id}
       icon={
         <AgentAvatar
           origin={{ spawnedBy: session.assistant ? "optio" : "manual" }}

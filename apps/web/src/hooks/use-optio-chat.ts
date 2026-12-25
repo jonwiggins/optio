@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { InstanceUpdatePlan, WorkSpec } from "@optio/shared";
+import type { InstanceUpdatePlan, TeamPlan, WorkSpec } from "@optio/shared";
 
 /** A proposed action from Optio that needs user confirmation. */
 export interface OptioPendingAction {
@@ -9,6 +9,8 @@ export interface OptioPendingAction {
   /** null = pending, true = approved, false = denied */
   decision: null | boolean;
   work?: WorkSpec[];
+  /** A team to start, approved as one. */
+  plan?: TeamPlan;
   expired?: boolean;
 }
 
@@ -17,6 +19,8 @@ export interface OptioChatMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: string;
+  /** Whose words these are when neither the person nor their Optio Agent wrote them. */
+  relayedFrom?: "agent" | "team" | "board";
   /** If this message is an action proposal */
   action?: OptioPendingAction;
   instanceUpdate?: InstanceUpdatePlan;

@@ -7,6 +7,7 @@ import {
   broadcastSessionChat,
   watchTurnControl,
 } from "./session-turn-service.js";
+import type { TurnOrigin } from "./turn-origin.js";
 import { getRuntime } from "./container-service.js";
 import {
   appendSessionChatEvent,
@@ -312,6 +313,7 @@ export async function createLegacySessionChat(
     prompt: string,
     requestId: string,
     onAccepted?: (turnId: string) => void,
+    origin: TurnOrigin = "agent",
   ) => {
     if (isProcessing) {
       send({ type: "error", message: "Agent is already processing a request" });
@@ -319,11 +321,13 @@ export async function createLegacySessionChat(
     }
 
     const { usageBudgetHold } = await import("./usage-budget-service.js");
-    const budgetHold = await usageBudgetHold({
-      workspaceId: session.workspaceId,
-      ownerUserId: session.userId,
-      workId: sessionId,
-    });
+    const { sessionTeamHold } = await import("./agent-teams.js");
+    const budgetHold =
+      (await usageBudgetHold({
+        workspaceId: session.workspaceId,
+        ownerUserId: session.userId,
+        workId: sessionId,
+      })) ?? (await sessionTeamHold(sessionId, origin));
     if (budgetHold) {
       send({ type: "error", message: budgetHold });
       return;
@@ -338,7 +342,7 @@ export async function createLegacySessionChat(
       return;
     }
 
-    const claim = await claimSessionTurn(sessionId, requestId, prompt);
+    const claim = await claimSessionTurn(sessionId, requestId, prompt, origin);
     if (!claim.accepted) {
       send({ type: "error", message: claim.reason });
       return;

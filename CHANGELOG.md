@@ -9,11 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Optio Agent can run a team of agents. It proposes one plan with each member's goal, agent, place, time limit and acceptance check, and you approve it on one card. **Team** shows who started whom, what each member is doing and what it spent, with Stop on each one and on the whole team. Their reports come back to the conversation. Workspace admins limit agents working at once, levels, spend and time in Settings → Agents → Optio agent. See `docs/agent-teams.md`.
 - On iOS, sign in with Google or any other provider the server has turned on, instead of copying an API key. A server that only knows itself as `localhost` works from a phone on the same network. API keys still work, and an older server asks for one.
 - Limit Google sign-in to named accounts, personal Gmail addresses included, in Settings → Access → Sign-in.
 - On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.
 - A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
 - `agent.pvc.singleVolume` keeps a repo pod's home and workspace on one claim instead of two, so a node that can attach few disks fits more repo pods. Off by default; existing StatefulSets keep the claims they were created with.
+
+### Changed
+
+- Work an agent starts now counts toward its team's limits and ends with it. A persistent agent that another agent creates is archived after 24 hours unless you approve keeping it, and a schedule saved by an agent other than the Optio Agent is switched off then, and its run in progress ends. A team that no person started, such as a long-lived agent that starts Jobs, counts its spend over the last 24 hours. Members of a team can only change work they started and message their own team. If your workspace limits the Optio Agent to chosen tools, enable the new Agent teams tools in Settings.
+- An agent with no pod secrets of its own can no longer give secrets to work it starts.
+- An agent acting on its own can no longer change a person's saved work. It can't edit, schedule, switch on or off or delete it, change its triggers or the saved prompts it uses, give its runs a new prompt, cancel runs it didn't start, or edit, submit, chat with or schedule a person's pull request review. It can still ask for another review, read and run that work, and change work its own team made until a person saves or edits it. Definitions saved before this version have no record of which agent made them, so they count as a person's. A persistent agent can still change its own schedule and pause itself; its turns then count toward its team's spend limit until a person saves the schedule. API keys and your own Optio Agent conversation work as before.
+- Putting work that came from an agent team on a schedule always asks a person first, even with confirmations off.
 
 ### Fixed
 

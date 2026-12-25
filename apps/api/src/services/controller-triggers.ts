@@ -1,7 +1,7 @@
 import { isSelfSecretTriggerType } from "@optio/shared";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError } from "./controller-access.js";
-import { triggerTarget } from "./controller-service.js";
+import { pausing, startingBy, triggerTarget } from "./controller-service.js";
 import * as triggers from "./trigger-service.js";
 
 function checkConfig(type: string, config: Record<string, unknown> | undefined) {
@@ -33,8 +33,9 @@ export async function createControllerTrigger(
     paramMapping?: Record<string, unknown>;
     enabled?: boolean;
   },
+  approved = false,
 ) {
-  const target = await triggerTarget(p, id, true);
+  const target = await triggerTarget(p, id, input.type);
   // These receivers need a one-time secret handed to a person on creation.
   if (isSelfSecretTriggerType(input.type))
     throw new ControllerError(
@@ -42,23 +43,34 @@ export async function createControllerTrigger(
       "Create this trigger in the UI to receive its one-time secret. MCP can subsequently edit its filters and enabled state.",
     );
   checkConfig(input.type, input.config);
-  return {
-    trigger: triggers.publicTrigger(
-      await write(() => triggers.createTrigger({ ...target, ...input })),
-    ),
-  };
+  const save = () => write(() => triggers.createTrigger({ ...target, ...input }));
+  const row = await (input.enabled === false
+    ? pausing(p, id, save)
+    : startingBy(p, id, approved, save));
+  return { trigger: triggers.publicTrigger(row) };
+}
+/** A trigger the caller may change. */
+async function changing(p: ControllerPrincipal, id: string, triggerId: string) {
+  const target = await triggerTarget(p, id);
+  const found = await triggers.getTriggerFor(target.targetType, id, triggerId);
+  // Refused for work that isn't the caller's to change, whether or not it has this trigger.
+  await triggerTarget(p, id, found?.type ?? "unknown");
+  if (!found) throw new ControllerError(404, "Trigger not found");
+  return found;
 }
 export async function updateControllerTrigger(
   p: ControllerPrincipal,
   id: string,
   triggerId: string,
   input: triggers.UpdateTriggerInput,
+  approved = false,
 ) {
-  const target = await triggerTarget(p, id, true);
-  const existing = await triggers.getTriggerFor(target.targetType, id, triggerId);
-  if (!existing) throw new ControllerError(404, "Trigger not found");
+  const existing = await changing(p, id, triggerId);
   if (input.config !== undefined) checkConfig(existing.type, input.config ?? {});
-  const row = await write(() => triggers.updateTrigger(triggerId, input));
+  const save = () => write(() => triggers.updateTrigger(triggerId, input));
+  const row = await ((input.enabled ?? existing.enabled)
+    ? startingBy(p, id, approved, save)
+    : pausing(p, id, save));
   return { trigger: row && triggers.publicTrigger(row) };
 }
 export async function deleteControllerTrigger(
@@ -66,9 +78,7 @@ export async function deleteControllerTrigger(
   id: string,
   triggerId: string,
 ) {
-  const target = await triggerTarget(p, id, true);
-  if (!(await triggers.getTriggerFor(target.targetType, id, triggerId)))
-    throw new ControllerError(404, "Trigger not found");
-  await triggers.deleteTrigger(triggerId);
+  await changing(p, id, triggerId);
+  await pausing(p, id, () => triggers.deleteTrigger(triggerId));
   return { deleted: true, triggerId };
 }

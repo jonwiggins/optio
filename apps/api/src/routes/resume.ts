@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { runAsPerson } from "../services/agent-team-person.js";
 import { workActor, workChangeError } from "../services/work-ownership.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -87,7 +88,9 @@ export async function resumeRoutes(rawApp: FastifyInstance) {
         });
       }
 
-      const updated = await controlTask(id, "resume", { prompt: body.prompt, task });
+      const updated = await runAsPerson([id], () =>
+        controlTask(id, "resume", { prompt: body.prompt, task }),
+      );
       reply.send({ task: updated });
     },
   );
@@ -139,7 +142,9 @@ export async function resumeRoutes(rawApp: FastifyInstance) {
         });
       }
 
-      const updated = await controlTask(id, "restart", { prompt: body.prompt, task });
+      const updated = await runAsPerson([id], () =>
+        controlTask(id, "restart", { prompt: body.prompt, task }),
+      );
       reply.send({ task: updated });
     },
   );

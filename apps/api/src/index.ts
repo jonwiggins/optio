@@ -406,6 +406,8 @@ async function main() {
 
   const { startGlanceSweepWorker } = await import("./workers/glance-sweep-worker.js");
   const glanceSweepWorker = startGlanceSweepWorker();
+  const { startAgentTeamWorker } = await import("./workers/agent-team-worker.js");
+  const agentTeamWorker = startAgentTeamWorker();
   const { startSessionMessageWorker } = await import("./workers/session-message-worker.js");
   const sessionMessageWorker = startSessionMessageWorker();
   logger.info("Glance sweep worker started");
@@ -455,6 +457,7 @@ async function main() {
     await sweepWorker.close();
     await deliveryWorker.close();
     await glanceSweepWorker.close();
+    await agentTeamWorker.close();
     await configSyncWorker?.close();
     await app.close();
     await stopSessionBus();

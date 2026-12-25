@@ -350,6 +350,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
 
   return (
     <RunWorkspace
+      workId={id}
       icon={<AgentAvatar runtime={runs[0]?.metadata?.agentType} origin={{ spawnedBy: "review" }} />}
       title={`Review: PR #${review.prNumber}`}
       subtitle={

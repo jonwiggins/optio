@@ -19,6 +19,8 @@ import { ControllerError, requireChange, requireVisible, tenant } from "./contro
 import { canUse, visibleOwner } from "./ownership.js";
 import * as pa from "./persistent-agent-service.js";
 import { publishEvent } from "./event-bus.js";
+import { openMemberForRun } from "./agent-teams.js";
+import { OUTSIDE_TEAM_MESSAGE, reachableBy } from "./agent-team-reach.js";
 
 const activeStates: Array<typeof workRuns.$inferSelect.state> = ["provisioning", "running"];
 const isUuid = (s: string) =>
@@ -79,7 +81,10 @@ async function participant(p: ControllerPrincipal, address: string) {
       .where(eq(workRuns.id, to));
     if (found) {
       requireVisible(p, found.row);
-      return { kind: "run" as const, ...found, ...effectiveRun(found.row, found.definition) };
+      const run = { kind: "run" as const, ...found, ...effectiveRun(found.row, found.definition) };
+      // A team member reads its inbox even when it has no other controller access.
+      if (run.access === "off" && (await openMemberForRun("work-run", to))) run.access = "read";
+      return run;
     }
   }
   const agent = isUuid(to)
@@ -257,6 +262,15 @@ export async function sendControllerMessage(p: ControllerPrincipal, address: str
   const target = await participant(p, address);
   requireChange(p, target.row);
   if (target.row.id === ownAddress(p)) throw new ControllerError(400, "Cannot message self");
+  if (p.run) {
+    const [run] = await db
+      .select({ workId: workRuns.workId })
+      .from(workRuns)
+      .where(eq(workRuns.id, p.run.id));
+    const from = [p.run.agentId ?? p.run.sessionId ?? p.run.id, run?.workId ?? null];
+    if (!(await reachableBy(from, [target.row.id])).size)
+      throw new ControllerError(403, OUTSIDE_TEAM_MESSAGE);
+  }
   if (target.kind === "agent") {
     const a = target.row;
     if (!a.enabled || a.controlIntent || ["archived", "paused"].includes(a.state))
