@@ -23,12 +23,33 @@ REDIS_CLUSTER_PORT_BASE="${OPTIO_TEST_REDIS_CLUSTER_PORT_BASE:-63791}"
 # Docker's official images, pulled from AWS ECR Public's mirror of them (the same
 # manifests and digests) rather than Docker Hub: anonymous, not rate-limited, and up
 # when auth.docker.io is not (CI's test jobs failed on its 504s). Set
-# OPTIO_TEST_IMAGE_REGISTRY=docker.io/library to pull from Docker Hub instead.
-IMAGE_REGISTRY="${OPTIO_TEST_IMAGE_REGISTRY:-public.ecr.aws/docker/library}"
+# OPTIO_TEST_IMAGE_REGISTRY=docker.io/library to pull from Docker Hub instead. When
+# the mirror refuses a pull ("Data limit exceeded" on CI's shared addresses), the same
+# image is pulled from Docker Hub, unless that variable names a registry.
+MIRROR=public.ecr.aws/docker/library
+IMAGE_REGISTRY="${OPTIO_TEST_IMAGE_REGISTRY:-$MIRROR}"
 PG_IMAGE="${OPTIO_TEST_PG_IMAGE:-$IMAGE_REGISTRY/postgres:16-alpine}"
 # The chart's Redis build (helm/optio/values.yaml; scripts/deployment-packaging.test.mjs
 # keeps them the same). An existing container keeps its image: `stop`, then `start`.
 REDIS_IMAGE="${OPTIO_TEST_REDIS_IMAGE:-$IMAGE_REGISTRY/redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}"
+
+# Print the name to run $1 under: itself when it is here or can be pulled, else its
+# Docker Hub name. If neither pull works, print $1 and let `docker run` say why.
+available_image() {
+  local image="$1" fallback="docker.io/library/${1#"$MIRROR"/}" name
+  local names=("$image")
+  if [ -z "${OPTIO_TEST_IMAGE_REGISTRY:-}" ] && [ "$image" != "${image#"$MIRROR"/}" ]; then
+    names+=("$fallback")
+  fi
+  for name in "${names[@]}"; do
+    if docker image inspect "$name" >/dev/null 2>&1 || docker pull -q "$name" >/dev/null 2>&1; then
+      [ "$name" = "$image" ] || echo "   $image could not be pulled, using $name" >&2
+      echo "$name"
+      return 0
+    fi
+  done
+  echo "$image"
+}
 
 ensure_container() {
   local name="$1"
@@ -64,6 +85,13 @@ ensure_container() {
 }
 
 start() {
+  # An existing container needs no image.
+  if ! docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    PG_IMAGE=$(available_image "$PG_IMAGE")
+  fi
+  if ! docker inspect "$REDIS_CONTAINER" "$REDIS_CLUSTER_CONTAINER" >/dev/null 2>&1; then
+    REDIS_IMAGE=$(available_image "$REDIS_IMAGE")
+  fi
   # Bind to loopback only — throwaway credentials, not for the network.
   # Several worktrees' gates share this server (integration, API e2e and the browser
   # stack each hold pools per test file): two at once pass the default 100
