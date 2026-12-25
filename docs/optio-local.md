@@ -198,10 +198,11 @@ owner-only permissions. Keep this state on its original computer.
 ## Claim a session started outside Optio
 
 You started `claude` or `codex` in your own terminal and now want that conversation in
-Optio, to watch and chat with from the web and the apps. **Claim** it: paste its resume
-key (the id in `claude --resume <id>` / `codex resume <id>`, the command itself, or the
-transcript's path) into **Claim a session** on the Work list or on a machine on the
-Machines page, or run `optio local claim <id>` on the machine. Optio opens it as an
+Optio, to watch and chat with from the web and the apps. **Claim** it: open **Continue a
+session** on the Work list or on a machine on the Machines page, and resume it from the list
+(below) or paste its resume key (the id in `claude --resume <id>` / `codex resume <id>`, the
+command itself, or the transcript's path) into the search box; or run
+`optio local claim <id>` on the machine. Optio opens it as an
 ordinary agent terminal on that machine running `claude --resume <id>` (or
 `codex resume <id>`) in the directory the session ran in; it appears in Work like any
 other session, with its earlier conversation (the daemon streams the transcript from its
@@ -271,13 +272,20 @@ already where the agent runs); the pod path is a follow-up.
 
 ## The sessions on a machine
 
-**On this machine** lists the Claude Code and Codex sessions a paired machine has,
-including ones started outside Optio, newest first: on the machine's card on the Machines
-page, next to **Claim a session** on the Work list, or `optio local sessions [words]` on
-the machine. **Resume** claims the session (above) with every check the claim makes;
-a session Optio already has shows **Open** instead. One that is open on the machine, or was
-written to in the last minute, says why it can't be resumed yet. Pasting an id stays the way
-to a session the list doesn't show.
+**Continue a session** (`/work?view=machine`, `components/local/machine-sessions.tsx`) lists
+the Claude Code and Codex sessions a paired machine has, including ones started outside
+Optio, newest first under Today, Yesterday, This week and Earlier. The Work list links to it,
+and each online machine on the Machines page links to its own (`&host=<id>`); on the machine
+itself it is `optio local sessions [words]`. **Resume** claims the session (above) with every
+check the claim makes, and a refusal stays on its row; a session Optio already has shows
+**Open** instead. One that is open on the machine, or was written to in the last minute, says
+so in place of Resume, and why when you ask.
+
+Filters (`agent`, `folder`, `scripted`) are kept in the address. The folder filter narrows the
+answers in the browser; the machine isn't sent it. A session id, resume command or transcript
+path pasted into the search box searches for the bare id only, past the filters. When that
+session isn't listed the page says no more than that, and offers to claim it: only then is the
+machine asked to look outside the list, with the claim's checks and errors.
 
 `GET /api/local/hosts/:id/sessions` (`services/local-session-list-service.ts`) asks the
 daemon (`session-list`, `apps/cli/src/local/session-list.ts`) for one page. Like a claim it
@@ -1140,6 +1148,7 @@ before.
   there, and the form's Directory list has "+ Add a directory…"
   (`components/local/host-dirs.tsx`); a machine that can't take the request shows the
   `optio local add` command instead.
+- `/work?view=machine` — **Continue a session**: the sessions on a machine (above).
 - `/local/[id]` — focus view: full xterm.js terminal + header (title, host, dir, state,
   attention, PR / ticket badges, where it came from — GitHub, Slack, Linear, a schedule, …
   for a trigger-started one — Kill / Start / Delete). **Sessions** on the Work list

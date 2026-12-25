@@ -23,7 +23,7 @@ import { claudeConfigDir } from "./transcript-backfill.js";
 
 /**
  * The Claude Code and Codex sessions on this machine, newest first, for
- * "On this machine" in Optio (`session-list`). Read-only, from the agents'
+ * "Continue a session" in Optio (`session-list`). Read-only, from the agents'
  * own files (see session-lookup.ts for where they are); resuming one goes
  * through the claim, which checks everything again.
  *
