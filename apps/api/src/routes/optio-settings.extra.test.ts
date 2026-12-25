@@ -98,3 +98,39 @@ describe("PUT /api/optio/settings with OPTIO_RUNTIMES narrowed", () => {
     expect(full.statusCode).toBe(200);
   });
 });
+
+describe("boardAutoPost", () => {
+  const key = "mp1_" + "a".repeat(86) + "/lab/team";
+  const put = async (workspaceRole: "admin" | "member", boardAutoPost: string[]) => {
+    const app = await buildRouteTestApp(optioSettingsRoutes, {
+      user: { id: "user-1", workspaceId: "ws-1", workspaceRole },
+    });
+    const res = await app.inject({
+      method: "PUT",
+      url: "/api/optio/settings",
+      payload: { boardAutoPost },
+    });
+    await app.close();
+    return res.statusCode;
+  };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "");
+    mockGetSettings.mockResolvedValue(defaultSettings);
+    mockUpsertSettings.mockResolvedValue(defaultSettings);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is an admin's to change", async () => {
+    expect(await put("member", [key])).toBe(403);
+    expect(mockUpsertSettings).not.toHaveBeenCalled();
+    expect(await put("admin", [key])).toBe(200);
+    expect(mockUpsertSettings.mock.calls[0][0]).toMatchObject({ boardAutoPost: [key] });
+  });
+
+  it("takes exact channels only", async () => {
+    for (const bad of ["*", "lab/team", key + "/*", key.replace("team", "*")])
+      expect(await put("admin", [bad])).toBe(400);
+    expect(mockUpsertSettings).not.toHaveBeenCalled();
+  });
+});

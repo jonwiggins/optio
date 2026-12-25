@@ -52,6 +52,7 @@ import type {
   MotePostChannel,
   MotePostDirectory,
   MotePostFeed,
+  OptioBoardStatus,
   WorkLinkStatus,
 } from "@optio/shared";
 import type { ConfigApplyResult, ConfigStatus, ExportedManifest } from "@optio/shared";
@@ -1950,6 +1951,8 @@ export const api = {
     systemPrompt?: string;
     enabledTools?: string[];
     confirmWrites?: boolean;
+    /** Board channels (`autoPostKey`) the Optio Agent may post in without asking. */
+    boardAutoPost?: string[];
     maxTurns?: number;
     defaultReviewAgentType?: string | null;
     defaultReviewModel?: string | null;
@@ -1960,6 +1963,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(data),
     }),
+
+  /** My Optio Agent's message board address and enrollment. */
+  getOptioBoard: () => request<OptioBoardStatus>("/api/optio/board", { cache: "no-store" }),
+  setupOptioBoard: (input: { action: "create" } | { action: "join"; roster: string }) =>
+    request<OptioBoardStatus>("/api/optio/board", { method: "POST", body: JSON.stringify(input) }),
 
   // Push Notifications
   getVapidPublicKey: () => request<{ publicKey: string }>("/api/notifications/vapid-public-key"),

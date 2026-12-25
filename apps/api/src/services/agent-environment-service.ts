@@ -89,6 +89,8 @@ export interface AgentEnvironmentInput {
   runId?: string | null;
   /** Only trusted task / Job / persistent-agent workers opt into controller grants. */
   controllerOnly?: boolean;
+  /** The Optio Agent is on the message board: give it the board's own credential too. */
+  optioBoard?: boolean;
   controllerRunKind?: "work-run" | "turn" | "session-turn";
 }
 
@@ -438,10 +440,10 @@ export async function buildAgentEnvironment(
   const motePost =
     agentType &&
     input.connectionSecrets !== false &&
-    !input.controllerOnly &&
+    (input.optioBoard || !input.controllerOnly) &&
     (controllerRunKind === "session-turn" || controllerRunKind === "turn") &&
     runId &&
-    input.settings?.motePost?.length;
+    (input.optioBoard || input.settings?.motePost?.length);
   checkMcpNames(
     input.workspaceId,
     servers,

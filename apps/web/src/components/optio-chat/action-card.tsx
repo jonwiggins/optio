@@ -103,7 +103,7 @@ export function ActionCard({ action, disabled, onApprove, onDeny }: ActionCardPr
           {action.items.map((item, i) => (
             <li key={i} className="flex items-start gap-2 text-sm text-text-muted">
               <span className="text-primary mt-0.5 shrink-0">&bull;</span>
-              <span className="break-all">{item}</span>
+              <span className="whitespace-pre-wrap break-all">{item}</span>
             </li>
           ))}
         </ul>

@@ -4,6 +4,8 @@ import { parseIntEnv } from "@optio/shared";
 import { db } from "../db/client.js";
 import { interactiveSessions, sessionChatTurns } from "../db/schema.js";
 import type { PreviewOrigin } from "./instance-preview-access.js";
+import { startedByPerson, type TurnOrigin, relayedText } from "./turn-origin.js";
+import { boardConfigured, expose } from "./board-exposure.js";
 import { INSTANCE_ID } from "./instance.js";
 import { acquireLease, releaseLease, renewLease } from "./lease-service.js";
 import { logger } from "../logger.js";
@@ -46,7 +48,12 @@ async function dropTurnLease(turnId: string): Promise<void> {
   await releaseLease(turnLeaseKey(turnId)).catch(() => {});
 }
 
-export async function claimSessionTurn(sessionId: string, requestId: string, prompt: string) {
+export async function claimSessionTurn(
+  sessionId: string,
+  requestId: string,
+  prompt: string,
+  origin: TurnOrigin = "agent",
+) {
   const promptHash = createHash("sha256").update(prompt).digest("hex");
   // The lease before the row, so no recovery pass ever sees this turn
   // `running` without a holder.
@@ -56,7 +63,7 @@ export async function claimSessionTurn(sessionId: string, requestId: string, pro
   try {
     [turn] = await db
       .insert(sessionChatTurns)
-      .values({ id, sessionId, requestId, promptHash, state: "running" })
+      .values({ id, sessionId, requestId, promptHash, origin, state: "running" })
       .onConflictDoNothing()
       .returning();
   } catch (err) {
@@ -315,11 +322,16 @@ export function watchTurnControl(
 
 /** Pending messages are durable receipts too; never automatically replay a started turn. */
 export async function queuedSessionMessages(sessionId: string) {
-  return db
-    .select({ requestId: sessionChatTurns.requestId, content: sessionChatTurns.prompt })
+  const rows = await db
+    .select({
+      requestId: sessionChatTurns.requestId,
+      content: sessionChatTurns.prompt,
+      origin: sessionChatTurns.origin,
+    })
     .from(sessionChatTurns)
     .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "queued")))
     .orderBy(asc(sessionChatTurns.startedAt), asc(sessionChatTurns.id));
+  return rows.map((r) => ({ ...r, content: r.content && relayedText(r.origin, r.content) }));
 }
 
 export async function publishSessionQueue(sessionId: string, cancelledStart = false) {
@@ -334,7 +346,17 @@ export async function enqueueSessionMessage(
   sessionId: string,
   requestId: string,
   prompt: string,
-  previewOrigin?: PreviewOrigin,
+  /** Who the message is from (turn-origin.ts); the caller has authenticated it. */
+  {
+    origin,
+    previewOrigin,
+    fromBoard,
+  }: {
+    origin: TurnOrigin;
+    previewOrigin?: PreviewOrigin;
+    /** Has the sender taken in board text (board-exposure.ts)? Left out, it counts as yes. */
+    fromBoard?: boolean;
+  },
 ) {
   const promptHash = createHash("sha256").update(prompt).digest("hex");
   await db.transaction(async (tx) => {
@@ -381,14 +403,21 @@ export async function enqueueSessionMessage(
       .where(and(eq(sessionChatTurns.sessionId, sessionId), eq(sessionChatTurns.state, "queued")));
     if (waiting.length >= 20)
       throw new Error("The message queue is full (20 messages). Wait or remove a queued message.");
+    if (origin === "board" || (!startedByPerson(origin) && (fromBoard ?? boardConfigured())))
+      await expose([sessionId], { tx });
     await tx.insert(sessionChatTurns).values({
       sessionId,
       requestId,
       prompt,
       promptHash,
       state: "queued",
-      loginSessionId: previewOrigin?.loginSessionId,
-      localPreview: previewOrigin?.localPreview,
+      origin,
+      ...(startedByPerson(origin) && previewOrigin
+        ? {
+            loginSessionId: previewOrigin.loginSessionId,
+            localPreview: previewOrigin.localPreview,
+          }
+        : {}),
     });
   });
   await publishSessionQueue(sessionId);

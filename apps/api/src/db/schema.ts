@@ -20,6 +20,9 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { prUrlKey } from "./pr-url-key.js";
+import { newWorkId } from "./work-id.js";
+import type { TurnOrigin } from "../services/turn-origin.js";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
   AgentPolicy,
@@ -153,7 +156,7 @@ export const taskStateEnum = pgEnum("task_state", [
 // to the "tasks" table in a migration — the views follow on their own.
 function runColumns() {
   return {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     title: text("title").notNull(),
     prompt: text("prompt").notNull(),
     repoUrl: text("repo_url").notNull(),
@@ -293,6 +296,9 @@ export const workRuns = pgTable(
     index("tasks_work_id_idx")
       .on(table.workId)
       .where(sql`${table.workId} IS NOT NULL`),
+    index("tasks_pr_key_idx")
+      .on(prUrlKey(table.prUrl))
+      .where(sql`${table.prUrl} IS NOT NULL`),
   ],
 );
 
@@ -338,7 +344,10 @@ export const taskPrs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex("task_prs_task_url_idx").on(table.taskId, table.url)],
+  (table) => [
+    uniqueIndex("task_prs_task_url_idx").on(table.taskId, table.url),
+    index("task_prs_pr_key_idx").on(prUrlKey(table.url)),
+  ],
 );
 
 // The one log table for every agent run (services/run-log-service.ts): a row
@@ -709,7 +718,7 @@ export const sessionShareMembers = pgTable(
 export const interactiveSessions = pgTable(
   "interactive_sessions",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     repoUrl: text("repo_url").notNull(),
     userId: uuid("user_id"),
     worktreePath: text("worktree_path"),
@@ -752,7 +761,7 @@ export const sessionChatTurns = pgTable(
   "session_chat_turns",
   {
     usage: jsonb("usage").$type<Record<string, unknown>>(),
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     sessionId: uuid("session_id")
       .notNull()
       .references(() => interactiveSessions.id, { onDelete: "cascade" }),
@@ -761,6 +770,9 @@ export const sessionChatTurns = pgTable(
     // login alone must never imply an auth-disabled local turn.
     loginSessionId: uuid("login_session_id"),
     localPreview: boolean("local_preview").notNull().default(false),
+    // Who started the turn (services/turn-origin.ts). The database default is
+    // not a person, so a writer that forgets it can only lose authority.
+    origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -794,7 +806,10 @@ export const sessionPrs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("session_prs_session_id_idx").on(table.sessionId)],
+  (table) => [
+    index("session_prs_session_id_idx").on(table.sessionId),
+    index("session_prs_pr_key_idx").on(prUrlKey(table.prUrl)),
+  ],
 );
 
 // Persisted chat events for an interactive session. One row per parsed
@@ -902,7 +917,7 @@ export const taskDependencies = pgTable(
 export const workDefinitions = pgTable(
   "work_definitions",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     kind: text("kind").$type<WorkDefinitionKind>().notNull(),
     name: text("name").notNull(),
     description: text("description"),
@@ -1060,7 +1075,7 @@ export const triggerSigningKeys = pgTable("trigger_signing_keys", {
  * Inserts through it are Job runs (`kind` defaults to 'standalone').
  */
 export const workflowRuns = pgTable("workflow_runs", {
-  id: uuid("id").primaryKey().defaultRandom(),
+  id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
   workflowId: uuid("workflow_id").notNull(),
   // SET NULL on the table: deleting a trigger keeps the runs it started.
   triggerId: uuid("trigger_id"),
@@ -1701,6 +1716,9 @@ export const optioSettings = pgTable(
     // NULL means "fall back to repo's defaultAgentType / catalog default".
     defaultReviewAgentType: text("default_review_agent_type"),
     defaultReviewModel: text("default_review_model"),
+    // Board channels the Optio Agent may post in without asking, named
+    // owner/board/channel (services/optio-board.ts). Empty = always ask.
+    boardAutoPost: jsonb("board_auto_post").$type<string[]>().notNull().default([]),
     // How deep a code review goes in this workspace when the repo doesn't
     // say: "thorough" or "light" (review-defaults.ts).
     reviewDepth: text("review_depth").notNull().default("thorough"),
@@ -1778,7 +1796,7 @@ export const prReviewStateEnum = pgEnum("pr_review_state", [
 export const prReviews = pgTable(
   "pr_reviews",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     workspaceId: uuid("workspace_id"),
     prUrl: text("pr_url").notNull(),
     prNumber: integer("pr_number").notNull(),
@@ -1831,7 +1849,7 @@ export const prReviewRunStateEnum = pgEnum("pr_review_run_state", [
 export const prReviewRuns = pgTable(
   "pr_review_runs",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     prReviewId: uuid("pr_review_id")
       .notNull()
       .references(() => prReviews.id, { onDelete: "cascade" }),
@@ -2059,7 +2077,7 @@ export const notificationPreferences = pgTable(
 export const promptTemplates = pgTable(
   "prompt_templates",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     // Unique within its scope (see the index below), not across the instance.
     name: text("name").notNull(),
     template: text("template").notNull(),
@@ -2154,7 +2172,7 @@ export const persistentAgentPodLifecycleEnum = pgEnum("persistent_agent_pod_life
 export const persistentAgents = pgTable(
   "persistent_agents",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     workspaceId: uuid("workspace_id"),
     slug: text("slug").notNull(), // addressable name, unique within a workspace
     name: text("name").notNull(),
@@ -2227,7 +2245,7 @@ export const persistentAgentTurnHaltReasonEnum = pgEnum("persistent_agent_turn_h
 export const persistentAgentTurns = pgTable(
   "persistent_agent_turns",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     agentId: uuid("agent_id")
       .notNull()
       .references(() => persistentAgents.id, { onDelete: "cascade" }),
@@ -2413,7 +2431,7 @@ export const localAttentionStateEnum = pgEnum("local_attention_state", [
 export const localTerminals = pgTable(
   "local_terminals",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     hostId: uuid("host_id")
       .notNull()
       .references(() => localHosts.id, { onDelete: "cascade" }),
@@ -2649,6 +2667,84 @@ export const sessionToolApprovals = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("session_tool_approvals_session_idx").on(t.sessionId)],
+);
+
+/** What the Optio Agent posted on a message board: routes replies back and says
+ * whether the person approved the exact text (services/optio-board.ts). */
+/** Work that took in message board text (services/board-exposure.ts). `id` is any work's id. */
+export const boardExposedWork = pgTable(
+  "board_exposed_work",
+  {
+    id: uuid("id").notNull(),
+    // The write that marked it, so a write that fails takes back its own mark
+    // and nobody else's. All zeros for a mark that is never taken back.
+    callId: uuid("call_id").notNull().default("00000000-0000-0000-0000-000000000000"),
+    // Its name and settings were written by something that had read board text.
+    authored: boolean("authored").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.id, t.callId] })],
+);
+
+export const optioBoardPosts = pgTable(
+  "optio_board_posts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id"),
+    userId: uuid("user_id"),
+    sessionId: uuid("session_id").references(() => interactiveSessions.id, {
+      onDelete: "set null",
+    }),
+    turnId: uuid("turn_id"),
+    address: text("address").notNull(),
+    groupId: text("group_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    // Null until the relay confirms it; matched by text when that answer is lost.
+    postId: text("post_id"),
+    replyTo: text("reply_to"),
+    textHash: text("text_hash").notNull(),
+    approved: boolean("approved").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("optio_board_posts_post_key").on(t.address, t.groupId, t.postId),
+    index("optio_board_posts_created_idx").on(t.address, t.createdAt),
+  ],
+);
+
+/** Board posts on their way to an Optio Agent conversation. */
+export const optioBoardDeliveries = pgTable(
+  "optio_board_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id"),
+    userId: uuid("user_id"),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => interactiveSessions.id, { onDelete: "cascade" }),
+    address: text("address").notNull(),
+    groupId: text("group_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    channelName: text("channel_name").notNull(),
+    postId: text("post_id").notNull(),
+    rootId: text("root_id").notNull(),
+    fromAddress: text("from_address").notNull(),
+    fromName: text("from_name").notNull(),
+    // Cleared once delivered: the conversation holds the text from then on.
+    text: text("text").notNull(),
+    // False: shown in the conversation without starting a paid turn.
+    startsTurn: boolean("starts_turn").notNull(),
+    state: text("state").$type<"pending" | "batched" | "delivered" | "shown">().notNull(),
+    // The queued message's request id, so a repeated delivery is one turn.
+    batchId: uuid("batch_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    batchedAt: timestamp("batched_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("optio_board_deliveries_post_key").on(t.address, t.groupId, t.postId),
+    index("optio_board_deliveries_state_idx").on(t.address, t.state),
+    index("optio_board_deliveries_batch_idx").on(t.batchId),
+  ],
 );
 
 export const userIdentities = pgTable(

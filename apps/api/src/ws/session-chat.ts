@@ -185,10 +185,12 @@ export async function sessionChatWs(app: FastifyInstance) {
               send({ type: "error", message: "Invalid request ID" });
               return;
             }
-            runner.runPrompt(msg.content, msg.requestId ?? randomUUID()).catch((err) => {
-              log.error({ err }, "Prompt execution failed");
-              send({ type: "error", message: "Prompt failed" });
-            });
+            runner
+              .runPrompt(msg.content, msg.requestId ?? randomUUID(), undefined, "person")
+              .catch((err) => {
+                log.error({ err }, "Prompt execution failed");
+                send({ type: "error", message: "Prompt failed" });
+              });
             break;
 
           case "interrupt":

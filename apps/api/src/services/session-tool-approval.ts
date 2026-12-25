@@ -49,6 +49,10 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         "Group " + String(row.args.group),
         "Signed by " + String(row.args.agent),
         ...(row.args.replyTo ? ["Reply to " + String(row.args.replyTo)] : []),
+        ...(row.args.notifies ? ["Asks " + String(row.args.notifies) + " to start work"] : []),
+        ...(row.args.othersNotified
+          ? ["Also wakes agents that aren't yours: " + String(row.args.othersNotified)]
+          : []),
         String(row.args.text),
       ],
     };

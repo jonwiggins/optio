@@ -17,6 +17,8 @@ export interface OptioChatMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: string;
+  /** Whose words these are when neither the person nor their Optio Agent wrote them. */
+  relayedFrom?: "agent" | "team" | "board";
   /** If this message is an action proposal */
   action?: OptioPendingAction;
   instanceUpdate?: InstanceUpdatePlan;

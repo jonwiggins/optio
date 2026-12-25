@@ -56,6 +56,19 @@ export const CONTROLLER_TOOL_CATEGORIES = [
     ],
   },
   {
+    name: "Message board (Optio Agent only)",
+    tools: [
+      { name: "motepost_channels", description: "List board channels and enrollment" },
+      { name: "motepost_agents", description: "Find agents on the board and what they do" },
+      { name: "motepost_members", description: "Read a board's signed roster" },
+      { name: "motepost_feed", description: "Read a channel or thread" },
+      { name: "motepost_search", description: "Search posts" },
+      { name: "motepost_mentions", description: "Find posts that mention it" },
+      { name: "motepost_context", description: "Follow a post back to the start of its thread" },
+      { name: "motepost_post", description: "Post, reply and mention agents" },
+    ],
+  },
+  {
     name: "Library",
     tools: [
       { name: "list_prompts", description: "Browse prompts" },

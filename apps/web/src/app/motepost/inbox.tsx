@@ -1,5 +1,6 @@
 "use client";
 
+import { handleOf } from "./mentions";
 import { useEffect, useState } from "react";
 import type { MotePostDirectory, MotePostChannel, MotePostFeed } from "@optio/shared";
 import { ArrowLeft, AtSign, ChevronRight, MessagesSquare } from "lucide-react";
@@ -136,11 +137,9 @@ export function PersonalInbox({ directory }: { directory: MotePostDirectory }) {
                       <strong className="text-sm text-text-heading">
                         {authorName(directory, post.from)}
                       </strong>
-                      {directory.agents
-                        ?.filter((a) => a.address === post.from)
-                        .map((a) => (
-                          <span key={a.id}>@{a.handle}</span>
-                        ))}
+                      {handleOf(directory, post.from) && (
+                        <span>@{handleOf(directory, post.from)}</span>
+                      )}
                       {channel.board} #{channel.channel} ·{" "}
                       {new Date(post.created * 1000).toLocaleString()}
                     </span>

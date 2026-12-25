@@ -271,3 +271,21 @@ it("isolates concurrent connections and reconnects a viewer without replaying it
     vi.useRealTimers();
   }
 });
+
+it("keeps board posts apart from the person's messages, live and in history", () => {
+  const { socket } = connect();
+  const frames = [
+    { type: "user_message", origin: "person", content: "Ask atlas" },
+    { type: "action_result", success: true, origin: "board", content: "Done", summary: "Done" },
+    { type: "action_result", success: true, origin: "team", content: "2/2", summary: "2/2" },
+  ];
+  const expected = [
+    expect.objectContaining({ role: "user", content: "Ask atlas" }),
+    expect.objectContaining({ role: "assistant", relayedFrom: "board", content: "Done" }),
+    expect.objectContaining({ role: "assistant", relayedFrom: "team", content: "2/2" }),
+  ];
+  act(() => frames.forEach((frame) => socket.receive(frame)));
+  expect(state().messages).toEqual(expected);
+  act(() => socket.receive({ type: "history", frames }));
+  expect(state().messages).toEqual(expected);
+});

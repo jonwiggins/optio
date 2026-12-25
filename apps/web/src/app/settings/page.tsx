@@ -59,6 +59,7 @@ import {
 } from "@/components/settings/jira-provider-form";
 import { WorkspaceCreationSettings } from "@/components/settings/workspace-creation-settings";
 import { SharedGitTokenSettings } from "@/components/settings/shared-git-token-settings";
+import { OptioBoardSettings } from "@/components/settings/optio-board-settings";
 import { OnboardingSettings } from "@/components/settings/onboarding-settings";
 import { RunRetentionSettings } from "@/components/settings/run-retention-settings";
 import { DeploymentAdminsAllWorkspaces } from "@/components/settings/deployment-admins-all-workspaces";
@@ -1378,6 +1379,7 @@ function OptioAgentSettings() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [enabledTools, setEnabledTools] = useState<string[]>([...ALL_CONTROLLER_TOOL_NAMES]);
   const [confirmWrites, setConfirmWrites] = useState(true);
+  const [boardAutoPost, setBoardAutoPost] = useState<string[]>([]);
   const [maxTurns, setMaxTurns] = useState(20);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1400,6 +1402,7 @@ function OptioAgentSettings() {
             : [...ALL_CONTROLLER_TOOL_NAMES],
         );
         setConfirmWrites(s.confirmWrites);
+        setBoardAutoPost(s.boardAutoPost ?? []);
         setMaxTurns(s.maxTurns);
       })
       .catch(() => {})
@@ -1423,6 +1426,7 @@ function OptioAgentSettings() {
         systemPrompt,
         enabledTools: toolsToSave,
         confirmWrites,
+        boardAutoPost,
         maxTurns,
       });
       useOptioChatStore.getState().setAgentConfiguration(runtime, model);
@@ -1603,6 +1607,8 @@ function OptioAgentSettings() {
           />
         </Field>
       </div>
+
+      <OptioBoardSettings autoPost={boardAutoPost} onAutoPostChange={setBoardAutoPost} />
 
       <CardFooter>
         <button

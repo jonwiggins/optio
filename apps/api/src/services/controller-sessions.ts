@@ -11,6 +11,7 @@ import {
 } from "./interactive-session-service.js";
 import { listSubagents, subagentHistory } from "./local-subagent-service.js";
 import { getTranscriptBefore } from "./local-terminal-service.js";
+import { boardConfigured, expose, exposure } from "./board-exposure.js";
 import { enqueueSessionMessage } from "./session-turn-service.js";
 import { sendLocalTerminalInput } from "./local-terminal-input.js";
 import { createLegacySessionChat } from "./legacy-session-chat-service.js";
@@ -115,13 +116,17 @@ export async function controllerSessionHistory(
     href: `/work/${id}`,
     hasEarlier: entries.length > cap,
     nextBeforeSeq: entries.length > cap ? (entries.slice(-cap)[0]?.seq ?? null) : null,
-    entries: entries.slice(-cap).map((e) => ({
-      seq: e.seq,
-      type: e.logType,
-      text: e.content.slice(0, 2000),
-      truncated: e.content.length > 2000,
-      at: e.timestamp,
-    })),
+    // A stranger's board post is shown to the person and never to an agent.
+    entries: entries
+      .slice(-cap)
+      .filter((e) => !(e.metadata?.frame as { shownOnly?: boolean })?.shownOnly)
+      .map((e) => ({
+        seq: e.seq,
+        type: e.logType,
+        text: e.content.slice(0, 2000),
+        truncated: e.content.length > 2000,
+        at: e.timestamp,
+      })),
   };
 }
 
@@ -140,6 +145,9 @@ export async function sendControllerSessionMessage(
       400,
       "Message must be plain text (1–20000 characters), without terminal control keys",
     );
+  // What this conversation read may be in the message.
+  const fromBoard = boardConfigured() && (await exposure([p.run!.sessionId!])) !== "no";
+  if (fromBoard) await expose([id]);
   if (target.kind === "local") {
     if (target.row.spec.kind !== "agent")
       throw new ControllerError(409, "This is a terminal, not an agent conversation");
@@ -155,7 +163,7 @@ export async function sendControllerSessionMessage(
   if (target.row.state !== "active") throw new ControllerError(409, "Session is not active");
   if (target.row.agentRuntime) {
     try {
-      await enqueueSessionMessage(id, requestId, body);
+      await enqueueSessionMessage(id, requestId, body, { origin: "agent", fromBoard });
     } catch (err) {
       if (
         err instanceof Error &&

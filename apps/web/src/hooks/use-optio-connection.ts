@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getWsBaseUrl } from "@/lib/ws-client";
-import { useOptioChatStore, type OptioConversationStore } from "./use-optio-chat";
+import {
+  useOptioChatStore,
+  type OptioChatMessage,
+  type OptioConversationStore,
+} from "./use-optio-chat";
 
 const message = (content: string) => ({
   id: crypto.randomUUID?.() ?? `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -10,6 +14,19 @@ const message = (content: string) => ({
   content,
   timestamp: new Date().toISOString(),
 });
+
+/**
+ * A board post, another agent's message or a team report. They arrive as
+ * `action_result`, which older apps show as a neutral row, with an `origin`.
+ */
+const relayed = (frame: {
+  type?: string;
+  origin?: string;
+}): Pick<OptioChatMessage, "relayedFrom"> | null =>
+  frame.type === "action_result" &&
+  (frame.origin === "agent" || frame.origin === "team" || frame.origin === "board")
+    ? { relayedFrom: frame.origin }
+    : null;
 
 /** One socket for the panel's lifetime. Never replay a write after a disconnect. */
 export function useOptioConnection(
@@ -69,7 +86,8 @@ export function useOptioConnection(
             } else {
               const next = {
                 ...message(content),
-                role: f.type === "user_message" ? ("user" as const) : ("assistant" as const),
+                ...relayed(f),
+                ...(f.type === "user_message" ? { role: "user" as const } : {}),
                 isError: f.type === "error",
                 instanceUpdate: f.type === "action_result" ? f.instanceUpdate : undefined,
               };
@@ -83,7 +101,10 @@ export function useOptioConnection(
           break;
         case "user_message":
           if (typeof frame.content === "string")
-            s.addMessage({ ...message(frame.content), role: "user" });
+            s.addMessage({
+              ...message(frame.content),
+              role: "user",
+            });
           streamId.current = null;
           break;
         case "status":
@@ -141,6 +162,7 @@ export function useOptioConnection(
           streamId.current = null;
           s.addMessage({
             ...message(frame.summary),
+            ...relayed(frame),
             isError: !frame.success,
             instanceUpdate: frame.instanceUpdate,
           });

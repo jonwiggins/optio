@@ -2,6 +2,26 @@ import type { LocalTranscriptEntry } from "@optio/shared";
 import type { LogEntry } from "@/hooks/use-logs";
 import type { UserMessage } from "../log-viewer";
 
+/**
+ * A message somebody else sent folds to its first line, which only says where
+ * it came from. Start that line with what it says, too.
+ */
+function withPreview(text: string, frame: unknown): string {
+  const origin = (frame as { origin?: string } | undefined)?.origin;
+  const [from, ...parts] = text.split("\n\n");
+  const body = parts.join("\n\n");
+  if (!body || !["agent", "team", "board"].includes(origin ?? "")) return text;
+  // Board posts are quoted, each under a line naming its author.
+  const lines = body.split("\n");
+  const said = origin === "board" ? lines.filter((l) => l.startsWith("> ")) : lines;
+  const start = said
+    .map((l) => l.replace(/^> /, "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const short = start.length > 120 ? start.slice(0, 120).trimEnd() + "…" : start;
+  return `${from.replace(/:$/, "")}: ${short}\n${body}`;
+}
+
 /** Adapt only the events supplied by the session API. Repository pods deliberately
  * omit commands and tool output. Never attempt to retrieve them from the shell. */
 export function podTranscript(
@@ -53,6 +73,7 @@ export function podTranscript(
           break;
         default:
           entry.role = "system";
+          entry.text = withPreview(entry.text, meta?.frame);
           entry.isError = event.logType === "error" || event.stream === "stderr";
       }
     }

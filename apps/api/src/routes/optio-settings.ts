@@ -8,6 +8,9 @@ import { modelBelongsToAgent } from "../services/agent-options-service.js";
 import { ErrorResponseSchema } from "../schemas/common.js";
 import { requireRole } from "../plugins/auth.js";
 import { runtimeRefusal } from "../services/feature-guard.js";
+import { joinOptioBoard, optioBoardStatus } from "../services/optio-board.js";
+import { optioIdentity } from "../services/motepost.js";
+import { workActor } from "../services/work-ownership.js";
 
 const updateSettingsSchema = z
   .object({
@@ -27,6 +30,13 @@ const updateSettingsSchema = z
       .optional()
       .describe("Subset of controller MCP tools; an empty array enables all"),
     confirmWrites: z.boolean().optional().describe("If true, prompt before write operations"),
+    boardAutoPost: z
+      .array(z.string().regex(/^mp1_[A-Za-z0-9_-]{86}(\/[a-z0-9][a-z0-9_-]{0,63}){2}$/))
+      .max(256)
+      .optional()
+      .describe(
+        "Message board channels (owner/board/channel) where the Optio Agent may post without asking; empty = always ask",
+      ),
     maxTurns: z.number().int().min(5).max(50).optional(),
     defaultReviewAgentType: z
       .enum([...AGENT_TYPES] as [string, ...string[]])
@@ -49,6 +59,29 @@ const updateSettingsSchema = z
 
 const SettingsResponseSchema = z.object({ settings: z.unknown() });
 
+const BoardStatusSchema = z.object({
+  state: z.enum([
+    "unavailable",
+    "no-identity",
+    "not-configured",
+    "misconfigured",
+    "pending",
+    "enrolled",
+  ]),
+  address: z.string().nullable(),
+  handle: z.string().nullable(),
+  channels: z.array(
+    z.object({
+      id: z.string(),
+      board: z.string(),
+      channel: z.string(),
+      canPost: z.boolean(),
+      enrolled: z.boolean(),
+      autoPostKey: z.string(),
+    }),
+  ),
+});
+
 export async function optioSettingsRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -67,6 +100,53 @@ export async function optioSettingsRoutes(rawApp: FastifyInstance) {
       const workspaceId = req.user?.workspaceId ?? null;
       const settings = await optioSettingsService.getSettings(workspaceId);
       reply.send({ settings });
+    },
+  );
+
+  app.get(
+    "/api/optio/board",
+    {
+      preHandler: [requireRole("member")],
+      schema: {
+        operationId: "getOptioBoard",
+        summary: "Get my Optio Agent's message board address and enrollment",
+        tags: ["Setup & Settings"],
+        response: { 200: BoardStatusSchema },
+      },
+    },
+    async (req, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      return optioBoardStatus(workActor(req));
+    },
+  );
+
+  app.post(
+    "/api/optio/board",
+    {
+      preHandler: [requireRole("member")],
+      schema: {
+        operationId: "setupOptioBoard",
+        summary: "Create my Optio Agent's board address or import a signed roster",
+        description:
+          "Creating an address gives no access: the operator pins it and the board owner signs it into the roster.",
+        tags: ["Setup & Settings"],
+        body: z.discriminatedUnion("action", [
+          z.object({ action: z.literal("create") }).strict(),
+          z.object({ action: z.literal("join"), roster: z.string().min(1).max(32768) }).strict(),
+        ]),
+        response: { 200: BoardStatusSchema, 400: ErrorResponseSchema, 403: ErrorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      const actor = workActor(req);
+      if (req.body.action === "create") {
+        const identity = await optioIdentity(actor, true).catch(() => null);
+        if (!identity) return reply.code(403).send({ error: "No message board for this account" });
+      } else if (!(await joinOptioBoard(actor, req.body.roster).catch(() => false)))
+        return reply.code(400).send({
+          error: "The signed roster must include this address and match the configured board.",
+        });
+      return optioBoardStatus(actor);
     },
   );
 

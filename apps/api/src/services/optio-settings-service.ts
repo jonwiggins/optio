@@ -19,9 +19,15 @@ interface ReviewDefaults {
   reviewDepth: ReviewDepth;
 }
 
-export type WorkspaceSettings = OptioSettings & ReviewDefaults;
+/** Board channels the Optio Agent may post in without asking (optio-board.ts). */
+interface BoardDefaults {
+  boardAutoPost: string[];
+}
 
-export type UpdateWorkspaceSettingsInput = UpdateOptioSettingsInput & Partial<ReviewDefaults>;
+export type WorkspaceSettings = OptioSettings & ReviewDefaults & BoardDefaults;
+
+export type UpdateWorkspaceSettingsInput = UpdateOptioSettingsInput &
+  Partial<ReviewDefaults & BoardDefaults>;
 
 /**
  * Get settings for a workspace. Returns the settings row or sensible defaults
@@ -58,6 +64,7 @@ export async function getSettings(workspaceId?: string | null): Promise<Workspac
     systemPrompt: "",
     enabledTools: [],
     confirmWrites: true,
+    boardAutoPost: [],
     maxTurns: 20,
     defaultReviewAgentType: null,
     defaultReviewModel: null,
@@ -94,6 +101,7 @@ export async function upsertSettings(
     if (input.systemPrompt !== undefined) updates.systemPrompt = input.systemPrompt;
     if (input.enabledTools !== undefined) updates.enabledTools = input.enabledTools;
     if (input.confirmWrites !== undefined) updates.confirmWrites = input.confirmWrites;
+    if (input.boardAutoPost !== undefined) updates.boardAutoPost = input.boardAutoPost;
     if (input.maxTurns !== undefined) updates.maxTurns = input.maxTurns;
     if (input.defaultReviewAgentType !== undefined)
       updates.defaultReviewAgentType = input.defaultReviewAgentType;
@@ -118,6 +126,7 @@ export async function upsertSettings(
         systemPrompt: input.systemPrompt ?? "",
         enabledTools: input.enabledTools ?? [],
         confirmWrites: input.confirmWrites ?? true,
+        boardAutoPost: input.boardAutoPost ?? [],
         maxTurns: input.maxTurns ?? 20,
         defaultReviewAgentType: input.defaultReviewAgentType ?? null,
         defaultReviewModel: input.defaultReviewModel ?? null,
@@ -140,6 +149,7 @@ function mapRow(row: typeof optioSettings.$inferSelect): WorkspaceSettings {
       ? []
       : row.enabledTools,
     confirmWrites: row.confirmWrites,
+    boardAutoPost: row.boardAutoPost,
     maxTurns: row.maxTurns,
     defaultReviewAgentType: row.defaultReviewAgentType ?? null,
     defaultReviewModel: row.defaultReviewModel ?? null,

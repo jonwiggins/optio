@@ -207,7 +207,11 @@ describe("Controller interactive session tools", () => {
       ).toMatchObject({ delivery: "queued", requestId });
       await sendControllerSessionMessage(s.p, s.target.id, "Continue here", requestId);
       expect(await queuedSessionMessages(s.target.id)).toEqual([
-        { requestId, content: "Continue here" },
+        {
+          requestId,
+          content: "Message from another agent:\n\nContinue here",
+          origin: "agent",
+        },
       ]);
       await expect(
         sendControllerSessionMessage(s.p, s.target.id, "Different", requestId),
@@ -393,7 +397,7 @@ describe("Controller interactive session tools", () => {
     const s = await setup();
     const server = createControllerMcp({
       ...s.p,
-      sessionPolicy: { confirmWrites: true, enabledTools: [] },
+      sessionPolicy: { confirmWrites: true, enabledTools: [], origin: "person" },
     });
     const client = new Client({ name: "test", version: "1" });
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -401,7 +405,9 @@ describe("Controller interactive session tools", () => {
     await client.connect(b);
     try {
       expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(
-        ALL_CONTROLLER_TOOL_NAMES.filter((n) => !n.endsWith("_instance_update"))
+        ALL_CONTROLLER_TOOL_NAMES.filter(
+          (n) => !n.endsWith("_instance_update") && !n.startsWith("motepost_"),
+        )
           .map((n) => `optio_${n}`)
           .sort(),
       );
@@ -670,8 +676,8 @@ describe("Optio Agent instance preview", () => {
       settings: { controllerAccess: "manage" },
     });
     await enqueueSessionMessage(session.id, randomUUID(), "Check for updates", {
-      loginSessionId,
-      localPreview: local,
+      origin: "person",
+      previewOrigin: { loginSessionId, localPreview: local },
     });
     const turn = await claimQueuedSessionTurn(session.id);
     if (!turn) throw new Error("Expected a queued turn");

@@ -9,6 +9,7 @@ import { listenWsApp, WsTestClient } from "../test-utils/integration/ws-client.j
 import authPlugin from "../plugins/auth.js";
 import { authRoutes } from "../routes/auth.js";
 import { controllerMcpRoutes } from "../routes/controller-mcp.js";
+import { conversationExposed, expose } from "../services/board-exposure.js";
 import { createApiKey } from "../services/api-key-service.js";
 import { createSession, revokeSession } from "../services/session-service.js";
 import { issueControllerToken, validateControllerToken } from "../services/controller-auth.js";
@@ -216,6 +217,23 @@ it("rechecks the login during discovery and before executing queued messages", a
     expect(
       (await validateControllerToken(await f.claim(sessionId)))?.sessionPolicy?.instancePreview,
     ).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+it("still asks after Clear in a conversation that read the message board", async () => {
+  const f = await fixture(true);
+  try {
+    const {
+      client,
+      history: { sessionId },
+    } = await f.open("local");
+    await expose([sessionId]);
+    // Its pod and files outlive the messages.
+    client.send({ type: "interrupt" });
+    await client.next((frame) => frame.type === "history");
+    expect(await conversationExposed(sessionId)).toBe(true);
   } finally {
     await f.close();
   }

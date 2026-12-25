@@ -245,3 +245,22 @@ it("releases a session that finished connecting after the page closed", async ()
   expectRead(2, "disconnect", { session });
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it("suggests the Optio Agent by its handle only where it is enrolled, never for @everyone", () => {
+  const optioAgent = {
+    address: "mp1_" + "o".repeat(86),
+    handle: "optio",
+    state: "enrolled" as const,
+    channels: [{ id: board.id, board: "lab", channel: "team", canPost: true, enrolled: true }],
+  };
+  const names = (text: string, dir: typeof directory) =>
+    wakePreview(text, mentionTargets(dir, board.id)).agents.map((a) => a.handle);
+  const on = { ...directory, optioAgent } as typeof directory;
+  expect(names("@optio please look", on)).toEqual(["optio"]);
+  expect(names("@everyone please look", on)).not.toContain("optio");
+  const off = {
+    ...directory,
+    optioAgent: { ...optioAgent, channels: [{ ...optioAgent.channels[0], enrolled: false }] },
+  } as typeof directory;
+  expect(names("@optio please look", off)).toEqual([]);
+});
