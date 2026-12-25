@@ -899,6 +899,21 @@ export async function updateTaskResult(id: string, resultSummary?: string, error
     .where(eq(tasks.id, id));
 }
 
+/**
+ * Merges `patch` into the task's jsonb metadata. A patch value of `undefined`
+ * drops the key instead of writing it, so callers can clear fields the same
+ * way they set them.
+ */
+export async function updateTaskMetadata(id: string, patch: Record<string, unknown>) {
+  const current = await getTask(id);
+  const merged: Record<string, unknown> = { ...(current?.metadata ?? {}) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete merged[key];
+    else merged[key] = value;
+  }
+  await db.update(tasks).set({ metadata: merged, updatedAt: new Date() }).where(eq(tasks.id, id));
+}
+
 export async function appendTaskLog(
   taskId: string,
   content: string,

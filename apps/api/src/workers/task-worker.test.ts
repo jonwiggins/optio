@@ -6,8 +6,10 @@ import path from "node:path";
 import {
   buildAgentCommand,
   classifyRunOutcome,
+  effectiveProvisioningRetryCount,
   inferExitCode,
   ingestPrToolCallLine,
+  provisioningBackoffRemaining,
   runResultColumns,
   shouldEscalateNoPr,
 } from "./task-worker.js";
@@ -886,5 +888,46 @@ describe("runResultColumns", () => {
   it("writes no error column when the run has no error", () => {
     expect(runResultColumns({ summary: "ok" })).toEqual({ resultSummary: "ok" });
     expect(runResultColumns({})).toEqual({ resultSummary: undefined });
+  });
+});
+
+describe("effectiveProvisioningRetryCount", () => {
+  it("keeps the count the task row carries across a reconciler re-enqueue", () => {
+    // The reconciler enqueues only `{ taskId }`: the count must come from the row.
+    expect(effectiveProvisioningRetryCount(undefined, { provisioningRetryCount: 2 })).toBe(2);
+  });
+
+  it("takes the larger of the job data and the task row", () => {
+    expect(effectiveProvisioningRetryCount(3, { provisioningRetryCount: 1 })).toBe(3);
+    expect(effectiveProvisioningRetryCount(1, { provisioningRetryCount: 3 })).toBe(3);
+  });
+
+  it("defaults to 0 when no count exists anywhere", () => {
+    expect(effectiveProvisioningRetryCount(undefined, undefined)).toBe(0);
+    expect(effectiveProvisioningRetryCount(undefined, {})).toBe(0);
+    expect(effectiveProvisioningRetryCount(undefined, { provisioningRetryCount: "2" })).toBe(0);
+    expect(effectiveProvisioningRetryCount(Number.NaN, { provisioningRetryCount: 2 })).toBe(2);
+  });
+});
+
+describe("provisioningBackoffRemaining", () => {
+  it("reports the remaining back-off carried on the task row", () => {
+    const remaining = provisioningBackoffRemaining(
+      { provisioningRetryNotBefore: Date.now() + 10_000 },
+      Date.now(),
+    );
+    expect(remaining).toBeGreaterThan(9_000);
+    expect(remaining).toBeLessThanOrEqual(10_000);
+  });
+
+  it("is 0 once the back-off has passed or was never set", () => {
+    expect(
+      provisioningBackoffRemaining({ provisioningRetryNotBefore: Date.now() - 1 }, Date.now()),
+    ).toBe(0);
+    expect(provisioningBackoffRemaining({}, Date.now())).toBe(0);
+    expect(provisioningBackoffRemaining(undefined, Date.now())).toBe(0);
+    expect(provisioningBackoffRemaining({ provisioningRetryNotBefore: "soon" }, Date.now())).toBe(
+      0,
+    );
   });
 });

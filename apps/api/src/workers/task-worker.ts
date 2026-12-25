@@ -194,6 +194,23 @@ export function startTaskWorker() {
           return;
         }
 
+        // A provisioning retry leaves its back-off on the task row. The
+        // reconciler re-enqueues queued tasks with no delay and would
+        // preempt the delayed `provretry` job the retry scheduled —
+        // re-delaying here keeps the back-off real whichever job lands
+        // first (#1054).
+        const backoffMs = provisioningBackoffRemaining(currentTask.metadata);
+        if (backoffMs > 0) {
+          const jitter = Math.floor(Math.random() * 5000);
+          log.info({ backoffMs }, "Provisioning retry back-off, re-delaying");
+          await taskQueue.add("process-task", injectTraceContextIntoJob(job.data), {
+            jobId: `${taskId}-provbackoff-${Date.now()}`,
+            priority: currentTask.priority ?? 100,
+            delay: backoffMs + jitter,
+          });
+          return;
+        }
+
         // A task whose prompt the run retention removed never starts an agent
         // (services/pruned-run.ts): transitionTask refuses to queue one, so
         // reaching here means a write that went around it. Fail it, saying why.
@@ -822,6 +839,15 @@ export function startTaskWorker() {
 
         await taskService.updateTaskContainer(taskId, pod.podName ?? pod.podId ?? pod.id);
 
+        // Provisioning made it: a later failure starts its retry count over
+        // instead of inheriting an earlier attempt's (#1054).
+        await taskService
+          .updateTaskMetadata(taskId, {
+            provisioningRetryCount: undefined,
+            provisioningRetryNotBefore: undefined,
+          })
+          .catch(() => {});
+
         // ── Check for existing PR before launching agent ───────────────
         // If a previous run already opened a PR for this task's branch,
         // skip the agent entirely and transition straight to pr_opened.
@@ -985,14 +1011,20 @@ export function startTaskWorker() {
               const errStr = describeError(err);
               const classified = classifyError(errStr);
               const isUnrecoverable = !classified.retryable;
-              const retriesExhausted = provisioningRetryCount >= MAX_PROVISIONING_RETRIES;
+              // The count lives on the task row: job data alone resets when
+              // anything else (the reconciler) re-enqueues the queued task.
+              const retryCount = effectiveProvisioningRetryCount(
+                provisioningRetryCount,
+                currentTask.metadata,
+              );
+              const retriesExhausted = retryCount >= MAX_PROVISIONING_RETRIES;
 
               if (isUnrecoverable || retriesExhausted) {
                 const reason = isUnrecoverable
                   ? `Unrecoverable provisioning error (${classified.title})`
-                  : `Provisioning failed after ${provisioningRetryCount} retries`;
+                  : `Provisioning failed after ${retryCount} retries`;
                 log.error(
-                  { err: errStr, provisioningRetryCount, classified: classified.title },
+                  { err: errStr, provisioningRetryCount: retryCount, classified: classified.title },
                   reason,
                 );
                 await taskService.updateTaskResult(taskId, undefined, errStr);
@@ -1005,9 +1037,10 @@ export function startTaskWorker() {
                 return;
               }
 
-              // Recoverable — re-queue with incremented retry counter
+              // Recoverable — re-queue with the incremented counter persisted
+              // on the task row, so it survives any re-enqueue.
               log.warn(
-                { err: errStr, provisioningRetryCount: provisioningRetryCount + 1 },
+                { err: errStr, provisioningRetryCount: retryCount + 1 },
                 "Pod provisioning failed, re-queuing task",
               );
               await taskService.updateTaskResult(taskId, undefined, errStr);
@@ -1018,11 +1051,15 @@ export function startTaskWorker() {
                 errStr,
               );
               const jitter = Math.floor(Math.random() * 5000);
+              await taskService.updateTaskMetadata(taskId, {
+                provisioningRetryCount: retryCount + 1,
+                provisioningRetryNotBefore: Date.now() + 30_000 + jitter,
+              });
               await taskQueue.add(
                 "process-task",
                 {
                   ...job.data,
-                  provisioningRetryCount: provisioningRetryCount + 1,
+                  provisioningRetryCount: retryCount + 1,
                 },
                 {
                   jobId: `${taskId}-provretry-${Date.now()}`,
@@ -1744,6 +1781,41 @@ export async function reconcileOrphanedTasks() {
  * The trailing newline is required: stream-json is NDJSON (one JSON object per
  * line) and claude won't process a message until it sees the line terminator.
  */
+/**
+ * The provisioning retry count a job must honor. The count travels on the
+ * task row (`metadata.provisioningRetryCount`): the reconciler's re-enqueue
+ * carries only `{ taskId }`, so a count kept in job data resets to 0 the
+ * moment a queued task is requeued from anywhere else. In-flight jobs from
+ * before the count moved to the row still carry it in their data — the
+ * larger of the two wins (#1054).
+ */
+export function effectiveProvisioningRetryCount(
+  jobCount: number | undefined,
+  taskMetadata: Record<string, unknown> | null | undefined,
+): number {
+  const fromJob = typeof jobCount === "number" && Number.isFinite(jobCount) ? jobCount : 0;
+  const fromTask = taskMetadata?.["provisioningRetryCount"];
+  return Math.max(
+    fromJob,
+    typeof fromTask === "number" && Number.isFinite(fromTask) ? fromTask : 0,
+  );
+}
+
+/**
+ * How long a queued task must still wait out a provisioning retry's back-off,
+ * from `metadata.provisioningRetryNotBefore` (0 when absent or past). The
+ * reconciler re-enqueues with no delay, so without this the retry's 30s
+ * back-off is skipped whenever a `-reconcile-` job lands first (#1054).
+ */
+export function provisioningBackoffRemaining(
+  taskMetadata: Record<string, unknown> | null | undefined,
+  now = Date.now(),
+): number {
+  const notBefore = taskMetadata?.["provisioningRetryNotBefore"];
+  if (typeof notBefore !== "number" || !Number.isFinite(notBefore)) return 0;
+  return Math.max(0, notBefore - now);
+}
+
 /**
  * Feed one line of agent output to the PR tool-call tracker. Codex speaks
  * `exec --json`; Claude Code (and the agents that mirror its stream-json)
