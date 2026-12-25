@@ -75,6 +75,11 @@ import {
   connectionShellEnv,
 } from "../services/agent-environment-service.js";
 import { logger } from "../logger.js";
+import {
+  MAX_PROVISIONING_RETRIES,
+  nextProvisioningRetry,
+  provisioningWaitMs,
+} from "../services/provisioning-retry.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -155,10 +160,7 @@ export function startWorkflowWorker() {
         await attachWorkflowRun(job);
         return;
       }
-      const { workflowRunId, provisioningRetryCount = 0 } = job.data as {
-        workflowRunId: string;
-        provisioningRetryCount?: number;
-      };
+      const { workflowRunId } = job.data as { workflowRunId: string };
       const log = logger.child({ workflowRunId, jobId: job.id });
       let workflowPodId: string | null = null;
       let attemptStartedAt: Date | undefined;
@@ -190,6 +192,17 @@ export function startWorkflowWorker() {
             WorkflowRunState.FAILED,
             { errorMessage: "Workflow is disabled" },
           );
+          return;
+        }
+
+        // Another job for a run whose provisioning just failed: it waits too.
+        const waitMs = provisioningWaitMs(run);
+        if (waitMs > 0) {
+          await workflowRunQueue.add(job.name, job.data, {
+            jobId: `${workflowRunId}-provwait-${job.id}`,
+            delay: waitMs,
+            removeOnComplete: true,
+          });
           return;
         }
 
@@ -279,7 +292,12 @@ export function startWorkflowWorker() {
             workflowRunId,
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
-            { startedAt: now, lastActivityAt: now, lastProgressAt: null },
+            {
+              startedAt: now,
+              lastActivityAt: now,
+              lastProgressAt: null,
+              reconcileBackoffUntil: null,
+            },
           );
         });
 
@@ -474,10 +492,12 @@ export function startWorkflowWorker() {
               !isDuplicateMcpNameError(message) &&
               !isCodexSignInError(message)
             ) {
-              const MAX_PROVISIONING_RETRIES = 3;
-              if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
+              if (currentRun.provisioningRetries < MAX_PROVISIONING_RETRIES) {
+                // The count and the wait go on the row: the reconciler sees
+                // the run queued too (provisioning-retry.ts).
+                const retry = nextProvisioningRetry(currentRun);
                 log.warn(
-                  { provisioningRetryCount: provisioningRetryCount + 1 },
+                  { provisioningRetries: retry.fields.provisioningRetries },
                   "Provisioning error, re-queuing",
                 );
                 // Only while this attempt still owns the run: a cancel or the
@@ -487,25 +507,20 @@ export function startWorkflowWorker() {
                   fromState,
                   WorkflowRunState.FAILED,
                   { errorMessage: message },
-                  { startedAt: attemptStartedAt },
+                  // Not a failed run to retry: it is queued again right below.
+                  { startedAt: attemptStartedAt, wakeReconciler: false },
                 );
                 if (!failed) throw err;
                 await transitionWorkflowRunCas(
                   workflowRunId,
                   WorkflowRunState.FAILED,
                   WorkflowRunState.QUEUED,
+                  retry.fields,
                 );
-                const jitter = Math.floor(Math.random() * 5000);
                 await workflowRunQueue.add(
                   "process-workflow-run",
-                  {
-                    workflowRunId,
-                    provisioningRetryCount: provisioningRetryCount + 1,
-                  },
-                  {
-                    jobId: `${workflowRunId}-provretry-${Date.now()}`,
-                    delay: 30_000 + jitter,
-                  },
+                  { workflowRunId },
+                  { jobId: `${workflowRunId}-provretry-${Date.now()}`, delay: retry.delayMs },
                 );
                 return;
               }

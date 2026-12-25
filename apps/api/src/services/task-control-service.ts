@@ -2,6 +2,7 @@
 import { TaskState } from "@optio/shared";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
+import { FRESH_PROVISIONING } from "./provisioning-retry.js";
 import { tasks } from "../db/schema.js";
 import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 import * as taskService from "./task-service.js";
@@ -52,7 +53,7 @@ export async function controlTask(
   else if (action === "run-now") {
     await db
       .update(tasks)
-      .set({ ignoreOffPeak: true, updatedAt: new Date() })
+      .set({ ignoreOffPeak: true, ...FRESH_PROVISIONING, updatedAt: new Date() })
       .where(eq(tasks.id, id));
   } else if (action === "retry") {
     updated = await taskService.transitionTask(
