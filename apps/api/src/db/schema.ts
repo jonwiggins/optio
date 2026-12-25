@@ -20,6 +20,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { newWorkId } from "./work-id.js";
 import type { TurnOrigin } from "../services/turn-origin.js";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
@@ -154,7 +155,7 @@ export const taskStateEnum = pgEnum("task_state", [
 // to the "tasks" table in a migration — the views follow on their own.
 function runColumns() {
   return {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     title: text("title").notNull(),
     prompt: text("prompt").notNull(),
     repoUrl: text("repo_url").notNull(),
@@ -710,7 +711,7 @@ export const sessionShareMembers = pgTable(
 export const interactiveSessions = pgTable(
   "interactive_sessions",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     repoUrl: text("repo_url").notNull(),
     userId: uuid("user_id"),
     worktreePath: text("worktree_path"),
@@ -753,7 +754,7 @@ export const sessionChatTurns = pgTable(
   "session_chat_turns",
   {
     usage: jsonb("usage").$type<Record<string, unknown>>(),
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     sessionId: uuid("session_id")
       .notNull()
       .references(() => interactiveSessions.id, { onDelete: "cascade" }),
@@ -906,7 +907,7 @@ export const taskDependencies = pgTable(
 export const workDefinitions = pgTable(
   "work_definitions",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     kind: text("kind").$type<WorkDefinitionKind>().notNull(),
     name: text("name").notNull(),
     description: text("description"),
@@ -1064,7 +1065,7 @@ export const triggerSigningKeys = pgTable("trigger_signing_keys", {
  * Inserts through it are Job runs (`kind` defaults to 'standalone').
  */
 export const workflowRuns = pgTable("workflow_runs", {
-  id: uuid("id").primaryKey().defaultRandom(),
+  id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
   workflowId: uuid("workflow_id").notNull(),
   // SET NULL on the table: deleting a trigger keeps the runs it started.
   triggerId: uuid("trigger_id"),
@@ -1785,7 +1786,7 @@ export const prReviewStateEnum = pgEnum("pr_review_state", [
 export const prReviews = pgTable(
   "pr_reviews",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     workspaceId: uuid("workspace_id"),
     prUrl: text("pr_url").notNull(),
     prNumber: integer("pr_number").notNull(),
@@ -1838,7 +1839,7 @@ export const prReviewRunStateEnum = pgEnum("pr_review_run_state", [
 export const prReviewRuns = pgTable(
   "pr_review_runs",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     prReviewId: uuid("pr_review_id")
       .notNull()
       .references(() => prReviews.id, { onDelete: "cascade" }),
@@ -2066,7 +2067,7 @@ export const notificationPreferences = pgTable(
 export const promptTemplates = pgTable(
   "prompt_templates",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     // Unique within its scope (see the index below), not across the instance.
     name: text("name").notNull(),
     template: text("template").notNull(),
@@ -2161,7 +2162,7 @@ export const persistentAgentPodLifecycleEnum = pgEnum("persistent_agent_pod_life
 export const persistentAgents = pgTable(
   "persistent_agents",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     workspaceId: uuid("workspace_id"),
     slug: text("slug").notNull(), // addressable name, unique within a workspace
     name: text("name").notNull(),
@@ -2234,7 +2235,7 @@ export const persistentAgentTurnHaltReasonEnum = pgEnum("persistent_agent_turn_h
 export const persistentAgentTurns = pgTable(
   "persistent_agent_turns",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     agentId: uuid("agent_id")
       .notNull()
       .references(() => persistentAgents.id, { onDelete: "cascade" }),
@@ -2420,7 +2421,7 @@ export const localAttentionStateEnum = pgEnum("local_attention_state", [
 export const localTerminals = pgTable(
   "local_terminals",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(newWorkId),
     hostId: uuid("host_id")
       .notNull()
       .references(() => localHosts.id, { onDelete: "cascade" }),

@@ -302,7 +302,7 @@ export async function postAsOptio(input: {
 export async function optioPostRecord(
   address: string,
   channel: Pick<MotePostChannel, "id" | "group">,
-  post: { id: string; body: { text?: string; reply_to?: string } },
+  post: { id: string; created: number; body: { text?: string; reply_to?: string } },
 ) {
   const [known] = await db
     .select()
@@ -315,7 +315,9 @@ export async function optioPostRecord(
       ),
     );
   if (known) return known.channelId === channel.id ? known : null;
-  // Sent, but its id isn't recorded (yet): the same text, place and parent.
+  // Sent, but its id isn't recorded (yet): the same text, place and parent, at
+  // about that time. An older record is of a post that never got out.
+  const signed = sql`to_timestamp(${post.created})`;
   const [claimed] = await db
     .update(optioBoardPosts)
     .set({ postId: post.id })
@@ -326,7 +328,8 @@ export async function optioPostRecord(
           AND p.group_id = ${channel.group} AND p.channel_id = ${channel.id}
           AND p.post_id IS NULL AND p.text_hash = ${textHash(post.body.text ?? "")}
           AND p.reply_to IS NOT DISTINCT FROM ${post.body.reply_to ?? null}
-          ORDER BY p.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)`,
+          AND p.created_at BETWEEN ${signed} - interval '5 minutes' AND ${signed} + interval '1 minute'
+          ORDER BY abs(extract(epoch FROM p.created_at - ${signed})) LIMIT 1 FOR UPDATE SKIP LOCKED)`,
       ),
     )
     .returning();

@@ -1,4 +1,5 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { newWorkId } from "../db/work-id.js";
+import { createHmac } from "node:crypto";
 import { canUse } from "./ownership.js";
 import { liveReviewControllerGrant, type ReviewControllerGrant } from "./controller-auth.js";
 import { isAuthDisabled } from "./oauth/index.js";
@@ -672,7 +673,7 @@ export async function enqueueReviewRun(
     });
   }
 
-  const runId = opts.id ?? randomUUID();
+  const runId = opts.id ?? newWorkId();
   const context =
     kind === "chat"
       ? await reviewChatContext(review, { controllerGrant: opts.controllerGrant })

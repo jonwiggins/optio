@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
@@ -114,6 +114,25 @@ vi.mock("./motepost.js", async (original) => ({
   },
 }));
 
+// The real one reads the pull request from GitHub before it inserts the review.
+vi.mock("./controller-reviews.js", async (original) => ({
+  ...(await original<typeof import("./controller-reviews.js")>()),
+  createControllerReview: async (_p: unknown, prUrl: string) => {
+    const [row] = await db
+      .insert(schema.prReviews)
+      .values({
+        workspaceId: actor.workspaceId,
+        prUrl,
+        prNumber: 1,
+        repoOwner: "it-org",
+        repoName: "r",
+        repoUrl: "https://github.com/it-org/r",
+        headSha: "abc",
+      })
+      .returning();
+    return { reviewId: row.id };
+  },
+}));
 vi.mock("./pooled-agent-env.js", async (original) => ({
   ...(await original<typeof import("./pooled-agent-env.js")>()),
   pooledAgentEnv: async () => {
@@ -123,7 +142,7 @@ vi.mock("./pooled-agent-env.js", async (original) => ({
 
 const { db } = await import("../db/client.js");
 const schema = await import("../db/schema.js");
-const { insertWorkspace } = await import("../test-utils/integration/fixtures.js");
+const { insertTask, insertWorkspace } = await import("../test-utils/integration/fixtures.js");
 const { createOptioSession, ensureOptioSession } = await import("./session-harness-service.js");
 const { upsertSettings } = await import("./optio-settings-service.js");
 const turns = await import("./session-turn-service.js");
@@ -134,7 +153,8 @@ const { deliverBoardMentions } = await import("./board-delivery.js");
 const { deliverOptioBoard, flushOptioBoard, quotePosts } =
   await import("./optio-board-delivery.js");
 const { optioBoardAccess } = await import("./optio-board.js");
-const { conversationExposed, returnedBoardText } = await import("./board-exposure.js");
+const { conversationExposed, expose, exposure, returnedBoardText } =
+  await import("./board-exposure.js");
 const { messageFrame } = await import("./turn-origin.js");
 const { sessionFrame } = await import("./session-tool-approval.js");
 const { getRedisClient } = await import("./event-bus.js");
@@ -494,6 +514,20 @@ describe("the Optio Agent on the message board", () => {
     expect((await boardTurn(chat.id)).prompt).toContain("> Make it Monday.");
   });
 
+  it("does not credit a post to an older one with the same words that never got out", async () => {
+    const [failed, sent] = [await conversation(), await conversation()];
+    const turn = await personTurn(failed.id);
+    board.loseAnswer = true;
+    await say(turn, "Any news?");
+    posts.length = 0; // it never reached the board
+    await db.update(schema.optioBoardPosts).set({ createdAt: new Date(Date.now() - 3_600_000) });
+    const again = await personTurn(sent.id);
+    await say(again, "Any news?");
+    await db.update(schema.sessionChatTurns).set({ state: "completed" });
+    write(ATLAS, "All green.", posts[0].id);
+    expect((await boardTurn(sent.id)).prompt).toContain("> All green.");
+  });
+
   it("moves an answer on when its conversation ends before the turn starts", async () => {
     const chat = await conversation();
     await say(await personTurn(chat.id), "@atlas ping");
@@ -586,6 +620,15 @@ describe("a hostile post", () => {
       return actor.workspaceId;
     },
   };
+  const reviewRow = (workspaceId: string | null) => ({
+    workspaceId,
+    prUrl: `https://github.com/it-org/r/pull/${randomUUID()}`,
+    prNumber: 1,
+    repoOwner: "it-org",
+    repoName: "r",
+    repoUrl: "https://github.com/it-org/r",
+    headSha: "abc",
+  });
   const agentRow = async (slug: string, workspaceId = actor.workspaceId) => {
     const [row] = await db
       .insert(schema.persistentAgents)
@@ -769,6 +812,219 @@ describe("a hostile post", () => {
     expect((await call(reader, "manage", "list_runs", { id })).error).toBe(false);
     expect(await asks(reader)).toBe(true);
   });
+
+  it("is followed over any number of steps", async () => {
+    const [prompt] = await db
+      .insert(schema.promptTemplates)
+      .values({ workspaceId: actor.workspaceId, name: "Saved", template: "Do it" })
+      .returning();
+    // A person made the Job from the prompt; its run leads back in two steps.
+    const [job] = await db
+      .insert(schema.workDefinitions)
+      .values({ ...definition, name: "From prompt", promptTemplateId: prompt.id })
+      .returning();
+    const [run] = await db
+      .insert(schema.workRuns)
+      .values({ kind: "standalone", workspaceId: actor.workspaceId, workId: job.id })
+      .returning();
+    const [{ id: hostId }] = await db
+      .insert(schema.localHosts)
+      .values({ name: "laptop", hostname: randomUUID(), platform: "linux" })
+      .returning();
+    const terminals: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const [terminal] = await db
+        .insert(schema.localTerminals)
+        .values({
+          hostId,
+          workspaceId: actor.workspaceId,
+          title: "Resumed",
+          dir: "/work",
+          spec: { kind: "agent" },
+          resumedFromTerminalId: terminals.at(-1),
+          blueprintId: i ? null : job.id,
+        })
+        .returning();
+      terminals.push(terminal.id);
+    }
+    const ids = [run.id, ...terminals];
+    for (const id of ids) expect(await exposure([id]), id).toBe("no");
+    await expose([prompt.id]);
+    for (const id of ids) expect(await exposure([id]), id).toBe("yes");
+
+    for (const [tool, args] of [
+      ["get_run_logs", { id: run.id }],
+      ["read_inbox", { agent: run.id }],
+    ] as const) {
+      const turn = await fresh();
+      await call(turn, "manage", tool, args);
+      expect(await asks(turn), tool).toBe(true);
+    }
+    // Work created from such a run leads back to it as well.
+    const [child] = await db
+      .insert(schema.workRuns)
+      .values({
+        kind: "standalone",
+        workspaceId: actor.workspaceId,
+        workId: job.id,
+        parentTaskId: run.id,
+      })
+      .returning();
+    expect(await exposure([child.id])).toBe("yes");
+  });
+
+  it("is assumed when there are more steps than Optio follows", async () => {
+    let parentTaskId: string | null = null;
+    for (let i = 0; i < 60; i++) {
+      const row: { id: string } = await insertTask({
+        workspaceId: actor.workspaceId,
+        parentTaskId,
+      });
+      parentTaskId = row.id;
+      if (i === 40) expect(await exposure([row.id])).toBe("no");
+    }
+    expect(await exposure([parentTaskId!])).toBe("yes");
+    expect(await returnedBoardText("list_work", {}, { id: parentTaskId })).toBe(true);
+  });
+
+  it("marks a review of a pull request that a marked run opened", async () => {
+    const prUrl = "https://github.com/it-org/reviewed/pull/7";
+    const run = await insertTask({ workspaceId: actor.workspaceId, prUrl });
+    const [review] = await db
+      .insert(schema.prReviews)
+      .values({ ...reviewRow(actor.workspaceId), prUrl: prUrl + "/files" })
+      .returning();
+    expect(await exposure([review.id])).toBe("no");
+    await expose([run.id]);
+    expect(await exposure([review.id])).toBe("yes");
+  });
+
+  it("is recorded before each create and update, or nothing is written", async () => {
+    const seed = async () => {
+      const [prompt] = await db
+        .insert(schema.promptTemplates)
+        .values({ workspaceId: actor.workspaceId, name: randomUUID(), template: "Old" })
+        .returning();
+      const [job] = await db
+        .insert(schema.workDefinitions)
+        .values({ ...definition, name: randomUUID(), agentType: "claude-code", prompt: "Old" })
+        .returning();
+      const [trigger] = await db
+        .insert(schema.workflowTriggers)
+        .values({ targetType: "job", targetId: job.id, type: "manual" })
+        .returning();
+      const [review] = await db
+        .insert(schema.prReviews)
+        .values({ ...reviewRow(actor.workspaceId), state: "ready" })
+        .returning();
+      return { prompt: prompt.id, job: job.id, trigger: trigger.id, review: review.id };
+    };
+    type Ids = Awaited<ReturnType<typeof seed>>;
+    const unique = () => ({ ...spec, name: randomUUID() });
+    const cases: Record<string, ((ids: Ids) => Record<string, unknown>)[]> = {
+      create_work: [
+        () => ({ spec: unique() }),
+        () => ({
+          spec: {
+            ...unique(),
+            when: { type: "schedule", config: { cronExpression: "0 9 * * *" } },
+          },
+        }),
+        () => ({ spec: { ...unique(), then: "waits-for-me" } }),
+        () => ({ spec: { ...unique(), then: "waits-for-messages" } }),
+      ],
+      update_work: [
+        ({ job }) => ({
+          id: job,
+          spec: {
+            ...unique(),
+            when: { type: "schedule", config: { cronExpression: "0 9 * * *" } },
+          },
+        }),
+      ],
+      set_work_enabled: [({ job }) => ({ id: job, enabled: false })],
+      run_work: [({ job }) => ({ id: job })],
+      set_schedule: [({ job }) => ({ id: job, cron: "0 9 * * *" })],
+      create_prompt: [() => ({ name: randomUUID(), template: "New" })],
+      update_prompt: [({ prompt }) => ({ id: prompt, changes: { template: "New" } })],
+      create_trigger: [({ job }) => ({ id: job, trigger: { type: "manual" } })],
+      update_trigger: [
+        ({ job, trigger }) => ({ id: job, triggerId: trigger, changes: { enabled: false } }),
+      ],
+      create_review: [() => ({ prUrl: `https://github.com/it-org/r/pull/${posts.length + 90}` })],
+      update_review: [({ review }) => ({ id: review, changes: { summary: "New" } })],
+    };
+    // The review tools are offered only where people sign in.
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
+    const { turn } = await steered();
+    const client = await clientFor(turn.id, "manage");
+    const offered = (await client.listTools()).tools
+      .map((t) => t.name.replace("optio_", ""))
+      .filter((name) => /^(create|update|set|run)_/.test(name));
+    await client.close();
+    const marked = await db.select().from(schema.boardExposedWork);
+    // A new tool that writes needs a row here.
+    expect(Object.keys(cases).sort()).toEqual(offered.sort());
+
+    const tables = [
+      "tasks",
+      "work_definitions",
+      "workflow_triggers",
+      "interactive_sessions",
+      "persistent_agents",
+      "prompt_templates",
+      "pr_reviews",
+    ];
+    const contents = async () => {
+      const all = [];
+      for (const t of tables)
+        all.push(await db.execute(sql.raw(`SELECT * FROM "${t}" ORDER BY id`)));
+      // The approval card itself adds a PR link to the conversation that asked.
+      return JSON.stringify(all, (key, value) => (key === "links" ? undefined : value));
+    };
+    const trigger = (name: string, table: string, on: string, body: string) =>
+      db.execute(
+        sql.raw(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN ${body} RETURN NEW; END $$;
+          CREATE TRIGGER ${name} BEFORE ${on} ON "${table}"
+          FOR EACH ROW EXECUTE FUNCTION ${name}();`),
+      );
+    const drop = (name: string) => db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${name}() CASCADE`));
+
+    for (const [tool, variants] of Object.entries(cases))
+      for (const [n, args] of variants.entries()) {
+        const label = `${tool} ${n}`;
+        const input = args(await seed());
+        const before = await contents();
+        await trigger("no_marks", "board_exposed_work", "INSERT", "RAISE 'marks are down';");
+        try {
+          expect((await call(turn, "manage", tool, input)).error, label).toBe(true);
+          expect(await contents(), label).toBe(before);
+        } finally {
+          await drop("no_marks");
+        }
+        // And with the record in place: every work row is marked when it is written.
+        const works = tables.filter((t) => t !== "workflow_triggers");
+        for (const t of works)
+          await trigger(
+            `marked_${t}`,
+            t,
+            "INSERT OR UPDATE",
+            `IF NOT EXISTS (SELECT 1 FROM board_exposed_work WHERE id = NEW.id)
+               THEN RAISE 'unmarked row in ${t}'; END IF;`,
+          );
+        try {
+          const done = await call(turn, "manage", tool, input);
+          expect(done.error, label + done.text).toBe(false);
+          expect(await contents(), label).not.toBe(before);
+        } finally {
+          for (const t of works) await drop(`marked_${t}`);
+        }
+      }
+    // The ids set aside and not used are gone again.
+    const marks = await db.select().from(schema.boardExposedWork);
+    expect(marks.length - marked.length).toBeLessThan(40);
+  }, 120_000);
 
   it("is found in stored text that an update hands back", async () => {
     const { turn } = await steered();

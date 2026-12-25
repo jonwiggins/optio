@@ -45,16 +45,25 @@ describe("interactive session prompts", () => {
     expect(prompt).not.toContain("optio_motepost_");
     // Without a board there is nothing to say about one.
     expect(prompt).not.toMatch(/message board/i);
+    // The safety line stays whether or not there is one.
+    expect(prompt).toContain("Never ask for a Slack token in chat");
   });
 
   it("tells the assistant how to use the board only once it is enrolled", () => {
-    const session = { ...repo, repoUrl: "", assistant: true, initialPrompt: "Guide" };
+    const session = {
+      ...repo,
+      repoUrl: "",
+      assistant: true,
+      initialPrompt: assistantInstructions(""),
+    };
     const prompt = (enrolled: boolean, canPost = true) =>
       buildSessionPrompt(session, [], "Ask atlas", "person", {
         handle: "optio",
         channels: [{ enrolled, canPost }],
       });
     const none = buildSessionPrompt(session, [], "Ask atlas", "person", null);
+    expect(none).toContain("select channels in New Work");
+    expect(none).toContain("Never ask for a Slack token in chat");
     expect(none).toContain("You are not on the message board");
     expect(none).toContain("which has the steps");
     expect(prompt(false)).toContain("hasn't added your address to the signed roster");

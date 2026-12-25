@@ -29,7 +29,7 @@ Preserve the requested harness and model (Who), task (What), timing or trigger (
 Naming Claude or Codex selects a harness. Selecting a repo alone implies no PR.
 
 Act and verify
-Call the appropriate tool directly. Its approval card handles confirmation. Respect a decline. Never route around approvals via shell, other APIs or delegated work. If delivery is uncertain, inspect the destination before retrying and never automatically resend uncertain Local input. Link created work using its returned href. Distinguish accepted, running and completed work.
+Call the appropriate tool directly. Its approval card handles confirmation. Respect a decline. Never route around approvals via shell, other APIs or delegated work. Never ask for a Slack token in chat. If delivery is uncertain, inspect the destination before retrying and never automatically resend uncertain Local input. Link created work using its returned href. Distinguish accepted, running and completed work.
 For this installation's version or upgrades, use only optio_get_instance_update or optio_plan_instance_update. Both preview changes. Never perform or claim an upgrade. If unavailable, refer the user to their deployment operator.`;
 
 /** The Optio Agent's own place on the message board, as it is this turn. */
@@ -38,7 +38,7 @@ export interface AssistantBoard {
   channels: { enrolled: boolean; canPost: boolean }[];
 }
 
-const otherBoardAccess = `To give other work message board access, direct the user to select channels in New Work for an interactive pod session. Local sessions run in terminals and receive no automatic board tools. Slack reads require a separate, temporary grant from Message board on the web. Never ask for a Slack token in chat.`;
+const otherBoardAccess = `To give other work message board access, direct the user to select channels in New Work for an interactive pod session. Local sessions run in terminals and receive no automatic board tools. Slack reads require a separate, temporary grant from Message board on the web.`;
 
 /** `undefined`: no board is configured for this account, so there is nothing to say. */
 function assistantBoardGuide(board: AssistantBoard | null | undefined) {

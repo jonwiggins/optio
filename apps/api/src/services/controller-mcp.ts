@@ -2,9 +2,8 @@ import {
   boardConfigured,
   expose,
   exposure,
-  idsIn,
   returnedBoardText,
-  workAmong,
+  writeExposed,
 } from "./board-exposure.js";
 import { readSlackSource, slackSources } from "./board-slack.js";
 import { boardMentions, muteBoardThread, reserveBoardReply } from "./board-delivery.js";
@@ -229,7 +228,9 @@ export function createControllerMcp(
             !boards &&
             boardConfigured() &&
             (await exposure([reader])) !== "no";
-          let result = await call(parsed, recordOwner, !!approvalId);
+          const run = () => call(parsed, recordOwner, !!approvalId);
+          // What it writes may repeat what it read.
+          let result = await (carrying ? writeExposed(principal, name, args, run) : run());
           if (boards) {
             if (!write && reader && !BOARD_LISTINGS.has(name)) {
               await expose([reader]);
@@ -245,10 +246,6 @@ export function createControllerMcp(
             // Board text read second-hand is still board text.
             await expose([reader]);
             result = untrustedBoard(result);
-          } else if (carrying) {
-            // What it wrote may repeat what it read.
-            const authored = /^(create|update|set|run)_/.test(name);
-            await expose(await workAmong(idsIn([args.id, result])), { authored });
           }
           if (name === "create_work") {
             // Resolve the Job's actual owner in the same insert as work.create.
