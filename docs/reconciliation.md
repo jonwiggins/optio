@@ -206,7 +206,7 @@ The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each 
 | `reconcile_attempts`      | `integer`     | Backoff exponent counter                                    |
 | `provisioning_retries`    | `integer`     | Failed starts in a row, before the agent started            |
 
-A task or Job run that can't be provisioned (its pod, its secrets, the write that records them) goes back to `queued` with `provisioning_retries` and `reconcile_backoff_until` set in the same write, about 30 seconds ahead: every job that could start it, the worker's own or the reconciler's, waits until then, and after three retries it fails (`services/provisioning-retry.ts`). If the queue loses the delayed job, the resync starts the run once the wait is over. The count starts over when an agent starts or a person retries; waiting for capacity leaves it alone.
+A task or Job run that can't be provisioned (its pod, its secrets, the write that records them) goes back to `queued` with `provisioning_retries` and `reconcile_backoff_until` set in the same write: every job that could start it, the worker's own or the reconciler's, waits until then. The waits grow, 30 seconds, 1, 2, 5 and 10 minutes; after the fifth retry, about 18 minutes in all, the run fails (`services/provisioning-retry.ts`). A failure that a retry can't fix, such as an image that isn't on the node, isn't retried this way. While it waits, a task's pending reason and a Job run's error message say why and when it tries again. If the queue loses the delayed job, the resync starts the run once the wait is over. The count starts over when an agent starts or a person retries; waiting for capacity leaves it alone.
 
 All are nullable / default zero, so no backfill was required.
 

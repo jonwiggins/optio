@@ -8,11 +8,15 @@
  * The count starts over once an agent has started (`recordRunStarted`) or
  * when a person retries; waiting for capacity doesn't touch it.
  */
-export const MAX_PROVISIONING_RETRIES = 3;
+const MINUTE = 60_000;
+/** The wait before each retry: about 18 minutes in all, to outlast a cluster's restart. */
+const WAITS_MS = [30_000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE];
+export const MAX_PROVISIONING_RETRIES = WAITS_MS.length;
 
 /** What the run's row says about its retry, and how long until it is due. */
 export function nextProvisioningRetry(row: { provisioningRetries: number }) {
-  const delayMs = 30_000 + Math.floor(Math.random() * 5000);
+  const wait = WAITS_MS[Math.min(row.provisioningRetries, WAITS_MS.length - 1)];
+  const delayMs = wait + Math.floor(Math.random() * 5000);
   return {
     delayMs,
     fields: {
@@ -29,6 +33,16 @@ export function provisioningWaitMs(row: {
 }): number {
   if (row.provisioningRetries === 0 || !row.reconcileBackoffUntil) return 0;
   return Math.max(0, row.reconcileBackoffUntil.getTime() - Date.now());
+}
+
+/** What a waiting run says: why it couldn't start, and when it tries again. */
+export function provisioningWaitReason(
+  row: { provisioningRetries: number; reconcileBackoffUntil: Date },
+  cause: string | null,
+): string {
+  const at = `${row.reconcileBackoffUntil.toISOString().slice(11, 16)} UTC`;
+  const why = cause ? `: ${cause.slice(0, 300).replace(/[.\s]+$/, "")}` : "";
+  return `Couldn't start${why}. Trying again at ${at} (retry ${row.provisioningRetries} of ${MAX_PROVISIONING_RETRIES}).`;
 }
 
 /** A new start asked for by a person: at once, with every retry again. */

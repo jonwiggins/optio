@@ -11,8 +11,7 @@ import {
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
   describeError,
-  isDuplicateMcpNameError,
-  isCodexSignInError,
+  classifyError,
   stripNul,
 } from "@optio/shared";
 import { getEventParser } from "../services/event-parsers.js";
@@ -79,6 +78,7 @@ import {
   MAX_PROVISIONING_RETRIES,
   nextProvisioningRetry,
   provisioningWaitMs,
+  provisioningWaitReason,
 } from "../services/provisioning-retry.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
@@ -296,6 +296,8 @@ export function startWorkflowWorker() {
               startedAt: now,
               lastActivityAt: now,
               lastProgressAt: null,
+              // Why it waited, and until when, is over.
+              errorMessage: null,
               reconcileBackoffUntil: null,
             },
           );
@@ -483,14 +485,14 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // MCP conflicts and broken Codex defaults require a configuration
-            // change. Leave the normal retry budget intact for a manual retry.
+            // An unusable image, an MCP conflict or a broken Codex default
+            // needs a configuration change: waiting won't help. Leave the
+            // normal retry budget intact for a manual retry.
             const message = describeError(err);
             if (
               fromState === WorkflowRunState.RUNNING &&
               !executionAttempted &&
-              !isDuplicateMcpNameError(message) &&
-              !isCodexSignInError(message)
+              classifyError(message).retryable
             ) {
               if (currentRun.provisioningRetries < MAX_PROVISIONING_RETRIES) {
                 // The count and the wait go on the row: the reconciler sees
@@ -515,7 +517,7 @@ export function startWorkflowWorker() {
                   workflowRunId,
                   WorkflowRunState.FAILED,
                   WorkflowRunState.QUEUED,
-                  retry.fields,
+                  { ...retry.fields, errorMessage: provisioningWaitReason(retry.fields, message) },
                 );
                 await workflowRunQueue.add(
                   "process-workflow-run",

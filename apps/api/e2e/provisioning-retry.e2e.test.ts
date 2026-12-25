@@ -1,5 +1,5 @@
 /**
- * E2E: a run whose pod can't be created is tried again after a wait, three
+ * E2E: a run whose pod can't be created is tried again after a wait, five
  * times, whoever wakes it. A Repo Task and a Job run each go through: one
  * start and then the wait, the same after an API restart, a start from the
  * resync alone when the queue lost the retry's job, the cap, and a person's
@@ -28,6 +28,7 @@ async function post(path: string, body: unknown = {}) {
   return JSON.parse(text);
 }
 
+const get = async (path: string) => (await fetch(`${server.baseUrl}${path}`)).json();
 const settle = () => new Promise((r) => setTimeout(r, 5_000));
 
 async function restart(env: Record<string, string>) {
@@ -90,6 +91,7 @@ const kinds = [
       ).task.id as string,
     retry: (id: string) => post(`/api/tasks/${id}/retry`),
     cancel: (id: string) => post(`/api/tasks/${id}/cancel`),
+    reason: async (id: string) => (await get(`/api/tasks/${id}`)).pendingReason,
     cancelled: "cancelled",
     // Its agent ran and opened no PR.
     ended: "needs_attention",
@@ -104,14 +106,15 @@ const kinds = [
     },
     retry: (id: string) => post(`/api/workflow-runs/${id}/retry`),
     cancel: (id: string) => post(`/api/workflow-runs/${id}/cancel`),
+    reason: async (id: string) => (await get(`/api/workflow-runs/${id}`)).run.errorMessage,
     cancelled: "failed",
     ended: "completed",
   },
 ];
 
 it.each(kinds)(
-  "waits between the retries of a $kind run, and stops after three",
-  async ({ kind, queue, start, retry, ended }) => {
+  "waits between the retries of a $kind run, and stops after five",
+  async ({ kind, queue, start, retry, reason, ended }) => {
     await restart(NO_PODS);
     const id = await start();
     await startsReach(id, 1, "queued");
@@ -120,6 +123,9 @@ it.each(kinds)(
     expect(waiting).toMatchObject({ starts: 1, state: "queued", retries: 1 });
     expect(waiting.wait).toBeGreaterThan(15);
     expect(waiting.wait).toBeLessThan(35);
+    expect(await reason(id)).toMatch(
+      /^Couldn't start: .*exceeded quota\. Trying again at \d\d:\d\d UTC \(retry 1 of 5\)\.$/,
+    );
 
     // Another API instance finds it queued: it waits all the same.
     await restart(NO_PODS);
@@ -137,29 +143,33 @@ it.each(kinds)(
     await settle();
     expect(await read(id)).toMatchObject({ starts: 2, retries: 2 });
 
-    for (const [starts, state] of [
-      [3, "queued"],
-      [4, "failed"],
+    // Each wait is longer than the last; after the fifth retry it fails.
+    for (const [starts, minutes] of [
+      [3, 2],
+      [4, 5],
+      [5, 10],
+      [6, null],
     ] as const) {
       await sql`UPDATE tasks SET reconcile_backoff_until = now() WHERE id = ${id}`;
       await reconcile.add("reconcile", { ref: { kind, id }, reason: "test" });
-      await startsReach(id, starts, state);
+      const { wait } = await startsReach(id, starts, minutes ? "queued" : "failed");
+      if (minutes) expect(Math.floor(wait / 60 + 0.1)).toBe(minutes);
     }
     await settle();
-    expect(await read(id)).toMatchObject({ starts: 4, state: "failed" });
+    expect(await read(id)).toMatchObject({ starts: 6, state: "failed" });
 
     // A person's Retry: at once, and with its retries again.
     await retry(id);
-    await waitFor(async () => (await read(id)).starts === 5, { timeoutMs: 5_000 });
+    await waitFor(async () => (await read(id)).starts === 7, { timeoutMs: 5_000 });
     await settle();
-    expect(await read(id)).toMatchObject({ starts: 5, state: "queued", retries: 1 });
+    expect(await read(id)).toMatchObject({ starts: 7, state: "queued", retries: 1 });
 
     // Pods can be created again: the agent starts, and the count with it.
     await restart({});
     await sql`UPDATE tasks SET reconcile_backoff_until = now() WHERE id = ${id}`;
     await reconcile.add("reconcile", { ref: { kind, id }, reason: "test" });
-    await startsReach(id, 6, ended);
-    expect(await read(id)).toMatchObject({ starts: 6, retries: 0, wait: null });
+    await startsReach(id, 8, ended);
+    expect(await read(id)).toMatchObject({ starts: 8, retries: 0, wait: null });
   },
   240_000,
 );
@@ -180,4 +190,12 @@ it("starts a waiting task at once when a person asks for it now", async () => {
   await startsReach(id, 1, "queued");
   await post(`/api/tasks/${id}/run-now`);
   await waitFor(async () => (await read(id)).starts === 2, { timeoutMs: 5_000 });
+});
+
+it.each(kinds)("fails a $kind run at once when waiting can't help", async ({ start }) => {
+  await restart({ OPTIO_FAKE_CREATE_ERROR: "ErrImageNeverPull: the image is not on the node" });
+  const id = await start();
+  await startsReach(id, 1, "failed");
+  await settle();
+  expect(await read(id)).toMatchObject({ starts: 1, state: "failed", retries: 0 });
 });
