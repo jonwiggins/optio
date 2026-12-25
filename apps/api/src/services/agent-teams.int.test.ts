@@ -10,19 +10,24 @@ import {
   connectionProviders,
   interactiveSessions,
   persistentAgents,
-  sessionChatEvents,
   sessionChatTurns,
   workDefinitions,
   workRuns,
-  workspaceMembers,
-  users,
 } from "../db/schema.js";
+import { insertRepo, insertTask, insertWorkflow } from "../test-utils/integration/fixtures.js";
 import {
-  insertRepo,
-  insertTask,
-  insertWorkspace,
-  insertWorkflow,
-} from "../test-utils/integration/fixtures.js";
+  charge,
+  finishRun,
+  job,
+  member,
+  membersOf,
+  newTurn,
+  plan,
+  row,
+  runPrincipal,
+  sessionPrincipal,
+  world,
+} from "../test-utils/integration/agent-teams.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createControllerMcp } from "./controller-mcp.js";
@@ -44,119 +49,6 @@ vi.mock("./reconcile-queue.js", () => ({ enqueueReconcile: vi.fn() }));
 afterEach(() => {
   vi.unstubAllEnvs();
 });
-
-async function world(origin: "person" | "team" = "person") {
-  const ws = await insertWorkspace();
-  const [user] = await db
-    .insert(users)
-    .values({
-      provider: "github",
-      externalId: randomUUID(),
-      email: `${randomUUID()}@test.invalid`,
-      displayName: "Person",
-      defaultWorkspaceId: ws.id,
-    })
-    .returning();
-  await db.insert(workspaceMembers).values({ workspaceId: ws.id, userId: user.id, role: "member" });
-  const [session] = await db
-    .insert(interactiveSessions)
-    .values({
-      repoUrl: "",
-      branch: "",
-      title: "Coordinator",
-      userId: user.id,
-      workspaceId: ws.id,
-      agentRuntime: "claude-code",
-      settings: { controllerAccess: "manage" },
-      assistant: true,
-    })
-    .returning();
-  await db.insert(sessionChatEvents).values({
-    sessionId: session.id,
-    logType: "user_message",
-    content: "Compare the two parsers, and don't touch main",
-    metadata: { frame: { type: "user_message", origin: "person" } },
-  });
-  const turn = await newTurn(session.id, origin);
-  return { ws, user, session, p: sessionPrincipal(session, turn.id, origin) };
-}
-async function newTurn(sessionId: string, origin: "person" | "team") {
-  await db
-    .update(sessionChatTurns)
-    .set({ state: "completed", finishedAt: new Date() })
-    .where(eq(sessionChatTurns.sessionId, sessionId));
-  const [turn] = await db
-    .insert(sessionChatTurns)
-    .values({
-      sessionId,
-      requestId: randomUUID(),
-      promptHash: "x",
-      state: "running",
-      origin,
-      startedAt: new Date(),
-    })
-    .returning();
-  return turn;
-}
-const sessionPrincipal = (
-  session: typeof interactiveSessions.$inferSelect,
-  turnId: string,
-  origin: "person" | "team" = "person",
-): ControllerPrincipal => ({
-  actor: { userId: session.userId, workspaceId: session.workspaceId, isAdmin: false },
-  access: "manage",
-  name: "Optio Agent",
-  sessionPolicy: { confirmWrites: false, enabledTools: [], origin },
-  run: { kind: "session-turn", id: turnId, sessionId: session.id },
-});
-
-const member = (name: string, over: Record<string, unknown> = {}) => ({
-  name,
-  role: "researcher",
-  goal: `Goal of ${name}`,
-  acceptance: "A written answer",
-  runtime: "claude-code" as const,
-  where: {},
-  lifetime: "finite" as const,
-  controllerAccess: "off" as const,
-  ...over,
-});
-const plan = (...members: ReturnType<typeof member>[]) =>
-  ({ summary: "Test team", members }) as Parameters<typeof startTeam>[1];
-const job = (name = `Job ${randomUUID()}`, over: Record<string, unknown> = {}) => ({
-  name,
-  when: { type: "manual" as const },
-  where: { runTarget: "cluster" as const },
-  who: { runtime: "claude-code" },
-  what: { prompt: "Do it" },
-  then: "exits" as const,
-  ...over,
-});
-const membersOf = async (rootId: string) =>
-  db
-    .select({ m: agentTeamMembers })
-    .from(agentTeamMembers)
-    .innerJoin(agentTeams, eq(agentTeams.id, agentTeamMembers.teamId))
-    .where(eq(agentTeams.rootId, rootId))
-    .then((rows) => rows.map((r) => r.m));
-const row = async (id: string) =>
-  (await db.select().from(agentTeamMembers).where(eq(agentTeamMembers.id, id)))[0];
-const finishRun = (id: string, state: "completed" | "failed" = "completed") =>
-  db
-    .update(workRuns)
-    .set({ state, resultSummary: "The answer is 42", retryCount: 9 })
-    .where(eq(workRuns.id, id));
-/** A run principal for a member of the team, as its own credential would make it. */
-const runPrincipal = (m: typeof agentTeamMembers.$inferSelect, p: ControllerPrincipal) => ({
-  ...p,
-  sessionPolicy: undefined,
-  run: { kind: "work-run" as const, id: m.runId ?? m.childId },
-});
-const charge = (workId: string, costUsd: string | null) =>
-  db.execute(sql`INSERT INTO usage_ledger
-    (source_kind, source_id, subject_id, subject_kind, subject_name, work_id, work_name, href, cost_usd, cost_basis, input_tokens, occurred_at)
-    VALUES ('tasks', ${randomUUID()}::uuid, ${workId}::uuid, 'work', 'Work', ${workId}::uuid, 'Work', '/work',
-      ${costUsd}::numeric, ${costUsd === null ? "unknown" : "reported"}, 10, now())`);
 
 describe("agent team lineage", () => {
   it("records every piece of work an agent starts under its credential, and none a person starts", async () => {
@@ -776,7 +668,11 @@ describe("team reports", () => {
       })
       .where(eq(agentTeamMembers.id, m.id));
     await upsertSettings({ teamMaxMembers: 1 }, ws.id);
-    await teams.readmit(p, task.id);
+    await teams.takeOn(
+      p,
+      { id: task.id, kind: "repo-task", name: "A", goal: "Again" },
+      { lasting: false },
+    );
     await db.update(workRuns).set({ state: "queued" }).where(eq(workRuns.id, task.id));
     expect(await row(m.id)).toMatchObject({ status: "active", endedAt: null });
     await expect(startTeam(p, plan(member("B")))).rejects.toThrow("1 of 1 members");

@@ -979,7 +979,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       // Past the run retention its prompt is gone: running it again would run nothing.
       if (isPromptPruned(existing)) return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
@@ -1028,7 +1028,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       if (isPromptPruned(existing)) return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
 
@@ -1335,7 +1335,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       if (existing.state !== "queued") {
         return reply.status(400).send({ error: "Task is not in queued state" });

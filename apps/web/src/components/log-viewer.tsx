@@ -88,8 +88,6 @@ export interface UserMessage {
   text: string;
   timestamp: string;
   status: "sending" | "sent" | "failed";
-  /** "team", "agent" or "board" when it wasn't the person who wrote it. */
-  origin?: string;
 }
 
 interface LogViewerProps {

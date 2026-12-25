@@ -19,11 +19,11 @@ export interface OptioChatMessage {
   role: "user" | "assistant";
   content: string;
   timestamp: string;
+  /** Whose words these are when neither the person nor their Optio Agent wrote them. */
+  relayedFrom?: "agent" | "team" | "board";
   /** If this message is an action proposal */
   action?: OptioPendingAction;
   instanceUpdate?: InstanceUpdatePlan;
-  /** Set when something other than the person started this turn: "team", "agent", "board". */
-  origin?: string;
   /** If this is a denial feedback from user */
   isDenialFeedback?: boolean;
   isError?: boolean;

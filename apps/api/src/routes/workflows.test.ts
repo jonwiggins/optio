@@ -20,6 +20,7 @@ const mockCancelWorkflowRun = vi.fn();
 const mockGetWorkflowRunLogs = vi.fn();
 
 const mockQueueAdd = vi.fn().mockResolvedValue({});
+vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
 vi.mock("../workers/workflow-worker.js", () => ({
   workflowRunQueue: { add: (...args: unknown[]) => mockQueueAdd(...args) },
 }));

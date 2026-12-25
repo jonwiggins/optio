@@ -321,11 +321,13 @@ export async function createLegacySessionChat(
     }
 
     const { usageBudgetHold } = await import("./usage-budget-service.js");
-    const budgetHold = await usageBudgetHold({
-      workspaceId: session.workspaceId,
-      ownerUserId: session.userId,
-      workId: sessionId,
-    });
+    const { sessionTeamHold } = await import("./agent-teams.js");
+    const budgetHold =
+      (await usageBudgetHold({
+        workspaceId: session.workspaceId,
+        ownerUserId: session.userId,
+        workId: sessionId,
+      })) ?? (await sessionTeamHold(sessionId, origin));
     if (budgetHold) {
       send({ type: "error", message: budgetHold });
       return;

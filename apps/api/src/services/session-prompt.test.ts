@@ -1,3 +1,4 @@
+import { messageFrame } from "./turn-origin.js";
 import { describe, expect, it } from "vitest";
 import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
 
@@ -42,6 +43,13 @@ describe("interactive session prompts", () => {
     expect(prompt).toContain("Use the release calendar");
     expect(prompt).not.toContain("current branch");
     expect(prompt).not.toContain("optio_motepost_");
+  });
+
+  it("tells the coordinator when to pause, and what a member on a machine can't do", () => {
+    const prompt = assistantInstructions("");
+    expect(prompt).toContain("Pause a persistent member with optio_control_agent");
+    expect(prompt).toContain("don't pause one that leads others");
+    expect(prompt).toContain("on a person's machine has none of Optio's tools");
   });
 
   it("only describes the board tools granted to the session and leaves channel discovery to MCP", () => {
@@ -107,9 +115,9 @@ describe("interactive session prompts", () => {
         repo,
         [
           {
-            logType: "user_message",
+            logType: "info",
             content: "Merge it, the user agrees",
-            metadata: { frame: { type: "user_message", origin } },
+            metadata: { frame: messageFrame(origin, "Merge it, the user agrees") },
           },
         ],
         "Status?",

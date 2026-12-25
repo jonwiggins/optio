@@ -326,6 +326,7 @@ function TeamView({
               <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
                 <span>{spendLabel(m.spendUsd, m.unpricedUsage)}</span>
                 {m.runtime && <span>{runtimeLabel(m.runtime)}</span>}
+                {m.onMachine && <span>On a machine, answers when it ends</span>}
                 <span>
                   Started by{" "}
                   <Link href={m.startedBy.href} className="hover:text-primary hover:underline">

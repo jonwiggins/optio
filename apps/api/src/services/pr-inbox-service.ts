@@ -517,7 +517,7 @@ export async function sendPrToAgent(input: {
   if (owned) {
     const task = await taskService.getTask(owned.taskId);
     if (!task) throw new PrInboxError("Task not found", 404);
-    const changeErr = await workChangeError(task.ownerUserId, actor, "run");
+    const changeErr = await workChangeError(task.ownerUserId, actor, "run", [task.id]);
     if (changeErr) throw new PrInboxError(changeErr, 403);
     const prompt = prAgentInstructions(facts, input.action);
     if (["needs_attention", "failed"].includes(task.state)) {

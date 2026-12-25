@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { inView, type TriggerTargetType } from "@optio/shared";
+import { personTookOver } from "../services/agent-teams.js";
 import * as workService from "../services/work-service.js";
 import * as workWrite from "../services/work-write-service.js";
 import * as triggerService from "../services/trigger-service.js";
@@ -199,6 +200,8 @@ export async function workRoutes(rawApp: FastifyInstance) {
         workWrite.updateWork(req.params.id, req.body, workActor(req)),
       );
       if (!saved) return;
+      // Saved by a person: what an agent once left behind is theirs now.
+      await personTookOver([req.params.id]);
       void auditAutoMergeSetting(req, workSpecAutoMerge(req.body), {
         type: "work",
         id: req.params.id,
@@ -278,7 +281,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
         targetId: id,
         // A Local automation the caller can see is theirs, so this only
         // ever stops someone else's personal scheduled Task or Job.
-        changeError: () => workChangeError(definition.ownerUserId, actor, "edit"),
+        changeError: () => workChangeError(definition.ownerUserId, actor, "edit", [id]),
       };
     }
     const agent = await getPersistentAgentScoped(id, req.user?.workspaceId ?? null);
@@ -286,7 +289,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
     return {
       targetType: "persistent_agent",
       targetId: id,
-      changeError: () => workChangeError(agent.ownerUserId, actor, "edit"),
+      changeError: () => workChangeError(agent.ownerUserId, actor, "edit", [id]),
     };
   }
 

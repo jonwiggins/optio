@@ -14,6 +14,7 @@ import { persistentAgents } from "../db/schema.js";
 import * as paService from "../services/persistent-agent-service.js";
 import { buildSenderId } from "@optio/shared";
 import { logger } from "../logger.js";
+import { OUTSIDE_TEAM_MESSAGE, reachableBy } from "../services/agent-team-reach.js";
 import { validateControllerToken } from "../services/controller-auth.js";
 
 const sendBodySchema = z.object({
@@ -125,6 +126,8 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
       if (target.id === me.id) {
         return reply.code(400).send({ error: "cannot message self" });
       }
+      if (!(await reachableBy([me.id], [target.id])).size)
+        return reply.code(403).send({ error: OUTSIDE_TEAM_MESSAGE });
 
       await paService.wakeAgent({
         agentId: target.id,
@@ -183,6 +186,10 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
           ),
         );
 
+      const reachable = await reachableBy(
+        [me.id],
+        peers.map((peer) => peer.id),
+      );
       let delivered = 0;
       const senderId = buildSenderId({
         type: "agent",
@@ -190,7 +197,7 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
         slug: me.slug,
       });
       for (const peer of peers) {
-        if (peer.id === me.id) continue;
+        if (peer.id === me.id || !reachable.has(peer.id)) continue;
         await paService.wakeAgent({
           agentId: peer.id,
           source: "agent",

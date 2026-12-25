@@ -4,20 +4,21 @@
  * and nothing throws away code: what wasn't pushed is looked for first, kept
  * where it is, and named in the report.
  */
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { PersistentAgentPodLifecycle, TaskState } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   agentPods,
   interactiveSessions,
+  localTerminalTranscripts,
   localTerminals,
   persistentAgents,
   prReviewRuns,
+  repos,
   workDefinitions,
   workRuns,
   type agentTeamMembers,
 } from "../db/schema.js";
-import type { TeamEndReason } from "@optio/shared";
 import { logger } from "../logger.js";
 
 type Member = typeof agentTeamMembers.$inferSelect;
@@ -37,18 +38,88 @@ export interface ChildState {
   blockedOn?: string | null;
   /** The hold is one somebody has to act on. */
   needsHelp?: boolean;
+  /** Runs on a person's machine, where it has none of Optio's tools. */
+  machine?: boolean;
 }
 
-const OVER = ["completed", "failed", "cancelled"];
+const OVER: Run["state"][] = ["completed", "failed", "cancelled"];
+const LIVE = ["pending", "launching", "running"] as const;
 const words = (s: string) => (s === "pr_opened" ? "PR open" : s.replace(/_/g, " "));
 
-function runState(r: Run): ChildState {
+/** What a run's row alone doesn't say. */
+interface RunContext {
+  /** Whether it follows its pull request: its own setting, else its repo's. */
+  followsPr: boolean;
+  /** Its terminal on a machine is still there. */
+  terminalLive: boolean;
+}
+
+/** The reconciler's rule (reconcile-snapshot.ts), read for many runs at once. */
+async function runContexts(runs: Run[]): Promise<Map<string, RunContext>> {
+  const undecided = runs.filter((r) => r.kind === "repo" && r.autoResume === null && r.repoUrl);
+  const terminalIds = runs.flatMap((r) => r.localTerminalId ?? []);
+  const [found, live] = await Promise.all([
+    undecided.length
+      ? db
+          .select({
+            repoUrl: repos.repoUrl,
+            workspaceId: repos.workspaceId,
+            autoResume: repos.autoResume,
+          })
+          .from(repos)
+          .where(
+            inArray(
+              repos.repoUrl,
+              undecided.map((r) => r.repoUrl!),
+            ),
+          )
+      : [],
+    terminalIds.length
+      ? db
+          .select({ id: localTerminals.id })
+          .from(localTerminals)
+          .where(and(inArray(localTerminals.id, terminalIds), inArray(localTerminals.state, LIVE)))
+      : [],
+  ]);
+  const liveIds = new Set(live.map((t) => t.id));
+  return new Map(
+    runs.map((r) => {
+      const of = found.filter((x) => x.repoUrl === r.repoUrl);
+      const repo = r.workspaceId ? of.find((x) => x.workspaceId === r.workspaceId) : of[0];
+      return [
+        r.id,
+        {
+          followsPr: r.autoResume ?? repo?.autoResume ?? false,
+          terminalLive: !!r.localTerminalId && liveIds.has(r.localTerminalId),
+        },
+      ];
+    }),
+  );
+}
+const stateOf = async (r: Run) => runState(r, (await runContexts([r])).get(r.id)!);
+
+/** How a run ended, or null while it hasn't: a retry is coming, or it follows its pull request. */
+export async function runEnded(id: string): Promise<ChildState["ended"]> {
+  const [run] = await db.select().from(workRuns).where(eq(workRuns.id, id));
+  return run ? (await stateOf(run)).ended : "failed";
+}
+
+function runState(r: Run, ctx: RunContext): ChildState {
+  const state = rowState(r, ctx.followsPr);
+  // Its agent goes on in the terminal, whatever the row says.
+  return ctx.terminalLive && state.ended
+    ? { ...state, state: `${state.state}, terminal open`, ended: null, busy: true }
+    : state;
+}
+
+function rowState(r: Run, followsPr: boolean): ChildState {
   const base: ChildState = {
     state: words(r.state),
     ended: null,
     busy: ["provisioning", "running"].includes(r.state),
     result: r.resultSummary,
     link: r.prUrl ? `Pull request: ${r.prUrl}` : null,
+    machine: r.runTarget === "local",
   };
   switch (r.state) {
     case "completed":
@@ -76,7 +147,7 @@ function runState(r: Run): ChildState {
       };
     case "pr_opened":
       // A task that follows its PR to the merge is still at work.
-      return r.autoResume ? base : { ...base, ended: "done" };
+      return followsPr ? base : { ...base, ended: "done" };
     case "needs_attention":
       return { ...base, blockedOn: r.errorMessage || "It needs attention.", needsHelp: true };
     default: {
@@ -127,13 +198,20 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
       db.select().from(prReviewRuns).where(inArray(prReviewRuns.id, w)),
     ),
   ]);
+  const contexts = await runContexts([...runs.values()]);
+  const said = await lastWords([...runs.values()], [...terminals.values()]);
+  const ofRun = (run: Run): ChildState => {
+    const s = runState(run, contexts.get(run.id)!);
+    const words = said.get(run.localTerminalId ?? "");
+    return s.ended === "done" && words && !s.result ? { ...s, result: words } : s;
+  };
   const gone: ChildState = { missing: true, state: "not started", ended: null };
   const of = (m: Member): ChildState => {
     switch (m.childKind) {
       case "standalone": {
         if (m.runId) {
           const run = runs.get(m.runId);
-          return run ? runState(run) : gone;
+          return run ? ofRun(run) : gone;
         }
         break;
       }
@@ -153,7 +231,8 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
         if (a.state === "paused")
           return { state: "paused", ended: null, blockedOn: "It is paused." };
         const held =
-          !busy && a.lastFailureReason?.match(/^(Usage budget reached|Agent work is paused)/);
+          !busy &&
+          a.lastFailureReason?.match(/^(Usage budget reached|Agent work is paused|Agent team:)/);
         return {
           state: words(a.state),
           ended: null,
@@ -184,7 +263,7 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
       case "run":
       case "local-terminal": {
         const run = runs.get(m.childId);
-        if (run) return runState(run);
+        if (run) return ofRun(run);
         const t = terminals.get(m.childId);
         if (!t) return gone;
         const failed = t.state === "error" || (t.state === "exited" && !!t.exitCode);
@@ -192,7 +271,8 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
           state: t.state,
           ended: failed ? "failed" : t.state === "exited" ? "done" : null,
           busy: ["launching", "running"].includes(t.state),
-          result: t.errorMessage,
+          result: t.errorMessage ?? said.get(t.id),
+          machine: true,
         };
       }
     }
@@ -201,6 +281,33 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
     return { state: d.enabled ? "waiting for its trigger" : "off", ended: null };
   };
   return new Map(members.map((m) => [m.id, of(m)]));
+}
+
+/**
+ * The last thing an agent on a machine said, for runs that are over: it can't
+ * report, so this is what its coordinator hears.
+ */
+async function lastWords(
+  runs: Run[],
+  terminals: (typeof localTerminals.$inferSelect)[],
+): Promise<Map<string, string>> {
+  const ids = [
+    ...runs.flatMap((r) => (r.localTerminalId && !r.resultSummary ? r.localTerminalId : [])),
+    ...terminals.filter((t) => t.state === "exited").map((t) => t.id),
+  ];
+  if (!ids.length) return new Map();
+  const rows = await db
+    .selectDistinctOn([localTerminalTranscripts.terminalId])
+    .from(localTerminalTranscripts)
+    .where(
+      and(
+        inArray(localTerminalTranscripts.terminalId, ids),
+        eq(localTerminalTranscripts.role, "assistant"),
+        eq(localTerminalTranscripts.kind, "text"),
+      ),
+    )
+    .orderBy(localTerminalTranscripts.terminalId, desc(localTerminalTranscripts.seq));
+  return new Map(rows.map((r) => [r.terminalId, r.text]));
 }
 
 // ── Ending ──────────────────────────────────────────────────────────────────
@@ -257,7 +364,7 @@ export interface Ended {
 }
 
 /** Ends a member's work. `finished: false` = asked to stop, not stopped yet. */
-export async function endChild(m: Member, reason: TeamEndReason): Promise<Ended> {
+export async function endChild(m: Member): Promise<Ended> {
   switch (m.childKind) {
     case "persistent-agent":
       return archiveAgent(m);
@@ -270,10 +377,10 @@ export async function endChild(m: Member, reason: TeamEndReason): Promise<Ended>
     }
     case "standalone":
       if (m.runId) return endRun(m, m.runId);
-      return endDefinition(m, reason);
+      return endDefinition(m);
     case "repo-blueprint":
     case "local-blueprint":
-      return endDefinition(m, reason);
+      return endDefinition(m);
     case "repo-task":
     case "run":
     case "local-terminal":
@@ -285,53 +392,64 @@ async function endRun(m: Member, id: string): Promise<Ended> {
   const load = async () => (await db.select().from(workRuns).where(eq(workRuns.id, id)))[0];
   let run = await load();
   if (!run) return m.childKind === "standalone" ? { finished: false } : endTerminal(id);
-  if (!OVER.includes(run.state) || runState(run).state === "retrying") {
+  let cancelled = false;
+  const over = async (r: Run) =>
+    OVER.includes(r.state) &&
+    (cancelled || rowState(r, false).state !== "retrying") &&
+    !(await isLive(r));
+  if (!(await over(run))) {
     try {
       if (run.kind === "standalone") {
         await (await import("./workflow-service.js")).cancelWorkflowRun(id);
-        return { finished: true };
+        cancelled = true;
       } else {
         const { transitionTask } = await import("./task-service.js");
-        await transitionTask(
-          id,
-          TaskState.CANCELLED,
-          "agent_team_stop",
-          "Stopped with its agent team",
-        );
+        // Reviews and steps Optio started for it go with it.
+        const parts = await db
+          .select({ id: workRuns.id })
+          .from(workRuns)
+          .where(and(eq(workRuns.parentTaskId, id), notInArray(workRuns.state, OVER)));
+        for (const part of [...parts.map((p) => p.id), id])
+          await transitionTask(
+            part,
+            TaskState.CANCELLED,
+            "agent_team_stop",
+            "Stopped with its agent team",
+          );
       }
     } catch (err) {
       // It moved on by itself, or can't be cancelled in this state yet.
       logger.debug({ err, id }, "Team member's run not cancelled");
     }
+    if (run.localTerminalId && (await isLive(run))) await endTerminal(run.localTerminalId);
     run = await load();
     if (!run) return { finished: true };
   }
-  if (!OVER.includes(run.state) || runState(run).state === "retrying") return { finished: false };
+  if (!(await over(run))) return { finished: false };
   return {
     finished: true,
     note: [run.prUrl && `Pull request: ${run.prUrl}`, codeNote(run)].filter(Boolean).join("\n"),
   };
 }
+const isLive = async (r: Run) => (await runContexts([r])).get(r.id)!.terminalLive;
 
 async function endTerminal(id: string): Promise<Ended> {
   const { getTerminal, killTerminal } = await import("./local-terminal-service.js");
   const terminal = await getTerminal(id);
   if (!terminal) return { finished: false };
-  if (["pending", "launching", "running"].includes(terminal.state)) await killTerminal(terminal);
+  if (LIVE.some((state) => state === terminal.state)) await killTerminal(terminal);
   return {
     finished: true,
     note: `Its files are as it left them in ${terminal.dir} on the machine.`,
   };
 }
 
-/** A definition is switched off, never deleted. Stopping also ends what it is running now. */
-async function endDefinition(m: Member, reason: TeamEndReason): Promise<Ended> {
+/** A definition is switched off, never deleted, and what it is running now is ended. */
+async function endDefinition(m: Member): Promise<Ended> {
   await db
     .update(workDefinitions)
     .set({ enabled: false, updatedAt: new Date() })
     .where(eq(workDefinitions.id, m.childId));
-  const notes = ["It was switched off, not deleted. Switch it on again to keep it."];
-  if (reason === "expired") return { finished: true, note: notes[0] };
   const [runs, terminals] = await Promise.all([
     db
       .select({ id: workRuns.id })
@@ -355,7 +473,7 @@ async function endDefinition(m: Member, reason: TeamEndReason): Promise<Ended> {
   let finished = true;
   for (const { id } of runs) finished = (await endRun(m, id)).finished && finished;
   for (const { id } of terminals) await endTerminal(id);
-  return { finished, note: notes.join("\n") };
+  return { finished, note: "It was switched off, not deleted. Switch it on again to keep it." };
 }
 
 async function archiveAgent(m: Member): Promise<Ended> {

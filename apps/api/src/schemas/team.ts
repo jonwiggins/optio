@@ -18,6 +18,7 @@ const MemberSchema = z.object({
   goal: z.string(),
   acceptance: z.string().nullable(),
   runtime: z.string().nullable(),
+  onMachine: z.boolean().describe("On a person's machine: no reports or messages, only a result"),
   depth: z.number().int(),
   lifetime: z.enum(["finite", "persistent", "scheduled", "kept"]),
   status: z.enum([

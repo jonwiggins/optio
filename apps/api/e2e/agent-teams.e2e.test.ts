@@ -159,7 +159,7 @@ it("starts a team from one approved plan, hears its reports and ends it", async 
 
   const heard = await waitFor(
     async () => {
-      const said = frames.filter((f) => f.type === "user_message" && f.origin === "team");
+      const said = frames.filter((f) => f.type === "action_result" && f.origin === "team");
       const text = said.map((f) => f.content).join("\n");
       return text.includes("The numbers hold: B is faster") && text.includes("Timer") ? said : null;
     },

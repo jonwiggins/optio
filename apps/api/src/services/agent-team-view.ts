@@ -18,7 +18,16 @@ import {
 } from "../db/schema.js";
 import { childStates } from "./agent-team-children.js";
 import { reportsHeld } from "./agent-team-delivery.js";
-import { isOpen, memberFor, teamLimits, teamSpend, type Member, type Team } from "./agent-teams.js";
+import {
+  isOpen,
+  memberFor,
+  memberUsage,
+  teamLimits,
+  teamSpend,
+  working,
+  type Member,
+  type Team,
+} from "./agent-teams.js";
 import { canSee, canUse, type Actor } from "./ownership.js";
 
 type Ref = { kind: TeamStarter["kind"]; id: string };
@@ -101,9 +110,8 @@ function hrefOf(kind: TeamChildKind, m: Member): string {
 async function memberSpend(teamId: string) {
   const rows = await db.execute<{ id: string; usd: string | null; unpriced: string }>(sql`
     SELECT m.id, SUM(l.cost_usd) AS usd, COUNT(*) FILTER (WHERE l.cost_usd IS NULL) AS unpriced
-    FROM agent_team_members m JOIN usage_ledger l
-      ON (l.work_id = m.child_id OR l.source_id = m.child_id OR l.source_id = m.run_id)
-    WHERE m.team_id = ${teamId}::uuid AND l.occurred_at >= m.created_at
+    FROM agent_team_members m JOIN usage_ledger l ON ${memberUsage}
+    WHERE m.team_id = ${teamId}::uuid
     GROUP BY m.id`);
   return new Map(rows.map((r) => [r.id, r]));
 }
@@ -114,7 +122,7 @@ export async function teamView(team: Team, actor: Actor): Promise<AgentTeam> {
     .from(agentTeamMembers)
     .where(eq(agentTeamMembers.teamId, team.id))
     .orderBy(agentTeamMembers.createdAt, agentTeamMembers.id);
-  const [states, spend, total, limits, named, [{ pending }], held] = await Promise.all([
+  const [states, spend, total, limits, named, [{ pending }], held, active] = await Promise.all([
     childStates(members),
     memberSpend(team.id),
     teamSpend(team.id),
@@ -130,6 +138,7 @@ export async function teamView(team: Team, actor: Actor): Promise<AgentTeam> {
       .from(agentTeamReports)
       .where(eq(agentTeamReports.teamId, team.id)),
     team.rootKind === "session" ? reportsHeld(team.rootId) : null,
+    working(db, team.id),
   ]);
   return {
     id: team.id,
@@ -137,7 +146,7 @@ export async function teamView(team: Team, actor: Actor): Promise<AgentTeam> {
     createdAt: team.createdAt.toISOString(),
     closedAt: team.closedAt?.toISOString() ?? null,
     limits,
-    activeMembers: members.filter(isOpen).length,
+    activeMembers: active,
     spendUsd: total.usd.toFixed(4),
     unpricedUsage: total.unpriced,
     pendingReports: pending,
@@ -158,6 +167,7 @@ export async function teamView(team: Team, actor: Actor): Promise<AgentTeam> {
         goal: m.goal,
         acceptance: m.acceptance,
         runtime: m.runtime,
+        onMachine: !!s.machine,
         depth: m.depth,
         lifetime: m.lifetime,
         status: m.status,
@@ -184,7 +194,7 @@ export async function teamsAbout(id: string, actor: Actor): Promise<AgentTeam[]>
     .select({ workId: workRuns.workId })
     .from(workRuns)
     .where(eq(workRuns.id, id));
-  const member = await memberFor([id, run?.workId]);
+  const member = await memberFor([id, run?.workId], { past: true });
   const rows = await db
     .select()
     .from(agentTeams)
@@ -206,7 +216,11 @@ export async function startedBy(
     .from(agentTeamMembers)
     .innerJoin(agentTeams, eq(agentTeams.id, agentTeamMembers.teamId))
     .where(or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)));
-  const visible = rows.filter((r) => canUse(r.ownerUserId, userId));
+  // Work that was there before an agent changed it wasn't started by one.
+  const visible = rows.filter(
+    ({ member: m, ownerUserId }) =>
+      canUse(ownerUserId, userId) && (!m.takenOn || m.childKind === "run"),
+  );
   const named = await starters(
     visible.map(({ member: m }) => ({ kind: m.parentKind, id: m.parentId })),
   );

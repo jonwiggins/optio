@@ -244,14 +244,21 @@ export async function planWorkUpdate(
   }
 }
 
-/** `assertCanChangeWork` as a result: the 403 message, or null when allowed. */
+/**
+ * `assertCanChangeWork` as a result: the 403 message, or null when allowed.
+ * `workIds` is what this person is about to run or save: work an agent started
+ * and whose part in its team is over becomes theirs (agent-teams.ts).
+ */
 export async function workChangeError(
   ownerUserId: string | null | undefined,
   actor: WorkActor,
   action: "edit" | "run" | "delete",
+  workIds: (string | null)[] = [],
 ): Promise<string | null> {
   try {
     await assertCanChangeWork(ownerUserId, actor, action);
+    const ids = workIds.filter((id) => id !== null);
+    if (ids.length) await (await import("./agent-teams.js")).personTookOver(ids);
     return null;
   } catch (err) {
     if (err instanceof WorkOwnershipError) return err.message;

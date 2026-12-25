@@ -41,7 +41,7 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
-import { startedByPerson } from "./turn-origin.js";
+import { startedByPerson, messageFrame } from "./turn-origin.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
 
@@ -177,16 +177,19 @@ async function runHarnessSessionTurn(
       session = { ...session, ...updated };
     }
     const { usageBudgetHold } = await import("./usage-budget-service.js");
+    const { sessionTeamHold } = await import("./agent-teams.js");
     const hold = await usageBudgetHold({
       workspaceId: session.workspaceId,
       ownerUserId: session.userId,
       workId: sessionId,
     });
     if (hold) throw new Error(hold);
+    const teamReason = await sessionTeamHold(sessionId, origin);
+    if (teamReason) throw new Error(teamReason);
     const runtime = session.agentRuntime!;
     const history = await listSessionChatEvents(sessionId, { limit: 1000 });
     const fullPrompt = buildSessionPrompt(session, history, prompt, origin);
-    await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId, origin });
+    await sessionFrame(sessionId, messageFrame(origin, prompt, { requestId }));
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",

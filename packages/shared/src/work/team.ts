@@ -65,6 +65,8 @@ export interface AgentTeamMember {
   goal: string;
   acceptance: string | null;
   runtime: string | null;
+  /** Runs on a person's machine: it can't report or be messaged, only leave its final answer. */
+  onMachine: boolean;
   depth: number;
   lifetime: TeamMemberLifetime;
   status: TeamMemberStatus;

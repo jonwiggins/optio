@@ -333,6 +333,25 @@ async function checkAutoMerge(
   if (problem) throw new WorkError(400, problem);
 }
 
+/** The same for an edit. Merging saved on for another repo or branch is new. */
+export async function checkSavedAutoMerge(
+  spec: WorkSpec,
+  existing: Pick<WorkDefinition, "id" | "autoMerge">,
+  retargeted: boolean,
+): Promise<void> {
+  await checkAutoMerge(
+    spec,
+    retargeted
+      ? null
+      : {
+          autoMerge: existing.autoMerge,
+          ...(existing.autoMerge === true
+            ? await definitions.autoMergeConfirmationOf(existing.id)
+            : {}),
+        },
+  );
+}
+
 /**
  * The stamp a person's write adds when they accepted the dialog for merging
  * on: now, and who. Undefined otherwise, so an edit that keeps merging on
@@ -811,15 +830,7 @@ export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Prom
   const retargeted =
     (columns.repoUrl !== undefined && columns.repoUrl !== existing.repoUrl) ||
     (columns.repoBranch !== undefined && columns.repoBranch !== existing.repoBranch);
-  await checkAutoMerge(
-    spec,
-    retargeted
-      ? null
-      : {
-          autoMerge: existing.autoMerge,
-          ...(existing.autoMerge === true ? await definitions.autoMergeConfirmationOf(id) : {}),
-        },
-  );
+  await checkSavedAutoMerge(spec, existing, retargeted);
   if (kind !== "local-blueprint") {
     // Personal work is its owner's to change; the owner and secrets follow the answers.
     const planned = await planWorkUpdate(

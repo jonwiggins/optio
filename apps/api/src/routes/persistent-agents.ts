@@ -374,7 +374,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       const agent = await requireAgent(req, reply, id);
       if (!agent) return;
       // A personal agent works with its owner's credentials: only they wake it from here.
-      const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "run");
+      const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "run", [agent.id]);
       if (changeErr) return reply.code(403).send({ error: changeErr });
 
       const senderType: PersistentAgentMessageSenderType = body.senderType ?? "user";
@@ -525,7 +525,9 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       const agent = await requireAgent(req, reply, id);
       if (!agent) return;
       {
-        const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "edit");
+        const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "edit", [
+          agent.id,
+        ]);
         if (changeErr) return reply.code(403).send({ error: changeErr });
       }
 
@@ -595,7 +597,9 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       const agent = await requireAgent(req, reply, id);
       if (!agent) return;
       {
-        const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "run");
+        const changeErr = await workChangeError(agent.ownerUserId, workActor(req), "run", [
+          agent.id,
+        ]);
         if (changeErr) return reply.code(403).send({ error: changeErr });
       }
       await paService.setControlIntent(id, intent, workspaceId);

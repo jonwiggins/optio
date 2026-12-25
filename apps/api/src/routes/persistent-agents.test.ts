@@ -18,6 +18,7 @@ const mockGetPersistentAgentTurn = vi.fn();
 const mockListTurnLogs = vi.fn();
 const mockGetRepo = vi.fn();
 
+vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
 vi.mock("../services/repo-service.js", () => ({
   getRepo: (...args: unknown[]) => mockGetRepo(...args),
 }));

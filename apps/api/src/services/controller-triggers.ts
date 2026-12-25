@@ -33,6 +33,7 @@ export async function createControllerTrigger(
     paramMapping?: Record<string, unknown>;
     enabled?: boolean;
   },
+  approved = false,
 ) {
   const target = await triggerTarget(p, id, true);
   // These receivers need a one-time secret handed to a person on creation.
@@ -42,6 +43,7 @@ export async function createControllerTrigger(
       "Create this trigger in the UI to receive its one-time secret. MCP can subsequently edit its filters and enabled state.",
     );
   checkConfig(input.type, input.config);
+  if (input.enabled !== false) await triggerTarget(p, id, true, { approved });
   return {
     trigger: triggers.publicTrigger(
       await write(() => triggers.createTrigger({ ...target, ...input })),
@@ -53,11 +55,13 @@ export async function updateControllerTrigger(
   id: string,
   triggerId: string,
   input: triggers.UpdateTriggerInput,
+  approved = false,
 ) {
   const target = await triggerTarget(p, id, true);
   const existing = await triggers.getTriggerFor(target.targetType, id, triggerId);
   if (!existing) throw new ControllerError(404, "Trigger not found");
   if (input.config !== undefined) checkConfig(existing.type, input.config ?? {});
+  if (input.enabled ?? existing.enabled) await triggerTarget(p, id, true, { approved });
   const row = await write(() => triggers.updateTrigger(triggerId, input));
   return { trigger: row && triggers.publicTrigger(row) };
 }

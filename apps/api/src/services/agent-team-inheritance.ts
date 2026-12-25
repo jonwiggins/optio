@@ -1,15 +1,19 @@
 /**
  * An agent can't start something that may do more than it can itself: the
  * same workspace and owner, no wider controller access, only connections,
- * MCP servers, skills and pod secrets it has, and permission checks at least
- * as strict. What was asked for by name and isn't allowed is refused; what
- * the child would only get by default is left out.
+ * MCP servers, skills and pod secrets it has, only its own sign-in or the
+ * default, and permission checks at least as strict. What was asked for by
+ * name and isn't allowed is refused; what new work would only get by default
+ * is left out. An edit is only ever refused: what it doesn't mention stays as
+ * the saved work has it.
  *
  * The Optio Agent has none of these itself. It acts for its person, so what
  * it may hand out is what that person may use, which createWork checks.
  */
 import { eq } from "drizzle-orm";
 import {
+  AGENT_CREDENTIAL_OPTION_KEY,
+  MODEL_PROVIDER_OPTION_KEY,
   PROVIDER_CATALOGS,
   providerForAgentType,
   kindOfSpec,
@@ -33,10 +37,19 @@ interface Ceiling {
   runtime: string | null;
   repoUrl: string | null;
   settings: WorkSettings | null;
-  /** Null = no list of its own (the workspace's behaviour). */
+  /** Null = none it picked itself, so none to pass on. */
   podSecrets: string[] | null;
   agentOptions: Record<string, unknown> | null;
 }
+
+/** A caller whose own record is gone has nothing to pass on. */
+const NOTHING: Ceiling = {
+  runtime: null,
+  repoUrl: null,
+  settings: null,
+  podSecrets: null,
+  agentOptions: null,
+};
 
 /** The caller's own configuration; null for the built-in assistant. */
 async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
@@ -46,7 +59,7 @@ async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
       .select()
       .from(interactiveSessions)
       .where(eq(interactiveSessions.id, run.sessionId));
-    if (!s) throw new ControllerError(403, "Your session is over");
+    if (!s) return NOTHING;
     if (s.assistant) return null;
     return {
       runtime: s.agentRuntime,
@@ -62,7 +75,7 @@ async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
       .from(persistentAgents)
       .leftJoin(repos, eq(repos.id, persistentAgents.repoId))
       .where(eq(persistentAgents.id, run.agentId));
-    if (!a) throw new ControllerError(403, "Your agent is gone");
+    if (!a) return NOTHING;
     return {
       runtime: a.agent.agentRuntime,
       repoUrl: a.repoUrl,
@@ -76,7 +89,7 @@ async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
     .from(workRuns)
     .leftJoin(workDefinitions, eq(workDefinitions.id, workRuns.workId))
     .where(eq(workRuns.id, run.id));
-  if (!r) throw new ControllerError(403, "Your run is gone");
+  if (!r) return NOTHING;
   // A Job's run reads its Job; a task carries its own.
   if (r.run.kind === "standalone")
     return {
@@ -95,6 +108,11 @@ async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
   };
 }
 
+const NO_IDS = {
+  connections: new Set<string>(),
+  mcpServers: new Set<string>(),
+  skills: new Set<string>(),
+};
 const ACCESS_RANK = { off: 0, read: 1, manage: 2 } as const;
 
 /** How freely each permission setting lets an agent act, strictest first. */
@@ -122,16 +140,33 @@ function permissionRank(
   return typeof value === "string" && value ? (PERMISSION_RANK[value] ?? 0) : 2;
 }
 
-function limitPermissions(parent: Ceiling, spec: WorkSpec): WorkSpec {
+function limitPermissions(parent: Ceiling, spec: WorkSpec, saved: SavedWork | undefined): WorkSpec {
   const most = permissionRank(parent.runtime, parent.agentOptions);
-  if (most >= 2 || !spec.who.runtime) return spec;
+  if (most >= 2) return spec;
+  // Commands run without anyone's checks, wherever they are written.
+  const setup = spec.settings?.setupCommands?.trim();
+  if (setup && setup !== saved?.settings?.setupCommands?.trim())
+    throw new ControllerError(
+      403,
+      "You run with permission checks, so work you start can't have setup commands.",
+    );
+  if (!spec.who.runtime) {
+    if (saved && !saved.runtime && spec.what.prompt.trim() === saved.prompt.trim()) return spec;
+    throw new ControllerError(
+      403,
+      "You run with permission checks, so you can't start a shell command as work. Run it yourself, or give it to an agent.",
+    );
+  }
   const option = permissionOption(spec.who.runtime);
   if (!option)
     throw new ControllerError(
       403,
       `You run with permission checks, and ${spec.who.runtime} has none to turn on. Pick another agent.`,
     );
-  if (spec.who.agentOptions?.[option.key]) {
+  const asked = spec.who.agentOptions?.[option.key];
+  if (saved && spec.who.runtime === saved.runtime && asked === saved.agentOptions?.[option.key])
+    return spec;
+  if (asked) {
     if (permissionRank(spec.who.runtime, spec.who.agentOptions) <= most) return spec;
     throw new ControllerError(
       403,
@@ -149,6 +184,20 @@ function limitPermissions(parent: Ceiling, spec: WorkSpec): WorkSpec {
       agentOptions: { ...spec.who.agentOptions, [option.key]: value ?? "default" },
     },
   };
+}
+
+/** The sign-in or model provider a piece of work picked, over the deployment's default. */
+const SIGN_IN_KEYS = [AGENT_CREDENTIAL_OPTION_KEY, MODEL_PROVIDER_OPTION_KEY];
+function limitSignIn(parent: Ceiling, spec: WorkSpec, saved: SavedWork | undefined) {
+  for (const key of SIGN_IN_KEYS) {
+    const asked = spec.who.agentOptions?.[key];
+    if (!asked || asked === parent.agentOptions?.[key] || asked === saved?.agentOptions?.[key])
+      continue;
+    throw new ControllerError(
+      403,
+      "Work you start can only be signed in the way you are, or with the default. Leave its sign-in and model provider out.",
+    );
+  }
 }
 
 function limitIds(
@@ -169,8 +218,22 @@ function limitIds(
     : asked;
 }
 
-/** The spec as the caller may start it, or a 403 saying what it may not pass on. */
-export async function inheritLimits(p: ControllerPrincipal, spec: WorkSpec): Promise<WorkSpec> {
+/** Work being edited: what it already has isn't something the caller hands it. */
+export interface SavedWork {
+  runtime: string | null;
+  prompt: string;
+  repoUrl: string | null;
+  settings: WorkSettings | null;
+  podSecrets: string[] | null;
+  agentOptions: Record<string, unknown> | null;
+}
+
+/** The spec as the caller may start (or save) it, or a 403 saying what it may not pass on. */
+export async function inheritLimits(
+  p: ControllerPrincipal,
+  spec: WorkSpec,
+  saved?: SavedWork,
+): Promise<WorkSpec> {
   if (!p.run) return spec;
   const access = spec.settings?.controllerAccess ?? "off";
   if (ACCESS_RANK[access] > ACCESS_RANK[p.access])
@@ -180,25 +243,25 @@ export async function inheritLimits(p: ControllerPrincipal, spec: WorkSpec): Pro
     );
   const parent = await ceilingOf(p);
   if (!parent) return spec;
-  spec = limitPermissions(parent, spec);
+  limitSignIn(parent, spec, saved);
+  spec = limitPermissions(parent, spec, saved);
   // A machine runs with its own configuration and takes none of these.
   if (spec.where.runTarget === "local") return spec;
 
-  if (parent.podSecrets) {
-    const refused = (spec.podSecrets ?? []).filter((n) => !parent.podSecrets!.includes(n));
-    if (refused.length)
-      throw new ControllerError(
-        403,
-        `You don't have the secret${refused.length === 1 ? "" : "s"} ${refused.join(", ")} yourself, so work you start can't either.`,
-      );
-    // Unset would mean the workspace's, which can be more than the caller has.
-    spec = { ...spec, podSecrets: spec.podSecrets ?? [] };
-  }
+  const own = new Set([...(parent.podSecrets ?? []), ...(saved?.podSecrets ?? [])]);
+  const refused = (spec.podSecrets ?? []).filter((n) => !own.has(n));
+  if (refused.length)
+    throw new ControllerError(
+      403,
+      `You don't have the secret${refused.length === 1 ? "" : "s"} ${refused.join(", ")} yourself, so work you start can't either.`,
+    );
+  // Unset would mean the workspace's, which can be more than the caller has.
+  if (!saved) spec = { ...spec, podSecrets: spec.podSecrets ?? [] };
 
   if (!spec.who.runtime) return spec;
   const kind = kindOfSpec(spec);
   const owner = { workspaceId: p.actor.workspaceId, ownerUserId: p.actor.userId };
-  const [has, wouldGet] = await Promise.all([
+  const [has, had, wouldGet] = await Promise.all([
     parent.runtime
       ? environmentIds({
           ...owner,
@@ -206,11 +269,15 @@ export async function inheritLimits(p: ControllerPrincipal, spec: WorkSpec): Pro
           agentType: parent.runtime,
           settings: parent.settings,
         })
-      : {
-          connections: new Set<string>(),
-          mcpServers: new Set<string>(),
-          skills: new Set<string>(),
-        },
+      : NO_IDS,
+    saved?.runtime
+      ? environmentIds({
+          ...owner,
+          repoUrl: kind === "standalone" ? null : saved.repoUrl,
+          agentType: saved.runtime,
+          settings: saved.settings,
+        })
+      : NO_IDS,
     environmentIds({
       ...owner,
       repoUrl: kind === "standalone" ? null : (spec.where.repoUrl ?? null),
@@ -221,17 +288,22 @@ export async function inheritLimits(p: ControllerPrincipal, spec: WorkSpec): Pro
   const limited = {
     connections: limitIds(
       "connection",
-      has.connections,
+      new Set([...has.connections, ...had.connections]),
       wouldGet.connections,
       spec.settings?.connections,
     ),
     mcpServers: limitIds(
       "MCP server",
-      has.mcpServers,
+      new Set([...has.mcpServers, ...had.mcpServers]),
       wouldGet.mcpServers,
       spec.settings?.mcpServers,
     ),
-    skills: limitIds("skill", has.skills, wouldGet.skills, spec.settings?.skills),
+    skills: limitIds(
+      "skill",
+      new Set([...has.skills, ...had.skills]),
+      wouldGet.skills,
+      spec.settings?.skills,
+    ),
   };
   return { ...spec, settings: { ...spec.settings, ...limited } };
 }

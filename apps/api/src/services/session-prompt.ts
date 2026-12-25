@@ -1,5 +1,10 @@
 import type { interactiveSessions, sessionChatEvents } from "../db/schema.js";
-import { TURN_HISTORY_ROLE, TURN_PROMPT_HEADING, type TurnOrigin } from "./turn-origin.js";
+import {
+  TURN_HISTORY_ROLE,
+  relayedOrigin,
+  TURN_PROMPT_HEADING,
+  type TurnOrigin,
+} from "./turn-origin.js";
 
 type Session = Pick<
   typeof interactiveSessions.$inferSelect,
@@ -30,6 +35,9 @@ Run a team
 - When a report arrives, compare it with what the person asked for, not only with the goal you wrote. Check claims that matter. Pass on what it means in a sentence or two and don't repeat the report.
 - Use optio_team_status to see progress and spend. If a price is unknown, say so. If the team nears its limit or stops making progress, stop and ask.
 - Stop members you no longer need with optio_stop_team. Say where any unpushed code is.
+- Pause a persistent member with optio_control_agent when you will want it again soon: it keeps its place, its messages wait, and its time still runs. Stop it when its part is over. Reports for a paused agent wait until it is resumed, so don't pause one that leads others and expect their results.
+- A member on a person's machine has none of Optio's tools. It can't report, ask or be messaged. You get its final answer when it ends, so give it a goal it can finish alone.
+- After you read what a member wrote, further changes in that turn need the person's approval, even where confirmations are off.
 - Ask the person before widening the scope, replacing a failed member with a different approach, or going past what the plan said.
 
 Choose how new work ends
@@ -77,10 +85,14 @@ function recentHistory(history: readonly Event[]) {
   let truncated = false;
   for (let i = history.length - 1; i >= 0; i--) {
     const event = history[i];
-    const frame = event.metadata?.frame as { type?: string; origin?: TurnOrigin } | undefined;
+    const frame = event.metadata?.frame as
+      { type?: string; origin?: string; shownOnly?: boolean } | undefined;
     const type = frame?.type;
     let role: string;
-    if (event.logType === "user_message") role = TURN_HISTORY_ROLE[frame?.origin ?? "person"];
+    const relayed = relayedOrigin(frame);
+    if (frame?.shownOnly) continue;
+    if (relayed) role = TURN_HISTORY_ROLE[relayed];
+    else if (event.logType === "user_message") role = "user";
     else if (type === "action_result" || type === "error") role = type;
     else if (event.logType === "text") role = "assistant";
     else continue;

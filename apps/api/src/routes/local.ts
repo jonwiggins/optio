@@ -3,6 +3,7 @@ import {
   subagentHistoryQuery,
   subagentSchema,
 } from "../schemas/subagent.js";
+import { personTookOver } from "../services/agent-teams.js";
 import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
@@ -1374,6 +1375,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         },
       );
       if (problem) return reply.status(400).send({ error: problem });
+      await personTookOver([blueprint.id]);
       const updated = await blueprintService.updateBlueprint(blueprint.id, req.body);
       reply.send({ blueprint: updated! });
     },
@@ -1420,6 +1422,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Blueprint not found" });
       }
       try {
+        await personTookOver([blueprint.id]);
         const terminal = await blueprintService.spawnFromBlueprint(blueprint, {
           params: req.body?.params,
           spawnedBy: "blueprint",

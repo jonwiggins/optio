@@ -772,6 +772,8 @@ export const sessionChatTurns = pgTable(
     // Who started the turn (services/turn-origin.ts). The database default is
     // not a person, so a writer that forgets it can only lose authority.
     origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
+    // Set once the turn has read what a team member wrote (agent-teams.ts).
+    readMemberTextAt: timestamp("read_member_text_at", { withTimezone: true }),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
@@ -2681,6 +2683,8 @@ export const agentTeams = pgTable("agent_teams", {
   originalRequest: text("original_request"),
   // A person stopped the team: turns that began before this start nothing more.
   stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+  // The sweep takes the teams it hasn't looked at for longest.
+  sweptAt: timestamp("swept_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   closedAt: timestamp("closed_at", { withTimezone: true }),
 });
@@ -2712,6 +2716,12 @@ export const agentTeamMembers = pgTable("agent_team_members", {
   lastNotice: text("last_notice"),
   // The instance ending it has until then before another one may try.
   endingUntil: timestamp("ending_until", { withTimezone: true }),
+  // Work that existed before an agent changed it or ran it again.
+  takenOn: boolean("taken_on").notNull().default(false),
+  // A person approved it as lasting, or took it over after it ended. Once it
+  // has left the team, this is what makes it a person's own work again.
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  stoppedByPerson: boolean("stopped_by_person").notNull().default(false),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   startedAt: timestamp("started_at", { withTimezone: true }),
   endedAt: timestamp("ended_at", { withTimezone: true }),
@@ -2732,6 +2742,8 @@ export const agentTeamReports = pgTable("agent_team_reports", {
   // False: told with the next batch, but not worth a turn of its own.
   wakes: boolean("wakes").notNull().default(true),
   batchId: uuid("batch_id"),
+  // A turn is collecting the batch; it is sent as a message if that fails.
+  claimedUntil: timestamp("claimed_until", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

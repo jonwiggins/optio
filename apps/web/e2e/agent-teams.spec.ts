@@ -60,6 +60,7 @@ const member = (over: Partial<AgentTeamMember>): AgentTeamMember => ({
   goal: "Write the export as a stream and keep the column order.",
   acceptance: "The export tests pass",
   runtime: "claude-code",
+  onMachine: false,
   depth: 1,
   lifetime: "finite",
   status: "active",
@@ -158,9 +159,10 @@ test("a plan is approved on one card, and the team can be seen and stopped", asy
         approved = true;
         send({ type: "text", content: "I started a researcher and a verifier." });
         send({
-          type: "user_message",
+          type: "action_result",
+          success: true,
           origin: "team",
-          content: "1 report from your agent team\nFour callers.",
+          summary: "Report from your agent team:\n\nFour callers.",
         });
         send({ type: "status", status: "ready" });
       }
@@ -182,8 +184,7 @@ test("a plan is approved on one card, and the team can be seen and stopped", asy
   expect(sent.map((f) => f.type)).toEqual(["message", "approve"]);
 
   // What agents reported isn't drawn as something the person said.
-  await expect(panel.getByText("Reports from the agent team")).toBeVisible();
-  await expect(panel.getByText("Four callers.")).toBeHidden();
+  await expect(panel.getByRole("region", { name: "Team report" })).toContainText("Four callers.");
 
   await panel.getByRole("button", { name: /^Team/ }).click({ timeout: 30_000 });
   const dialog = page.getByRole("dialog", { name: "Agent team" });

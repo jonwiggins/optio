@@ -6,6 +6,7 @@
 import { and, desc, eq, ilike, or, type Column } from "drizzle-orm";
 import {
   kindOfSpec,
+  normalizeRepoUrl,
   type TeamMemberLifetime,
   type TriggerTargetType,
   type WorkSpec,
@@ -33,8 +34,9 @@ import { createWorkflowRun } from "./workflow-service.js";
 import { instantiateTask } from "./task-config-service.js";
 import { listLogs, type LogOwner } from "./run-log-service.js";
 import { transcriptRowToEntry } from "./local-terminal-service.js";
-import { startMembers } from "./agent-teams.js";
-import { inheritLimits } from "./agent-team-inheritance.js";
+import { memberFor, startMembers, takeOn, type ExistingWork } from "./agent-teams.js";
+import { mayChange } from "./agent-team-reach.js";
+import { inheritLimits, type SavedWork } from "./agent-team-inheritance.js";
 
 import {
   ControllerError,
@@ -42,7 +44,6 @@ import {
   requireManage,
   requireVisible,
   requireReviewWorkspace,
-  requireChange,
 } from "./controller-access.js";
 export { ControllerError, requireManage } from "./controller-access.js";
 export {
@@ -330,7 +331,12 @@ export async function listControllerRepos(p: ControllerPrincipal, limit: number,
   return { repos: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
 }
 
-export async function checkControllerSpec(p: ControllerPrincipal, spec: WorkSpec) {
+export async function checkControllerSpec(
+  p: ControllerPrincipal,
+  spec: WorkSpec,
+  /** The work an edit saves over. */
+  saved?: SavedWork,
+) {
   requireManage(p);
   if (spec.settings?.motePost?.length)
     throw new ControllerError(403, "Choose MotePost access in the session form.");
@@ -354,7 +360,7 @@ export async function checkControllerSpec(p: ControllerPrincipal, spec: WorkSpec
       ...spec,
       owner: p.actor.userId ? "me" : "workspace",
     };
-    spec = await inheritLimits(p, spec);
+    spec = await inheritLimits(p, spec, saved);
   }
   return spec;
 }
@@ -363,6 +369,8 @@ export async function checkControllerSpec(p: ControllerPrincipal, spec: WorkSpec
 export interface CreateOptions {
   keep?: boolean;
   expiresInHours?: number;
+  /** The person approved this very spec on a card. */
+  approved?: boolean;
 }
 
 /** How long the work an agent creates belongs to its team (agent-teams.ts). */
@@ -386,13 +394,15 @@ export async function createControllerWork(
   const spec = await checkControllerSpec(p, input);
   // A person's token: nobody's agent started this.
   if (!p.run) return workWrite.createWork(spec, p.actor);
+  const lifetime = lifetimeOf(p, spec, opts.keep);
   const [started] = await startMembers(p, [
     {
       kind: kindOfSpec(spec),
       name: spec.name,
       goal: spec.what.prompt || spec.name,
       runtime: spec.who.runtime,
-      lifetime: lifetimeOf(p, spec, opts.keep),
+      lifetime,
+      approved: opts.approved && lifetime === "kept",
       expiresInHours: opts.expiresInHours,
       create: async (ids) => ({ result: await workWrite.createWork(spec, p.actor, ids) }),
     },
@@ -405,38 +415,77 @@ export async function updateControllerWork(
   id: string,
   spec: WorkSpec,
   recordOwner?: (ownerId: string | null) => void,
+  approved = false,
 ) {
   const work = await getControllerWork(p, id);
-  requireChange(p, work.data);
+  await mayChange(p, work.data);
   if (work.kind !== "definition")
     throw new ControllerError(400, "Only recurring definitions can be edited with this tool");
   if (p.run && work.data.ownerUserId !== p.actor.userId)
     throw new ControllerError(403, "An agent may only edit definitions with its own owner");
-  // An edit preserves an existing definition's controller grant. Delegated
-  // access is chosen at creation, or changed by its human owner.
-  const checked = await checkControllerSpec(p, {
-    ...spec,
-    // Its saved access stays as it is, below; an edit can't ask for any.
-    ...(p.run ? { settings: { ...spec.settings, controllerAccess: "off" } } : {}),
-  });
-  if (p.run)
-    checked.settings = {
-      ...checked.settings,
-      controllerAccess: work.data.settings?.controllerAccess ?? "off",
-    };
   if (work.data.ownerUserId) recordOwner?.(work.data.ownerUserId);
-  return workWrite.updateWork(id, checked, p.actor);
+  if (!p.run) {
+    await takeOn(p, existing(work.data), { lasting: true });
+    return workWrite.updateWork(id, await checkControllerSpec(p, spec), p.actor);
+  }
+  const { data } = work;
+  // Saving over it: what the edit leaves out stays as it was saved.
+  const agentOptions =
+    spec.who.agentOptions ??
+    (spec.who.runtime === data.agentType ? (data.agentOptions ?? undefined) : undefined);
+  const saving: WorkSpec = {
+    ...spec,
+    // Merging is confirmed by a person in the web form's dialog alone.
+    autoMergeConfirmed: undefined,
+    who: { ...spec.who, agentOptions },
+    // An edit can't ask for controller access: the saved grant is put back below.
+    settings: { ...data.settings, ...spec.settings, controllerAccess: "off" },
+  };
+  await workWrite.checkSavedAutoMerge(saving, data, retargets(saving, data));
+  const checked = await checkControllerSpec(p, saving, {
+    runtime: data.agentType,
+    prompt: data.prompt,
+    repoUrl: data.repoUrl,
+    settings: data.settings,
+    podSecrets: data.podSecrets,
+    agentOptions: data.agentOptions,
+  });
+  checked.settings = {
+    ...checked.settings,
+    controllerAccess: data.settings?.controllerAccess ?? "off",
+  };
+  const undo = await takeOn(p, existing(data), { lasting: true, approved });
+  try {
+    return await workWrite.updateWork(id, checked, p.actor);
+  } catch (err) {
+    await undo();
+    throw err;
+  }
 }
+const retargets = (spec: WorkSpec, saved: definitions.WorkDefinition) =>
+  normalizeRepoUrl(spec.where.repoUrl ?? "") !== normalizeRepoUrl(saved.repoUrl ?? "") ||
+  (!!spec.where.repoBranch && spec.where.repoBranch !== saved.repoBranch);
+
+/** A definition as its team records it. */
+const existing = (d: definitions.WorkDefinition): ExistingWork => ({
+  id: d.id,
+  kind: d.kind,
+  name: d.name,
+  goal: d.prompt || d.name,
+  runtime: d.agentType,
+});
 
 export async function setControllerWorkEnabled(
   p: ControllerPrincipal,
   id: string,
   enabled: boolean,
+  approved = false,
 ) {
   const work = await getControllerWork(p, id);
-  requireChange(p, work.data);
+  await mayChange(p, work.data);
   if (work.kind !== "definition")
     throw new ControllerError(400, "Use this tool for recurring definitions");
+  if (enabled) await takeOn(p, existing(work.data), { lasting: true, approved });
   await definitions.updateDefinition(id, work.data.kind, { enabled });
   return { id, enabled };
 }
@@ -447,7 +496,7 @@ export async function runControllerWork(
   params?: Record<string, unknown>,
 ) {
   const work = await getControllerWork(p, id);
-  requireChange(p, work.data);
+  await mayChange(p, work.data);
   if (work.kind !== "definition")
     throw new ControllerError(
       400,
@@ -493,9 +542,22 @@ async function startRun(
   return { workId: id, runId: run.id, state: run.state };
 }
 
-export async function triggerTarget(p: ControllerPrincipal, id: string, write: boolean) {
+export async function triggerTarget(
+  p: ControllerPrincipal,
+  id: string,
+  write: boolean,
+  /** The change makes it run by itself, or run differently: it is taken on first. */
+  starts?: { approved: boolean },
+) {
   const work = await getControllerWork(p, id);
-  if (write) requireChange(p, work.data);
+  if (write) await mayChange(p, work.data);
+  if (starts && work.kind === "agent" && p.run && !p.run.sessionId && !(await memberFor([id])))
+    // Its turns are its own; another agent can write to it instead.
+    if (p.run.agentId !== id)
+      throw new ControllerError(
+        403,
+        "Only a person changes when someone else's agent wakes. Send it a message instead.",
+      );
   let targetType: TriggerTargetType;
   if (work.kind === "definition") targetType = definitions.TRIGGER_TARGET[work.data.kind];
   else if (work.kind === "agent") targetType = "persistent_agent";
@@ -507,6 +569,8 @@ export async function triggerTarget(p: ControllerPrincipal, id: string, write: b
       400,
       "Schedules attach to recurring definitions or persistent agents",
     );
+  if (starts && work.kind === "definition")
+    await takeOn(p, existing(work.data), { lasting: true, approved: starts.approved });
   return { targetType, targetId: id };
 }
 export async function listControllerTriggers(p: ControllerPrincipal, id: string) {
@@ -516,16 +580,20 @@ export async function listControllerTriggers(p: ControllerPrincipal, id: string)
 export async function setControllerSchedule(
   p: ControllerPrincipal,
   input: { id: string; triggerId?: string; cron: string; timezone: string; enabled: boolean },
+  approved = false,
 ) {
   const target = await triggerTarget(p, input.id, true);
   const config = { cronExpression: input.cron, timezone: input.timezone };
   const problem = triggers.validateTriggerConfig("schedule", config);
   if (problem) throw new ControllerError(400, problem);
-  if (input.triggerId) {
-    const existing = await triggers.getTriggerFor(target.targetType, input.id, input.triggerId);
-    if (!existing || existing.type !== "schedule")
-      throw new ControllerError(404, "Schedule not found");
-    const trigger = await triggers.updateTrigger(existing.id, { config, enabled: input.enabled });
+  const found = input.triggerId
+    ? await triggers.getTriggerFor(target.targetType, input.id, input.triggerId)
+    : null;
+  if (input.triggerId && found?.type !== "schedule")
+    throw new ControllerError(404, "Schedule not found");
+  if (input.enabled) await triggerTarget(p, input.id, true, { approved });
+  if (found) {
+    const trigger = await triggers.updateTrigger(found.id, { config, enabled: input.enabled });
     return { trigger: trigger && triggers.publicTrigger(trigger) };
   }
   return {

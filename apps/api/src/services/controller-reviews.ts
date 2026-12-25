@@ -7,14 +7,10 @@ import {
   type PrReviewFileComment,
 } from "@optio/shared";
 import { reviewControllerGrant, type ControllerPrincipal } from "./controller-auth.js";
-import {
-  ControllerError,
-  requireChange,
-  requireReviewWorkspace,
-  tenant,
-} from "./controller-access.js";
+import { ControllerError, requireReviewWorkspace, tenant } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { startMembers } from "./agent-teams.js";
+import { mayChange } from "./agent-team-reach.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
 import * as reviews from "./pr-review-service.js";
@@ -26,7 +22,7 @@ async function reviewTarget(p: ControllerPrincipal, id: string, write = false) {
   if (work.kind !== "review") throw new ControllerError(400, "Use a review id");
   if (write) {
     requireReviewWorkspace(p);
-    requireChange(p, work.data);
+    await mayChange(p, work.data);
   }
   return work.data;
 }
@@ -77,6 +73,35 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
     throw err;
   }
 }
+/** Another run of a review: it counts for the team of the agent that asked for it. */
+async function reviewAgain(p: ControllerPrincipal, id: string, goal: string, chat?: string) {
+  const user = p.actor.userId ?? undefined;
+  const run = async (runId?: string) => {
+    if (!chat) return (await reviews.reReview(id, user, runId)).run;
+    return reviews.postReviewChat({
+      prReviewId: id,
+      message: chat,
+      userId: user,
+      controllerGrant: user ? undefined : reviewControllerGrant(p),
+      runId,
+    });
+  };
+  if (!p.run) {
+    await run();
+    return;
+  }
+  const [started] = await startMembers(p, [
+    {
+      kind: "pr-review",
+      name: chat ? "Review follow-up" : "Another review",
+      role: "Reviewer",
+      goal,
+      lifetime: "finite",
+      create: async ({ id: runId }) => ({ runId: id, result: await run(runId) }),
+    },
+  ]);
+  if (!started.ok) throw started.error;
+}
 export async function updateControllerReview(
   p: ControllerPrincipal,
   id: string,
@@ -104,7 +129,10 @@ export async function controlControllerReview(
     const result = await reviews.submitReview(id, p.actor.userId ?? undefined);
     return { id, state: result.review.state, reviewUrl: result.reviewUrl };
   }
-  await reviews.setControlIntent(id, action);
+  if (action === "rereview" && ["reviewing", "queued"].includes(row.state))
+    throw new ControllerError(409, "This review is already running");
+  if (action === "rereview") await reviewAgain(p, id, `Review ${row.prUrl} again`);
+  else await reviews.setControlIntent(id, action);
   return { id, action, accepted: true };
 }
 export async function controllerReviewChat(
@@ -146,12 +174,7 @@ export async function sendControllerReviewMessage(
       403,
       "Review chat requires an authenticated workspace member or active organization run.",
     );
-  await reviews.postReviewChat({
-    prReviewId: id,
-    message,
-    userId: p.actor.userId ?? undefined,
-    controllerGrant,
-  });
+  await reviewAgain(p, id, message, message);
   return { id, accepted: true, href: `/reviews/${id}` };
 }
 export async function controllerPrStatus(p: ControllerPrincipal, id: string) {
@@ -166,7 +189,7 @@ export async function mergeControllerPr(
 ) {
   requireReviewWorkspace(p);
   const work = await getControllerWork(p, id);
-  requireChange(p, work.data);
+  await mayChange(p, work.data);
   const prUrl = work.kind === "review" || work.kind === "run" ? work.data.prUrl : null;
   if (!prUrl) throw new ControllerError(400, "This work has no pull request");
   // While the deployment's merge confirmation is on, a person merges; an

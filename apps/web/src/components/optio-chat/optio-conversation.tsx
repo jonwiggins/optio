@@ -20,6 +20,7 @@ import {
   ArrowUpRight,
   AlertCircle,
   Anchor,
+  MessagesSquare,
 } from "lucide-react";
 import { useOptioChatStore, type OptioConversationStore } from "@/hooks/use-optio-chat";
 import { useOptioConnection } from "@/hooks/use-optio-connection";
@@ -30,12 +31,6 @@ import { api } from "@/lib/api-client";
 import { QueuedMessages } from "@/components/queued-messages";
 import { TeamButton } from "@/components/agent-team";
 import { ChatMarkdown } from "./chat-markdown.js";
-
-const TURN_LABEL: Record<string, string> = {
-  team: "Reports from the agent team",
-  agent: "Message from another agent",
-  board: "Message board post",
-};
 
 const SUGGESTIONS = [
   {
@@ -56,6 +51,12 @@ const SUGGESTIONS = [
     prompt: "Look at my work and summarize what needs my attention.",
   },
 ];
+
+const RELAYED = {
+  board: { label: "Message board", note: "Not from you. Written on the message board." },
+  agent: { label: "Agent message", note: "Not from you. Sent by another agent." },
+  team: { label: "Team report", note: "Not from you. Reported by your agent team." },
+};
 
 export function OptioConversation({
   conversation,
@@ -360,15 +361,19 @@ export function OptioConversation({
           <div className="space-y-5" role="log" aria-label="Conversation">
             {messages.map((msg) => (
               <div key={msg.id} className={cn("min-w-0", msg.role === "user" && "ml-6")}>
-                {msg.role === "user" && msg.origin ? (
-                  <details className="-ml-6 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-text-muted">
-                    <summary className="cursor-pointer">
-                      {TURN_LABEL[msg.origin] ?? "Message that isn’t from you"}
-                    </summary>
-                    <p className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed">
+                {msg.relayedFrom ? (
+                  <section
+                    aria-label={RELAYED[msg.relayedFrom].label}
+                    className="rounded-xl border border-dashed border-border bg-bg-subtle/50 px-3.5 py-3"
+                  >
+                    <p className="mb-2 flex items-center gap-2 text-xs font-medium text-text-muted">
+                      <MessagesSquare aria-hidden className="h-3.5 w-3.5" />
+                      {RELAYED[msg.relayedFrom].note}
+                    </p>
+                    <p className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed text-text">
                       {msg.content}
                     </p>
-                  </details>
+                  </section>
                 ) : msg.role === "user" ? (
                   <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-border/60 bg-bg-card px-3.5 py-3 text-sm leading-relaxed text-text">
                     {msg.content}

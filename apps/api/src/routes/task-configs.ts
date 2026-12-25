@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { personTookOver } from "../services/agent-teams.js";
 import * as taskConfigService from "../services/task-config-service.js";
 import * as triggerService from "../services/trigger-service.js";
 import { validateRunLocation } from "../services/local-run-service.js";
@@ -393,6 +394,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
           ...autoMergeStamp(input, req.user?.id ?? null),
         });
         if (!taskConfig) return reply.status(404).send({ error: "Task config not found" });
+        await personTookOver([id]);
         void auditAutoMergeSetting(req, input, { type: "task_config", id }, existing);
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -550,7 +552,9 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task config not found" });
       }
       {
-        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit");
+        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit", [
+          req.params.id,
+        ]);
         if (changeErr) return reply.status(403).send({ error: changeErr });
       }
 
@@ -613,7 +617,9 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task config not found" });
       }
       {
-        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit");
+        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit", [
+          req.params.id,
+        ]);
         if (changeErr) return reply.status(403).send({ error: changeErr });
       }
 
@@ -727,7 +733,9 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task config not found" });
       }
       {
-        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
+        const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [
+          req.params.id,
+        ]);
         if (changeErr) return reply.status(403).send({ error: changeErr });
       }
 

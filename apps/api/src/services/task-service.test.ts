@@ -41,6 +41,9 @@ vi.mock("../db/schema.js", () => ({
   workRuns: { id: "id", execState: "exec_state", execPid: "exec_pid", lastPodId: "last_pod_id" },
 }));
 
+// The team check has its own tests against a real database (agent-team-limits.int.test.ts).
+vi.mock("./agent-teams.js", () => ({ admitRun: vi.fn().mockResolvedValue(null) }));
+
 vi.mock("./event-bus.js", () => ({ publishEvent: vi.fn() }));
 const mockEnsurePrimaryPrRow = vi.fn();
 vi.mock("./task-pr-service.js", async (importOriginal) => {

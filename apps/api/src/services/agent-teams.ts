@@ -9,11 +9,16 @@
  *   and a Stop that lands in between is seen by whoever is creating.
  * - Who started what comes from the run credential the server authenticated
  *   (`ControllerPrincipal.run`), never from a tool's arguments.
+ * - Creating is only half of it. Whatever makes work run (a trigger, a
+ *   schedule, a retry, a resume, a person's click) passes `admitRun` in the
+ *   transaction that writes the run, and `teamHold` before the run starts, so
+ *   a limit or a Stop holds for runs no tool asked for. A run's credential is
+ *   checked against its membership on every call (`standingOf`).
  * - Everything after that is idempotent: each step claims a row with a
  *   compare-and-swap, so any number of API instances may sweep at once.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, max, ne, or, sql } from "drizzle-orm";
 import {
   TEAM_MAX_EXPIRY_HOURS,
   parseIntEnv,
@@ -39,7 +44,7 @@ import { logger } from "../logger.js";
 import { ControllerError } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { startedByPerson } from "./turn-origin.js";
-import { childStates, endChild, type ChildState } from "./agent-team-children.js";
+import { childStates, endChild, runEnded, type ChildState } from "./agent-team-children.js";
 
 export type Team = typeof agentTeams.$inferSelect;
 export type Member = typeof agentTeamMembers.$inferSelect;
@@ -59,6 +64,15 @@ const TEAM_IDLE_RESET_MS = 24 * 60 * 60_000;
 
 export const isOpen = (m: Pick<Member, "endedAt">) => !m.endedAt;
 const openMember = isNull(agentTeamMembers.endedAt);
+/** Holds from here clear by this prefix, like a budget's (usage-budget-service.ts). */
+const TEAM_HOLD_PREFIX = "Agent team:";
+/** Kinds that start runs by themselves; each run is recorded as well. */
+const DEFINITIONS: TeamChildKind[] = ["standalone", "repo-blueprint", "local-blueprint"];
+/**
+ * Out of its team for good and a person's own work again: let go with a
+ * person's approval, or taken over by a person after it ended.
+ */
+const independent = (m: Member) => !!m.endedAt && !!m.approvedAt;
 
 // ── Who is asking ───────────────────────────────────────────────────────────
 
@@ -72,12 +86,21 @@ export interface TeamCaller {
   since: Date;
   /** A session turn that a person started. */
   byPerson: boolean;
+  /** When somebody last asked for work: the person's latest message, or what woke an agent. */
+  askedAt: Date;
   /** What a person (or, for a run, its prompt) asked for, word for word. */
   request: string;
 }
 
-/** The membership of a conversation, agent or run; a run also belongs to its definition's. */
-export async function memberFor(ids: (string | null | undefined)[]): Promise<Member | null> {
+/**
+ * The membership of a conversation, agent or run; a run also belongs to its
+ * definition's. Null for work that has become a person's own again, unless
+ * `past` asks for the record anyway.
+ */
+export async function memberFor(
+  ids: (string | null | undefined)[],
+  { past = false } = {},
+): Promise<Member | null> {
   const wanted = ids.filter((id): id is string => !!id);
   if (!wanted.length) return null;
   const rows = await db
@@ -88,56 +111,109 @@ export async function memberFor(ids: (string | null | undefined)[]): Promise<Mem
     Math.min(
       ...[m.childId, m.runId].map((id) => (id && wanted.includes(id) ? wanted.indexOf(id) : 99)),
     );
-  return rows.sort((a, b) => rank(a) - rank(b) || +b.createdAt - +a.createdAt)[0] ?? null;
+  const [found] = rows.sort((a, b) => rank(a) - rank(b) || +b.createdAt - +a.createdAt);
+  return found && (past || !independent(found)) ? found : null;
 }
 
-/** The membership behind a controller grant's run, if it still counts. */
-export async function openMemberForRun(
-  kind: "work-run" | "turn" | "session-turn",
-  id: string,
-): Promise<Member | null> {
-  let ids: (string | null)[] = [id];
+type GrantKind = "work-run" | "turn" | "session-turn";
+
+/** The membership behind a controller grant's run. */
+async function memberForGrant(kind: GrantKind, id: string): Promise<Member | null> {
   if (kind === "turn") {
     const [turn] = await db
       .select({ agentId: persistentAgentTurns.agentId })
       .from(persistentAgentTurns)
       .where(eq(persistentAgentTurns.id, id));
-    ids = [turn?.agentId ?? null];
-  } else if (kind === "session-turn") {
+    return memberFor([turn?.agentId]);
+  }
+  if (kind === "session-turn") {
     const [turn] = await db
       .select({ sessionId: sessionChatTurns.sessionId })
       .from(sessionChatTurns)
       .where(eq(sessionChatTurns.id, id));
-    ids = [turn?.sessionId ?? null];
-  } else {
-    const [run] = await db
-      .select({ workId: workRuns.workId })
-      .from(workRuns)
-      .where(eq(workRuns.id, id));
-    ids = [id, run?.workId ?? null];
+    return memberFor([turn?.sessionId]);
   }
-  const member = await memberFor(ids);
+  const [run] = await db
+    .select({ workId: workRuns.workId, parentTaskId: workRuns.parentTaskId })
+    .from(workRuns)
+    .where(eq(workRuns.id, id));
+  return memberFor([id, run?.workId, run?.parentTaskId]);
+}
+
+/** The same, if it is still open. */
+export async function openMemberForRun(kind: GrantKind, id: string): Promise<Member | null> {
+  const member = await memberForGrant(kind, id);
   return member && isOpen(member) ? member : null;
+}
+
+/**
+ * What a run's credential is good for, looked up on every call:
+ * - `none`: no agent started it, so its own access applies.
+ * - `active`: a working member.
+ * - `finishing`: being ended, or past its time. It can say its last word.
+ * - `released`: left its team without a person's approval. It may look, not act.
+ * - `over`: its part has ended.
+ */
+export async function standingOf(
+  kind: GrantKind,
+  id: string,
+): Promise<{
+  standing: "none" | "active" | "finishing" | "released" | "over";
+  member: Member | null;
+}> {
+  const member = await memberForGrant(kind, id);
+  if (!member) return { standing: "none", member };
+  if (!isOpen(member))
+    return { standing: member.status === "released" ? "released" : "over", member };
+  return { standing: refusalOf(member) ? "finishing" : "active", member };
+}
+
+/** Why an open member may run nothing more, whoever asks. */
+function refusalOf(m: Member): string | null {
+  if (m.endReason === "done") return "it reported that it is done";
+  // A Stop marks every open member in one transaction, so its own row says it.
+  if (m.status === "stopping" || m.endReason) return "it was stopped";
+  if (m.expiresAt <= new Date()) return "its time ran out";
+  return null;
 }
 
 export async function callerOf(p: ControllerPrincipal): Promise<TeamCaller | null> {
   const run = p.run;
   if (!run) return null;
   if (run.sessionId) {
-    const [turn] = await db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, run.id));
+    const [[turn], [asked]] = await Promise.all([
+      db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, run.id)),
+      db
+        .select({ at: max(sessionChatTurns.startedAt) })
+        .from(sessionChatTurns)
+        .where(
+          and(eq(sessionChatTurns.sessionId, run.sessionId), eq(sessionChatTurns.origin, "person")),
+        ),
+    ]);
     return {
       kind: "session",
       id: run.sessionId,
       member: await memberFor([run.sessionId]),
       since: turn?.startedAt ?? new Date(0),
       byPerson: startedByPerson(turn?.origin),
+      askedAt: asked?.at ?? new Date(0),
       request: await sessionRequest(run.sessionId),
     };
   }
   if (run.agentId) {
-    const [[turn], [agent]] = await Promise.all([
+    const [[turn], [agent], [asked]] = await Promise.all([
       db.select().from(persistentAgentTurns).where(eq(persistentAgentTurns.id, run.id)),
       db.select().from(persistentAgents).where(eq(persistentAgents.id, run.agentId)),
+      db
+        .select({ at: max(persistentAgentTurns.startedAt) })
+        .from(persistentAgentTurns)
+        .where(
+          and(
+            eq(persistentAgentTurns.agentId, run.agentId),
+            // Its team's reports arrive as an agent's message: nobody asked.
+            ne(persistentAgentTurns.wakeSource, "agent"),
+          ),
+        ),
     ]);
     return {
       kind: "agent",
@@ -145,16 +221,19 @@ export async function callerOf(p: ControllerPrincipal): Promise<TeamCaller | nul
       member: await memberFor([run.agentId]),
       since: turn?.startedAt ?? turn?.createdAt ?? new Date(0),
       byPerson: false,
+      askedAt: asked?.at ?? new Date(0),
       request: (agent?.initialPrompt ?? "").slice(0, REQUEST_MAX_CHARS),
     };
   }
   const [row] = await db.select().from(workRuns).where(eq(workRuns.id, run.id));
+  const since = row?.startedAt ?? row?.createdAt ?? new Date(0);
   return {
     kind: "run",
     id: run.id,
-    member: await memberFor([run.id, row?.workId]),
-    since: row?.startedAt ?? row?.createdAt ?? new Date(0),
+    member: await memberFor([run.id, row?.workId, row?.parentTaskId]),
+    since,
     byPerson: false,
+    askedAt: since,
     request: (row?.prompt ?? "").slice(0, REQUEST_MAX_CHARS),
   };
 }
@@ -205,44 +284,205 @@ export interface TeamSpend {
   unpriced: number;
 }
 
+/** Usage a member's work caused while it belonged to the team. */
+export const memberUsage = sql`(l.work_id = m.child_id OR l.source_id = m.child_id OR l.source_id = m.run_id)
+  AND l.occurred_at >= m.created_at
+  AND l.occurred_at <= COALESCE(
+    CASE WHEN m.status = 'released' THEN m.ended_at WHEN m.ended_at IS NOT NULL THEN m.approved_at END,
+    'infinity')`;
+
+/** No person started it, so nobody would raise a total it had reached. */
+const rolling = (team: Pick<Team, "rootKind">) => team.rootKind !== "session";
+
 /**
- * What a team has cost, from the usage ledger: its members' work (and the
- * runs it started), plus the coordinator's own turns that its members'
- * reports started.
+ * What counts towards a team's limit, from the usage ledger: its members'
+ * work (and the runs it started), plus the coordinator's own turns that its
+ * members' reports started. For a team a person's conversation leads that is
+ * everything so far; for one led by an agent or a run on its own, the last
+ * 24 hours, so a long-lived dispatcher slows down instead of stopping for good.
  */
 export async function teamSpend(teamId: string, tx: Pick<Tx, "execute"> = db): Promise<TeamSpend> {
   const [row] = await tx.execute<{ usd: string | null; unpriced: string }>(sql`
     SELECT SUM(l.cost_usd) AS usd, COUNT(*) FILTER (WHERE l.cost_usd IS NULL) AS unpriced
     FROM usage_ledger l
     WHERE l.id IN (
-      SELECT x.id FROM agent_team_members m JOIN usage_ledger x
-        ON (x.work_id = m.child_id OR x.source_id = m.child_id OR x.source_id = m.run_id)
-        WHERE m.team_id = ${teamId}::uuid AND x.occurred_at >= m.created_at
+      SELECT l.id FROM agent_team_members m JOIN usage_ledger l ON ${memberUsage}
+        WHERE m.team_id = ${teamId}::uuid
       UNION
-      SELECT x.id FROM agent_teams t
+      SELECT l.id FROM agent_teams t
         JOIN session_chat_turns c ON c.session_id = t.root_id AND c.origin = 'team' AND c.started_at >= t.created_at
-        JOIN usage_ledger x ON x.source_id = c.id
+        JOIN usage_ledger l ON l.source_id = c.id
         WHERE t.id = ${teamId}::uuid
-    )`);
+    ) AND ((SELECT root_kind FROM agent_teams WHERE id = ${teamId}::uuid) = 'session'
+      OR l.occurred_at > now() - interval '24 hours')`);
   return { usd: Number(row?.usd ?? 0), unpriced: Number(row?.unpriced ?? 0) };
 }
 
 export const spendText = (s: TeamSpend) =>
   `$${s.usd.toFixed(2)}${s.unpriced ? ` at least; ${s.unpriced} usage record${s.unpriced === 1 ? " has" : "s have"} no known price` : ""}`;
 
-/**
- * Why a member's next run or turn has to wait: its team has spent its limit.
- * The wording matches usage-budget-service's holds, which clear by prefix.
- */
-export async function teamSpendHold(ids: (string | null | undefined)[]): Promise<string | null> {
-  const member = await memberFor(ids);
-  if (!member || !isOpen(member)) return null;
-  const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, member.teamId));
-  if (!team) return null;
-  const [limits, spend] = await Promise.all([teamLimits(team.workspaceId), teamSpend(team.id)]);
-  return spend.usd >= limits.teamMaxSpendUsd
-    ? `Usage budget reached: this agent team has spent ${spendText(spend)} of its $${limits.teamMaxSpendUsd} limit. A workspace admin can raise it in Settings.`
+const overLimit = (team: Team, spend: TeamSpend, limits: TeamLimitSettings) =>
+  spend.usd >= limits.teamMaxSpendUsd
+    ? `agent team has spent ${spendText(spend)} of its $${limits.teamMaxSpendUsd} limit${rolling(team) ? " for 24 hours" : ""}.`
     : null;
+
+/** Open members that take a place. A definition with runs under way is counted by its runs. */
+export async function working(tx: Pick<Tx, "execute">, teamId: string): Promise<number> {
+  const [row] = await tx.execute<{ n: number }>(sql`
+    SELECT COUNT(*)::int AS n FROM agent_team_members m
+    WHERE m.team_id = ${teamId}::uuid AND m.ended_at IS NULL
+      AND NOT (m.child_kind IN ('standalone', 'repo-blueprint', 'local-blueprint') AND m.run_id IS NULL
+        AND (m.taken_on OR EXISTS (SELECT 1 FROM agent_team_members r
+          WHERE r.parent_member_id = m.id AND r.child_kind = 'run' AND r.ended_at IS NULL)))`);
+  return row.n;
+}
+const fullTeam = (active: number, count: number, limit: number) =>
+  `This team has ${active} of ${limit} members working, so ${count} more can't start. Stop or wait for some, or ask a workspace admin to raise the limit.`;
+
+async function lockedTeam(tx: Tx, teamId: string): Promise<Team> {
+  const [team] = await tx.select().from(agentTeams).where(eq(agentTeams.id, teamId)).for("update");
+  return team;
+}
+const reload = async (tx: Tx, id: string): Promise<Member> =>
+  (await tx.select().from(agentTeamMembers).where(eq(agentTeamMembers.id, id)))[0];
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+
+/**
+ * The check every run passes as it is created, whatever started it. Null when
+ * no agent's team has anything to do with it. Otherwise call the result inside
+ * the transaction that writes the run: it takes the team's lock, checks that
+ * the member still counts, its time, the team's spend and its places, and
+ * records a run that a definition of the team started as a member of its own.
+ */
+export async function admitRun(run: {
+  id: string;
+  workId?: string | null;
+}): Promise<((tx: Tx) => Promise<void>) | null> {
+  const found = await memberFor([run.id, run.workId]);
+  if (!found) return null;
+  const [owner] = await db.select().from(agentTeams).where(eq(agentTeams.id, found.teamId));
+  // Read first: a query of its own inside the transaction could wait on the pool forever.
+  const limits = await teamLimits(owner.workspaceId);
+  return async (tx) => {
+    const team = await lockedTeam(tx, found.teamId);
+    const m = await reload(tx, found.id);
+    if (!m || independent(m) || m.status === "released") return;
+    const why = isOpen(m) ? refusalOf(m) : "its part in the team has ended";
+    if (why)
+      throw new ControllerError(
+        409,
+        `${m.name} can't run: ${why}. A person can take it over in Optio by switching it on or running it again.`,
+      );
+    const spent = overLimit(team, await teamSpend(team.id, tx), limits);
+    if (spent) throw new ControllerError(409, `This ${spent} Nothing new can start.`);
+    if (m.childId === run.id || m.runId === run.id) return;
+    await tx.insert(agentTeamMembers).values({
+      teamId: team.id,
+      parentMemberId: m.id,
+      parentKind: m.parentKind,
+      parentId: m.parentId,
+      childKind: "run",
+      childId: run.id,
+      name: m.name,
+      role: m.role,
+      goal: m.goal,
+      acceptance: m.acceptance,
+      runtime: m.runtime,
+      depth: m.depth,
+      // What the person keeps isn't cut short when the team ends, and neither are its runs.
+      lifetime: m.lifetime === "kept" ? "kept" : "finite",
+      approvedAt: m.approvedAt,
+      takenOn: m.takenOn,
+      status: "active",
+      startedAt: new Date(),
+      expiresAt: m.expiresAt,
+    });
+    const active = await working(tx, team.id);
+    if (active > limits.teamMaxMembers)
+      throw new ControllerError(409, fullTeam(active - 1, 1, limits.teamMaxMembers));
+  };
+}
+
+/**
+ * Why a run or turn that is about to start has to wait; asked by every worker
+ * before it claims one. A member that had finished and is started again (its
+ * pull request needs work) goes back into the team here, if there is room.
+ */
+export async function teamHold(ids: (string | null | undefined)[]): Promise<string | null> {
+  const found = await memberFor(ids);
+  if (!found || found.status === "released") return null;
+  // Its row names one review run; a person asking for another starts their own.
+  if (!isOpen(found) && found.childKind === "pr-review") return null;
+  const [owner] = await db.select().from(agentTeams).where(eq(agentTeams.id, found.teamId));
+  const limits = await teamLimits(owner.workspaceId);
+  return db.transaction(async (tx) => {
+    const team = await lockedTeam(tx, found.teamId);
+    const m = await reload(tx, found.id);
+    if (!m || independent(m)) return null;
+    const again = !isOpen(m);
+    const why = !again
+      ? refusalOf(m)
+      : m.status === "stopped"
+        ? "it was stopped"
+        : m.status === "expired" || m.expiresAt <= new Date()
+          ? "its time ran out"
+          : null;
+    if (why)
+      return `${TEAM_HOLD_PREFIX} an agent started this work and ${why}. A person can take it over by running it again.`;
+    const spent = overLimit(team, await teamSpend(team.id, tx), limits);
+    if (spent)
+      return `Usage budget reached: this ${spent} A workspace admin can raise it in Settings.`;
+    if (!again) return null;
+    const active = await working(tx, team.id);
+    if (active + 1 > limits.teamMaxMembers)
+      return `${TEAM_HOLD_PREFIX} all ${limits.teamMaxMembers} places are taken. It starts when one is free.`;
+    await tx
+      .update(agentTeamMembers)
+      .set({ status: "active", endReason: null, endedAt: null, endingUntil: null })
+      .where(eq(agentTeamMembers.id, m.id));
+    return null;
+  });
+}
+
+/** The same for a turn of a conversation. Its person writing to one that has ended takes it over. */
+export async function sessionTeamHold(sessionId: string, origin: string): Promise<string | null> {
+  if (startedByPerson(origin)) await personTookOver([sessionId]);
+  return teamHold([sessionId]);
+}
+
+/**
+ * A person ran, switched on or saved this work themselves. Work whose part in
+ * a team has ended is theirs from here on; work the team keeps for them now
+ * has their approval.
+ */
+export async function personTookOver(ids: string[]): Promise<void> {
+  await db
+    .update(agentTeamMembers)
+    .set({ approvedAt: new Date() })
+    .where(
+      and(
+        or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)),
+        isNull(agentTeamMembers.approvedAt),
+        or(
+          isNotNull(agentTeamMembers.endedAt),
+          and(
+            inArray(agentTeamMembers.lifetime, ["kept", "scheduled"]),
+            eq(agentTeamMembers.status, "active"),
+          ),
+        ),
+      ),
+    );
+  await db
+    .update(agentTeamMembers)
+    .set({ lifetime: "kept" })
+    .where(
+      and(
+        inArray(agentTeamMembers.childId, ids),
+        eq(agentTeamMembers.lifetime, "scheduled"),
+        openMember,
+      ),
+    );
 }
 
 // ── Admission ───────────────────────────────────────────────────────────────
@@ -256,6 +496,8 @@ export interface NewMember {
   runtime?: string | null;
   lifetime: TeamMemberLifetime;
   expiresInHours?: number;
+  /** A person approved it as something that goes on by itself. */
+  approved?: boolean;
   /** Creates the work under the ids the record already names. */
   create: (ids: {
     id: string;
@@ -303,8 +545,8 @@ async function lockTeam(
     return team;
   };
   const team = await open();
-  // A stopped team stays the one a turn from before the Stop has to answer to.
-  if (!renew || (team.stopRequestedAt && caller.since <= team.stopRequestedAt)) return team;
+  // A stopped team is the one to answer to until somebody asks for more.
+  if (!renew || stoppedFor(team, caller)) return team;
   // A finished team gives way to a new one, with its own budget, only when a
   // person asks for more, or when an agent on its own has let a day pass.
   // Its own report turns never reset what it may spend.
@@ -318,6 +560,12 @@ async function lockTeam(
   await tx.update(agentTeams).set({ closedAt: new Date() }).where(eq(agentTeams.id, team.id));
   return open();
 }
+
+const NEEDS_LEAD =
+  "Starting agents needs the person's approval, which only the conversation at the top of the team can ask for. Ask your coordinator with optio_report.";
+
+const stoppedFor = (team: Team, caller: TeamCaller) =>
+  !!team.stopRequestedAt && caller.askedAt <= team.stopRequestedAt;
 
 interface Rules {
   limits: TeamLimitSettings;
@@ -341,10 +589,10 @@ async function admit(
   count: number,
   { limits, confirms }: Rules,
 ) {
-  if (team.stopRequestedAt && caller.since <= team.stopRequestedAt)
+  if (!caller.member && stoppedFor(team, caller))
     throw new ControllerError(
       409,
-      "This team was stopped. Nothing new starts until you are asked again.",
+      "This team was stopped. Nothing new starts until the person asks again.",
     );
   let parent: Member | null = null;
   if (caller.member) {
@@ -352,18 +600,12 @@ async function admit(
       .select()
       .from(agentTeamMembers)
       .where(eq(agentTeamMembers.id, caller.member.id));
-    if (!parent || parent.endedAt || parent.endReason)
+    if (!parent || parent.endedAt || refusalOf(parent))
       throw new ControllerError(
         409,
-        "You have finished or been stopped, so you can't start more work.",
+        "You have finished, been stopped or run out of time, so you can't start more work.",
       );
-    if (parent.expiresAt <= new Date())
-      throw new ControllerError(409, "Your time is up, so you can't start more work.");
-    if (confirms)
-      throw new ControllerError(
-        403,
-        "Starting agents needs the person's approval, which only the conversation at the top of the team can ask for. Ask your coordinator with optio_report.",
-      );
+    if (confirms) throw new ControllerError(403, NEEDS_LEAD);
   }
   const depth = (parent?.depth ?? 0) + 1;
   if (depth > limits.teamMaxDepth)
@@ -371,21 +613,12 @@ async function admit(
       409,
       `This team may be ${limits.teamMaxDepth} level${limits.teamMaxDepth === 1 ? "" : "s"} deep, so you can't start agents of your own. Ask your coordinator.`,
     );
-  const [{ active }] = await tx
-    .select({ active: sql<number>`COUNT(*)::int` })
-    .from(agentTeamMembers)
-    .where(and(eq(agentTeamMembers.teamId, team.id), openMember));
-  if (active + count > limits.teamMaxMembers)
-    throw new ControllerError(
-      409,
-      `This team has ${active} of ${limits.teamMaxMembers} members working, so ${count} more can't start. Stop or wait for some, or ask a workspace admin to raise the limit.`,
-    );
+  const active = await working(tx, team.id);
+  if (count && active + count > limits.teamMaxMembers)
+    throw new ControllerError(409, fullTeam(active, count, limits.teamMaxMembers));
   const spend = await teamSpend(team.id, tx);
-  if (spend.usd >= limits.teamMaxSpendUsd)
-    throw new ControllerError(
-      409,
-      `This team has spent ${spendText(spend)} of its $${limits.teamMaxSpendUsd} limit. Nothing new can start.`,
-    );
+  const spent = overLimit(team, spend, limits);
+  if (spent) throw new ControllerError(409, `This ${spent} Nothing new can start.`);
   return { parent, depth, active, spend };
 }
 
@@ -487,6 +720,7 @@ export async function startMembers(
             runtime: w.runtime ?? null,
             depth,
             lifetime: w.lifetime,
+            approvedAt: w.approved ? new Date() : null,
             // Nobody outlives whoever started them.
             expiresAt: parent && parent.expiresAt < expiresAt ? parent.expiresAt : expiresAt,
           };
@@ -542,6 +776,16 @@ async function create(member: Member, wanted: NewMember): Promise<Started> {
     }
     return { ok: true, member: active, result: made.result };
   } catch (error) {
+    // Stopped while it was being created, before its run existed.
+    const [stopping] = await db
+      .update(agentTeamMembers)
+      .set({ startedAt: new Date() })
+      .where(and(eq(agentTeamMembers.id, member.id), eq(agentTeamMembers.status, "stopping")))
+      .returning();
+    if (stopping) {
+      await endMember(member.id);
+      return { ok: false, member: stopping, error };
+    }
     const known = error instanceof ControllerError || (error as { status?: number })?.status;
     await finalize(
       member.id,
@@ -569,39 +813,129 @@ async function rename(member: Member, childId: string, runId: string | null) {
   }
 }
 
-/** Running a finished member again needs the same room in the team as a new one. */
-export async function readmit(p: ControllerPrincipal, workId: string): Promise<void> {
+/** Work that exists already, about to be changed or run again by an agent. */
+export interface ExistingWork {
+  id: string;
+  kind: TeamChildKind;
+  name: string;
+  goal: string;
+  runtime?: string | null;
+}
+
+/**
+ * Puts existing work under the agent that is about to run it again (`lasting:
+ * false`) or change what it will do by itself (`lasting: true`), so what that
+ * causes counts for its team. A finished member needs the same room as a new
+ * one. A conversation changing its person's own work does it for them, and
+ * was approved where that matters (controller-mcp.ts), so nothing is recorded.
+ * Returns how to undo a new record, for a change that is then refused.
+ */
+export async function takeOn(
+  p: ControllerPrincipal,
+  work: ExistingWork,
+  { lasting, approved = false }: { lasting: boolean; approved?: boolean },
+): Promise<() => Promise<void>> {
+  const nothing = async () => {};
   const caller = await callerOf(p);
-  if (!caller) return;
-  const found = await memberFor([workId]);
-  if (!found || isOpen(found)) return;
-  await checkAdmission(p, caller, 1);
+  // A person's own token.
+  if (!caller) return personTookOver([work.id]).then(() => nothing);
+  const known = await memberFor([work.id]);
+  if (!known && caller.kind === "session" && lasting) return nothing;
+  if (known && !isOpen(known) && known.status === "released" && lasting && approved)
+    return personTookOver([work.id]).then(() => nothing);
+  const past = await memberFor([work.id], { past: true });
+  if (!known || !isOpen(known)) await checkAdmission(p, caller, 0);
   const rules = await rulesFor(p, caller);
-  await db.transaction(async (tx) => {
-    const team = await lockTeam(tx, p, caller, false);
-    await admit(tx, caller, team, 1, rules);
-    await tx
-      .update(agentTeamMembers)
-      .set({
-        // Whoever starts it again is the one it now answers to.
-        ...(team.id === found.teamId
-          ? {}
-          : {
-              teamId: team.id,
-              parentMemberId: caller.member?.id ?? null,
-              parentKind: caller.kind,
-              parentId: caller.id,
-              depth: (caller.member?.depth ?? 0) + 1,
-              createdAt: new Date(),
-            }),
-        status: "active",
-        endReason: null,
-        endedAt: null,
-        endingUntil: null,
-        startedAt: new Date(),
-        expiresAt: new Date(Date.now() + rules.limits.teamDefaultExpiryHours * 3_600_000),
+  if (rules.confirms) throw new ControllerError(403, NEEDS_LEAD);
+  // Only what the person's conversation leads outlives the team.
+  const lifetime: TeamMemberLifetime = !lasting
+    ? "finite"
+    : caller.kind === "session" || !known
+      ? "kept"
+      : "scheduled";
+  return db.transaction(async (tx) => {
+    if (known && isOpen(known)) {
+      await lockedTeam(tx, known.teamId);
+      const m = await reload(tx, known.id);
+      const why = isOpen(m) ? refusalOf(m) : "its part in the team has ended";
+      if (why) throw new ControllerError(409, `${m.name} can't be changed now: ${why}.`);
+      if (!lasting) return nothing;
+      if (m.lifetime === "finite" && DEFINITIONS.includes(m.childKind)) {
+        // Its first run becomes one of many, each with a record of its own.
+        if (m.runId)
+          await tx.insert(agentTeamMembers).values({
+            ...m,
+            id: randomUUID(),
+            parentMemberId: m.id,
+            childKind: "run",
+            childId: m.runId,
+            runId: null,
+          });
+        await tx
+          .update(agentTeamMembers)
+          .set({ lifetime, runId: null, approvedAt: approved ? new Date() : null })
+          .where(eq(agentTeamMembers.id, m.id));
+      } else if (approved)
+        await tx
+          .update(agentTeamMembers)
+          .set({ lifetime, approvedAt: new Date() })
+          .where(eq(agentTeamMembers.id, m.id));
+      return nothing;
+    }
+    const team = await lockTeam(tx, p, caller, !known);
+    // Changing a definition takes no place; its runs do.
+    await admit(tx, caller, team, lasting ? 0 : 1, rules);
+    if (known?.stoppedByPerson && caller.askedAt <= known.endedAt!)
+      throw new ControllerError(
+        409,
+        "A person stopped this. It can't run again until they ask for it.",
+      );
+    const parent = caller.member;
+    const until = new Date(Date.now() + rules.limits.teamDefaultExpiryHours * 3_600_000);
+    const values = {
+      // Whoever starts it again is the one it now answers to.
+      teamId: team.id,
+      parentMemberId: parent?.id ?? null,
+      parentKind: caller.kind,
+      parentId: caller.id,
+      depth: (parent?.depth ?? 0) + 1,
+      lifetime,
+      status: "active" as const,
+      endReason: null,
+      endedAt: null,
+      endingUntil: null,
+      stoppedByPerson: false,
+      approvedAt: approved ? new Date() : null,
+      startedAt: new Date(),
+      ...(past?.teamId === team.id ? {} : { createdAt: new Date() }),
+      // Nobody outlives whoever started them.
+      expiresAt: parent && parent.expiresAt < until ? parent.expiresAt : until,
+      ...(lasting ? { runId: null } : {}),
+    };
+    if (past) {
+      await tx
+        .update(agentTeamMembers)
+        .set({ ...values, takenOn: past.takenOn || !known })
+        .where(eq(agentTeamMembers.id, past.id));
+      return async () => {
+        await db.update(agentTeamMembers).set(past).where(eq(agentTeamMembers.id, past.id));
+      };
+    }
+    const [made] = await tx
+      .insert(agentTeamMembers)
+      .values({
+        ...values,
+        childKind: work.kind,
+        childId: work.id,
+        name: work.name.slice(0, 200),
+        goal: work.goal.slice(0, REQUEST_MAX_CHARS),
+        runtime: work.runtime ?? null,
+        takenOn: true,
       })
-      .where(and(eq(agentTeamMembers.id, found.id), sql`${agentTeamMembers.endedAt} IS NOT NULL`));
+      .returning({ id: agentTeamMembers.id });
+    return async () => {
+      await db.delete(agentTeamMembers).where(eq(agentTeamMembers.id, made.id));
+    };
   });
 }
 
@@ -639,11 +973,19 @@ export async function reportFrom(
       .select()
       .from(agentTeamMembers)
       .where(eq(agentTeamMembers.id, memberId));
-    if (!member || member.endedAt || member.endReason)
+    if (!member || member.endedAt || member.endReason === "done")
       throw new ControllerError(
         409,
         "Your part in this team has ended, so there is nobody to report to.",
       );
+    if (member.endReason) {
+      // Being ended: its last word goes out with the record of that.
+      await tx
+        .update(agentTeamMembers)
+        .set({ result: clip(body) })
+        .where(eq(agentTeamMembers.id, memberId));
+      return { note: "You are being stopped. This was saved as your last report; finish now." };
+    }
     const [{ sent }] = await tx
       .select({ sent: sql<number>`COUNT(*)::int` })
       .from(agentTeamReports)
@@ -694,7 +1036,13 @@ async function finalize(
     await tx.select().from(agentTeams).where(eq(agentTeams.id, found.teamId)).for("update");
     const [member] = await tx
       .update(agentTeamMembers)
-      .set({ status, endedAt: new Date(), ...(text ? { result: clip(text) } : {}) })
+      .set({
+        status,
+        endedAt: new Date(),
+        // Approval is for work that is let go, not for work that was ended.
+        ...(status === "released" ? {} : { approvedAt: null }),
+        ...(text ? { result: clip(text) } : {}),
+      })
       .where(and(eq(agentTeamMembers.id, memberId), openMember))
       .returning();
     if (!member) return false;
@@ -796,10 +1144,10 @@ async function endMember(memberId: string): Promise<boolean> {
         { wakes: false },
       );
     }
-    // An archived agent still has its pod, and maybe code in it, to look at.
-    if (state.ended && claimed.childKind !== "persistent-agent")
-      return finalize(claimed.id, state.ended, outcome(claimed, state));
-    const { finished, note } = await endChild(claimed, reason);
+    // It finished first. An archived agent still has its pod, and maybe code in it, to look at.
+    if (state.ended === "done" && claimed.childKind !== "persistent-agent")
+      return finalize(claimed.id, "done", outcome(claimed, state));
+    const { finished, note } = await endChild(claimed);
     if (!finished) return false;
     const status: EndStatus =
       reason === "done" ? "done" : reason === "expired" ? "expired" : "stopped";
@@ -811,7 +1159,12 @@ async function endMember(memberId: string): Promise<boolean> {
           : reason === "stopped"
             ? "It was stopped."
             : null;
-    const text = [why, claimed.result, note].filter(Boolean).join("\n") || null;
+    // It may have said its last word while it was being ended.
+    const [now] = await db
+      .select({ result: agentTeamMembers.result })
+      .from(agentTeamMembers)
+      .where(eq(agentTeamMembers.id, claimed.id));
+    const text = [why, now?.result, note].filter(Boolean).join("\n") || null;
     return finalize(claimed.id, status, text, { wakes: reason === "done" || reason === "expired" });
   } finally {
     await db
@@ -877,7 +1230,18 @@ export async function stopTeam(
         .where(eq(agentTeams.id, teamId));
     const all = await tx.select().from(agentTeamMembers).where(eq(agentTeamMembers.teamId, teamId));
     const chosen = opts.memberId ? withDescendants(all, opts.memberId) : all;
-    return markStopping(tx, chosen.filter(isOpen), "stopped");
+    const stopping = await markStopping(tx, chosen.filter(isOpen), "stopped");
+    if (opts.byPerson && stopping.length)
+      await tx
+        .update(agentTeamMembers)
+        .set({ stoppedByPerson: true })
+        .where(
+          inArray(
+            agentTeamMembers.id,
+            stopping.map((m) => m.id),
+          ),
+        );
+    return stopping;
   });
   await endAll(marked);
   return { stopping: marked.map((m) => m.id) };
@@ -901,17 +1265,15 @@ async function rootEnded(team: Team): Promise<boolean> {
       .where(eq(persistentAgents.id, team.rootId));
     return !a || a.state === "archived";
   }
-  const [r] = await db
-    .select({ state: workRuns.state })
-    .from(workRuns)
-    .where(eq(workRuns.id, team.rootId));
-  return !r || ["completed", "failed", "cancelled", "pr_opened"].includes(r.state);
+  // The same rule as a member's: a run with a retry coming, or following its PR, isn't over.
+  return (await runEnded(team.rootId)) !== null;
 }
 
 /** One team's turn of the sweep. Any instance may do it, at the same time as any other. */
 export async function sweepTeam(teamId: string): Promise<void> {
   const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, teamId));
   if (!team) return;
+  await db.update(agentTeams).set({ sweptAt: new Date() }).where(eq(agentTeams.id, teamId));
   await settleTeam(teamId);
   const over = await rootEnded(team);
   const open = await db
@@ -922,7 +1284,11 @@ export async function sweepTeam(teamId: string): Promise<void> {
   const now = new Date();
   // Work the person asked for outlives the team; it just stops being part of it.
   for (const m of open)
-    if (m.lifetime === "kept" && m.status === "active" && (over || m.expiresAt <= now))
+    if (
+      m.lifetime === "kept" &&
+      m.status === "active" &&
+      ((over && !m.takenOn) || m.expiresAt <= now)
+    )
       await finalize(m.id, "released", null);
 
   const reported = open.filter((m) => m.status === "active" && m.endReason === "done");
@@ -977,13 +1343,17 @@ export async function sweepTeam(teamId: string): Promise<void> {
   await deliverReports(teamId);
 }
 
-/** Teams with anything left to do: a member still open, or a report not handed over. */
+/**
+ * Teams with anything left to do: a member still open, or a report worth a
+ * turn that wasn't handed over. The one looked at longest ago goes first, so
+ * ones that can only wait never keep others out.
+ */
 export async function sweepTeams(): Promise<number> {
   const rows = await db.execute<{ id: string }>(sql`
     SELECT t.id FROM agent_teams t
     WHERE EXISTS (SELECT 1 FROM agent_team_members m WHERE m.team_id = t.id AND m.ended_at IS NULL)
-       OR EXISTS (SELECT 1 FROM agent_team_reports r WHERE r.team_id = t.id AND r.delivered_at IS NULL)
-    ORDER BY t.created_at LIMIT ${parseIntEnv("OPTIO_TEAM_SWEEP_BATCH", 500)}`);
+       OR EXISTS (SELECT 1 FROM agent_team_reports r WHERE r.team_id = t.id AND r.delivered_at IS NULL AND r.wakes)
+    ORDER BY t.swept_at NULLS FIRST, t.created_at LIMIT ${parseIntEnv("OPTIO_TEAM_SWEEP_BATCH", 500)}`);
   for (const { id } of rows)
     await sweepTeam(id).catch((err) => logger.warn({ err, teamId: id }, "Agent team sweep failed"));
   return rows.length;

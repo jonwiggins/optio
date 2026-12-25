@@ -11,7 +11,7 @@ import { PAUSE_MESSAGE_PREFIX, agentWorkPauseHold } from "./agent-work-pause.js"
 
 /** Whether `column` holds a message this check wrote (cleared once work is admitted). */
 export function admissionHoldMessage(column: AnyPgColumn): SQL {
-  return sql`(${column} LIKE 'Usage budget reached:%' OR ${column} LIKE ${PAUSE_MESSAGE_PREFIX + "%"})`;
+  return sql`(${column} LIKE 'Usage budget reached:%' OR ${column} LIKE 'Agent team:%' OR ${column} LIKE ${PAUSE_MESSAGE_PREFIX + "%"})`;
 }
 
 export async function usageBudgetHold(scope: {
@@ -69,7 +69,7 @@ export async function runBudgetHold(kind: "task" | "job" | "agent" | "review", i
     workId: r.work_id,
   });
   if (hold) return hold;
-  // An agent started it: its team has a limit of its own.
-  const { teamSpendHold } = await import("./agent-teams.js");
-  return teamSpendHold([id, r.work_id]);
+  // An agent started it: its team has limits of its own, and may have been stopped.
+  const { teamHold } = await import("./agent-teams.js");
+  return teamHold([id, r.work_id]);
 }

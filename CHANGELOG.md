@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Work an agent starts now counts toward its team's limits and ends with it. A persistent agent that another agent creates is archived after 24 hours unless you approve keeping it, and a schedule saved by an agent other than the Optio Agent is switched off then. If your workspace limits the Optio Agent to chosen tools, enable the new Agent teams tools in Settings.
+- Work an agent starts now counts toward its team's limits and ends with it. A persistent agent that another agent creates is archived after 24 hours unless you approve keeping it, and a schedule saved by an agent other than the Optio Agent is switched off then, and its run in progress ends. A team that no person started, such as a long-lived agent that starts Jobs, counts its spend over the last 24 hours. Members of a team can only change work they started and message their own team. If your workspace limits the Optio Agent to chosen tools, enable the new Agent teams tools in Settings.
 
 ### Fixed
 

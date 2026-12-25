@@ -282,9 +282,16 @@ async function runChangeError(
   workflowId: string,
   req: FastifyRequest,
   action: "run" | "delete",
+  /** The run about to be tried again. */
+  runId?: string,
 ): Promise<string | null> {
   const job = await workflowService.getWorkflow(workflowId);
-  return workChangeError(job?.ownerUserId, workActor(req), action);
+  return workChangeError(
+    job?.ownerUserId,
+    workActor(req),
+    action,
+    runId ? [runId, workflowId] : [],
+  );
 }
 
 export async function workflowRoutes(rawApp: FastifyInstance) {
@@ -455,7 +462,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const input = req.body;
       const existing = await requireWorkflowInWorkspace(req, id);
       if (!existing) return reply.status(404).send({ error: "Workflow not found" });
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit");
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit", [id]);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       const unsafe = unsafeCommand(
         input.agentRuntime ?? existing.agentRuntime,
@@ -638,7 +645,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const { id } = req.params;
       const workflow = await requireWorkflowInWorkspace(req, id);
       if (!workflow) return reply.status(404).send({ error: "Workflow not found" });
-      const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "run");
+      const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "run", [id]);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
         // createWorkflowRun enqueues on workflowRunQueue internally
@@ -733,7 +740,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const existing = await requireWorkflowRunInWorkspace(req, id);
       if (!existing) return reply.status(404).send({ error: "Workflow run not found" });
       // A retry runs again with the Job owner's credentials: only they may.
-      const changeErr = await runChangeError(existing.workflowId, req, "run");
+      const changeErr = await runChangeError(existing.workflowId, req, "run", id);
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
         const run = await workflowService.retryWorkflowRun(id);

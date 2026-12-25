@@ -15,6 +15,7 @@ const mockGetTaskLogs = vi.fn();
 const mockGetTaskEvents = vi.fn();
 const mockGetTaskStats = vi.fn();
 
+vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
 vi.mock("../services/task-service.js", () => ({
   listTasks: (...args: unknown[]) => mockListTasks(...args),
   searchTasks: (...args: unknown[]) => mockSearchTasks(...args),

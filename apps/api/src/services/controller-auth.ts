@@ -198,7 +198,10 @@ async function liveControllerPrincipal(
     if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
     sessionPolicy = {
-      confirmWrites: writesNeedApproval(policy?.confirmWrites ?? true, turn.origin),
+      confirmWrites:
+        writesNeedApproval(policy?.confirmWrites ?? true, turn.origin) ||
+        // It has read what a team member wrote, which may be what it acts on.
+        !!turn.readMemberTextAt,
       origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };
@@ -248,11 +251,19 @@ async function liveControllerPrincipal(
     }
   }
   if (workspace !== g.workspaceId || owner !== g.ownerUserId) return null;
-  let teamMemberId: string | undefined;
-  if (purpose === "mcp" && g.access !== "motepost") {
-    const { openMemberForRun } = await import("./agent-teams.js");
-    teamMemberId = (await openMemberForRun(g.kind, g.id))?.id;
-  }
+  // A member's credential is worth what its part in the team is worth now, on
+  // this call: nothing once it is over, its last report while it is being ended.
+  const { standingOf } = await import("./agent-teams.js");
+  const { standing, member } = await standingOf(g.kind, g.id);
+  if (standing === "over") return null;
+  if (
+    standing !== "none" &&
+    standing !== "active" &&
+    (purpose !== "mcp" || g.access === "motepost")
+  )
+    return null;
+  const finishing = standing === "finishing";
+  const teamMemberId = standing === "active" || finishing ? member?.id : undefined;
   let motePost: ControllerPrincipal["motePost"];
   if (g.access === "motepost" && g.kind === "turn" && run.agentId) {
     const agent = await getPersistentAgentUnscoped(run.agentId);
@@ -293,9 +304,12 @@ async function liveControllerPrincipal(
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },
-    access: g.access === "manage" || g.access === "messages" ? "manage" : "read",
+    access:
+      (g.access === "manage" || g.access === "messages") && !finishing && standing !== "released"
+        ? "manage"
+        : "read",
     ...(teamMemberId ? { teamMemberId } : {}),
-    ...(g.access === "team" ? { teamOnly: true } : {}),
+    ...(g.access === "team" || finishing ? { teamOnly: true } : {}),
     ...(motePost ? { motePost } : {}),
     name,
     run,

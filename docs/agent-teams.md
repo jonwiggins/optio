@@ -19,8 +19,12 @@ started it and when it expires. Work lists "started by" on every member. Work a
 person started, and work from before this feature, shows nothing.
 
 **Stop** ends a member and everything it started. **Stop team** ends them all,
-deepest first, including one that is being created at that moment. Nothing new
-starts in that team until you ask again.
+deepest first, including one that is being created at that moment. A schedule is
+switched off and every run it has going is cancelled. Nothing new starts in that
+team until you write again; reports that still arrive can't propose more.
+
+Work that was stopped or ran out of time stays yours to use: switch it on, run it
+again or save it yourself, and it leaves the team for good.
 
 Nothing is deleted. Pushed branches, PRs, logs and history stay. If a member has
 code it didn't push, its last report says which task folder or workspace holds
@@ -31,12 +35,22 @@ unpushed code is only interrupted, not ended.
 
 Workspace admins set these in Settings → Agents → Optio agent.
 
-| Limit                  | Default | What it does                                                    |
-| ---------------------- | ------- | --------------------------------------------------------------- |
-| Agents working at once | 10      | Per team. A plan that doesn't fit is refused whole.             |
-| Levels of agents       | 2       | How far agents can start agents that start agents               |
-| Spend per team         | $25     | Nothing new starts, and queued members wait, once it is reached |
-| Default time limit     | 24 h    | A plan can ask for another; never more than 7 days              |
+| Limit                  | Default | What it does                                                                                                |
+| ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| Agents working at once | 10      | Per team. A plan that doesn't fit is refused whole.                                                         |
+| Levels of agents       | 2       | How far agents can start agents that start agents                                                           |
+| Spend per team         | $25     | Nothing new starts, and queued members wait, once it is reached. For a team no person started: per 24 hours |
+| Default time limit     | 24 h    | A plan can ask for another; never more than 7 days                                                          |
+
+The limits apply to everything a team causes to run, not only to what its tools
+create. Each run of a schedule or trigger a member saved counts as an agent at
+work and toward the spend. So does a run an agent retries, a task that starts
+again because its pull request needs work, and a turn in a member's own session.
+A finished member that starts again needs a free place.
+
+An agent can also change or repeat work it didn't create. That work counts for
+the agent's team from then on. The one exception is saved work the Optio Agent
+edits for you, which stays yours.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
@@ -45,26 +59,44 @@ as before.
 
 A team's budget starts afresh when everyone in it has finished and a person asks
 for something new, or after a day with nobody working. A report doesn't renew it.
+A team led by an agent or a run on its own, such as an agent that starts a Job
+every day, counts the last 24 hours instead of its whole life, so it slows down
+at the limit and goes on later. Work that left a team stops counting for it.
 
 A member never gets more than the agent that started it:
 
 - the same owner and workspace, always;
 - no controller access unless the plan gives it, and never more than its parent's;
 - only connections, MCP servers, skills and secrets its parent has. The Optio
-  Agent acts for you, so its limit is what you may use;
-- permission checks at least as strict as its parent's;
-- an end no later than its parent's.
+  Agent acts for you, so its limit is what you may use. For anyone else, no
+  secrets of its own means none to pass on;
+- its parent's sign-in or model provider, or the default, and no other;
+- permission checks at least as strict as its parent's. A parent that runs with
+  checks can't start shell-command Jobs or add setup commands;
+- an end no later than its parent's, also when it is run again.
+
+A member can message its team, and can change, pause, run or stop only work it
+started itself. The Optio Agent acting for you isn't confined that way.
+
+A member's credential is checked against its place in the team on every call.
+Once its time is up or it is being stopped it can only send a last report, and
+after that nothing.
 
 ## How members end
 
-- **Runs once**: ends when its run ends.
+- **Runs once**: ends when its run ends. A Job with a retry coming, a task that
+  follows its pull request and a terminal that is still open haven't ended.
 - **Persistent agent**: archived when it reports done, expires, or the
   conversation or agent at the top ends.
-- **A schedule or trigger an agent saved**: switched off when it expires.
+- **A schedule or trigger an agent saved**: switched off when it expires, and a
+  run in progress is ended.
 - **Work you asked for in the conversation** (a session, a schedule, a task that
   follows its PR): counts as a member until its time limit, then leaves the team
   and carries on. To keep a persistent agent, say so: Optio asks you to approve
-  that separately, even with confirmations off.
+  that separately, even with confirmations off. Recurring work with manage access
+  always asks too. Once you approved it, its runs lead teams of their own after it
+  leaves. Without your approval they can look at work but not start or change any,
+  until you save or run it yourself.
 
 ## Reports
 
@@ -76,10 +108,20 @@ until you write something. Progress reports never start a turn.
 A report is text another agent wrote. It is quoted to the coordinator as
 untrusted data and drawn as a report, not as your message. It can't approve
 anything: in a turn that you didn't start, every change needs your approval, even
-if the workspace has confirmations off.
+if the workspace has confirmations off. The same goes for the rest of a turn of yours
+in which the agent read what a member wrote. Members of a plan you approved start
+without asking again.
+
+An agent collecting reports itself gets them once. If its turn is interrupted
+before they arrive, they come as a message instead.
+
+A member on your own machine has none of Optio's tools. It can't report, ask or
+be messaged; its final answer comes back when it ends.
 
 Each member also gets your request word for word next to its own goal, so the
-goal can't drift as it is passed on. If the two disagree, it is told to say so.
+goal can't drift as it is passed on. If the two disagree, it is told to say so. In
+a team led by a Job or another agent, members get the task that agent was given,
+marked as context without authority, because it can hold text from outside.
 
 With confirmations on, one approval covers one plan. Members added later need
 their own, and members of the Optio Agent's team can't start others.
@@ -98,6 +140,9 @@ their own, and members of the Optio Agent's team can't start others.
 A member without controller access gets `optio_report` and its own
 `optio_read_inbox`, and nothing else. `optio_create_work` records a member too.
 
+Even with confirmations off, a change that leaves work with manage access going
+on by itself (a new schedule or trigger, an edit, switching it on) asks you first.
+
 If your workspace limits the Optio Agent to chosen tools, enable the **Agent
 teams** tools in Settings.
 
@@ -106,12 +151,17 @@ teams** tools in Settings.
 The server sets a member's parent from the run credential that made the call. No
 tool takes a parent. `agent_teams`, `agent_team_members` and `agent_team_reports`
 hold the record; admission locks the team's row, so calls made at the same time
-can't pass a limit. The sweep that ends expired members is safe on several API
+can't pass a limit. The same check runs in the transaction that writes any run
+(`admitRun`), and again before a run or turn starts (`teamHold`), whatever caused
+it. A run held by its team says so with a message that starts "Agent team:". Every
+controller tool declares whether it can cause a run (`ToolEffect`), which picks
+its checks. The sweep that ends expired members is safe on several API
 replicas.
 
 | Variable                        | Default | Meaning                                            |
 | ------------------------------- | ------- | -------------------------------------------------- |
 | `OPTIO_TEAM_SWEEP_INTERVAL`     | 5000    | How often teams are checked (ms)                   |
+| `OPTIO_TEAM_SWEEP_BATCH`        | 500     | Teams checked each time, longest-waiting first     |
 | `OPTIO_TEAM_REPORT_GATHER_MS`   | 15000   | How long reports are gathered before they are sent |
 | `OPTIO_TEAM_REPORT_INTERVAL_MS` | 60000   | Least time between two report turns                |
 | `OPTIO_TEAM_UNATTENDED_TURNS`   | 20      | Report turns in a row before waiting for a person  |

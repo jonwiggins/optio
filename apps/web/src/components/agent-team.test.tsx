@@ -20,6 +20,7 @@ const member = (over: Partial<AgentTeamMember>): AgentTeamMember => ({
   goal: "Fix the parser",
   acceptance: null,
   runtime: "claude-code",
+  onMachine: false,
   depth: 1,
   lifetime: "finite",
   status: "active",

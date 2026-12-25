@@ -1356,8 +1356,11 @@ export async function postReviewChat(input: {
   message: string;
   userId?: string;
   controllerGrant?: ReviewControllerGrant;
+  /** Chosen by a caller that has recorded it already (agent-teams.ts). */
+  runId?: string;
 }) {
   const run = await enqueueReviewRun(input.prReviewId, "chat", {
+    ...(input.runId ? { id: input.runId } : {}),
     prompt: input.message,
     createdBy: input.userId,
     controllerGrant: input.controllerGrant,

@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { interactiveSessions, localTerminals } from "../db/schema.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
+import { requireReach } from "./agent-team-reach.js";
 import { ControllerError, requireManage, tenant } from "./controller-access.js";
 import {
   listSessionChatEvents,
@@ -134,6 +135,7 @@ export async function sendControllerSessionMessage(
 ) {
   requireManage(p);
   const target = await resolveSession(p, id);
+  await requireReach(p, [id]);
   if (id === p.run?.sessionId) throw new ControllerError(409, "Cannot message your own session");
   if (!body.trim() || body.length > 20000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(body))
     throw new ControllerError(
@@ -207,6 +209,7 @@ export async function controlControllerSession(
 ) {
   requireManage(p);
   const target = await resolveSession(p, id);
+  await requireReach(p, [id]);
   if (id === p.run?.sessionId) throw new ControllerError(409, "Cannot control your own session");
   if (action === "resume") {
     // The UI's "Resume chat": a fresh interactive terminal that picks the

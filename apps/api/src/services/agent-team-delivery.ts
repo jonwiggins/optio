@@ -36,6 +36,8 @@ const INTERVAL_MS = () => parseIntEnv("OPTIO_TEAM_REPORT_INTERVAL_MS", 60_000);
 /** Turns reports may start in a conversation before its person has to say something. */
 const MAX_UNATTENDED = () => parseIntEnv("OPTIO_TEAM_UNATTENDED_TURNS", 20);
 const MAX_BATCH = 20;
+/** A turn collecting reports has this long to receive them before they are sent instead. */
+const HANDOVER_MS = 60_000;
 
 /** Report turns in a conversation since its person last wrote. */
 async function unattendedTurns(sessionId: string): Promise<number> {
@@ -168,7 +170,8 @@ export async function deliverReports(teamId: string): Promise<void> {
   }
 }
 
-async function delivered(batchId: string) {
+/** Whoever asked for the batch has it. */
+export async function delivered(batchId: string) {
   await db
     .update(agentTeamReports)
     .set({ deliveredAt: new Date() })
@@ -192,6 +195,8 @@ async function claim(teamId: string, parentId: string, drop: boolean) {
           eq(agentTeamReports.teamId, teamId),
           eq(agentTeamMembers.parentId, parentId),
           isNull(agentTeamReports.deliveredAt),
+          // A turn is collecting these right now.
+          sql`COALESCE(${agentTeamReports.claimedUntil}, '-infinity') < now()`,
         ),
       )
       .orderBy(asc(agentTeamReports.seq));
@@ -238,7 +243,11 @@ async function claim(teamId: string, parentId: string, drop: boolean) {
   });
 }
 
-/** A running agent collects its members' reports itself, so they start no turn later. */
+/**
+ * A running agent collects its members' reports itself, so they start no turn
+ * later. Theirs once `delivered` says so; if that never comes, the next sweep
+ * sends the same batch as a message.
+ */
 export async function takeReports(teamId: string, parentId: string) {
   return db.transaction(async (tx) => {
     await tx.select().from(agentTeams).where(eq(agentTeams.id, teamId)).for("update");
@@ -256,16 +265,17 @@ export async function takeReports(teamId: string, parentId: string) {
       )
       .orderBy(asc(agentTeamReports.seq))
       .limit(MAX_BATCH);
+    const batchId = randomUUID();
     if (rows.length)
       await tx
         .update(agentTeamReports)
-        .set({ deliveredAt: new Date() })
+        .set({ batchId, claimedUntil: new Date(Date.now() + HANDOVER_MS) })
         .where(
           inArray(
             agentTeamReports.id,
             rows.map((r) => r.report.id),
           ),
         );
-    return rows;
+    return rows.map((r) => ({ ...r, report: { ...r.report, batchId } }));
   });
 }

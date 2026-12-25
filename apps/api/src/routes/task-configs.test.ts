@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   listPickableSecrets: vi.fn(),
   logAction: vi.fn(),
 }));
+vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
 vi.mock("../services/task-config-service.js", () => ({
   listTaskConfigs: mocks.listTaskConfigs,
   getTaskConfig: mocks.getTaskConfig,

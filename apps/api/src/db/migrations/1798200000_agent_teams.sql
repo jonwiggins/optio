@@ -4,6 +4,8 @@
 ALTER TABLE "session_chat_turns" ADD COLUMN "origin" text NOT NULL DEFAULT 'person'
   CONSTRAINT "session_chat_turns_origin_check" CHECK ("origin" IN ('person', 'agent', 'team', 'board'));
 ALTER TABLE "session_chat_turns" ALTER COLUMN "origin" SET DEFAULT 'agent';
+-- The turn has read what a team member wrote: from then on its writes need approval.
+ALTER TABLE "session_chat_turns" ADD COLUMN "read_member_text_at" timestamp with time zone;
 --> statement-breakpoint
 -- Agent teams (services/agent-teams.ts, docs/agent-teams.md): who started
 -- which work, within what limits, and what came of it. A team belongs to the
@@ -17,6 +19,7 @@ CREATE TABLE "agent_teams" (
   "owner_user_id" uuid,
   "original_request" text,
   "stop_requested_at" timestamp with time zone,
+  "swept_at" timestamp with time zone,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
   "closed_at" timestamp with time zone
 );
@@ -48,6 +51,9 @@ CREATE TABLE "agent_team_members" (
   "result" text,
   "last_notice" text,
   "ending_until" timestamp with time zone,
+  "taken_on" boolean NOT NULL DEFAULT false,
+  "approved_at" timestamp with time zone,
+  "stopped_by_person" boolean NOT NULL DEFAULT false,
   "expires_at" timestamp with time zone NOT NULL,
   "started_at" timestamp with time zone,
   "ended_at" timestamp with time zone,
@@ -55,6 +61,7 @@ CREATE TABLE "agent_team_members" (
 );
 CREATE UNIQUE INDEX "agent_team_members_child_key" ON "agent_team_members" ("child_id");
 CREATE INDEX "agent_team_members_team_idx" ON "agent_team_members" ("team_id", "created_at");
+CREATE INDEX "agent_team_members_parent_idx" ON "agent_team_members" ("parent_member_id");
 CREATE INDEX "agent_team_members_run_idx" ON "agent_team_members" ("run_id");
 CREATE INDEX "agent_team_members_open_idx" ON "agent_team_members" ("expires_at") WHERE "ended_at" IS NULL;
 --> statement-breakpoint
@@ -68,6 +75,7 @@ CREATE TABLE "agent_team_reports" (
   "body" text NOT NULL,
   "wakes" boolean NOT NULL DEFAULT true,
   "batch_id" uuid,
+  "claimed_until" timestamp with time zone,
   "delivered_at" timestamp with time zone,
   "created_at" timestamp with time zone NOT NULL DEFAULT now()
 );

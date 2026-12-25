@@ -1,3 +1,4 @@
+import { relayedOrigin } from "../services/turn-origin.js";
 import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
@@ -61,6 +62,21 @@ export async function attachHarnessChat(
             type: "system",
             content: frame.content,
             metadata: { subagent: frame.batch },
+          },
+        }),
+      );
+      return;
+    }
+    if (!panel && relayedOrigin(frame)) {
+      socket.send(
+        JSON.stringify({
+          type: "chat_event",
+          event: {
+            taskId: sessionId,
+            timestamp: new Date().toISOString(),
+            type: "info",
+            content: frame.content,
+            metadata: { frame },
           },
         }),
       );

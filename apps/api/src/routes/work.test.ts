@@ -5,6 +5,7 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 const mockListWork = vi.fn();
 const mockResolveWork = vi.fn();
+vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
 vi.mock("../services/work-service.js", () => ({
   listWork: (...args: unknown[]) => mockListWork(...args),
   resolveWork: (...args: unknown[]) => mockResolveWork(...args),
@@ -210,6 +211,7 @@ describe("writing work", () => {
       "u2",
       expect.objectContaining({ userId: "user-1" }),
       "edit",
+      ["j1"],
     );
     expect(mockCreateTrigger).not.toHaveBeenCalled();
   });
