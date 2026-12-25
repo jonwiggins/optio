@@ -11,7 +11,10 @@ const mockCreateTrigger = vi.fn();
 const mockUpdateTrigger = vi.fn();
 const mockDeleteTrigger = vi.fn();
 
-vi.mock("../services/agent-teams.js", () => ({ personTookOver: vi.fn() }));
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/trigger-service.js", async () => {
   const actual = await vi.importActual<typeof import("../services/trigger-service.js")>(
     "../services/trigger-service.js",

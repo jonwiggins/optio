@@ -5,7 +5,7 @@ import { controlTask, TaskControlError, type TaskControl } from "./task-control-
 import { deleteWork } from "./work-write-service.js";
 import { cancelWorkflowRun, retryWorkflowRun } from "./workflow-service.js";
 import { setControlIntent } from "./persistent-agent-service.js";
-import { takeOn } from "./agent-teams.js";
+import { actOn } from "./agent-teams.js";
 import { mayChange } from "./agent-team-reach.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
 
@@ -22,20 +22,29 @@ export async function controlControllerRun(
   if (p.run?.id === id) throw new ControllerError(409, "Cannot control your own run");
   if (work.data.kind === "standalone" && action !== "cancel" && action !== "retry")
     throw new ControllerError(400, "Job runs support cancel or retry");
+  const { data } = work;
+  if (action === "cancel") return control(p, data, action);
   // Whoever runs it again answers for it, in their own team and within its limits.
-  if (action !== "cancel")
-    await takeOn(
-      p,
-      {
-        id,
-        kind: work.data.kind === "repo" ? "repo-task" : "run",
-        name: work.data.title ?? "Run",
-        goal: work.data.prompt ?? "",
-        runtime: work.data.agentType,
-      },
-      { lasting: false },
-    );
-  if (work.data.kind === "standalone") {
+  return actOn(
+    p,
+    {
+      id,
+      kind: data.kind === "repo" ? "repo-task" : "run",
+      name: data.title ?? "Run",
+      goal: data.prompt ?? "",
+      runtime: data.agentType,
+    },
+    { lasting: false },
+    () => control(p, data, action, prompt),
+  );
+}
+async function control(
+  p: ControllerPrincipal,
+  { id, kind }: { id: string; kind: string },
+  action: TaskControl,
+  prompt?: string,
+) {
+  if (kind === "standalone") {
     try {
       const run = await (action === "cancel" ? cancelWorkflowRun(id) : retryWorkflowRun(id));
       return { id, state: run.state, action };

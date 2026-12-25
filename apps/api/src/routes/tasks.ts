@@ -1,4 +1,5 @@
 import { controlTask } from "../services/task-control-service.js";
+import { runAsPerson } from "../services/agent-team-person.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -979,11 +980,13 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       // Past the run retention its prompt is gone: running it again would run nothing.
       if (isPromptPruned(existing)) return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
-      const task = await controlTask(id, "retry", { userId: req.user?.id, task: existing });
+      const task = await runAsPerson([id], () =>
+        controlTask(id, "retry", { userId: req.user?.id, task: existing }),
+      );
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -1028,11 +1031,11 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       if (isPromptPruned(existing)) return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
 
-      const task = await controlTask(id, "redo", { task: existing });
+      const task = await runAsPerson([id], () => controlTask(id, "redo", { task: existing }));
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -1335,13 +1338,13 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Task not found" });
       }
       // A private task runs with its owner's credentials: only they may act on it.
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run", [id]);
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       if (existing.state !== "queued") {
         return reply.status(400).send({ error: "Task is not in queued state" });
       }
 
-      const task = await controlTask(id, "run-now", { task: existing });
+      const task = await runAsPerson([id], () => controlTask(id, "run-now", { task: existing }));
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,

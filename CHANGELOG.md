@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Work an agent starts now counts toward its team's limits and ends with it. A persistent agent that another agent creates is archived after 24 hours unless you approve keeping it, and a schedule saved by an agent other than the Optio Agent is switched off then, and its run in progress ends. A team that no person started, such as a long-lived agent that starts Jobs, counts its spend over the last 24 hours. Members of a team can only change work they started and message their own team. If your workspace limits the Optio Agent to chosen tools, enable the new Agent teams tools in Settings.
+- An agent with no pod secrets of its own can no longer give secrets to work it starts.
+- When an agent changes a person's saved work without being asked, the work's row and page say so, and the earlier settings and schedule come back when the agent's team ends, unless a person saves the change. An agent can't change what saved work does if that work has secrets, connections or a sign-in the agent lacks.
+- Putting work that came from an agent team on a schedule always asks a person first, even with confirmations off.
 
 ### Fixed
 

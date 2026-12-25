@@ -540,7 +540,7 @@ describe("ending agent teams", () => {
     const enabled = async (id: string) =>
       (await db.select().from(workDefinitions).where(eq(workDefinitions.id, id)))[0].enabled;
     expect(await enabled(kept.id)).toBe(true);
-    expect((await teams.memberFor([kept.id]))?.status).toBe("released");
+    expect((await teams.memberFor([kept.id], { past: true }))?.status).toBe("released");
     expect(await enabled(own.id)).toBe(false);
   });
 });

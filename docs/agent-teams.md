@@ -24,7 +24,9 @@ switched off and every run it has going is cancelled. Nothing new starts in that
 team until you write again; reports that still arrive can't propose more.
 
 Work that was stopped or ran out of time stays yours to use: switch it on, run it
-again or save it yourself, and it leaves the team for good.
+again or save it yourself, and it leaves the team for good. Pausing it, or an edit
+that is refused, doesn't count as approving it. After a Stop, only a message you
+send from then on asks for more; one that was already waiting doesn't.
 
 Nothing is deleted. Pushed branches, PRs, logs and history stay. If a member has
 code it didn't push, its last report says which task folder or workspace holds
@@ -48,9 +50,28 @@ work and toward the spend. So does a run an agent retries, a task that starts
 again because its pull request needs work, and a turn in a member's own session.
 A finished member that starts again needs a free place.
 
+A pull request review an agent starts is held to the same limits, together with
+any schedule the agent gives it.
+
+A schedule or trigger the team's limits refuse fails with the reason, naming the
+limit and the team, in **Work → Trigger history**. It isn't tried again by itself.
+
+### Your own work
+
 An agent can also change or repeat work it didn't create. That work counts for
 the agent's team from then on. The one exception is saved work the Optio Agent
 edits for you, which stays yours.
+
+An agent that changes your saved work without you asking only borrows it. Its row
+and page say "Changed by" that agent, "limited with its team until you save it".
+Save it to keep the change. Otherwise your earlier settings and schedule come
+back when the agent's part ends, and a trigger it added is switched off. What you
+changed yourself in the meantime stays. An agent can't delete a trigger of yours
+it has borrowed.
+
+If your saved work has secrets, connections or a sign-in the agent lacks, the
+agent can change when it runs but not what it does: not its prompt or command,
+agent, repo, setup commands or access. Ask the Optio Agent, or change it yourself.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
@@ -89,14 +110,17 @@ after that nothing.
 - **Persistent agent**: archived when it reports done, expires, or the
   conversation or agent at the top ends.
 - **A schedule or trigger an agent saved**: switched off when it expires, and a
-  run in progress is ended.
-- **Work you asked for in the conversation** (a session, a schedule, a task that
-  follows its PR): counts as a member until its time limit, then leaves the team
+  run in progress is ended. Nothing goes on by itself without a person's approval.
+- **A task that follows its pull request** and that you started, tried again or
+  ran from the conversation: leaves the team at its time limit and goes on until
+  the PR is merged, within its repo's own cap on resumes. One that was part of a
+  plan does so once its PR is open. One that another agent started stops being
+  followed; its PR stays open and you can resume the task.
+- **Work you asked for in the conversation** (a session, a schedule): counts as a member until its time limit, then leaves the team
   and carries on. To keep a persistent agent, say so: Optio asks you to approve
   that separately, even with confirmations off. Recurring work with manage access
   always asks too. Once you approved it, its runs lead teams of their own after it
-  leaves. Without your approval they can look at work but not start or change any,
-  until you save or run it yourself.
+  leaves. Without your approval it is switched off at its time limit.
 
 ## Reports
 
@@ -141,7 +165,9 @@ A member without controller access gets `optio_report` and its own
 `optio_read_inbox`, and nothing else. `optio_create_work` records a member too.
 
 Even with confirmations off, a change that leaves work with manage access going
-on by itself (a new schedule or trigger, an edit, switching it on) asks you first.
+on by itself (a new schedule or trigger, an edit, switching it on) asks you first. So
+does putting work that came from a team on a schedule: once you approve, what it
+spends after the team has ended is outside the team's limit, and the card says so.
 
 If your workspace limits the Optio Agent to chosen tools, enable the **Agent
 teams** tools in Settings.
@@ -153,7 +179,10 @@ tool takes a parent. `agent_teams`, `agent_team_members` and `agent_team_reports
 hold the record; admission locks the team's row, so calls made at the same time
 can't pass a limit. The same check runs in the transaction that writes any run
 (`admitRun`), and again before a run or turn starts (`teamHold`), whatever caused
-it. A run held by its team says so with a message that starts "Agent team:". Every
+it. What a person does goes through `runAsPerson` and `editAsPerson`, which approve
+only what worked. A person's work as it was before an agent changed it is kept on
+the member (`prior`) and put back in the transaction that records its end. A run
+held by its team says so with a message that starts "Agent team:". Every
 controller tool declares whether it can cause a run (`ToolEffect`), which picks
 its checks. The sweep that ends expired members is safe on several API
 replicas.

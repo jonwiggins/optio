@@ -23,6 +23,7 @@ import {
 import { WorkError } from "./work-write-service.js";
 import { logAction } from "./optio-action-service.js";
 import {
+  APPROVAL_NOTE,
   requestSessionApproval,
   sessionFrame,
   SessionApprovalError,
@@ -33,7 +34,7 @@ import { eq } from "drizzle-orm";
 import { logger } from "../logger.js";
 import { TEAM_MAX_EXPIRY_HOURS } from "@optio/shared";
 import * as teams from "./agent-team-tools.js";
-import { isMembersWork, leavesManagers, noteMemberText, type Lasting } from "./agent-team-reach.js";
+import { asksAnyway, isMembersWork, noteMemberText, type Lasting } from "./agent-team-reach.js";
 import { REPORT_MAX_CHARS, reportFrom } from "./agent-teams.js";
 
 // Never retain the spec, output, or a one-time trigger secret in the audit.
@@ -99,7 +100,7 @@ const CONTROLLER_INSTRUCTIONS = [
  *
  * All of them ask the person where the conversation confirms changes. Where
  * it doesn't, they still ask before leaving behind work that goes on by
- * itself with manage access (`lasting`). Runs that no tool started pass the
+ * itself with manage access, or that came from a team (`lasting`). Runs that no tool started pass the
  * same limits in agent-teams.ts (`admitRun`, `teamHold`).
  */
 export type ToolEffect = boolean | "starts" | "changes" | "again" | "wakes";
@@ -188,11 +189,9 @@ export function createControllerMcp(
             throw new controller.ControllerError(403, "Channel is unavailable for posting");
           if (effect === "starts" && principal.run) await teams.mayStart(principal);
           const lasting = principal.run?.sessionId && approval.lasting?.(parsed);
+          const { ask, note } = lasting ? await asksAnyway(lasting) : { ask: false, note: null };
           const mustAsk =
-            boardPost ||
-            principal.sessionPolicy?.confirmWrites ||
-            approval.always?.(parsed) ||
-            (lasting && (await leavesManagers(lasting)));
+            boardPost || principal.sessionPolicy?.confirmWrites || approval.always?.(parsed) || ask;
           if (write && principal.run?.sessionId && mustAsk) {
             approvalId = await requestSessionApproval(
               principal.run.sessionId,
@@ -208,7 +207,7 @@ export function createControllerMcp(
                   }
                 : approval.show
                   ? await approval.show(parsed)
-                  : parsed,
+                  : { ...parsed, ...(note ? { [APPROVAL_NOTE]: note } : {}) },
             );
           }
           if (write && authorize && !(await authorize(undefined, destination?.id)))

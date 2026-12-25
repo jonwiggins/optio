@@ -53,6 +53,8 @@ import { logger } from "../logger.js";
 import { determineCheckStatus } from "../workers/pr-watcher-worker.js";
 import { getSettings } from "./optio-settings-service.js";
 import { planReviewRun, withReviewDepth } from "./review-defaults.js";
+import { TeamRefusal } from "./controller-access.js";
+import { runAsPerson } from "./agent-team-person.js";
 
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
@@ -544,15 +546,25 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
   }
 
   // Otherwise enqueue the initial run immediately.
-  const run = await enqueueReviewRun(review.id, "initial", {
-    id: input.runId,
-    prompt: undefined,
-    prContext,
-    repoConfig,
-    createdBy: input.createdBy,
-  });
-
-  return { review, run };
+  const launch = () =>
+    enqueueReviewRun(review.id, "initial", {
+      id: input.runId,
+      prompt: undefined,
+      prContext,
+      repoConfig,
+      createdBy: input.createdBy,
+    });
+  try {
+    // No sweep and no agent asked for it, so a person did.
+    const byPerson = existing && origin === "manual" && !input.runId;
+    const run = await (byPerson ? runAsPerson([review.id], launch) : launch());
+    return { review, run };
+  } catch (err) {
+    // Left queued, the reconciler would launch it anyway.
+    if (err instanceof TeamRefusal)
+      await transitionPrReview(review.id, PrReviewState.CANCELLED, "agent_team_refused");
+    throw err;
+  }
 }
 
 /**
@@ -676,6 +688,8 @@ export async function enqueueReviewRun(
   }
 
   const runId = opts.id ?? randomUUID();
+  const { admitRun } = await import("./agent-teams.js");
+  const admit = await admitRun({ id: runId, workId: prReviewId });
   const context =
     kind === "chat"
       ? await reviewChatContext(review, { controllerGrant: opts.controllerGrant })
@@ -707,6 +721,7 @@ export async function enqueueReviewRun(
     // Publish the user message before the worker can answer it. A second
     // post or a re-review racing this one must not claim the same draft.
     run = await db.transaction(async (tx) => {
+      await admit?.(tx);
       const [claimed] = await tx
         .update(prReviews)
         .set({ state: PrReviewState.REVIEWING, userEngaged: true, updatedAt: new Date() })
@@ -754,7 +769,10 @@ export async function enqueueReviewRun(
       timestamp: new Date().toISOString(),
     }).catch(() => {});
   } else {
-    [run] = await db.insert(prReviewRuns).values(values).returning();
+    run = await db.transaction(async (tx) => {
+      await admit?.(tx);
+      return (await tx.insert(prReviewRuns).values(values).returning())[0];
+    });
     if (review.state !== PrReviewState.REVIEWING) {
       await transitionPrReview(prReviewId, PrReviewState.REVIEWING, `launch_${kind}`, {
         runId: run.id,

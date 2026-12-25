@@ -243,6 +243,54 @@ test("Work says who started a member", async ({ page }) => {
   await shot(page, "work-row");
 });
 
+test("a person's Job says an agent changed it, on its row and its page", async ({
+  page,
+  request,
+}) => {
+  const made = await request.post(`${API}/api/jobs`, {
+    data: { name: "Nightly export check", promptTemplate: "Compare last night's export" },
+  });
+  expect(made.ok()).toBe(true);
+  const { id } = (await made.json()).workflow;
+  const startedBy = {
+    name: "Export dispatcher",
+    href: "/work",
+    role: null,
+    changedUntil: new Date(Date.now() + 5 * 3_600_000).toISOString(),
+  };
+  const changed = (row: { id: string }) => (row.id === id ? { ...row, startedBy } : row);
+  await page.route("**/api/work", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, rows: body.rows.map(changed) } });
+  });
+  await page.route(`**/api/work/${id}`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, row: changed(body.row) } });
+  });
+
+  await page.goto("/work?view=recurring");
+  const said = "Changed by Export dispatcher, limited with its team until you save it";
+  await expect(page.getByText(said)).toBeVisible();
+  await shot(page, "changed-row");
+
+  await page.goto(`/jobs/${id}`);
+  const note = page.getByRole("note").filter({ hasText: said });
+  await expect(note).toContainText("it goes back to how it was");
+  await expect(note.getByRole("link", { name: "Review and save" })).toHaveAttribute(
+    "href",
+    `/work/${id}/edit`,
+  );
+  await shot(page, "changed-page");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(note).toBeVisible();
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  expect(wide).toBeLessThanOrEqual(0);
+  await shot(page, "changed-page-narrow");
+});
+
 test("an admin changes the team limits in Settings", async ({ page, request }) => {
   await page.goto("/settings#agents");
   const members = page.getByLabel("Agents working at once");

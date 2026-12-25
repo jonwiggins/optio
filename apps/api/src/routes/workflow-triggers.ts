@@ -1,4 +1,5 @@
 import { workActor, workChangeError } from "../services/work-ownership.js";
+import { editAsPerson } from "../services/agent-team-person.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -109,9 +110,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Workflow not found" });
       }
       {
-        const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "edit", [
-          workflow.id,
-        ]);
+        const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "edit");
         if (changeErr) return reply.status(403).send({ error: changeErr });
       }
 
@@ -121,14 +120,16 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
       }
 
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: "job",
-          targetId: id,
-          type: input.type,
-          config: input.config,
-          paramMapping: input.paramMapping,
-          enabled: input.enabled,
-        });
+        const trigger = await editAsPerson(id, input.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: "job",
+            targetId: id,
+            type: input.type,
+            config: input.config,
+            paramMapping: input.paramMapping,
+            enabled: input.enabled,
+          }),
+        );
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -176,9 +177,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Workflow not found" });
       }
       {
-        const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "edit", [
-          workflow.id,
-        ]);
+        const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "edit");
         if (changeErr) return reply.status(403).send({ error: changeErr });
       }
 
@@ -195,7 +194,9 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
       }
 
       try {
-        const trigger = await triggerService.updateTrigger(triggerId, input);
+        const trigger = await editAsPerson(id, input.enabled === true, () =>
+          triggerService.updateTrigger(triggerId, input),
+        );
         if (!trigger) return reply.status(404).send({ error: "Trigger not found" });
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -249,7 +250,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Trigger not found" });
       }
 
-      await triggerService.deleteTrigger(triggerId);
+      await editAsPerson(id, false, () => triggerService.deleteTrigger(triggerId));
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,

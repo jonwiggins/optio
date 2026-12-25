@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as workflowService from "../services/workflow-service.js";
@@ -282,16 +283,9 @@ async function runChangeError(
   workflowId: string,
   req: FastifyRequest,
   action: "run" | "delete",
-  /** The run about to be tried again. */
-  runId?: string,
 ): Promise<string | null> {
   const job = await workflowService.getWorkflow(workflowId);
-  return workChangeError(
-    job?.ownerUserId,
-    workActor(req),
-    action,
-    runId ? [runId, workflowId] : [],
-  );
+  return workChangeError(job?.ownerUserId, workActor(req), action);
 }
 
 export async function workflowRoutes(rawApp: FastifyInstance) {
@@ -462,7 +456,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const input = req.body;
       const existing = await requireWorkflowInWorkspace(req, id);
       if (!existing) return reply.status(404).send({ error: "Workflow not found" });
-      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit", [id]);
+      const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "edit");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       const unsafe = unsafeCommand(
         input.agentRuntime ?? existing.agentRuntime,
@@ -508,11 +502,13 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       if (!plan.ok) return reply.status(plan.status).send({ error: plan.error });
       const { ownerUserId, podSecrets } = plan;
       try {
-        const workflow = await workflowService.updateWorkflow(id, {
-          ...patchFields,
-          ...(ownerUserId !== existing.ownerUserId ? { ownerUserId } : {}),
-          ...(podSecrets !== undefined ? { podSecrets } : {}),
-        });
+        const workflow = await editAsPerson(id, input.enabled === true, () =>
+          workflowService.updateWorkflow(id, {
+            ...patchFields,
+            ...(ownerUserId !== existing.ownerUserId ? { ownerUserId } : {}),
+            ...(podSecrets !== undefined ? { podSecrets } : {}),
+          }),
+        );
         if (!workflow) return reply.status(404).send({ error: "Workflow not found" });
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -645,11 +641,11 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const { id } = req.params;
       const workflow = await requireWorkflowInWorkspace(req, id);
       if (!workflow) return reply.status(404).send({ error: "Workflow not found" });
-      const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "run", [id]);
+      const changeErr = await workChangeError(workflow.ownerUserId, workActor(req), "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
         // createWorkflowRun enqueues on workflowRunQueue internally
-        const run = await workflowService.createWorkflowRun(id, req.body);
+        const run = await runAsPerson([id], () => workflowService.createWorkflowRun(id, req.body));
 
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -740,10 +736,10 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const existing = await requireWorkflowRunInWorkspace(req, id);
       if (!existing) return reply.status(404).send({ error: "Workflow run not found" });
       // A retry runs again with the Job owner's credentials: only they may.
-      const changeErr = await runChangeError(existing.workflowId, req, "run", id);
+      const changeErr = await runChangeError(existing.workflowId, req, "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
-        const run = await workflowService.retryWorkflowRun(id);
+        const run = await runAsPerson([id], () => workflowService.retryWorkflowRun(id));
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,

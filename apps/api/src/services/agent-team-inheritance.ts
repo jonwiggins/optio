@@ -16,7 +16,9 @@ import {
   MODEL_PROVIDER_OPTION_KEY,
   PROVIDER_CATALOGS,
   providerForAgentType,
+  cleanWorkSettings,
   kindOfSpec,
+  normalizeRepoUrl,
   type IdOverrides,
   type WorkSettings,
   type WorkSpec,
@@ -223,9 +225,63 @@ export interface SavedWork {
   runtime: string | null;
   prompt: string;
   repoUrl: string | null;
+  repoBranch: string | null;
   settings: WorkSettings | null;
   podSecrets: string[] | null;
   agentOptions: Record<string, unknown> | null;
+}
+
+/**
+ * An agent acting on its own could reach what it lacks by rewriting work that
+ * has it: a person's Job with a deploy key runs whatever its prompt says. So
+ * it may change when such work runs, not what it does.
+ */
+export async function requireNoBorrowedReach(
+  p: ControllerPrincipal,
+  spec: WorkSpec,
+  saved: SavedWork,
+): Promise<void> {
+  const parent = await ceilingOf(p);
+  if (!parent) return;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const repo = (url: string | null | undefined) => normalizeRepoUrl(url ?? "");
+  const signIn = (options: Record<string, unknown> | null | undefined) =>
+    SIGN_IN_KEYS.map((key) => options?.[key] ?? null);
+  const unchanged =
+    spec.what.prompt.trim() === saved.prompt.trim() &&
+    (spec.who.runtime ?? null) === saved.runtime &&
+    repo(spec.where.repoUrl) === repo(saved.repoUrl) &&
+    (!spec.where.repoBranch || spec.where.repoBranch === saved.repoBranch) &&
+    same(cleanWorkSettings(spec.settings), cleanWorkSettings(saved.settings)) &&
+    same(spec.podSecrets ?? saved.podSecrets, saved.podSecrets) &&
+    same(signIn(spec.who.agentOptions), signIn(saved.agentOptions));
+  if (unchanged) return;
+
+  const owner = { workspaceId: p.actor.workspaceId, ownerUserId: p.actor.userId };
+  const ids = (from: Pick<Ceiling, "runtime" | "repoUrl" | "settings">) =>
+    from.runtime
+      ? environmentIds({
+          ...owner,
+          repoUrl: from.repoUrl,
+          agentType: from.runtime,
+          settings: from.settings,
+        })
+      : NO_IDS;
+  const [has, its] = await Promise.all([ids(parent), ids(saved)]);
+  const lacks = [
+    (saved.podSecrets ?? []).some((n) => !parent.podSecrets?.includes(n)) && "secrets",
+    ([...its.connections].some((id) => !has.connections.has(id)) ||
+      [...its.mcpServers].some((id) => !has.mcpServers.has(id))) &&
+      "connections",
+    SIGN_IN_KEYS.some(
+      (key) => saved.agentOptions?.[key] && saved.agentOptions[key] !== parent.agentOptions?.[key],
+    ) && "a sign-in",
+  ].filter(Boolean);
+  if (lacks.length)
+    throw new ControllerError(
+      403,
+      `This work has ${lacks.join(" and ")} you don't have, so only a person can change what it does. You may change when it runs, or start work of your own.`,
+    );
 }
 
 /** The spec as the caller may start (or save) it, or a 403 saying what it may not pass on. */

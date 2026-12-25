@@ -4,10 +4,11 @@
  * isn't a member (the person's conversation, an agent a person started) is
  * held only by the ordinary owner and workspace rules.
  */
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   agentTeamMembers,
+  localTerminals,
   persistentAgentTurns,
   persistentAgents,
   prReviewRuns,
@@ -17,7 +18,7 @@ import {
 } from "../db/schema.js";
 import { ControllerError, requireChange } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { callerOf, memberFor, withDescendants, type Member } from "./agent-teams.js";
+import { callerOf, memberFor, scheduleNote, withDescendants, type Member } from "./agent-teams.js";
 
 const OUTSIDE =
   "You are part of an agent team, so you can only act on work you started. For anything else, tell your coordinator with optio_report.";
@@ -71,17 +72,40 @@ export async function reachableBy(fromIds: (string | null)[], to: string[]): Pro
 export const OUTSIDE_TEAM_MESSAGE =
   "You are part of an agent team, so you can only message its members. Your coordinator hears you through optio_report.";
 
-/** Whether this work, run, turn or review was a team member's: what it wrote is an agent's word. */
+/**
+ * Whether this work, run, turn, review or terminal was a team member's: what
+ * it wrote is an agent's word. A run on a machine is read through its
+ * terminal, which only points at it.
+ */
 export async function isMembersWork(id: string): Promise<boolean> {
-  const [[run], [turn], [review]] = await Promise.all([
-    db.select({ on: workRuns.workId }).from(workRuns).where(eq(workRuns.id, id)),
+  const [[terminal], [turn], [review]] = await Promise.all([
+    db
+      .select({
+        job: localTerminals.workflowRunId,
+        task: localTerminals.taskId,
+        automation: localTerminals.blueprintId,
+      })
+      .from(localTerminals)
+      .where(eq(localTerminals.id, id)),
     db
       .select({ on: persistentAgentTurns.agentId })
       .from(persistentAgentTurns)
       .where(eq(persistentAgentTurns.id, id)),
     db.select({ on: prReviewRuns.prReviewId }).from(prReviewRuns).where(eq(prReviewRuns.id, id)),
   ]);
-  return !!(await memberFor([id, run?.on, turn?.on, review?.on], { past: true }));
+  const runIds = [id, terminal?.job, terminal?.task].filter((x): x is string => !!x);
+  const runs = await db
+    .select({ work: workRuns.workId, parent: workRuns.parentTaskId })
+    .from(workRuns)
+    .where(inArray(workRuns.id, runIds));
+  const all = [
+    ...runIds,
+    ...runs.flatMap((r) => [r.work, r.parent]),
+    terminal?.automation,
+    turn?.on,
+    review?.on,
+  ];
+  return !!(await memberFor(all, { past: true }));
 }
 
 /** This turn has read a member's words, so its later writes ask the person first. */
@@ -96,8 +120,18 @@ export async function noteMemberText(p: ControllerPrincipal): Promise<void> {
 /** Work that goes on by itself, about to be changed: named by its id, or by the prompt it uses. */
 export type Lasting = { workId: string } | { promptId: string };
 
-/** Whether what this work starts by itself could use Optio's tools to start more. */
-export async function leavesManagers(what: Lasting): Promise<boolean> {
+/**
+ * Whether a person is asked first even where approval cards are off, and what
+ * the card says besides the change: the work came from a team, so this makes
+ * it spend outside the team's limit, or what it starts by itself could use
+ * Optio's tools to start more.
+ */
+export async function asksAnyway(what: Lasting): Promise<{ ask: boolean; note: string | null }> {
+  const note = "workId" in what ? await scheduleNote(what.workId) : null;
+  return { note, ask: !!note || (await leavesManagers(what)) };
+}
+
+async function leavesManagers(what: Lasting): Promise<boolean> {
   const uses = (table: typeof workDefinitions | typeof persistentAgents) =>
     "workId" in what ? eq(table.id, what.workId) : eq(table.promptTemplateId, what.promptId);
   const rows = [

@@ -7,6 +7,8 @@ import { broadcastSessionChat } from "./session-turn-service.js";
 import { WorkSpecSchema } from "../schemas/work.js";
 
 export class SessionApprovalError extends Error {}
+/** What a card says besides the tool's arguments. No tool has an argument of this name. */
+export const APPROVAL_NOTE = "optioNote";
 
 /** Same durable conversation and bus for the page and the assistant panel. */
 export async function sessionFrame(sessionId: string, frame: Record<string, unknown>) {
@@ -111,6 +113,7 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         ...(row.args.requestId ? [`Queued message: ${String(row.args.requestId)}`] : []),
       ],
     };
+  const { [APPROVAL_NOTE]: note, ...args } = row.args;
   const spec = row.tool === "create_work" ? WorkSpecSchema.safeParse(row.args.spec) : null;
   return {
     type: "action_proposal",
@@ -128,7 +131,7 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
               ]
             : []),
         ]
-      : [`${row.tool}(${JSON.stringify(row.args)})`],
+      : [...(note ? [String(note)] : []), `${row.tool}(${JSON.stringify(args)})`],
   };
 }
 

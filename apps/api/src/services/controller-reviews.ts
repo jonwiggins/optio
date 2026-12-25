@@ -10,6 +10,7 @@ import { reviewControllerGrant, type ControllerPrincipal } from "./controller-au
 import { ControllerError, requireReviewWorkspace, tenant } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { startMembers } from "./agent-teams.js";
+import { runAsPerson } from "./agent-team-person.js";
 import { mayChange } from "./agent-team-reach.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
@@ -87,7 +88,7 @@ async function reviewAgain(p: ControllerPrincipal, id: string, goal: string, cha
     });
   };
   if (!p.run) {
-    await run();
+    await runAsPerson([id], run);
     return;
   }
   const [started] = await startMembers(p, [

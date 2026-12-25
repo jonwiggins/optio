@@ -6,10 +6,10 @@
  * services/work-write-service.ts (writing), and docs/tasks.md.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { editAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { inView, type TriggerTargetType } from "@optio/shared";
-import { personTookOver } from "../services/agent-teams.js";
 import * as workService from "../services/work-service.js";
 import * as workWrite from "../services/work-write-service.js";
 import * as triggerService from "../services/trigger-service.js";
@@ -196,12 +196,10 @@ export async function workRoutes(rawApp: FastifyInstance) {
       },
     },
     async (req, reply) => {
-      const saved = await withWorkErrors(reply, () =>
-        workWrite.updateWork(req.params.id, req.body, workActor(req)),
+      const saved = await editAsPerson(req.params.id, true, () =>
+        withWorkErrors(reply, () => workWrite.updateWork(req.params.id, req.body, workActor(req))),
       );
       if (!saved) return;
-      // Saved by a person: what an agent once left behind is theirs now.
-      await personTookOver([req.params.id]);
       void auditAutoMergeSetting(req, workSpecAutoMerge(req.body), {
         type: "work",
         id: req.params.id,
@@ -281,7 +279,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
         targetId: id,
         // A Local automation the caller can see is theirs, so this only
         // ever stops someone else's personal scheduled Task or Job.
-        changeError: () => workChangeError(definition.ownerUserId, actor, "edit", [id]),
+        changeError: () => workChangeError(definition.ownerUserId, actor, "edit"),
       };
     }
     const agent = await getPersistentAgentScoped(id, req.user?.workspaceId ?? null);
@@ -289,7 +287,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
     return {
       targetType: "persistent_agent",
       targetId: id,
-      changeError: () => workChangeError(agent.ownerUserId, actor, "edit", [id]),
+      changeError: () => workChangeError(agent.ownerUserId, actor, "edit"),
     };
   }
 
@@ -346,7 +344,9 @@ export async function workRoutes(rawApp: FastifyInstance) {
       const problem = triggerService.validateTriggerConfig(input.type, input.config);
       if (problem) return reply.status(400).send({ error: problem });
       try {
-        const trigger = await triggerService.createTrigger({ ...target, ...input });
+        const trigger = await editAsPerson(target.targetId, input.enabled !== false, () =>
+          triggerService.createTrigger({ ...target, ...input }),
+        );
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
@@ -391,7 +391,9 @@ export async function workRoutes(rawApp: FastifyInstance) {
         if (problem) return reply.status(400).send({ error: problem });
       }
       try {
-        const trigger = await triggerService.updateTrigger(existing.id, req.body);
+        const trigger = await editAsPerson(req.params.id, req.body.enabled === true, () =>
+          triggerService.updateTrigger(existing.id, req.body),
+        );
         if (!trigger) return reply.status(404).send({ error: "Trigger not found" });
         reply.send({ trigger: triggerService.publicTrigger(trigger) });
       } catch (err) {
@@ -425,7 +427,7 @@ export async function workRoutes(rawApp: FastifyInstance) {
       if (!existing) return reply.status(404).send({ error: "Trigger not found" });
       const forbidden = await target.changeError();
       if (forbidden) return reply.status(403).send({ error: forbidden });
-      await triggerService.deleteTrigger(existing.id);
+      await editAsPerson(req.params.id, false, () => triggerService.deleteTrigger(existing.id));
       reply.status(204).send(null);
     },
   );

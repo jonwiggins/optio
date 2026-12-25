@@ -18,7 +18,7 @@
  *   compare-and-swap, so any number of API instances may sweep at once.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, max, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, max, min, ne, or, sql } from "drizzle-orm";
 import {
   TEAM_MAX_EXPIRY_HOURS,
   parseIntEnv,
@@ -34,17 +34,27 @@ import {
   agentTeamReports,
   agentTeams,
   interactiveSessions,
+  persistentAgentMessages,
   persistentAgentTurns,
   persistentAgents,
+  prReviews,
   sessionChatEvents,
   sessionChatTurns,
   workRuns,
 } from "../db/schema.js";
 import { logger } from "../logger.js";
-import { ControllerError } from "./controller-access.js";
+import { ControllerError, TeamRefusal } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { startedByPerson } from "./turn-origin.js";
 import { childStates, endChild, runEnded, type ChildState } from "./agent-team-children.js";
+import {
+  editAsPerson,
+  personTookOver,
+  restoreWork,
+  runAsPerson,
+  workAsItIs,
+  type WorkBefore,
+} from "./agent-team-person.js";
 
 export type Team = typeof agentTeams.$inferSelect;
 export type Member = typeof agentTeamMembers.$inferSelect;
@@ -68,9 +78,13 @@ const openMember = isNull(agentTeamMembers.endedAt);
 const TEAM_HOLD_PREFIX = "Agent team:";
 /** Kinds that start runs by themselves; each run is recorded as well. */
 const DEFINITIONS: TeamChildKind[] = ["standalone", "repo-blueprint", "local-blueprint"];
+/** Goes on by itself: a definition, or a review with a schedule (its runs name the review instead). */
+const goesOn = (m: Pick<Member, "childKind" | "runId">) =>
+  !m.runId && (DEFINITIONS.includes(m.childKind) || m.childKind === "pr-review");
 /**
  * Out of its team for good and a person's own work again: let go with a
- * person's approval, or taken over by a person after it ended.
+ * person's approval, taken over by a person after it ended, or theirs all
+ * along and back as it was.
  */
 const independent = (m: Member) => !!m.endedAt && !!m.approvedAt;
 
@@ -82,11 +96,13 @@ export interface TeamCaller {
   id: string;
   /** Its own membership, when an agent started it too. */
   member: Member | null;
-  /** When the calling turn or run began: a Stop after that is meant for it. */
-  since: Date;
   /** A session turn that a person started. */
   byPerson: boolean;
-  /** When somebody last asked for work: the person's latest message, or what woke an agent. */
+  /**
+   * When somebody last asked for work: when the person sent the latest message
+   * a turn has taken up, or what woke an agent arrived. Not when that turn
+   * began: a message can wait in the queue through a Stop.
+   */
   askedAt: Date;
   /** What a person (or, for a run, its prompt) asked for, word for word. */
   request: string;
@@ -103,16 +119,53 @@ export async function memberFor(
 ): Promise<Member | null> {
   const wanted = ids.filter((id): id is string => !!id);
   if (!wanted.length) return null;
-  const rows = await db
+  const found = closest(await recordsOf(wanted), wanted);
+  return found && (past || !independent(found)) ? found : null;
+}
+const recordsOf = (ids: string[]) =>
+  db
     .select()
     .from(agentTeamMembers)
-    .where(or(inArray(agentTeamMembers.childId, wanted), inArray(agentTeamMembers.runId, wanted)));
+    .where(or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)));
+
+/** The record of the first id that has one, the work's own before one run's, the newest before older ones. */
+function closest(rows: Member[], ids: string[]): Member | undefined {
   const rank = (m: Member) =>
     Math.min(
-      ...[m.childId, m.runId].map((id) => (id && wanted.includes(id) ? wanted.indexOf(id) : 99)),
+      ...[m.childId, m.runId].map((id, i) =>
+        id && ids.includes(id) ? ids.indexOf(id) * 2 + i : 99,
+      ),
     );
-  const [found] = rows.sort((a, b) => rank(a) - rank(b) || +b.createdAt - +a.createdAt);
-  return found && (past || !independent(found)) ? found : null;
+  return [...rows].sort((a, b) => rank(a) - rank(b) || +b.createdAt - +a.createdAt)[0];
+}
+
+/**
+ * The membership a run answers to: its own, or that of the work that starts
+ * it by itself. A review's other runs are not that. They only count when the
+ * review was an agent's in the first place and its part was ended, so nothing
+ * runs it again until a person does.
+ */
+async function memberBehind(ids: (string | null | undefined)[]): Promise<Member | null> {
+  const wanted = ids.filter((id): id is string => !!id);
+  if (!wanted.length) return null;
+  const rows = await recordsOf(wanted);
+  const others = rows
+    .filter((m) => m.childKind === "pr-review" && !wanted.includes(m.childId))
+    .sort((a, b) => +a.createdAt - +b.createdAt);
+  const own = closest(
+    rows.filter((m) => !others.includes(m)),
+    wanted,
+  );
+  if (own) return independent(own) ? null : own;
+  const last = others.at(-1);
+  if (!last || !["stopping", "stopped", "expired"].includes(last.status) || independent(last))
+    return null;
+  const [review] = await db
+    .select({ createdAt: prReviews.createdAt })
+    .from(prReviews)
+    .where(eq(prReviews.id, last.runId!));
+  // A record is written before the work it is about: a person's review is older than all of them.
+  return review && others[0].createdAt <= review.createdAt ? last : null;
 }
 
 type GrantKind = "work-run" | "turn" | "session-turn";
@@ -184,56 +237,62 @@ export async function callerOf(p: ControllerPrincipal): Promise<TeamCaller | nul
     const [[turn], [asked]] = await Promise.all([
       db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, run.id)),
       db
-        .select({ at: max(sessionChatTurns.startedAt) })
+        .select({ at: max(sessionChatTurns.sentAt) })
         .from(sessionChatTurns)
         .where(
-          and(eq(sessionChatTurns.sessionId, run.sessionId), eq(sessionChatTurns.origin, "person")),
+          and(
+            eq(sessionChatTurns.sessionId, run.sessionId),
+            eq(sessionChatTurns.origin, "person"),
+            ne(sessionChatTurns.state, "queued"),
+          ),
         ),
     ]);
     return {
       kind: "session",
       id: run.sessionId,
       member: await memberFor([run.sessionId]),
-      since: turn?.startedAt ?? new Date(0),
       byPerson: startedByPerson(turn?.origin),
       askedAt: asked?.at ?? new Date(0),
       request: await sessionRequest(run.sessionId),
     };
   }
   if (run.agentId) {
-    const [[turn], [agent], [asked]] = await Promise.all([
-      db.select().from(persistentAgentTurns).where(eq(persistentAgentTurns.id, run.id)),
+    const [[agent], [asked], [first]] = await Promise.all([
       db.select().from(persistentAgents).where(eq(persistentAgents.id, run.agentId)),
       db
-        .select({ at: max(persistentAgentTurns.startedAt) })
-        .from(persistentAgentTurns)
+        .select({ at: max(persistentAgentMessages.receivedAt) })
+        .from(persistentAgentMessages)
         .where(
           and(
-            eq(persistentAgentTurns.agentId, run.agentId),
+            eq(persistentAgentMessages.agentId, run.agentId),
             // Its team's reports arrive as an agent's message: nobody asked.
-            ne(persistentAgentTurns.wakeSource, "agent"),
+            ne(persistentAgentMessages.senderType, "agent"),
+            isNotNull(persistentAgentMessages.turnId),
           ),
         ),
+      // Its first turn runs on its own prompt, without a message.
+      db
+        .select({ at: min(persistentAgentTurns.createdAt) })
+        .from(persistentAgentTurns)
+        .where(eq(persistentAgentTurns.agentId, run.agentId)),
     ]);
     return {
       kind: "agent",
       id: run.agentId,
       member: await memberFor([run.agentId]),
-      since: turn?.startedAt ?? turn?.createdAt ?? new Date(0),
       byPerson: false,
-      askedAt: asked?.at ?? new Date(0),
+      askedAt: asked?.at ?? first?.at ?? new Date(0),
       request: (agent?.initialPrompt ?? "").slice(0, REQUEST_MAX_CHARS),
     };
   }
   const [row] = await db.select().from(workRuns).where(eq(workRuns.id, run.id));
-  const since = row?.startedAt ?? row?.createdAt ?? new Date(0);
   return {
     kind: "run",
     id: run.id,
     member: await memberFor([run.id, row?.workId, row?.parentTaskId]),
-    since,
     byPerson: false,
-    askedAt: since,
+    // Trying it again isn't asking again, unless a person does (`runAsPerson`).
+    askedAt: row?.createdAt ?? new Date(0),
     request: (row?.prompt ?? "").slice(0, REQUEST_MAX_CHARS),
   };
 }
@@ -331,9 +390,9 @@ export async function working(tx: Pick<Tx, "execute">, teamId: string): Promise<
   const [row] = await tx.execute<{ n: number }>(sql`
     SELECT COUNT(*)::int AS n FROM agent_team_members m
     WHERE m.team_id = ${teamId}::uuid AND m.ended_at IS NULL
-      AND NOT (m.child_kind IN ('standalone', 'repo-blueprint', 'local-blueprint') AND m.run_id IS NULL
+      AND NOT (m.child_kind IN ('standalone', 'repo-blueprint', 'local-blueprint', 'pr-review') AND m.run_id IS NULL
         AND (m.taken_on OR EXISTS (SELECT 1 FROM agent_team_members r
-          WHERE r.parent_member_id = m.id AND r.child_kind = 'run' AND r.ended_at IS NULL)))`);
+          WHERE r.parent_member_id = m.id AND r.child_kind IN ('run', 'pr-review') AND r.ended_at IS NULL)))`);
   return row.n;
 }
 const fullTeam = (active: number, count: number, limit: number) =>
@@ -359,30 +418,32 @@ export async function admitRun(run: {
   id: string;
   workId?: string | null;
 }): Promise<((tx: Tx) => Promise<void>) | null> {
-  const found = await memberFor([run.id, run.workId]);
+  const found = await memberBehind([run.id, run.workId]);
   if (!found) return null;
   const [owner] = await db.select().from(agentTeams).where(eq(agentTeams.id, found.teamId));
   // Read first: a query of its own inside the transaction could wait on the pool forever.
   const limits = await teamLimits(owner.workspaceId);
+  const led = `(agent team led by "${await leadName(owner)}")`;
   return async (tx) => {
     const team = await lockedTeam(tx, found.teamId);
     const m = await reload(tx, found.id);
     if (!m || independent(m) || m.status === "released") return;
     const why = isOpen(m) ? refusalOf(m) : "its part in the team has ended";
     if (why)
-      throw new ControllerError(
-        409,
-        `${m.name} can't run: ${why}. A person can take it over in Optio by switching it on or running it again.`,
+      throw new TeamRefusal(
+        `${m.name} can't run: ${why} ${led}. A person can take it over in Optio by switching it on or running it again.`,
       );
     const spent = overLimit(team, await teamSpend(team.id, tx), limits);
-    if (spent) throw new ControllerError(409, `This ${spent} Nothing new can start.`);
+    if (spent) throw new TeamRefusal(`This ${spent} Nothing new can start ${led}.`);
     if (m.childId === run.id || m.runId === run.id) return;
     await tx.insert(agentTeamMembers).values({
       teamId: team.id,
       parentMemberId: m.id,
       parentKind: m.parentKind,
       parentId: m.parentId,
-      childKind: "run",
+      ...(m.childKind === "pr-review"
+        ? { childKind: m.childKind, runId: run.workId }
+        : { childKind: "run" as const }),
       childId: run.id,
       name: m.name,
       role: m.role,
@@ -391,7 +452,7 @@ export async function admitRun(run: {
       runtime: m.runtime,
       depth: m.depth,
       // What the person keeps isn't cut short when the team ends, and neither are its runs.
-      lifetime: m.lifetime === "kept" ? "kept" : "finite",
+      lifetime: m.lifetime === "kept" && m.approvedAt ? "kept" : "finite",
       approvedAt: m.approvedAt,
       takenOn: m.takenOn,
       status: "active",
@@ -400,8 +461,24 @@ export async function admitRun(run: {
     });
     const active = await working(tx, team.id);
     if (active > limits.teamMaxMembers)
-      throw new ControllerError(409, fullTeam(active - 1, 1, limits.teamMaxMembers));
+      throw new TeamRefusal(`${fullTeam(active - 1, 1, limits.teamMaxMembers)} ${led}`);
   };
+}
+
+/** The conversation, agent or run at the top, by name. */
+async function leadName(team: Team): Promise<string> {
+  const table = { session: interactiveSessions, agent: persistentAgents, run: workRuns } as const;
+  const [row] =
+    team.rootKind === "agent"
+      ? await db
+          .select({ name: table.agent.name })
+          .from(table.agent)
+          .where(eq(table.agent.id, team.rootId))
+      : await db
+          .select({ name: table[team.rootKind].title })
+          .from(table[team.rootKind])
+          .where(eq(table[team.rootKind].id, team.rootId));
+  return row?.name ?? "an agent that is gone";
 }
 
 /**
@@ -410,10 +487,8 @@ export async function admitRun(run: {
  * pull request needs work) goes back into the team here, if there is room.
  */
 export async function teamHold(ids: (string | null | undefined)[]): Promise<string | null> {
-  const found = await memberFor(ids);
+  const found = await memberBehind(ids);
   if (!found || found.status === "released") return null;
-  // Its row names one review run; a person asking for another starts their own.
-  if (!isOpen(found) && found.childKind === "pr-review") return null;
   const [owner] = await db.select().from(agentTeams).where(eq(agentTeams.id, found.teamId));
   const limits = await teamLimits(owner.workspaceId);
   return db.transaction(async (tx) => {
@@ -449,40 +524,6 @@ export async function teamHold(ids: (string | null | undefined)[]): Promise<stri
 export async function sessionTeamHold(sessionId: string, origin: string): Promise<string | null> {
   if (startedByPerson(origin)) await personTookOver([sessionId]);
   return teamHold([sessionId]);
-}
-
-/**
- * A person ran, switched on or saved this work themselves. Work whose part in
- * a team has ended is theirs from here on; work the team keeps for them now
- * has their approval.
- */
-export async function personTookOver(ids: string[]): Promise<void> {
-  await db
-    .update(agentTeamMembers)
-    .set({ approvedAt: new Date() })
-    .where(
-      and(
-        or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)),
-        isNull(agentTeamMembers.approvedAt),
-        or(
-          isNotNull(agentTeamMembers.endedAt),
-          and(
-            inArray(agentTeamMembers.lifetime, ["kept", "scheduled"]),
-            eq(agentTeamMembers.status, "active"),
-          ),
-        ),
-      ),
-    );
-  await db
-    .update(agentTeamMembers)
-    .set({ lifetime: "kept" })
-    .where(
-      and(
-        inArray(agentTeamMembers.childId, ids),
-        eq(agentTeamMembers.lifetime, "scheduled"),
-        openMember,
-      ),
-    );
 }
 
 // ── Admission ───────────────────────────────────────────────────────────────
@@ -822,76 +863,149 @@ export interface ExistingWork {
   runtime?: string | null;
 }
 
+interface Change {
+  /** It changes what the work does by itself; false = it runs it again. */
+  lasting: boolean;
+  /** A person approved exactly this on a card. */
+  approved?: boolean;
+}
+
 /**
- * Puts existing work under the agent that is about to run it again (`lasting:
- * false`) or change what it will do by itself (`lasting: true`), so what that
- * causes counts for its team. A finished member needs the same room as a new
- * one. A conversation changing its person's own work does it for them, and
- * was approved where that matters (controller-mcp.ts), so nothing is recorded.
- * Returns how to undo a new record, for a change that is then refused.
+ * Makes a change that causes existing work to run, for whoever asked: a
+ * person's own token acts as that person, an agent takes the work on first.
+ * A change that is refused leaves the work's place in its team as it was.
+ */
+export async function actOn<T>(
+  p: ControllerPrincipal,
+  work: ExistingWork,
+  change: Change,
+  make: () => Promise<T>,
+): Promise<T> {
+  if (!p.run)
+    return change.lasting ? editAsPerson(work.id, true, make) : runAsPerson([work.id], make);
+  const taken = await takeOn(p, work, change);
+  const made = await make().catch(async (err) => {
+    await taken.undo();
+    throw err;
+  });
+  await taken.check();
+  return made;
+}
+
+/** What `takeOn` recorded. */
+interface Taken {
+  /** The change was refused: as if it was never asked for. */
+  undo(): Promise<void>;
+  /** After the change: a Stop while it was being made has put the work back already, so this change goes too. */
+  check(): Promise<void>;
+}
+const NOTHING_TAKEN: Taken = { undo: async () => {}, check: async () => {} };
+
+/**
+ * Puts existing work under the agent that is about to run it again or change
+ * what it does by itself, so what that causes counts for its team. A finished
+ * member needs the same room as a new one.
+ *
+ * A conversation changing its person's own work does it for them, and was
+ * approved where that matters (controller-mcp.ts), so nothing is recorded. An
+ * agent on its own only borrows a person's work: how it was is kept, and put
+ * back when its part ends. Returns how to undo the record.
  */
 export async function takeOn(
   p: ControllerPrincipal,
   work: ExistingWork,
-  { lasting, approved = false }: { lasting: boolean; approved?: boolean },
-): Promise<() => Promise<void>> {
-  const nothing = async () => {};
+  { lasting, approved = false }: Change,
+): Promise<Taken> {
   const caller = await callerOf(p);
-  // A person's own token.
-  if (!caller) return personTookOver([work.id]).then(() => nothing);
-  const known = await memberFor([work.id]);
-  if (!known && caller.kind === "session" && lasting) return nothing;
-  if (known && !isOpen(known) && known.status === "released" && lasting && approved)
-    return personTookOver([work.id]).then(() => nothing);
-  const past = await memberFor([work.id], { past: true });
+  if (!caller) return NOTHING_TAKEN;
+  const forPerson = caller.kind === "session";
+  // A review's row for one run says nothing about what the review does by itself.
+  const mine = (m: Member | null) =>
+    m && lasting && m.childKind === "pr-review" && !goesOn(m) ? null : m;
+  const past = mine(await memberFor([work.id], { past: true }));
+  // What a person approved is a person's again to any agent acting on its own.
+  const known = past && (independent(past) || (past.approvedAt && !forPerson)) ? null : past;
+  if (forPerson && lasting && (!known || (!isOpen(known) && known.status === "released")))
+    return approved ? { ...NOTHING_TAKEN, undo: await personTookOver([work.id]) } : NOTHING_TAKEN;
   if (!known || !isOpen(known)) await checkAdmission(p, caller, 0);
   const rules = await rulesFor(p, caller);
   if (rules.confirms) throw new ControllerError(403, NEEDS_LEAD);
   // Only what the person's conversation leads outlives the team.
-  const lifetime: TeamMemberLifetime = !lasting
-    ? "finite"
-    : caller.kind === "session" || !known
-      ? "kept"
-      : "scheduled";
+  const lifetime: TeamMemberLifetime = !lasting ? "finite" : forPerson ? "kept" : "scheduled";
+  // Undone only while nothing else has happened to it, a Stop for one.
+  const unlessMoved = (id: string) =>
+    and(eq(agentTeamMembers.id, id), eq(agentTeamMembers.status, "active"));
+  const checkFor = (id: string, prior: WorkBefore | null) => async () => {
+    if (!prior) return;
+    const stopped = await db.transaction(async (tx) => {
+      const [m] = await tx
+        .select()
+        .from(agentTeamMembers)
+        .where(eq(agentTeamMembers.id, id))
+        .for("update");
+      if (!m || isOpen(m)) return false;
+      await restoreWork(tx, work.id, prior);
+      return true;
+    });
+    if (stopped)
+      throw new ControllerError(409, "The team was stopped, so this change was taken back.");
+  };
   return db.transaction(async (tx) => {
     if (known && isOpen(known)) {
       await lockedTeam(tx, known.teamId);
       const m = await reload(tx, known.id);
       const why = isOpen(m) ? refusalOf(m) : "its part in the team has ended";
       if (why) throw new ControllerError(409, `${m.name} can't be changed now: ${why}.`);
-      if (!lasting) return nothing;
-      if (m.lifetime === "finite" && DEFINITIONS.includes(m.childKind)) {
-        // Its first run becomes one of many, each with a record of its own.
-        if (m.runId)
-          await tx.insert(agentTeamMembers).values({
-            ...m,
-            id: randomUUID(),
-            parentMemberId: m.id,
-            childKind: "run",
-            childId: m.runId,
-            runId: null,
-          });
-        await tx
-          .update(agentTeamMembers)
-          .set({ lifetime, runId: null, approvedAt: approved ? new Date() : null })
-          .where(eq(agentTeamMembers.id, m.id));
-      } else if (approved)
-        await tx
-          .update(agentTeamMembers)
-          .set({ lifetime, approvedAt: new Date() })
-          .where(eq(agentTeamMembers.id, m.id));
-      return nothing;
+      if (!lasting) return NOTHING_TAKEN;
+      const converts = m.lifetime === "finite" && DEFINITIONS.includes(m.childKind);
+      if (!converts && !approved) return { ...NOTHING_TAKEN, check: checkFor(m.id, m.prior) };
+      // Its first run becomes one of many, each with a record of its own.
+      const [first] =
+        converts && m.runId
+          ? await tx
+              .insert(agentTeamMembers)
+              .values({
+                ...m,
+                id: randomUUID(),
+                parentMemberId: m.id,
+                childKind: "run",
+                childId: m.runId,
+                runId: null,
+              })
+              .returning({ id: agentTeamMembers.id })
+          : [];
+      await tx
+        .update(agentTeamMembers)
+        .set({
+          lifetime,
+          approvedAt: approved ? new Date() : null,
+          ...(converts ? { runId: null } : {}),
+          ...(approved ? { prior: null } : {}),
+        })
+        .where(eq(agentTeamMembers.id, m.id));
+      const undo = async () => {
+        const { lifetime, runId, approvedAt, prior } = m;
+        await db.transaction(async (undo) => {
+          if (first) await undo.delete(agentTeamMembers).where(eq(agentTeamMembers.id, first.id));
+          await undo
+            .update(agentTeamMembers)
+            .set({ lifetime, runId, approvedAt, prior })
+            .where(unlessMoved(m.id));
+        });
+      };
+      return { undo, check: checkFor(m.id, approved ? null : m.prior) };
     }
     const team = await lockTeam(tx, p, caller, !known);
     // Changing a definition takes no place; its runs do.
     await admit(tx, caller, team, lasting ? 0 : 1, rules);
-    if (known?.stoppedByPerson && caller.askedAt <= known.endedAt!)
+    if (past?.stoppedByPerson && past.endedAt && caller.askedAt <= past.endedAt)
       throw new ControllerError(
         409,
         "A person stopped this. It can't run again until they ask for it.",
       );
     const parent = caller.member;
     const until = new Date(Date.now() + rules.limits.teamDefaultExpiryHours * 3_600_000);
+    const prior = lasting && !forPerson && !known ? await workAsItIs(work.id, tx) : null;
     const values = {
       // Whoever starts it again is the one it now answers to.
       teamId: team.id,
@@ -905,20 +1019,35 @@ export async function takeOn(
       endedAt: null,
       endingUntil: null,
       stoppedByPerson: false,
-      approvedAt: approved ? new Date() : null,
+      // A person's own run, tried again for them, stays theirs when it leaves the team.
+      approvedAt: approved || (forPerson && (!known || known.takenOn)) ? new Date() : null,
+      prior,
       startedAt: new Date(),
       ...(past?.teamId === team.id ? {} : { createdAt: new Date() }),
       // Nobody outlives whoever started them.
       expiresAt: parent && parent.expiresAt < until ? parent.expiresAt : until,
       ...(lasting ? { runId: null } : {}),
     };
+    const taken = () =>
+      new ControllerError(409, `${work.name} is being changed by somebody else. Look at it again.`);
     if (past) {
+      // Somebody may have borrowed it, or stopped it, since it was looked at.
+      const [now] = await tx
+        .select()
+        .from(agentTeamMembers)
+        .where(eq(agentTeamMembers.id, past.id))
+        .for("update");
+      if (now?.status !== past.status || +(now.approvedAt ?? 0) !== +(past.approvedAt ?? 0))
+        throw taken();
       await tx
         .update(agentTeamMembers)
         .set({ ...values, takenOn: past.takenOn || !known })
         .where(eq(agentTeamMembers.id, past.id));
-      return async () => {
-        await db.update(agentTeamMembers).set(past).where(eq(agentTeamMembers.id, past.id));
+      return {
+        undo: async () => {
+          await db.update(agentTeamMembers).set(past).where(unlessMoved(past.id));
+        },
+        check: checkFor(past.id, prior),
       };
     }
     const [made] = await tx
@@ -932,11 +1061,27 @@ export async function takeOn(
         runtime: work.runtime ?? null,
         takenOn: true,
       })
+      .onConflictDoNothing()
       .returning({ id: agentTeamMembers.id });
-    return async () => {
-      await db.delete(agentTeamMembers).where(eq(agentTeamMembers.id, made.id));
+    if (!made) throw taken();
+    return {
+      undo: async () => {
+        await db.delete(agentTeamMembers).where(unlessMoved(made.id));
+      },
+      check: checkFor(made.id, prior),
     };
   });
+}
+
+/** Why work that came from a team can't be put on a schedule without a person, if it did. */
+export async function scheduleNote(workId: string): Promise<string | null> {
+  const m = await memberFor([workId]);
+  if (!m || m.approvedAt) return null;
+  if (m.prior)
+    return "An agent team changed this work by itself. Once you approve, its changes stay too, and what it spends after the team has ended is outside the team's limit.";
+  return m.childKind === "persistent-agent"
+    ? "This agent is part of an agent team. The schedule ends with it."
+    : "This work came from an agent team. Once you approve, it recurs until somebody stops it, and what it spends after the team has ended is outside the team's limit.";
 }
 
 // ── Reports ─────────────────────────────────────────────────────────────────
@@ -1046,6 +1191,15 @@ async function finalize(
       .where(and(eq(agentTeamMembers.id, memberId), openMember))
       .returning();
     if (!member) return false;
+    if (member.prior) {
+      await restoreWork(tx, member.childId, member.prior);
+      // Theirs again, unless it is a review nobody but the agent had on a schedule.
+      const theirs = member.prior.definition || member.prior.triggers.some((t) => t.enabled);
+      await tx
+        .update(agentTeamMembers)
+        .set({ prior: null, approvedAt: theirs ? new Date() : null })
+        .where(eq(agentTeamMembers.id, memberId));
+    }
     if (status !== "released" && opts.report !== false)
       await insertReport(
         tx,
@@ -1269,6 +1423,19 @@ async function rootEnded(team: Team): Promise<boolean> {
   return (await runEnded(team.rootId)) !== null;
 }
 
+/** What goes on by itself is only left behind with a person's approval. */
+const mayBeLeft = (m: Member) =>
+  !!m.approvedAt || !(goesOn(m) || m.childKind === "persistent-agent");
+
+/**
+ * A task the conversation started that works until its pull request merges
+ * isn't cut short by the team's time: it goes on, within its repo's own cap on
+ * resumes. A planned member was given its time on the card, so it needs to
+ * have opened the pull request by then.
+ */
+const followsItsPr = (m: Member, s: ChildState) =>
+  m.parentKind === "session" && !!s.followsPr && (!m.acceptance || !!s.link);
+
 /** One team's turn of the sweep. Any instance may do it, at the same time as any other. */
 export async function sweepTeam(teamId: string): Promise<void> {
   const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, teamId));
@@ -1282,14 +1449,21 @@ export async function sweepTeam(teamId: string): Promise<void> {
     .where(and(eq(agentTeamMembers.teamId, teamId), openMember))
     .orderBy(asc(agentTeamMembers.createdAt));
   const now = new Date();
+  const past = open.filter((m) => m.status === "active" && m.expiresAt <= now);
+  const states = await childStates(past);
+  const left = new Set<string>();
   // Work the person asked for outlives the team; it just stops being part of it.
-  for (const m of open)
-    if (
-      m.lifetime === "kept" &&
-      m.status === "active" &&
-      ((over && !m.takenOn) || m.expiresAt <= now)
-    )
-      await finalize(m.id, "released", null);
+  for (const m of open) {
+    if (m.status !== "active" || m.endReason) continue;
+    const time = m.expiresAt <= now;
+    const goes =
+      m.lifetime === "kept"
+        ? (time || (over && !m.takenOn)) && mayBeLeft(m)
+        : time && followsItsPr(m, states.get(m.id)!);
+    if (!goes) continue;
+    await finalize(m.id, "released", null);
+    left.add(m.id);
+  }
 
   const reported = open.filter((m) => m.status === "active" && m.endReason === "done");
   const idle = await childStates(reported);
@@ -1317,14 +1491,27 @@ export async function sweepTeam(teamId: string): Promise<void> {
     reported.filter((m) => !idle.get(m.id)?.busy || !m.endingUntil || m.endingUntil <= now),
     "done",
   );
-  const cut = open.filter((m) => m.status !== "stopping" && m.lifetime !== "kept" && !m.endReason);
+  const cut = open.filter(
+    (m) =>
+      m.status !== "stopping" &&
+      !m.endReason &&
+      !left.has(m.id) &&
+      (m.lifetime !== "kept" || !mayBeLeft(m)),
+  );
   await mark(
     cut.filter((m) => m.expiresAt <= now),
     "expired",
   );
   if (over)
     await mark(
-      cut.filter((m) => m.lifetime === "persistent" && m.expiresAt > now),
+      cut.filter(
+        (m) =>
+          m.expiresAt > now &&
+          (m.lifetime === "persistent" ||
+            m.lifetime === "kept" ||
+            // A run's changes last as long as its other work; anyone else's go with them.
+            (m.prior && team.rootKind !== "run")),
+      ),
       "root_ended",
     );
   await endAll(

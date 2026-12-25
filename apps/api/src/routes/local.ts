@@ -3,8 +3,8 @@ import {
   subagentHistoryQuery,
   subagentSchema,
 } from "../schemas/subagent.js";
-import { personTookOver } from "../services/agent-teams.js";
 import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
  * REST surface for Optio Local (hosts, terminals, blueprints, triggers).
@@ -1375,8 +1375,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
         },
       );
       if (problem) return reply.status(400).send({ error: problem });
-      await personTookOver([blueprint.id]);
-      const updated = await blueprintService.updateBlueprint(blueprint.id, req.body);
+      const updated = await editAsPerson(blueprint.id, req.body.enabled === true, () =>
+        blueprintService.updateBlueprint(blueprint.id, req.body),
+      );
       reply.send({ blueprint: updated! });
     },
   );
@@ -1422,11 +1423,12 @@ export async function localRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Blueprint not found" });
       }
       try {
-        await personTookOver([blueprint.id]);
-        const terminal = await blueprintService.spawnFromBlueprint(blueprint, {
-          params: req.body?.params,
-          spawnedBy: "blueprint",
-        });
+        const terminal = await runAsPerson([blueprint.id], () =>
+          blueprintService.spawnFromBlueprint(blueprint, {
+            params: req.body?.params,
+            spawnedBy: "blueprint",
+          }),
+        );
         reply.status(201).send({ terminal });
       } catch (err) {
         reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
@@ -1488,11 +1490,13 @@ export async function localRoutes(rawApp: FastifyInstance) {
       const configError = triggerService.validateTriggerConfig(req.body.type, req.body.config);
       if (configError) return reply.status(400).send({ error: configError });
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: "local_blueprint",
-          targetId: blueprint.id,
-          ...req.body,
-        });
+        const trigger = await editAsPerson(blueprint.id, req.body.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: "local_blueprint",
+            targetId: blueprint.id,
+            ...req.body,
+          }),
+        );
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, req.body)) return;
@@ -1537,7 +1541,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
         if (problem) return reply.status(400).send({ error: problem });
       }
       try {
-        const updated = await triggerService.updateTrigger(req.params.triggerId, req.body);
+        const updated = await editAsPerson(blueprint.id, req.body.enabled === true, () =>
+          triggerService.updateTrigger(req.params.triggerId, req.body),
+        );
         if (!updated) return reply.status(404).send({ error: "Trigger not found" });
         reply.send({ trigger: triggerService.publicTrigger(updated) });
       } catch (err) {
@@ -1572,7 +1578,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
       if (!existing) {
         return reply.status(404).send({ error: "Trigger not found" });
       }
-      await triggerService.deleteTrigger(req.params.triggerId);
+      await editAsPerson(blueprint.id, false, () =>
+        triggerService.deleteTrigger(req.params.triggerId),
+      );
       reply.send({});
     },
   );

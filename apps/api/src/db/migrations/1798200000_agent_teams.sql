@@ -6,6 +6,8 @@ ALTER TABLE "session_chat_turns" ADD COLUMN "origin" text NOT NULL DEFAULT 'pers
 ALTER TABLE "session_chat_turns" ALTER COLUMN "origin" SET DEFAULT 'agent';
 -- The turn has read what a team member wrote: from then on its writes need approval.
 ALTER TABLE "session_chat_turns" ADD COLUMN "read_member_text_at" timestamp with time zone;
+-- When it was sent: a message that waited out a Stop doesn't count as writing after it.
+ALTER TABLE "session_chat_turns" ADD COLUMN "sent_at" timestamp with time zone NOT NULL DEFAULT now();
 --> statement-breakpoint
 -- Agent teams (services/agent-teams.ts, docs/agent-teams.md): who started
 -- which work, within what limits, and what came of it. A team belongs to the
@@ -52,6 +54,7 @@ CREATE TABLE "agent_team_members" (
   "last_notice" text,
   "ending_until" timestamp with time zone,
   "taken_on" boolean NOT NULL DEFAULT false,
+  "prior" jsonb,
   "approved_at" timestamp with time zone,
   "stopped_by_person" boolean NOT NULL DEFAULT false,
   "expires_at" timestamp with time zone NOT NULL,

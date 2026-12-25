@@ -7,6 +7,7 @@
  * ids are globally unique across all Task-like resources).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { normalizeRepoUrl, parsePrUrl } from "@optio/shared";
@@ -386,7 +387,9 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const result = await prReviewService.reReview(req.params.id, req.user?.id);
+        const result = await runAsPerson([req.params.id], () =>
+          prReviewService.reReview(req.params.id, req.user?.id),
+        );
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to re-review PR");
@@ -456,11 +459,13 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const result = await prReviewService.postReviewChat({
-          prReviewId: req.params.id,
-          message: req.body.message,
-          userId: req.user?.id,
-        });
+        const result = await runAsPerson([req.params.id], () =>
+          prReviewService.postReviewChat({
+            prReviewId: req.params.id,
+            message: req.body.message,
+            userId: req.user?.id,
+          }),
+        );
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to post review chat");

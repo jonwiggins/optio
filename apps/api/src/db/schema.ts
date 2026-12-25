@@ -777,6 +777,8 @@ export const sessionChatTurns = pgTable(
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
+    // When it was sent; `startedAt` moves when a queued turn is taken up.
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     // When the turn settled. Set on a turn that is still `running`, it means
     // "interrupt requested at" (session-turn-service.ts `requestTurnInterrupt`):
@@ -2689,6 +2691,20 @@ export const agentTeams = pgTable("agent_teams", {
   closedAt: timestamp("closed_at", { withTimezone: true }),
 });
 
+/** How a person's work was before an agent changed it by itself (services/agent-team-person.ts). */
+export interface WorkBefore {
+  /** Null for a review, which only has triggers. */
+  definition: Record<string, unknown> | null;
+  /** Who confirmed that it merges by itself. */
+  merging: { at: string; by: string | null } | null;
+  triggers: {
+    id: string;
+    config: Record<string, unknown> | null;
+    paramMapping: Record<string, unknown> | null;
+    enabled: boolean;
+  }[];
+}
+
 export const agentTeamMembers = pgTable("agent_team_members", {
   id: uuid("id").primaryKey().defaultRandom(),
   teamId: uuid("team_id")
@@ -2718,6 +2734,8 @@ export const agentTeamMembers = pgTable("agent_team_members", {
   endingUntil: timestamp("ending_until", { withTimezone: true }),
   // Work that existed before an agent changed it or ran it again.
   takenOn: boolean("taken_on").notNull().default(false),
+  // A person's work an agent changed without asking: what comes back when its part ends.
+  prior: jsonb("prior").$type<WorkBefore>(),
   // A person approved it as lasting, or took it over after it ended. Once it
   // has left the team, this is what makes it a person's own work again.
   approvedAt: timestamp("approved_at", { withTimezone: true }),

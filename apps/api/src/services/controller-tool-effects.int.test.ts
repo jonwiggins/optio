@@ -8,8 +8,20 @@ import { eq } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { db } from "../db/client.js";
-import { persistentAgents, workRuns } from "../db/schema.js";
-import { insertTask, insertWorkflow } from "../test-utils/integration/fixtures.js";
+import {
+  persistentAgents,
+  prReviewRuns,
+  prReviews,
+  workDefinitions,
+  workflowTriggers,
+  workRuns,
+} from "../db/schema.js";
+import {
+  insertRepo,
+  insertTask,
+  insertWorkflow,
+  insertWorkflowTrigger,
+} from "../test-utils/integration/fixtures.js";
 import {
   job,
   member,
@@ -151,13 +163,13 @@ it("has decided for every tool whether it can cause work to run", () => {
   expect(found).toEqual(EFFECTS);
 });
 
-/** One call of each tool that can cause a run, on somebody else's work. */
+/** One call of each tool that can cause a run, on work its caller has nothing to do with. */
 const CALLS: Record<string, (ids: Record<string, string>) => Record<string, unknown>> = {
   start_team: () => ({ ...plan(member("Extra")) }),
   create_work: () => ({ spec: job() }),
   run_work: ({ definition }) => ({ id: definition }),
-  create_review: () => ({ prUrl: "https://example.test/o/r/pull/1" }),
-  send_review_message: ({ definition }) => ({ id: definition, message: "Go" }),
+  create_review: ({ repo }) => ({ prUrl: `${repo}/pull/1` }),
+  send_review_message: ({ review }) => ({ id: review, message: "Go" }),
   update_work: ({ definition }) => ({ id: definition, spec: job() }),
   set_work_enabled: ({ definition }) => ({ id: definition, enabled: true }),
   set_schedule: ({ definition }) => ({ id: definition, cron: "* * * * *" }),
@@ -165,19 +177,40 @@ const CALLS: Record<string, (ids: Record<string, string>) => Record<string, unkn
     id: definition,
     trigger: { type: "schedule", config: { cronExpression: "* * * * *", timezone: "UTC" } },
   }),
-  update_trigger: ({ definition }) => ({
+  update_trigger: ({ definition, trigger }) => ({
     id: definition,
-    triggerId: randomUUID(),
+    triggerId: trigger,
     changes: { enabled: true },
   }),
   update_prompt: ({ prompt }) => ({ id: prompt, changes: { template: "Changed" } }),
   control_run: ({ run }) => ({ id: run, action: "retry" }),
-  control_review: ({ definition }) => ({ id: definition, action: "rereview" }),
+  control_review: ({ review }) => ({ id: review, action: "rereview" }),
   control_session: ({ session }) => ({ id: session, action: "end" }),
   send_message: ({ agent }) => ({ to: agent, body: "Hi" }),
   send_session_message: ({ session }) => ({ id: session, body: "Hi" }),
   message_team: ({ agent }) => ({ body: "Hi", memberId: agent }),
   control_agent: ({ agent }) => ({ id: agent, action: "resume" }),
+};
+/** What refuses each one. The work exists and is the same person's, so nothing else can. */
+const FULL = "This team has 1 of 1 members working, so 1 more can't start.";
+const NOT_YOURS = "you can only act on work you started";
+const REFUSED: Record<string, string> = {
+  start_team: FULL,
+  create_work: FULL,
+  create_review: FULL,
+  run_work: NOT_YOURS,
+  send_review_message: NOT_YOURS,
+  update_work: NOT_YOURS,
+  set_work_enabled: NOT_YOURS,
+  set_schedule: NOT_YOURS,
+  create_trigger: NOT_YOURS,
+  update_trigger: NOT_YOURS,
+  update_prompt: NOT_YOURS,
+  control_run: NOT_YOURS,
+  control_review: NOT_YOURS,
+  control_agent: NOT_YOURS,
+  send_message: "you can only message its members",
+  message_team: "No working member of your team has that id",
 };
 const SESSION_ONLY = ["control_session", "send_session_message"];
 const causing = Object.keys(EFFECTS).filter((name) => typeof EFFECTS[name] === "string");
@@ -186,7 +219,7 @@ it("keeps every tool that can cause a run off work outside a member's team", asy
   expect(Object.keys(CALLS).sort()).toEqual([...causing].sort());
   vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
   const { p, ws, user, session } = await world();
-  await upsertSettings({ confirmWrites: false, teamMaxMembers: 1 }, ws.id);
+  await upsertSettings({ confirmWrites: false }, ws.id);
   await controller.createControllerWork(p, {
     ...job(),
     settings: { controllerAccess: "manage" },
@@ -210,18 +243,50 @@ it("keeps every tool that can cause a run off work outside a member's team", asy
       initialPrompt: "x",
     })
     .returning();
+  const repo = await insertRepo({ workspaceId: ws.id });
+  const theirs = await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id });
+  const [review] = await db
+    .insert(prReviews)
+    .values({
+      workspaceId: ws.id,
+      createdBy: user.id,
+      prUrl: `${repo.repoUrl}/pull/2`,
+      prNumber: 2,
+      repoOwner: "o",
+      repoName: "r",
+      repoUrl: repo.repoUrl,
+      headSha: "abc",
+      state: "ready",
+    })
+    .returning();
   const ids = {
-    definition: (await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id })).id,
+    definition: theirs.id,
+    trigger: (await insertWorkflowTrigger(theirs.id, { targetType: "job", enabled: false })).id,
+    review: review.id,
+    repo: repo.repoUrl,
     run: (await insertTask({ workspaceId: ws.id, ownerUserId: user.id, state: "failed" })).id,
     prompt: prompt.id,
     agent: agent.id,
     session: randomUUID(),
   };
   const call = await connect(runPrincipal(lead, p));
-  for (const name of causing.filter((n) => !SESSION_ONLY.includes(n)))
-    expect(await call(name, CALLS[name](ids)), name).toMatch(
-      /only act on work you started|only message its members|1 of 1 members|not found|haven't started any|No working member|review/i,
-    );
+  const tools = causing.filter((n) => !SESSION_ONLY.includes(n));
+  expect(Object.keys(REFUSED).sort()).toEqual([...tools].sort());
+  const full = tools.filter((n) => REFUSED[n] === FULL);
+  for (const name of tools.filter((n) => !full.includes(n)))
+    expect(await call(name, CALLS[name](ids)), name).toContain(REFUSED[name]);
+  // New work would be this member's own, so only a limit is in its way.
+  await upsertSettings({ teamMaxMembers: 1 }, ws.id);
+  for (const name of full)
+    expect(await call(name, CALLS[name](ids)), name).toContain(REFUSED[name]);
+  expect(await db.select().from(workDefinitions).where(eq(workDefinitions.id, theirs.id))).toEqual([
+    theirs,
+  ]);
+  expect(await db.select().from(prReviews).where(eq(prReviews.id, review.id))).toEqual([review]);
+  expect(await db.select().from(prReviewRuns)).toEqual([]);
+  expect(await db.select().from(workflowTriggers)).toMatchObject([
+    { id: ids.trigger, enabled: false },
+  ]);
   const [run] = await db.select().from(workRuns).where(eq(workRuns.id, ids.run));
   expect(run.state).toBe("failed");
   vi.unstubAllEnvs();
@@ -240,9 +305,15 @@ it("asks for each of them when the conversation confirms changes or its turn was
   const asking = sessionPrincipal(session, turn.id, "team");
   asking.sessionPolicy!.confirmWrites = true;
   const call = await connect(asking);
-  const ids = Object.fromEntries(
-    ["definition", "run", "prompt", "agent", "session"].map((k) => [k, randomUUID()]),
-  );
+  const ids = {
+    ...Object.fromEntries(
+      ["definition", "trigger", "review", "run", "prompt", "agent", "session"].map((k) => [
+        k,
+        randomUUID(),
+      ]),
+    ),
+    repo: "https://example.test/o/r",
+  };
   for (const name of causing)
     expect(await call(name, CALLS[name](ids)), name).toContain("Approval expired");
   const rows = await db

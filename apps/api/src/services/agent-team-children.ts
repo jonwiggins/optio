@@ -14,6 +14,7 @@ import {
   localTerminals,
   persistentAgents,
   prReviewRuns,
+  prReviews,
   repos,
   workDefinitions,
   workRuns,
@@ -36,6 +37,8 @@ export interface ChildState {
   /** A pull request it opened. */
   link?: string | null;
   blockedOn?: string | null;
+  /** A task that goes on working on its pull request until it is merged. */
+  followsPr?: boolean;
   /** The hold is one somebody has to act on. */
   needsHelp?: boolean;
   /** Runs on a person's machine, where it has none of Optio's tools. */
@@ -120,6 +123,7 @@ function rowState(r: Run, followsPr: boolean): ChildState {
     result: r.resultSummary,
     link: r.prUrl ? `Pull request: ${r.prUrl}` : null,
     machine: r.runTarget === "local",
+    followsPr: r.kind === "repo" && followsPr,
   };
   switch (r.state) {
     case "completed":
@@ -174,7 +178,7 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
     wanted: string[],
     load: (w: string[]) => Promise<T[]>,
   ) => new Map((wanted.length ? await load(wanted) : []).map((r) => [r.id, r]));
-  const [runs, definitions, agents, sessions, terminals, reviews] = await Promise.all([
+  const [runs, definitions, agents, sessions, terminals, reviews, schedules] = await Promise.all([
     rows(
       [
         ...ids(["repo-task", "run"]),
@@ -196,6 +200,9 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
     ),
     rows(ids(["pr-review"]), (w) =>
       db.select().from(prReviewRuns).where(inArray(prReviewRuns.id, w)),
+    ),
+    rows(ids(["pr-review"]), (w) =>
+      db.select({ id: prReviews.id }).from(prReviews).where(inArray(prReviews.id, w)),
     ),
   ]);
   const contexts = await runContexts([...runs.values()]);
@@ -249,9 +256,13 @@ export async function childStates(members: Member[]): Promise<Map<string, ChildS
         };
       }
       case "pr-review": {
+        if (schedules.has(m.childId)) return { state: "waiting for its trigger", ended: null };
         const r = reviews.get(m.childId);
         if (!r) return gone;
-        const ended = r.state === "completed" ? "done" : r.state === "failed" ? "failed" : null;
+        const ended =
+          ({ completed: "done", failed: "failed", cancelled: "stopped" } as const)[
+            r.state as "completed" | "failed" | "cancelled"
+          ] ?? null;
         return {
           state: words(r.state),
           ended,
@@ -371,8 +382,10 @@ export async function endChild(m: Member): Promise<Ended> {
     case "pod-session":
       return endPodSession(m);
     case "pr-review": {
-      if (m.runId)
-        await (await import("./pr-review-service.js")).setControlIntent(m.runId, "cancel");
+      // Its record is the review's schedule, which is put back as it was with the record of the end.
+      if (!m.runId)
+        return { finished: true, note: "What an agent had it review by itself is off." };
+      await (await import("./pr-review-service.js")).setControlIntent(m.runId, "cancel");
       return { finished: true };
     }
     case "standalone":
@@ -392,6 +405,20 @@ async function endRun(m: Member, id: string): Promise<Ended> {
   const load = async () => (await db.select().from(workRuns).where(eq(workRuns.id, id)))[0];
   let run = await load();
   if (!run) return m.childKind === "standalone" ? { finished: false } : endTerminal(id);
+  // Its pull request is open and it is waiting for it: that stays, for a person
+  // to go on with. Only nobody works on it by itself any more.
+  if (
+    m.endReason === "expired" &&
+    run.kind === "repo" &&
+    run.state === "pr_opened" &&
+    !(await isLive(run))
+  ) {
+    await db.update(workRuns).set({ autoResume: false }).where(eq(workRuns.id, id));
+    return {
+      finished: true,
+      note: `Pull request: ${run.prUrl}\nIt stays open. Its agent won't work on it again unless you resume the task.`,
+    };
+  }
   let cancelled = false;
   const over = async (r: Run) =>
     OVER.includes(r.state) &&
@@ -446,6 +473,9 @@ async function endTerminal(id: string): Promise<Ended> {
 
 /** A definition is switched off, never deleted, and what it is running now is ended. */
 async function endDefinition(m: Member): Promise<Ended> {
+  // A person's own work, borrowed: its runs in the team have records of their
+  // own, and it is put back as it was with the record of the end.
+  if (m.prior) return { finished: true, note: "It is back as it was before an agent changed it." };
   await db
     .update(workDefinitions)
     .set({ enabled: false, updatedAt: new Date() })

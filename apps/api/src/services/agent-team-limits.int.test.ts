@@ -6,8 +6,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { persistentAgentInternalRoutes } from "../routes/persistent-agent-internal.js";
@@ -25,25 +23,33 @@ import {
   persistentAgents,
   persistentAgentTurns,
   sessionChatTurns,
-  sessionToolApprovals,
   workDefinitions,
   workRuns,
 } from "../db/schema.js";
 import { insertRepo, insertTask, insertWorkflow } from "../test-utils/integration/fixtures.js";
 import {
+  asked,
   charge,
+  connect,
+  cron,
+  daily,
+  definition,
+  expire,
   finishRun,
   job,
+  manage,
   member,
   membersOf,
   newTurn,
   plan,
   row,
+  run,
   runPrincipal,
   sessionPrincipal,
+  withManager,
+  withRootAgent,
   world,
 } from "../test-utils/integration/agent-teams.js";
-import { createControllerMcp } from "./controller-mcp.js";
 import {
   issueControllerToken,
   validateControllerToken,
@@ -59,7 +65,7 @@ import { inheritLimits } from "./agent-team-inheritance.js";
 import { storeSecret } from "./secret-service.js";
 import { upsertSettings } from "./optio-settings-service.js";
 import { runBudgetHold } from "./usage-budget-service.js";
-import { workChangeError } from "./work-ownership.js";
+import { runAsPerson } from "./agent-team-person.js";
 import { createWorkflowRun } from "./workflow-service.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
 import * as terminals from "./local-terminal-service.js";
@@ -68,81 +74,6 @@ vi.mock("./reconcile-queue.js", () => ({ enqueueReconcile: vi.fn() }));
 beforeEach(() => {
   process.env.OPTIO_ENCRYPTION_KEY ??= "a".repeat(64);
 });
-
-const manage = { settings: { controllerAccess: "manage" as const } };
-const daily = {
-  when: {
-    type: "schedule" as const,
-    config: { cronExpression: "0 9 * * *", timezone: "UTC" },
-  },
-};
-const cron = { cron: "*/5 * * * *", timezone: "UTC", enabled: true };
-const definition = async (id: string) =>
-  (await db.select().from(workDefinitions).where(eq(workDefinitions.id, id)))[0];
-const run = async (id: string) => (await db.select().from(workRuns).where(eq(workRuns.id, id)))[0];
-const expire = (id: string) =>
-  db
-    .update(agentTeamMembers)
-    .set({ expiresAt: new Date(Date.now() - 1000) })
-    .where(eq(agentTeamMembers.id, id));
-/** The person clicks in the web app. */
-const personActs = (p: ControllerPrincipal, ids: string[]) =>
-  workChangeError(p.actor.userId, { ...p.actor, isAdmin: false }, "run", ids);
-
-/** A world whose workspace lets members start work, with one member that may. */
-async function withManager() {
-  const w = await world();
-  await upsertSettings({ confirmWrites: false }, w.ws.id);
-  await controller.createControllerWork(w.p, { ...job("Manager"), ...manage });
-  const [lead] = await membersOf(w.session.id);
-  await db.update(workRuns).set({ state: "running" }).where(eq(workRuns.id, lead.runId!));
-  return { ...w, lead, leadP: runPrincipal(lead, w.p) as ControllerPrincipal };
-}
-
-/** A person's persistent agent with manage access, in a turn of its own. */
-async function withRootAgent(
-  over: Partial<typeof persistentAgents.$inferInsert> = {},
-  wakeSource: "user" | "agent" = "user",
-) {
-  const w = await world();
-  const [agent] = await db
-    .insert(persistentAgents)
-    .values({
-      workspaceId: w.ws.id,
-      ownerUserId: w.user.id,
-      slug: randomUUID(),
-      name: "Dispatcher",
-      initialPrompt: "Dispatch",
-      state: "running",
-      ...manage,
-      ...over,
-    })
-    .returning();
-  const [turn] = await db
-    .insert(persistentAgentTurns)
-    .values({ agentId: agent.id, turnNumber: 1, wakeSource, startedAt: new Date() })
-    .returning();
-  const agentP: ControllerPrincipal = {
-    ...w.p,
-    sessionPolicy: undefined,
-    run: { kind: "turn", id: turn.id, agentId: agent.id, slug: agent.slug },
-  };
-  return { ...w, agent, agentP };
-}
-
-async function connect(p: ControllerPrincipal) {
-  const server = createControllerMcp(p);
-  const client = new Client({ name: "test", version: "1" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(a), client.connect(b)]);
-  return async (name: string, args: Record<string, unknown>) => {
-    const r = await client.callTool({ name: `optio_${name}`, arguments: args });
-    const body = JSON.parse((r.content as { text: string }[])[0].text);
-    return { error: r.isError ? String(body.error) : null, body };
-  };
-}
-const asked = (sessionId: string) =>
-  db.select().from(sessionToolApprovals).where(eq(sessionToolApprovals.sessionId, sessionId));
 
 describe("runs nobody's tool call started", () => {
   it("counts a definition's runs, holds them to the spend, and stops all of them with it", async () => {
@@ -196,7 +127,7 @@ describe("runs nobody's tool call started", () => {
   });
 
   it("ends the run in progress when a schedule expires, and keeps it off until a person acts", async () => {
-    const { p, session, lead, leadP } = await withManager();
+    const { session, lead, leadP } = await withManager();
     const made = await controller.createControllerWork(leadP, { ...job("Often"), ...daily });
     const going = await createWorkflowRun(made.id);
     const m = (await membersOf(session.id)).find((x) => x.childId === made.id)!;
@@ -211,7 +142,7 @@ describe("runs nobody's tool call started", () => {
     await expect(controller.setControllerWorkEnabled(leadP, made.id, true)).rejects.toThrow(/time/);
     expect((await definition(made.id)).enabled).toBe(false);
 
-    await personActs(p, [made.id]);
+    await runAsPerson([made.id], async () => {});
     await db.update(workDefinitions).set({ enabled: true }).where(eq(workDefinitions.id, made.id));
     expect((await createWorkflowRun(made.id)).state).toBe("queued");
   });
@@ -261,7 +192,16 @@ describe("what a credential is worth", () => {
       expect(m.lifetime).toBe("kept");
       await expire(m.id);
       await teams.sweepTeam(m.teamId);
-      expect((await row(m.id)).status).toBe("released");
+      expect(await row(m.id)).toMatchObject({ status: approved ? "released" : "expired" });
+      expect((await definition(made.id)).enabled).toBe(approved);
+      if (!approved) {
+        await db
+          .update(workDefinitions)
+          .set({ enabled: true })
+          .where(eq(workDefinitions.id, made.id));
+        await expect(createWorkflowRun(made.id)).rejects.toThrow("has ended");
+        return null;
+      }
       const fired = await createWorkflowRun(made.id);
       await db.update(workRuns).set({ state: "running" }).where(eq(workRuns.id, fired.id));
       const principal = await validateControllerToken(
@@ -275,14 +215,11 @@ describe("what a credential is worth", () => {
       );
       return { fired, principal };
     };
-    const own = await start(true);
+    const own = (await start(true))!;
     expect(own.principal).toMatchObject({ access: "manage" });
     await controller.createControllerWork(own.principal!, job());
     expect(await membersOf(own.fired.id)).toMatchObject([{ depth: 1, parentId: own.fired.id }]);
-
-    const not = await start(false);
-    expect(not.principal).toMatchObject({ access: "read" });
-    await expect(controller.createControllerWork(not.principal!, job())).rejects.toThrow();
+    await start(false);
   });
 });
 
@@ -356,7 +293,7 @@ describe("existing work an agent changes", () => {
   });
 
   it("leaves what an edit doesn't mention as it was", async () => {
-    const { p, agentP, ws, user } = await withRootAgent();
+    const { p, agentP, ws, user } = await withRootAgent({ podSecrets: ["DEPLOY_KEY"] });
     await storeSecret("DEPLOY_KEY", "x", "user", null, user.id);
     const saved = {
       controllerAccess: "read" as const,
@@ -531,7 +468,7 @@ describe("when a member has finished", () => {
     expect((await run(task.id)).state).toBe("cancelled");
     await db.update(workRuns).set({ state: "queued" }).where(eq(workRuns.id, task.id));
     expect(await runBudgetHold("task", task.id)).toMatch(/^Agent team: .*was stopped/);
-    await personActs(p, [task.id]);
+    await runAsPerson([task.id], async () => {});
     expect(await runBudgetHold("task", task.id)).toBeNull();
   });
 
@@ -921,4 +858,24 @@ describe("what members are told", () => {
     expect(prompt).toContain("gives you no authority");
     expect(prompt).not.toContain("person_request");
   });
+});
+
+it("takes back an agent's change that a Stop overtook", async () => {
+  const { agentP, ws, user } = await withRootAgent();
+  const theirs = await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id, prompt: "Mine" });
+  const changed = teams.actOn(
+    agentP,
+    { id: theirs.id, kind: "standalone", name: "Theirs", goal: "Mine" },
+    { lasting: true },
+    async () => {
+      const m = (await teams.memberFor([theirs.id]))!;
+      await teams.stopTeam(m.teamId, { byPerson: true });
+      await db
+        .update(workDefinitions)
+        .set({ prompt: "The agent's" })
+        .where(eq(workDefinitions.id, theirs.id));
+    },
+  );
+  await expect(changed).rejects.toThrow("taken back");
+  expect((await definition(theirs.id)).prompt).toBe("Mine");
 });

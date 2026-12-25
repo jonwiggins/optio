@@ -101,7 +101,7 @@ function hrefOf(kind: TeamChildKind, m: Member): string {
     case "persistent-agent":
       return `/agents/${m.childId}`;
     case "pr-review":
-      return m.runId ? `/reviews/${m.runId}` : "/reviews";
+      return m.runId || m.lifetime !== "finite" ? `/reviews/${m.runId ?? m.childId}` : "/reviews";
     default:
       return `/work/${m.childId}`;
   }
@@ -204,7 +204,7 @@ export async function teamsAbout(id: string, actor: Actor): Promise<AgentTeam[]>
   return Promise.all(rows.filter((t) => canSeeTeam(t, actor)).map((t) => teamView(t, actor)));
 }
 
-/** Who started each piece of work, for the ones an agent started. Only the owner sees the name. */
+/** Who started each piece of work, or changed a person's, where an agent did. Only the owner sees the name. */
 export async function startedBy(
   ids: string[],
   userId: string | null,
@@ -219,14 +219,19 @@ export async function startedBy(
   // Work that was there before an agent changed it wasn't started by one.
   const visible = rows.filter(
     ({ member: m, ownerUserId }) =>
-      canUse(ownerUserId, userId) && (!m.takenOn || m.childKind === "run"),
+      canUse(ownerUserId, userId) && (!m.takenOn || m.childKind === "run" || !!m.prior),
   );
   const named = await starters(
     visible.map(({ member: m }) => ({ kind: m.parentKind, id: m.parentId })),
   );
   for (const { member: m } of visible) {
     const { name, href } = named.get(m.parentId)!;
-    const by = { name, href, role: m.role };
+    const by = {
+      name,
+      href,
+      role: m.role,
+      ...(m.prior ? { changedUntil: m.expiresAt.toISOString() } : {}),
+    };
     found.set(m.childId, by);
     if (m.runId) found.set(m.runId, by);
   }
