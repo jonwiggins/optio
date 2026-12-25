@@ -1198,6 +1198,105 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
     expect(again.body.terminal.id).toBe(claimed.body.terminal.id);
   });
 
+  it("lists a machine's sessions, links those Optio has, and refuses what it can't ask", async () => {
+    type ListBody = {
+      sessions: Json[];
+      nextCursor: string | null;
+      hiddenCount: number;
+      missingCount: number;
+      unverifiedCount: number;
+      titlesHidden: boolean;
+      details?: string;
+    };
+    const SESSION = "8672b843-21cc-417c-b448-d94edc82df70";
+    const hostRow = async (id: string) =>
+      (
+        await api<{ hosts: Array<HostBody["host"] & { listSessions?: boolean }> }>(
+          "/api/local/hosts",
+        )
+      ).body.hosts.find((h) => h.id === id);
+    const hostId = await registerHost("e2e-sessions");
+    const offline = await api<ListBody>(`/api/local/hosts/${hostId}/sessions`);
+    expect(offline.status).toBe(409);
+    expect(offline.body.details).toBe("offline");
+
+    // A daemon from before listing is never asked.
+    const older = new FakeDaemon(wsBase);
+    cleanups.push(() => older.close());
+    await older.connect(hostId, DIRS, [], { claimSessions: true });
+    await waitFor(async () => ((await hostRow(hostId))?.state === "online" ? true : null));
+    const unsupported = await api<ListBody>(`/api/local/hosts/${hostId}/sessions`);
+    expect(unsupported.status).toBe(409);
+    expect(unsupported.body.details).toBe("unsupported");
+
+    const daemon = new FakeDaemon(wsBase);
+    cleanups.push(() => daemon.close());
+    await daemon.connect(hostId, DIRS, [], { claimSessions: true, listSessions: true });
+    await waitFor(async () => ((await hostRow(hostId))?.listSessions ? true : null));
+
+    const row = {
+      agent: "claude-code",
+      sessionId: SESSION,
+      dir: "/tmp/e2e-repo/web",
+      branch: "main",
+      title: "Fix the flaky login test",
+      lastActivityAt: "2026-12-01T00:00:00.000Z",
+      open: true,
+      live: "Claude Code (pid 4242) has this session open",
+      scripted: true,
+    };
+    const list = async (query = "") => {
+      const answer = api<ListBody>(`/api/local/hosts/${hostId}/sessions${query}`);
+      const ask = await daemon.next((m) => m.type === "session-list");
+      daemon.send({
+        type: "session-list-result",
+        requestId: ask.requestId,
+        page: {
+          sessions: [row, { ...row, sessionId: SESSION.replace("70", "71"), dir: "/etc" }],
+          nextCursor: `5:${SESSION}`,
+          hiddenCount: 12,
+          missingCount: 4,
+          unverifiedCount: 2,
+          titlesHidden: false,
+        },
+      });
+      return { ask, ...(await answer) };
+    };
+    const first = await list("?search=login&agent=claude-code&includeScripted=true&limit=5");
+    expect(first.ask.query).toEqual({
+      search: "login",
+      agent: "claude-code",
+      includeScripted: true,
+      limit: 5,
+    });
+    expect(first.status).toBe(200);
+    // Every field survives the response schema; the row outside the shared folders doesn't.
+    expect(first.body).toEqual({
+      sessions: [{ ...row, work: null }],
+      nextCursor: `5:${SESSION}`,
+      hiddenCount: 12,
+      missingCount: 4,
+      unverifiedCount: 2,
+      titlesHidden: false,
+    });
+
+    const claiming = api<TerminalBody>(`/api/local/hosts/${hostId}/claim`, {
+      method: "POST",
+      body: JSON.stringify({ key: SESSION, agent: "claude-code" }),
+    });
+    const lookup = await daemon.next((m) => m.type === "session-lookup");
+    daemon.send({
+      type: "session-lookup-result",
+      requestId: lookup.requestId,
+      session: { agent: "claude-code", sessionId: SESSION, cwd: row.dir, dir: row.dir },
+    });
+    const { terminal } = (await claiming).body;
+    expect((await list()).body.sessions[0].work).toMatchObject({ id: terminal.id });
+
+    const badCursor = await api<ListBody>(`/api/local/hosts/${hostId}/sessions?cursor=../x`);
+    expect(badCursor.status).toBe(400);
+  });
+
   it("adds and removes a machine's directories through its daemon", async () => {
     type HostDirs = HostBody["host"] & { dirs: Json[]; manageDirs?: boolean };
     type DirBody = { host: HostDirs; path: string };

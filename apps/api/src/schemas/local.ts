@@ -72,6 +72,12 @@ export const LocalHostSchema = z
       .describe(
         "The connected daemon can find a Claude Code or Codex session started outside Optio, to claim it (false while offline)",
       ),
+    listSessions: z
+      .boolean()
+      .optional()
+      .describe(
+        "The connected daemon can list the Claude Code and Codex sessions on the machine (false while offline)",
+      ),
     awsProfiles: z
       .array(z.string())
       .nullable()

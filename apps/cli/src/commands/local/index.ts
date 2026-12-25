@@ -6,6 +6,7 @@ import { localRemoveCommand } from "./remove.js";
 import { localDirsCommand } from "./dirs.js";
 import { localStatusCommand } from "./status.js";
 import { localClaimCommand } from "./claim.js";
+import { localSessionsCommand } from "./sessions.js";
 
 export const localCommand = new Command("local")
   .description("Run terminals on this machine from the Optio UI")
@@ -20,4 +21,5 @@ export const localCommand = new Command("local")
   .addCommand(localRemoveCommand)
   .addCommand(localDirsCommand)
   .addCommand(localStatusCommand)
-  .addCommand(localClaimCommand);
+  .addCommand(localClaimCommand)
+  .addCommand(localSessionsCommand);

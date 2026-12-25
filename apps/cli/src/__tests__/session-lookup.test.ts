@@ -10,10 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   allowlistedSpelling,
   lookupSession,
+  openersOfAll,
   registeredClaudePid,
   type LookupOptions,
 } from "../local/session-lookup.js";
@@ -84,6 +85,71 @@ const quiet: Partial<LookupOptions> = {
   openersOf: async () => [],
   isAlive: () => false,
 };
+
+/**
+ * A stand-in for `lsof` on the PATH: like the real one it exits 1 when a file
+ * isn't open, warns on stderr about a network volume unless `-w` (or `-t`,
+ * which implies it) is given, and always reports a file it can't stat.
+ */
+function fakeLsof(root: string, extra = "") {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "lsof"),
+    `#!/bin/sh
+case " $* " in *" -w "*|*" -t "*) ;; *)
+  echo "lsof: WARNING: can't stat() smbfs file system /Volumes/backup" >&2
+  echo "      Output information may be incomplete." >&2 ;;
+esac
+while [ "$1" != "--" ]; do shift; done
+shift
+for f in "$@"; do
+  [ -e "$f" ] || echo "lsof: status error on $f: No such file or directory" >&2
+  case "$f" in *held*) printf 'p77\\nf9\\nn%s\\n' "$f" ;; esac
+done
+${extra}
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+}
+
+describe("lsof", () => {
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it("isn't put off by a warning about a network volume", async () => {
+    const m = machine();
+    fakeLsof(m.root);
+    const held = join(m.root, "held.jsonl");
+    const free = join(m.root, "free.jsonl");
+    for (const path of [held, free]) writeFileSync(path, "");
+    expect(await openersOfAll([held, free])).toEqual(new Map([[held, [77]]]));
+    // The claim asks about one file.
+    writeCodex(m.codexHome, m.repo);
+    const claim = await lookupSession({
+      ...quiet,
+      openersOf: undefined,
+      sessionId: CODEX_ID,
+      allowedDirs: [m.repo],
+      codexHome: m.codexHome,
+    });
+    expect(claim.session).toBeDefined();
+    expect(claim.session!.live).toBeUndefined();
+  });
+
+  it("trusts nothing when a file asked for can't be read, or lsof says anything else", async () => {
+    const m = machine();
+    const held = join(m.root, "held.jsonl");
+    writeFileSync(held, "");
+    fakeLsof(m.root);
+    await expect(openersOfAll([held, join(m.root, "missing.jsonl")])).rejects.toThrow();
+    vi.unstubAllEnvs();
+    rmSync(join(m.root, "bin"), { recursive: true });
+    fakeLsof(m.root, 'echo "lsof: something else" >&2');
+    await expect(openersOfAll([held])).rejects.toThrow();
+  });
+});
 
 describe("lookupSession", () => {
   it("finds a Claude Code session and opens it in the directory it ran in", async () => {

@@ -1983,6 +1983,12 @@ data class LocalHost(
      */
     val claimSessions: Boolean? = null,
     /**
+     * Whether the connected daemon can list the Claude Code and Codex sessions
+     * on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
+     * whenever the host is offline.
+     */
+    val listSessions: Boolean? = null,
+    /**
      * A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
      * when the machine is a workspace Optio started for a piece of work
      * (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -2501,6 +2507,8 @@ sealed interface LocalDaemonMessage {
         val refreshLimits: Boolean? = null,
         /** The daemon answers `session-lookup` (finds a session to claim on the machine). */
         val claimSessions: Boolean? = null,
+        /** The daemon answers `session-list` (lists the sessions on the machine). */
+        val listSessions: Boolean? = null,
         /**
          * The daemon answers its terminals' queries (cursor position, device
          * attributes, colors) itself and drops the viewers' answers: a program
@@ -2530,6 +2538,13 @@ sealed interface LocalDaemonMessage {
         val session: LocalClaimableSession? = null,
         val error: String? = null,
         val code: LocalSessionLookupError? = null,
+    ) : LocalDaemonMessage
+
+    @Serializable
+    data class SessionListResult(
+        val requestId: String,
+        val page: LocalMachineSessionPage? = null,
+        val error: String? = null,
     ) : LocalDaemonMessage
 
     @Serializable
@@ -2670,6 +2685,7 @@ sealed interface LocalDaemonMessage {
             "limits-refresh-result" -> json.decodeFromJsonElement(LimitsRefreshResult.serializer(), element.withoutDiscriminator())
             "dirs-result" -> json.decodeFromJsonElement(DirsResult.serializer(), element.withoutDiscriminator())
             "session-lookup-result" -> json.decodeFromJsonElement(SessionLookupResult.serializer(), element.withoutDiscriminator())
+            "session-list-result" -> json.decodeFromJsonElement(SessionListResult.serializer(), element.withoutDiscriminator())
             "credentials-result" -> json.decodeFromJsonElement(CredentialsResult.serializer(), element.withoutDiscriminator())
             "started" -> json.decodeFromJsonElement(Started.serializer(), element.withoutDiscriminator())
             "spawn-error" -> json.decodeFromJsonElement(SpawnError.serializer(), element.withoutDiscriminator())
@@ -2698,6 +2714,7 @@ sealed interface LocalDaemonMessage {
             is LimitsRefreshResult -> tagged("limits-refresh-result", json.encodeToJsonElement(LimitsRefreshResult.serializer(), value))
             is DirsResult -> tagged("dirs-result", json.encodeToJsonElement(DirsResult.serializer(), value))
             is SessionLookupResult -> tagged("session-lookup-result", json.encodeToJsonElement(SessionLookupResult.serializer(), value))
+            is SessionListResult -> tagged("session-list-result", json.encodeToJsonElement(SessionListResult.serializer(), value))
             is CredentialsResult -> tagged("credentials-result", json.encodeToJsonElement(CredentialsResult.serializer(), value))
             is Started -> tagged("started", json.encodeToJsonElement(Started.serializer(), value))
             is SpawnError -> tagged("spawn-error", json.encodeToJsonElement(SpawnError.serializer(), value))
@@ -2804,6 +2821,12 @@ sealed interface LocalServerMessage {
         val agent: LocalClaimAgent? = null,
     ) : LocalServerMessage
 
+    @Serializable
+    data class SessionList(
+        val requestId: String,
+        val query: LocalMachineSessionQuery,
+    ) : LocalServerMessage
+
     data object Pong : LocalServerMessage
 
     /** Fallback for discriminator values this client does not know about yet. */
@@ -2822,6 +2845,7 @@ sealed interface LocalServerMessage {
             "transcript-request" -> json.decodeFromJsonElement(TranscriptRequest.serializer(), element.withoutDiscriminator())
             "dirs" -> json.decodeFromJsonElement(Dirs.serializer(), element.withoutDiscriminator())
             "session-lookup" -> json.decodeFromJsonElement(SessionLookup.serializer(), element.withoutDiscriminator())
+            "session-list" -> json.decodeFromJsonElement(SessionList.serializer(), element.withoutDiscriminator())
             "pong" -> Pong
             else -> null
         }
@@ -2838,6 +2862,7 @@ sealed interface LocalServerMessage {
             is TranscriptRequest -> tagged("transcript-request", json.encodeToJsonElement(TranscriptRequest.serializer(), value))
             is Dirs -> tagged("dirs", json.encodeToJsonElement(Dirs.serializer(), value))
             is SessionLookup -> tagged("session-lookup", json.encodeToJsonElement(SessionLookup.serializer(), value))
+            is SessionList -> tagged("session-list", json.encodeToJsonElement(SessionList.serializer(), value))
             is Pong -> tagged("pong")
             is Unknown -> value.raw
         }
@@ -2879,6 +2904,122 @@ data class LocalClaimableSession(
      * transcript.
      */
     val live: String? = null,
+)
+
+/** What to list of a machine's sessions. */
+@Serializable
+data class LocalMachineSessionQuery(
+    /** Words that must all appear in the title, folder, branch, agent or id. */
+    val search: String? = null,
+    val agent: LocalClaimAgent? = null,
+    /** Also list scripted runs (`claude -p`, `codex exec`), left out by default. */
+    val includeScripted: Boolean? = null,
+    /** `nextCursor` of the page before. */
+    val cursor: String? = null,
+    val limit: Double? = null,
+)
+
+/**
+ * A Claude Code or Codex session on a paired machine, as its daemon lists
+ * it. Every directory it recorded is inside the machine's shared folders.
+ */
+@Serializable
+data class LocalMachineSession(
+    val agent: LocalClaimAgent,
+    val sessionId: String,
+    /** The directory it last worked in, spelled as the allowlist spells it. */
+    val dir: String,
+    /** The git branch the agent recorded, when it did. */
+    val branch: String? = null,
+    /**
+     * The agent CLI's own title for it. Absent when it has none, or the
+     * machine keeps titles to itself (`titlesHidden`). Never prompt text.
+     */
+    val title: String? = null,
+    /** When the transcript was last written (ISO). */
+    val lastActivityAt: String,
+    /** A process on the machine has it open now. */
+    val open: Boolean,
+    /** Why it can't be resumed yet (it is open, or was just written to). */
+    val live: String? = null,
+    /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+    val openUnknown: Boolean? = null,
+    /** A scripted run (`claude -p`, `codex exec`). */
+    val scripted: Boolean? = null,
+)
+
+/** One page of a machine's sessions, newest first. */
+@Serializable
+data class LocalMachineSessionPage(
+    val sessions: List<LocalMachineSession>,
+    /**
+     * Where the next page starts; null at the end. A page can hold fewer
+     * sessions than asked for, even none, and still have a next one: the
+     * daemon stops after a few seconds of checking long transcripts.
+     */
+    val nextCursor: String? = null,
+    /**
+     * How many more ran in a folder the machine doesn't share with Optio, of
+     * those looked at so far. The three counts are null when the machine keeps
+     * them: another deployment is paired with it too, or one id was searched for.
+     */
+    val hiddenCount: Double? = null,
+    /** How many more ran in a folder that is gone from the machine. */
+    val missingCount: Double? = null,
+    /** How many more have a transcript a claim refuses: damaged, cut off, or not theirs. */
+    val unverifiedCount: Double? = null,
+    /** The machine doesn't send titles. */
+    val titlesHidden: Boolean,
+    /** The command that makes this machine send them. */
+    val titlesCommand: String? = null,
+)
+
+/** A listed session that is already in Optio: the work to open instead of resuming it again. */
+@Serializable
+data class LocalMachineSessionWork(
+    /** The Local terminal that ran it; its page is `/work/:id`. */
+    val id: String,
+    val title: String,
+    val state: LocalTerminalState,
+)
+
+/** A row of `GET /api/local/hosts/:id/sessions`. */
+@Serializable
+data class LocalMachineSessionEntry(
+    val agent: LocalClaimAgent,
+    val sessionId: String,
+    /** The directory it last worked in, spelled as the allowlist spells it. */
+    val dir: String,
+    /** The git branch the agent recorded, when it did. */
+    val branch: String? = null,
+    /**
+     * The agent CLI's own title for it. Absent when it has none, or the
+     * machine keeps titles to itself (`titlesHidden`). Never prompt text.
+     */
+    val title: String? = null,
+    /** When the transcript was last written (ISO). */
+    val lastActivityAt: String,
+    /** A process on the machine has it open now. */
+    val open: Boolean,
+    /** Why it can't be resumed yet (it is open, or was just written to). */
+    val live: String? = null,
+    /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+    val openUnknown: Boolean? = null,
+    /** A scripted run (`claude -p`, `codex exec`). */
+    val scripted: Boolean? = null,
+    val work: LocalMachineSessionWork? = null,
+)
+
+/** `GET /api/local/hosts/:id/sessions`. */
+@Serializable
+data class LocalMachineSessionsResponse(
+    val sessions: List<LocalMachineSessionEntry>,
+    val nextCursor: String? = null,
+    val hiddenCount: Double? = null,
+    val missingCount: Double? = null,
+    val unverifiedCount: Double? = null,
+    val titlesHidden: Boolean,
+    val titlesCommand: String? = null,
 )
 
 /**
