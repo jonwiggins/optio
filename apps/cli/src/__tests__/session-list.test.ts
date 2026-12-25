@@ -607,7 +607,12 @@ describe("a machine with many sessions", () => {
 
   it("doesn't keep the transcripts it read in memory", async () => {
     const m = machine();
-    for (let i = 1; i <= 40; i++) m.claude(i, [m.repo], [...filler(i), ...filler(i), ...filler(i)]);
+    // Over 2 MB each, the folder named in every part read.
+    for (let i = 1; i <= 30; i++) {
+      const at = { type: "user", sessionId: claudeId(i), cwd: m.repo };
+      const part = [at, ...filler(i)];
+      m.claude(i, [], Array(8).fill(part).flat());
+    }
     setFlagsFromString("--expose-gc");
     const gc = runInNewContext("gc") as () => void;
     // Large strings live outside the heap, and are let go a collection after they die.
@@ -620,8 +625,8 @@ describe("a machine with many sessions", () => {
       return heapUsed + external;
     };
     const before = await used();
-    expect((await m.list({ limit: 50 })).sessions).toHaveLength(40);
-    // The transcripts are 38 MB together.
+    expect((await m.list({ limit: 50 })).sessions).toHaveLength(30);
+    // One part of each would be 30 MB.
     expect((await used()) - before).toBeLessThan(8 * 1024 * 1024);
   });
 });
