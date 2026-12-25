@@ -3,6 +3,7 @@
 // Mirrors the workflow routes layout. The polymorphic /api/tasks layer
 // gains type='persistent_agent' resolution in tasks-unified.ts.
 
+import { errorMessage } from "../utils/log-errors.js";
 import {
   planNewWork,
   planWorkUpdate,
@@ -263,7 +264,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
 
         reply.code(201).send({ agent });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = errorMessage(err, String(err));
         if (msg.includes("unique") || msg.includes("23505")) {
           return reply.code(409).send({ error: `Slug "${body.slug}" already exists` });
         }
@@ -543,7 +544,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
         reply.code(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, body)) return;
-        reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.code(400).send({ error: errorMessage(err, String(err)) });
       }
     },
   );

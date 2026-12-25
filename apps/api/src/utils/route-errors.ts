@@ -15,6 +15,11 @@ function statusOf(error: Thrown, set: number): number {
   return own === undefined ? 500 : Number(own);
 }
 
+/** `String(err)`, without the query of a failed one. */
+export function errorText(err: unknown): string {
+  return err instanceof Error ? `${err.name}: ${errorMessage(err, "")}` : String(err);
+}
+
 export function installErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((error: Thrown, req, reply) => {
     // Thrown by a handler's own `.parse()`; a route's schemas fail before it, with a 400.

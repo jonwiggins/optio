@@ -65,6 +65,21 @@ describe.each(["development", "production"])("a failed request in %s", (env) => 
     expect(res.log).not.toMatch(/select |Failed query/);
   });
 
+  // These catch the error themselves, and answer with its message.
+  it.each([
+    ["/api/jobs", { name: "n", promptTemplate: `${PRIVATE}\u0000`, agentRuntime: "claude-code" }],
+    [
+      "/api/task-configs",
+      { name: "n", title: "t", prompt: `${PRIVATE}\u0000`, repoUrl: "https://github.com/acme/app" },
+    ],
+  ])("keeps it out of what %s answers", async (url, body) => {
+    const payload = JSON.stringify(body);
+    expect(await send({ method: "POST", url, headers: json, payload })).toMatchObject({
+      status: 400,
+      body: { error: "Database query failed (22021)" },
+    });
+  });
+
   it("answers a refused request as it always has", async () => {
     const documented = { status: 400, body: { error: "Bad Request" } };
     expect(await post("{}")).toMatchObject(documented);

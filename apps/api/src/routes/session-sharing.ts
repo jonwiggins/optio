@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -102,9 +103,7 @@ export async function sessionSharingRoutes(raw: FastifyInstance) {
           path: `/shared-session#${share.token}`,
         });
       } catch (err) {
-        return reply
-          .status(403)
-          .send({ error: err instanceof Error ? err.message : "Unable to share session" });
+        return reply.status(403).send({ error: errorMessage(err, "Unable to share session") });
       }
     },
   );

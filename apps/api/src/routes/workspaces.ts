@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import * as workspaceGroups from "../services/workspace-groups.js";
 import {
   workspaceCreateRefusal,
@@ -534,7 +535,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       try {
         await workspaceService.addMember(id, req.body.userId, req.body.role);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = errorMessage(err, String(err));
         if (msg === "User not found") {
           return reply.status(404).send({ error: "User not found" });
         }

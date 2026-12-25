@@ -1,3 +1,4 @@
+import { errorText } from "../utils/route-errors.js";
 import type { GitPlatformType, PlatformLocation } from "@optio/shared";
 import {
   getGitPlatformForRepo,
@@ -878,7 +879,7 @@ export async function repoRoutes(rawApp: FastifyInstance) {
         });
         reply.send({ detected });
       } catch (err) {
-        reply.status(500).send({ error: String(err) });
+        reply.status(500).send({ error: errorText(err) });
       }
     },
   );
