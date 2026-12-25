@@ -610,15 +610,18 @@ describe("a machine with many sessions", () => {
     for (let i = 1; i <= 40; i++) m.claude(i, [m.repo], [...filler(i), ...filler(i), ...filler(i)]);
     setFlagsFromString("--expose-gc");
     const gc = runInNewContext("gc") as () => void;
-    // Large strings live outside the heap.
-    const used = () => {
-      gc();
+    // Large strings live outside the heap, and are let go a collection after they die.
+    const used = async () => {
+      for (let i = 0; i < 3; i++) {
+        gc();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       const { heapUsed, external } = process.memoryUsage();
       return heapUsed + external;
     };
-    const before = used();
+    const before = await used();
     expect((await m.list({ limit: 50 })).sessions).toHaveLength(40);
     // The transcripts are 38 MB together.
-    expect(used() - before).toBeLessThan(8 * 1024 * 1024);
+    expect((await used()) - before).toBeLessThan(8 * 1024 * 1024);
   });
 });
