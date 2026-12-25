@@ -2,9 +2,11 @@
 ALTER TABLE "optio_settings" ADD COLUMN "board_auto_post" jsonb NOT NULL DEFAULT '[]'::jsonb;
 --> statement-breakpoint
 CREATE TABLE "board_exposed_work" (
-  "id" uuid PRIMARY KEY,
+  "id" uuid NOT NULL,
+  "call_id" uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
   "authored" boolean NOT NULL DEFAULT false,
-  "created_at" timestamptz NOT NULL DEFAULT now()
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY ("id", "call_id")
 );
 --> statement-breakpoint
 CREATE TABLE "optio_board_posts" (

@@ -20,6 +20,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { prUrlKey } from "./pr-url-key.js";
 import { newWorkId } from "./work-id.js";
 import type { TurnOrigin } from "../services/turn-origin.js";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
@@ -295,6 +296,9 @@ export const workRuns = pgTable(
     index("tasks_work_id_idx")
       .on(table.workId)
       .where(sql`${table.workId} IS NOT NULL`),
+    index("tasks_pr_key_idx")
+      .on(prUrlKey(table.prUrl))
+      .where(sql`${table.prUrl} IS NOT NULL`),
   ],
 );
 
@@ -340,7 +344,10 @@ export const taskPrs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex("task_prs_task_url_idx").on(table.taskId, table.url)],
+  (table) => [
+    uniqueIndex("task_prs_task_url_idx").on(table.taskId, table.url),
+    index("task_prs_pr_key_idx").on(prUrlKey(table.url)),
+  ],
 );
 
 // The one log table for every agent run (services/run-log-service.ts): a row
@@ -799,7 +806,10 @@ export const sessionPrs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("session_prs_session_id_idx").on(table.sessionId)],
+  (table) => [
+    index("session_prs_session_id_idx").on(table.sessionId),
+    index("session_prs_pr_key_idx").on(prUrlKey(table.prUrl)),
+  ],
 );
 
 // Persisted chat events for an interactive session. One row per parsed
@@ -2662,12 +2672,19 @@ export const sessionToolApprovals = pgTable(
 /** What the Optio Agent posted on a message board: routes replies back and says
  * whether the person approved the exact text (services/optio-board.ts). */
 /** Work that took in message board text (services/board-exposure.ts). `id` is any work's id. */
-export const boardExposedWork = pgTable("board_exposed_work", {
-  id: uuid("id").primaryKey(),
-  // Its name and settings were written by something that had read board text.
-  authored: boolean("authored").notNull().default(false),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const boardExposedWork = pgTable(
+  "board_exposed_work",
+  {
+    id: uuid("id").notNull(),
+    // The write that marked it, so a write that fails takes back its own mark
+    // and nobody else's. All zeros for a mark that is never taken back.
+    callId: uuid("call_id").notNull().default("00000000-0000-0000-0000-000000000000"),
+    // Its name and settings were written by something that had read board text.
+    authored: boolean("authored").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.id, t.callId] })],
+);
 
 export const optioBoardPosts = pgTable(
   "optio_board_posts",

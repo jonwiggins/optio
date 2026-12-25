@@ -12,7 +12,7 @@
  * conversation keeps its pod, and files can hold what a post said.
  */
 import { randomUUID } from "node:crypto";
-import { inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import {
@@ -29,8 +29,10 @@ import {
   taskDependencies,
   taskPrs,
   workDefinitions,
+  workflowTriggers,
   workRuns,
 } from "../db/schema.js";
+import { prUrlKey } from "../db/pr-url-key.js";
 import { withWorkIds } from "../db/work-id.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { requireVisible } from "./controller-access.js";
@@ -123,23 +125,30 @@ async function step(ids: string[]) {
   return { own, from };
 }
 
-/** One spelling of a pull request's URL, whatever page of it was linked. */
-const prKey = (url: AnyPgColumn | string) =>
-  sql`coalesce(substring(lower(${url}::text) FROM '^.*?/(?:pull|pulls|merge_requests|pull-requests)/[0-9]+'), lower(rtrim(${url}::text, '/')))`;
-
 /** The runs and sessions whose pull request these reviews read. */
 async function prAuthors(ids: string[]) {
-  const rows = await db.execute<{ id: string }>(sql`
-    WITH reviewed AS (
-      SELECT ${prKey(prReviews.prUrl)} AS url FROM ${prReviews} WHERE ${inArray(prReviews.id, ids)}
-    )
-    SELECT ${workRuns.id} AS id FROM ${workRuns}
-      WHERE ${prKey(workRuns.prUrl)} IN (SELECT url FROM reviewed)
-    UNION SELECT ${taskPrs.taskId} FROM ${taskPrs}
-      WHERE ${prKey(taskPrs.url)} IN (SELECT url FROM reviewed)
-    UNION SELECT ${sessionPrs.sessionId} FROM ${sessionPrs}
-      WHERE ${prKey(sessionPrs.prUrl)} IN (SELECT url FROM reviewed)`);
-  return rows.map((r) => r.id);
+  const reviewed = await db
+    .select({ key: sql<string>`${prUrlKey(prReviews.prUrl)}` })
+    .from(prReviews)
+    .where(inArray(prReviews.id, ids));
+  if (!reviewed.length) return [];
+  // Known values, so each lookup goes through its index (db/pr-url-key.ts).
+  const keys = [...new Set(reviewed.map((r) => r.key))];
+  const found = await Promise.all([
+    db
+      .select({ id: workRuns.id })
+      .from(workRuns)
+      .where(and(isNotNull(workRuns.prUrl), inArray(prUrlKey(workRuns.prUrl), keys))),
+    db
+      .select({ id: taskPrs.taskId })
+      .from(taskPrs)
+      .where(inArray(prUrlKey(taskPrs.url), keys)),
+    db
+      .select({ id: sessionPrs.sessionId })
+      .from(sessionPrs)
+      .where(inArray(prUrlKey(sessionPrs.prUrl), keys)),
+  ]);
+  return found.flat().map((r) => r.id);
 }
 
 /**
@@ -201,14 +210,14 @@ export const conversationExposed = (sessionId: string) => recorded([sessionId]);
 
 export async function expose(
   ids: string[],
-  { authored = false, tx = db }: { authored?: boolean; tx?: Db } = {},
+  { authored = false, tx = db, callId }: { authored?: boolean; tx?: Db; callId?: string } = {},
 ) {
   if (!ids.length) return;
   await tx
     .insert(boardExposedWork)
-    .values(ids.map((id) => ({ id, authored })))
+    .values(ids.map((id) => ({ id, authored, callId })))
     .onConflictDoUpdate({
-      target: boardExposedWork.id,
+      target: [boardExposedWork.id, boardExposedWork.callId],
       set: { authored: sql`${boardExposedWork.authored} OR excluded.authored` },
     });
 }
@@ -216,35 +225,115 @@ export async function expose(
 /** Rows one call may create. Creating more is refused (db/work-id.ts). */
 const RESERVED = 8;
 
+/** Writes whose text no listing shows: reading the work itself counts, listing it doesn't. */
+const NOT_LISTED = new Set(["create_trigger", "update_trigger", "update_review"]);
+
+/** The arguments of a write that decide what it marks. */
+interface WriteArgs {
+  id?: unknown;
+  prUrl?: unknown;
+  prompt?: unknown;
+  params?: unknown;
+}
+
 /**
- * Run a write by something that has taken in board text. What it changes and
- * what it creates is recorded first, so if that fails, nothing is written.
+ * Run a write by something that has taken in board text. The work it writes
+ * text into and the work it creates are recorded first, so if that fails,
+ * nothing is written. Work it only starts, pauses or schedules took in
+ * nothing: a shared Job isn't marked because one marked conversation ran it.
  */
 export async function writeExposed<T>(
   principal: ControllerPrincipal,
   tool: string,
-  args: { id?: unknown; prUrl?: unknown },
+  args: WriteArgs,
   call: () => Promise<T>,
 ): Promise<T> {
-  // Only these set the text a listing shows.
-  const authored = /^(create|update|set|run)_/.test(tool);
+  const stores = /^(create|update)_/.test(tool) && !NOT_LISTED.has(tool);
+  // A message goes into the work it names; so does a trigger's or draft's text.
+  const named = /^(create|update|send)_/.test(tool) || !!args.prompt;
+  const authored = stores || (tool === "run_work" && (await titledByParams(args)));
   const ids = Array.from({ length: RESERVED }, () => randomUUID());
-  await expose([...ids, ...(await changeable(principal, args))], { authored });
+  await expose(ids, { authored });
+  // Launching a pull request's review again adds nothing to the old one's name.
+  const existing = named ? await changeable(principal, args) : [];
+  const callId = randomUUID();
+  await expose(existing, { authored: stores && tool !== "create_review", callId });
+  const before = await versions(existing);
   const result = await withWorkIds(ids, call, async (unused) => {
     // Nothing has these ids, so leaving one behind does no harm.
     await db
       .delete(boardExposedWork)
       .where(inArray(boardExposedWork.id, unused))
       .catch(() => {});
+  }).catch(async (err: unknown) => {
+    // Refused with nothing saved (a name already taken, say): the work is as it
+    // was. Any other write has a mark of its own, and any doubt keeps this one.
+    if (/^(create|update)_/.test(tool) && tool !== "create_review" && refused(err))
+      await unmark(callId, existing, before).catch(() => {});
+    throw err;
   });
   // Rows that were given an id some other way.
-  const touched = idsIn([args.id, result]);
-  if (touched.length) await expose([...(await step(touched)).own], { authored });
+  const given = new Set(idsIn(args));
+  const made = idsIn(result).filter((id) => !given.has(id));
+  if (made.length) await expose([...(await step(made)).own], { authored });
   return result;
 }
 
+/** Was the write turned down, rather than lost on the way to an answer? */
+function refused(err: unknown) {
+  const { status, code, cause } = err as {
+    status?: number;
+    code?: unknown;
+    cause?: { code?: unknown };
+  };
+  // Class 23: the database refused it for a constraint, such as a unique name.
+  return (Number(status) >= 400 && Number(status) < 500) || /^23/.test(String(cause?.code ?? code));
+}
+
+/** Which version of each of these rows, and of its triggers, is stored. */
+async function versions(ids: string[]) {
+  const found = new Map<string, string>();
+  if (!ids.length) return found;
+  const rows = await Promise.all(
+    [workDefinitions, persistentAgents, promptTemplates, prReviews].map((t) =>
+      db
+        .select({
+          id: t.id,
+          // Every committed change to a row gives it another xmin.
+          version: sql<string>`concat(${t}.xmin, ' ', (
+            SELECT string_agg(concat(g.id, ' ', g.xmin), ' ' ORDER BY g.id)
+            FROM ${workflowTriggers} g WHERE g.target_id = ${t}.id))`,
+        })
+        .from(t)
+        .where(inArray(t.id, ids)),
+    ),
+  );
+  for (const row of rows.flat()) found.set(row.id, row.version);
+  return found;
+}
+
+/** Take back a failed call's marks on work that is still exactly as it was. */
+async function unmark(callId: string, ids: string[], before: Map<string, string>) {
+  const now = await versions(ids);
+  const same = ids.filter((id) => before.has(id) && before.get(id) === now.get(id));
+  if (same.length)
+    await db
+      .delete(boardExposedWork)
+      .where(and(eq(boardExposedWork.callId, callId), inArray(boardExposedWork.id, same)));
+}
+
+/** Do the parameters of this run end up in its title, which listings show? */
+async function titledByParams(args: WriteArgs) {
+  if (!args.params || !Object.keys(args.params).length) return false;
+  const [work] = await db
+    .select({ title: workDefinitions.runTitle })
+    .from(workDefinitions)
+    .where(inArray(workDefinitions.id, idsIn(args.id)));
+  return !!work?.title?.includes("{{");
+}
+
 /** The work a write names, if this caller can see it: nobody marks other people's. */
-async function changeable(principal: ControllerPrincipal, args: { id?: unknown; prUrl?: unknown }) {
+async function changeable(principal: ControllerPrincipal, args: WriteArgs) {
   const visible = (
     rows: { id: string; workspaceId: string | null; ownerUserId: string | null }[],
   ) =>
@@ -276,7 +365,7 @@ async function changeable(principal: ControllerPrincipal, args: { id?: unknown; 
     .from(prReviews)
     .where(
       typeof args.prUrl === "string"
-        ? sql`${prKey(prReviews.prUrl)} = ${prKey(args.prUrl)}`
+        ? sql`${prUrlKey(prReviews.prUrl)} = ${prUrlKey(args.prUrl)}`
         : inArray(prReviews.id, ids),
     );
   return visible((await Promise.all([...owned, ...personal, review])).flat()).map((r) => r.id);
@@ -290,7 +379,6 @@ const LISTINGS = new Set([
   "list_prompts",
   "list_repos",
   "list_machines",
-  "list_triggers",
   "get_environment",
   "get_models",
   "plan_instance_update",

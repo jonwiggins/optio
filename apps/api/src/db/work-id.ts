@@ -26,7 +26,8 @@ export async function withWorkIds<T>(
 ): Promise<T> {
   const scope = { ids: [...ids], open: true };
   try {
-    return await reserved.run(scope, call);
+    // Awaited inside: a query builder only runs, and asks for its ids, when awaited.
+    return await reserved.run(scope, async () => await call());
   } finally {
     scope.open = false;
     await unused(scope.ids);

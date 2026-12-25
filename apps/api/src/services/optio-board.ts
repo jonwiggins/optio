@@ -316,7 +316,8 @@ export async function optioPostRecord(
     );
   if (known) return known.channelId === channel.id ? known : null;
   // Sent, but its id isn't recorded (yet): the same text, place and parent, at
-  // about that time. An older record is of a post that never got out.
+  // about that time (the clocks may differ). The nearest wins, and a record from
+  // another time is of a post that never got out.
   const signed = sql`to_timestamp(${post.created})`;
   const [claimed] = await db
     .update(optioBoardPosts)
@@ -328,7 +329,7 @@ export async function optioPostRecord(
           AND p.group_id = ${channel.group} AND p.channel_id = ${channel.id}
           AND p.post_id IS NULL AND p.text_hash = ${textHash(post.body.text ?? "")}
           AND p.reply_to IS NOT DISTINCT FROM ${post.body.reply_to ?? null}
-          AND p.created_at BETWEEN ${signed} - interval '5 minutes' AND ${signed} + interval '1 minute'
+          AND p.created_at BETWEEN ${signed} - interval '5 minutes' AND ${signed} + interval '5 minutes'
           ORDER BY abs(extract(epoch FROM p.created_at - ${signed})) LIMIT 1 FOR UPDATE SKIP LOCKED)`,
       ),
     )
