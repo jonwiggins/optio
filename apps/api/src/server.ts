@@ -5,7 +5,7 @@ import { directorySyncRoutes } from "./routes/directory-sync.js";
 import { sessionRecoveryRoutes } from "./routes/session-recovery.js";
 import { sessionSharingRoutes } from "./routes/session-sharing.js";
 import { assertMinOpenSSL } from "./openssl-check.js";
-import Fastify, { type FastifyError } from "fastify";
+import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { createRedisClient } from "./services/redis-config.js";
 import formbody from "@fastify/formbody";
@@ -19,8 +19,8 @@ import {
   serializerCompiler,
   createJsonSchemaTransform,
   createJsonSchemaTransformObject,
-  ResponseSerializationError,
 } from "fastify-type-provider-zod";
+import { installErrorHandler } from "./utils/route-errors.js";
 import { namedSchemas } from "./schemas/registry.js";
 import { healthRoutes } from "./routes/health.js";
 import { taskRoutes } from "./routes/tasks.js";
@@ -104,15 +104,16 @@ import { localDaemonWs } from "./ws/local-daemon.js";
 import { localTerminalStreamWs } from "./ws/local-terminal-stream.js";
 import authPlugin, { SESSION_COOKIE_NAME } from "./plugins/auth.js";
 import { httpMetricsPlugin } from "./plugins/http-metrics.js";
+import { serializeError } from "./utils/log-errors.js";
 import { rateLimitExempt, trustProxySetting } from "./utils/trust-proxy.js";
 
-const loggerConfig =
-  process.env.NODE_ENV !== "production"
-    ? {
-        level: process.env.LOG_LEVEL ?? "info",
-        transport: { target: "pino-pretty", options: { colorize: true } },
-      }
-    : { level: process.env.LOG_LEVEL ?? "info" };
+const loggerConfig = {
+  level: process.env.LOG_LEVEL ?? "info",
+  serializers: { err: serializeError },
+  ...(process.env.NODE_ENV !== "production"
+    ? { transport: { target: "pino-pretty", options: { colorize: true } } }
+    : {}),
+};
 
 /** The web app's HSTS value (apps/web/next.config.ts), sent by both on one host. */
 const HSTS_HEADER_VALUE = "max-age=31536000; includeSubDomains; preload";
@@ -141,15 +142,16 @@ export async function buildServer() {
   // - validatorCompiler: validates req.body / req.query / req.params / req.headers
   //   against the Zod schemas attached via `schema: { body, querystring, params }`.
   //   Validation failures surface as a Fastify FST_ERR_VALIDATION error whose
-  //   `.validation` array contains entries with `.params.issue` (ZodIssue) —
-  //   the error handler below detects this shape and renders the standard
-  //   `{ error, details }` envelope.
+  //   `.validation` array contains entries with `.params.issue` (ZodIssue).
   // - serializerCompiler: validates response bodies against `schema.response[code]`
   //   and throws `ResponseSerializationError` on mismatch. Useful as a dev-time
   //   safety net; production behavior is unchanged because it only fires when a
   //   route declares a response schema AND the response doesn't match.
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  // Before every plugin and route, which keep the handler they start with.
+  installErrorHandler(app);
 
   // Plugins
   const allowedOrigins = process.env.OPTIO_ALLOWED_ORIGINS
@@ -433,90 +435,6 @@ export async function buildServer() {
   await app.register(persistentAgentStreamWs);
   await app.register(localDaemonWs);
   await app.register(localTerminalStreamWs);
-
-  // Global error handler.
-  //
-  // Validation errors arrive as type-provider FastifyErrors (FST_ERR_VALIDATION)
-  // whose `.validation` array contains entries with `.params.issue` (a ZodIssue).
-  //
-  // The legacy `ZodError` branch (kept during phases 0–8 of the OpenAPI
-  // migration for routes that called `schema.parse(req.body)` inside the
-  // handler) was removed in phase 9. Every route now declares its Zod
-  // schemas on the route definition, and the type provider handles
-  // validation before the handler runs. `server.test.ts`'s "Zod error
-  // sanitization" suite still exercises the legacy path because it
-  // explicitly mounts a test route that throws `ZodError` from the handler
-  // body — a synthetic scenario kept to prove the hand-thrown fallback
-  // still works if user code ever throws one.
-  //
-  // The client-visible `{ error, details }` envelope is:
-  //   - dev: `details` is the full JSON of the validation array
-  //   - prod: `details` is `"Invalid fields: a, b.c"` — field paths only,
-  //     never leaks Zod messages like "Expected string"
-  // Contract is locked by tests in `server.test.ts`.
-  app.setErrorHandler((error: FastifyError | Error, _req, reply) => {
-    const isDev = process.env.NODE_ENV !== "production";
-
-    // Type-provider validation error (FST_ERR_VALIDATION)
-    type FpvIssue = { path: (string | number)[] };
-    type FpvValidationEntry = {
-      instancePath?: string;
-      params?: { issue?: FpvIssue; zodError?: unknown };
-    };
-    const fpvValidation = (error as unknown as { validation?: unknown }).validation as
-      FpvValidationEntry[] | undefined;
-    const isFpvZodValidation =
-      Array.isArray(fpvValidation) && fpvValidation.length > 0 && !!fpvValidation[0]?.params?.issue;
-
-    if (isFpvZodValidation) {
-      app.log.error({ err: error }, "Zod schema validation error");
-      if (isDev) {
-        return reply.status(400).send({
-          error: "Validation error",
-          details: JSON.stringify(fpvValidation),
-        });
-      }
-      const fields = fpvValidation
-        .map((v) => v.params?.issue?.path?.join(".") ?? "")
-        .filter(Boolean);
-      const details = fields.length
-        ? `Invalid fields: ${fields.join(", ")}`
-        : "Invalid request body";
-      return reply.status(400).send({ error: "Validation error", details });
-    }
-
-    // Response-side serializer mismatch (dev-time safety net)
-    if (error instanceof ResponseSerializationError) {
-      app.log.error({ err: error }, "Response serialization error");
-      return reply.status(500).send({ error: "Internal server error" });
-    }
-
-    // Fallback for hand-thrown ZodError from user code (e.g. service-layer
-    // validation that bypasses the type provider). Not reached by any route
-    // handler today — kept so future in-handler `.parse()` calls still
-    // produce a sane 400 envelope.
-    if (error.name === "ZodError") {
-      app.log.error(error, "Hand-thrown Zod validation error");
-      if (isDev) {
-        return reply.status(400).send({ error: "Validation error", details: error.message });
-      }
-      const zodError = error as unknown as { issues: Array<{ path: (string | number)[] }> };
-      const fields = zodError.issues.map((i) => i.path.join(".")).filter(Boolean);
-      const details = fields.length
-        ? `Invalid fields: ${fields.join(", ")}`
-        : "Invalid request body";
-      return reply.status(400).send({ error: "Validation error", details });
-    }
-
-    if (error.name === "InvalidTransitionError") {
-      return reply.status(409).send({ error: error.message });
-    }
-    app.log.error(error);
-    reply.status(500).send({ error: "Internal server error" });
-    // Nothing returned on purpose: a value handed back from a sync error
-    // handler is sent again by Fastify (`reply.send(result)`).
-    return undefined;
-  });
 
   // Remote workspaces that never pair fail their parked runs
   // (docs/remote-workspaces.md). On listen only, so tests and the OpenAPI

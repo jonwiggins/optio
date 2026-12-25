@@ -227,9 +227,7 @@ describe("POST /api/setup/validate/github-token", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    // After type-provider migration, the 400 envelope is { error, details }
-    // rather than { valid: false }
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 
   it("validates a valid GitHub token", async () => {
