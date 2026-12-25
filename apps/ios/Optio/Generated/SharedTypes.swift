@@ -4081,6 +4081,10 @@ public struct LocalHost: Codable, Hashable, Sendable {
     /// (`POST /api/local/hosts/:id/claim`). Live, so false whenever the host is
     /// offline.
     public let claimSessions: Bool?
+    /// Whether the connected daemon can hand over a closed session's transcript,
+    /// to continue it in a pod (`.../sessions/:sessionId/move`). Live, so false
+    /// whenever the host is offline.
+    public let exportSessions: Bool?
     /// Whether the connected daemon can list the Claude Code and Codex sessions
     /// on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
     /// whenever the host is offline.
@@ -4118,6 +4122,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         case awsProfiles = "awsProfiles"
         case refreshLimits = "refreshLimits"
         case claimSessions = "claimSessions"
+        case exportSessions = "exportSessions"
         case listSessions = "listSessions"
         case origin = "origin"
         case remoteWorkspaceId = "remoteWorkspaceId"
@@ -4147,6 +4152,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         awsProfiles: [String]? = nil,
         refreshLimits: Bool? = nil,
         claimSessions: Bool? = nil,
+        exportSessions: Bool? = nil,
         listSessions: Bool? = nil,
         origin: LocalHostOrigin? = nil,
         remoteWorkspaceId: String? = nil,
@@ -4174,6 +4180,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         self.awsProfiles = awsProfiles
         self.refreshLimits = refreshLimits
         self.claimSessions = claimSessions
+        self.exportSessions = exportSessions
         self.listSessions = listSessions
         self.origin = origin
         self.remoteWorkspaceId = remoteWorkspaceId
@@ -5033,6 +5040,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     case dirsResult(DirsResultPayload)
     case sessionLookupResult(SessionLookupResultPayload)
     case sessionListResult(SessionListResultPayload)
+    case sessionExportResult(SessionExportResultPayload)
     case credentialsResult(CredentialsResultPayload)
     case started(StartedPayload)
     case spawnError(SpawnErrorPayload)
@@ -5080,6 +5088,8 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let claimSessions: Bool?
         /// The daemon answers `session-list` (lists the sessions on the machine).
         public let listSessions: Bool?
+        /// The daemon answers `session-export` (hands over a closed session's transcript).
+        public let exportSessions: Bool?
         /// The daemon answers its terminals' queries (cursor position, device
         /// attributes, colors) itself and drops the viewers' answers: a program
         /// gets one answer however many screens watch, or none do.
@@ -5100,6 +5110,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case refreshLimits = "refreshLimits"
             case claimSessions = "claimSessions"
             case listSessions = "listSessions"
+            case exportSessions = "exportSessions"
             case answersQueries = "answersQueries"
         }
 
@@ -5118,6 +5129,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             refreshLimits: Bool? = nil,
             claimSessions: Bool? = nil,
             listSessions: Bool? = nil,
+            exportSessions: Bool? = nil,
             answersQueries: Bool? = nil
         ) {
             self.hostId = hostId
@@ -5134,6 +5146,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.refreshLimits = refreshLimits
             self.claimSessions = claimSessions
             self.listSessions = listSessions
+            self.exportSessions = exportSessions
             self.answersQueries = answersQueries
         }
     }
@@ -5223,6 +5236,53 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.requestId = requestId
             self.page = page
             self.error = error
+        }
+    }
+
+    public struct SessionExportResultPayload: Codable, Hashable, Sendable {
+        public let requestId: String
+        public let info: LocalSessionExportInfo?
+        public let exportId: String?
+        public let dataB64: String?
+        /// Of the whole transcript, hex, with its last part.
+        public let sha256: String?
+        public let entries: [LocalTranscriptEntry]?
+        public let done: Bool?
+        public let error: String?
+        public let code: LocalSessionExportError?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case info = "info"
+            case exportId = "exportId"
+            case dataB64 = "dataB64"
+            case sha256 = "sha256"
+            case entries = "entries"
+            case done = "done"
+            case error = "error"
+            case code = "code"
+        }
+
+        public init(
+            requestId: String,
+            info: LocalSessionExportInfo? = nil,
+            exportId: String? = nil,
+            dataB64: String? = nil,
+            sha256: String? = nil,
+            entries: [LocalTranscriptEntry]? = nil,
+            done: Bool? = nil,
+            error: String? = nil,
+            code: LocalSessionExportError? = nil
+        ) {
+            self.requestId = requestId
+            self.info = info
+            self.exportId = exportId
+            self.dataB64 = dataB64
+            self.sha256 = sha256
+            self.entries = entries
+            self.done = done
+            self.error = error
+            self.code = code
         }
     }
 
@@ -5582,6 +5642,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case "dirs-result": self = .dirsResult(try DirsResultPayload(from: decoder))
         case "session-lookup-result": self = .sessionLookupResult(try SessionLookupResultPayload(from: decoder))
         case "session-list-result": self = .sessionListResult(try SessionListResultPayload(from: decoder))
+        case "session-export-result": self = .sessionExportResult(try SessionExportResultPayload(from: decoder))
         case "credentials-result": self = .credentialsResult(try CredentialsResultPayload(from: decoder))
         case "started": self = .started(try StartedPayload(from: decoder))
         case "spawn-error": self = .spawnError(try SpawnErrorPayload(from: decoder))
@@ -5627,6 +5688,10 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case .sessionListResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("session-list-result", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionExportResult(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-export-result", forKey: .type)
             try payload.encode(to: encoder)
         case .credentialsResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -5726,6 +5791,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     case dirs(DirsPayload)
     case sessionLookup(SessionLookupPayload)
     case sessionList(SessionListPayload)
+    case sessionExport(SessionExportPayload)
     case pong
     /// Fallback for discriminator values this client does not know about yet.
     case unknown(AnyCodable)
@@ -5953,6 +6019,57 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
     }
 
+    public struct SessionExportPayload: Codable, Hashable, Sendable {
+        public enum Op: String, Codable, Hashable, Sendable, CaseIterable {
+            case inspect = "inspect"
+            case `open` = "open"
+            case read = "read"
+            case history = "history"
+            case close = "close"
+            /// Fallback for raw values this client does not know about yet.
+            case unknown = "__unknown__"
+
+            public static let allCases: [Op] = [.inspect, .open, .read, .history, .close]
+
+            public init(from decoder: any Decoder) throws {
+                let raw = try decoder.singleValueContainer().decode(String.self)
+                self = Op(rawValue: raw) ?? .unknown
+            }
+        }
+
+        public let requestId: String
+        public let op: Op
+        public let sessionId: String
+        public let agent: LocalClaimAgent?
+        public let exportId: String?
+        public let offset: Double?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case op = "op"
+            case sessionId = "sessionId"
+            case agent = "agent"
+            case exportId = "exportId"
+            case offset = "offset"
+        }
+
+        public init(
+            requestId: String,
+            op: Op,
+            sessionId: String,
+            agent: LocalClaimAgent? = nil,
+            exportId: String? = nil,
+            offset: Double? = nil
+        ) {
+            self.requestId = requestId
+            self.op = op
+            self.sessionId = sessionId
+            self.agent = agent
+            self.exportId = exportId
+            self.offset = offset
+        }
+    }
+
     private enum DiscriminatorKey: String, CodingKey {
         case type
     }
@@ -5973,6 +6090,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         case "dirs": self = .dirs(try DirsPayload(from: decoder))
         case "session-lookup": self = .sessionLookup(try SessionLookupPayload(from: decoder))
         case "session-list": self = .sessionList(try SessionListPayload(from: decoder))
+        case "session-export": self = .sessionExport(try SessionExportPayload(from: decoder))
         case "pong": self = .pong
         default: self = .unknown(try AnyCodable(from: decoder))
         }
@@ -6027,6 +6145,10 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         case .sessionList(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("session-list", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionExport(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-export", forKey: .type)
             try payload.encode(to: encoder)
         case .pong:
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -6368,6 +6490,251 @@ public enum LocalSessionLookupError: String, Codable, Hashable, Sendable, CaseIt
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = LocalSessionLookupError(rawValue: raw) ?? .unknown
+    }
+}
+
+/// A session the machine can hand over, and the state of the checkout it ran in.
+public struct LocalSessionExportInfo: Codable, Hashable, Sendable {
+    public let agent: LocalClaimAgent
+    public let sessionId: String
+    /// The shared directory it last worked in.
+    public let dir: String
+    public let lastActivityAt: String
+    /// The transcript's size in bytes.
+    public let size: Double
+    /// Why it looks open in another terminal, or absent. It isn't handed over then.
+    public let live: String?
+    /// The folder's `origin`, normalized, without any credentials in it.
+    public let repoUrl: String?
+    /// The branch checked out there now; absent when detached.
+    public let branch: String?
+    /// Whether the machine has seen that branch on `origin`.
+    public let branchPushed: Bool?
+    public let commit: String?
+    /// Uncommitted changes in the checkout; null when git couldn't say.
+    public let dirty: Bool?
+    /// Commits on no remote branch the machine knows of; null when git couldn't say.
+    public let unpushedCommits: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case dir = "dir"
+        case lastActivityAt = "lastActivityAt"
+        case size = "size"
+        case live = "live"
+        case repoUrl = "repoUrl"
+        case branch = "branch"
+        case branchPushed = "branchPushed"
+        case commit = "commit"
+        case dirty = "dirty"
+        case unpushedCommits = "unpushedCommits"
+    }
+
+    public init(
+        agent: LocalClaimAgent,
+        sessionId: String,
+        dir: String,
+        lastActivityAt: String,
+        size: Double,
+        live: String? = nil,
+        repoUrl: String? = nil,
+        branch: String? = nil,
+        branchPushed: Bool? = nil,
+        commit: String? = nil,
+        dirty: Bool? = nil,
+        unpushedCommits: Double? = nil
+    ) {
+        self.agent = agent
+        self.sessionId = sessionId
+        self.dir = dir
+        self.lastActivityAt = lastActivityAt
+        self.size = size
+        self.live = live
+        self.repoUrl = repoUrl
+        self.branch = branch
+        self.branchPushed = branchPushed
+        self.commit = commit
+        self.dirty = dirty
+        self.unpushedCommits = unpushedCommits
+    }
+}
+
+public enum LocalSessionExportError: String, Codable, Hashable, Sendable, CaseIterable {
+    case notFound = "not_found"
+    case sessionLive = "session_live"
+    case tooLarge = "too_large"
+    case changed = "changed"
+    /// Fallback for raw values this client does not know about yet.
+    case unknown = "__unknown__"
+
+    public static let allCases: [LocalSessionExportError] = [.notFound, .sessionLive, .tooLarge, .changed]
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = LocalSessionExportError(rawValue: raw) ?? .unknown
+    }
+}
+
+/// What `GET .../sessions/:sessionId/move` shows before a session is moved to a pod.
+public struct LocalSessionMovePreview: Codable, Hashable, Sendable {
+    public let agent: LocalClaimAgent
+    public let sessionId: String
+    public let hostName: String
+    public let dir: String
+    /// The transcript's size in bytes.
+    public let size: Double
+    /// Why it can't be moved yet: it still looks open on the machine.
+    public let live: String?
+    /// The folder's remote, whether or not the workspace has it.
+    public let remoteUrl: String?
+    /// The workspace's repo for that remote; null when none matches.
+    public let repoUrl: String?
+    /// The branch the pod checks out, when a repo matched.
+    public let branch: String?
+    /// The branch checked out on the machine.
+    public let machineBranch: String?
+    public let commit: String?
+    public let dirty: Bool?
+    public let unpushedCommits: Double?
+    /// The workspace's repos, to pick from when none matched.
+    public let repos: [String]
+    /// The open pod session this one was already moved to.
+    public let existingSessionId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case hostName = "hostName"
+        case dir = "dir"
+        case size = "size"
+        case live = "live"
+        case remoteUrl = "remoteUrl"
+        case repoUrl = "repoUrl"
+        case branch = "branch"
+        case machineBranch = "machineBranch"
+        case commit = "commit"
+        case dirty = "dirty"
+        case unpushedCommits = "unpushedCommits"
+        case repos = "repos"
+        case existingSessionId = "existingSessionId"
+    }
+
+    public init(
+        agent: LocalClaimAgent,
+        sessionId: String,
+        hostName: String,
+        dir: String,
+        size: Double,
+        live: String? = nil,
+        remoteUrl: String? = nil,
+        repoUrl: String? = nil,
+        branch: String? = nil,
+        machineBranch: String? = nil,
+        commit: String? = nil,
+        dirty: Bool? = nil,
+        unpushedCommits: Double? = nil,
+        repos: [String],
+        existingSessionId: String? = nil
+    ) {
+        self.agent = agent
+        self.sessionId = sessionId
+        self.hostName = hostName
+        self.dir = dir
+        self.size = size
+        self.live = live
+        self.remoteUrl = remoteUrl
+        self.repoUrl = repoUrl
+        self.branch = branch
+        self.machineBranch = machineBranch
+        self.commit = commit
+        self.dirty = dirty
+        self.unpushedCommits = unpushedCommits
+        self.repos = repos
+        self.existingSessionId = existingSessionId
+    }
+}
+
+/// On a pod session continued from one on a machine.
+public struct SessionMovedFrom: Codable, Hashable, Sendable {
+    public enum State: String, Codable, Hashable, Sendable, CaseIterable {
+        case copying = "copying"
+        case ready = "ready"
+        case failed = "failed"
+        /// Fallback for raw values this client does not know about yet.
+        case unknown = "__unknown__"
+
+        public static let allCases: [State] = [.copying, .ready, .failed]
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = State(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public let hostId: String
+    public let hostName: String
+    public let agent: LocalClaimAgent
+    /// The agent CLI's own session id, which the pod resumes.
+    public let sessionId: String
+    /// The directory it worked in on the machine.
+    public let dir: String
+    /// `copying` until the pod has the conversation; the session is ended when it `failed`.
+    public let state: State
+    public let error: String?
+    public let machineBranch: String?
+    public let machineCommit: String?
+    public let dirty: Bool?
+    public let unpushedCommits: Double?
+    /// The commit the pod checked out.
+    public let commit: String?
+    /// The agent has been told where it is now.
+    public let continued: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case hostId = "hostId"
+        case hostName = "hostName"
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case dir = "dir"
+        case state = "state"
+        case error = "error"
+        case machineBranch = "machineBranch"
+        case machineCommit = "machineCommit"
+        case dirty = "dirty"
+        case unpushedCommits = "unpushedCommits"
+        case commit = "commit"
+        case continued = "continued"
+    }
+
+    public init(
+        hostId: String,
+        hostName: String,
+        agent: LocalClaimAgent,
+        sessionId: String,
+        dir: String,
+        state: State,
+        error: String? = nil,
+        machineBranch: String? = nil,
+        machineCommit: String? = nil,
+        dirty: Bool? = nil,
+        unpushedCommits: Double? = nil,
+        commit: String? = nil,
+        continued: Bool? = nil
+    ) {
+        self.hostId = hostId
+        self.hostName = hostName
+        self.agent = agent
+        self.sessionId = sessionId
+        self.dir = dir
+        self.state = state
+        self.error = error
+        self.machineBranch = machineBranch
+        self.machineCommit = machineCommit
+        self.dirty = dirty
+        self.unpushedCommits = unpushedCommits
+        self.commit = commit
+        self.continued = continued
     }
 }
 
@@ -9052,6 +9419,8 @@ public struct InteractiveSession: Codable, Hashable, Sendable {
     public let state: InteractiveSessionState
     public let podId: String?
     public let costUsd: String?
+    /// Set when the session was moved here from a machine.
+    public let movedFrom: SessionMovedFrom?
     public let createdAt: String
     public let endedAt: String?
 
@@ -9065,6 +9434,7 @@ public struct InteractiveSession: Codable, Hashable, Sendable {
         case state = "state"
         case podId = "podId"
         case costUsd = "costUsd"
+        case movedFrom = "movedFrom"
         case createdAt = "createdAt"
         case endedAt = "endedAt"
     }
@@ -9079,6 +9449,7 @@ public struct InteractiveSession: Codable, Hashable, Sendable {
         state: InteractiveSessionState,
         podId: String? = nil,
         costUsd: String? = nil,
+        movedFrom: SessionMovedFrom? = nil,
         createdAt: String,
         endedAt: String? = nil
     ) {
@@ -9091,6 +9462,7 @@ public struct InteractiveSession: Codable, Hashable, Sendable {
         self.state = state
         self.podId = podId
         self.costUsd = costUsd
+        self.movedFrom = movedFrom
         self.createdAt = createdAt
         self.endedAt = endedAt
     }

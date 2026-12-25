@@ -1,6 +1,7 @@
 import { pairedCodexCommand } from "../utils/paired-codex-runner.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { shellQuote } from "@optio/shared";
+import { requireTranscript } from "../utils/session-transcript.js";
 import {
   checkCodexAuthMode,
   OPENCODE_AUTO_APPROVE_FLAG,
@@ -37,9 +38,14 @@ export function buildInitialClaudeStreamMessage(prompt: string): string {
 export function buildPooledAgentCommand(
   agentType: string,
   env: Record<string, string>,
-  opts: { maxTurns: number; label: string },
+  opts: {
+    maxTurns: number;
+    label: string;
+    /** Continue the CLI's own session, whose transcript is already in the pod. */
+    resume?: { sessionId: string; cwd: string };
+  },
 ): string[] {
-  const { maxTurns, label } = opts;
+  const { maxTurns, label, resume } = opts;
   const q = shellQuote;
 
   switch (agentType) {
@@ -61,10 +67,12 @@ export function buildPooledAgentCommand(
       // adapter writes to ~/.claude/settings.json for Repo Tasks.
       if (env.OPTIO_CLAUDE_SETTINGS_JSON)
         flags.push(`--settings ${q(env.OPTIO_CLAUDE_SETTINGS_JSON)}`);
+      if (resume) flags.push(`--resume ${q(resume.sessionId)}`);
 
       return [
         ...authSetup,
         `echo "[optio] Running ${label} (Claude Code)..."`,
+        ...(resume ? requireTranscript("claude-code", resume.sessionId, resume.cwd) : []),
         observeSubagents("claude"),
         `claude --print \\`,
         `  --dangerously-skip-permissions \\`,
@@ -77,12 +85,16 @@ export function buildPooledAgentCommand(
     }
     case "codex": {
       checkCodexAuthMode(env.OPTIO_CODEX_AUTH_MODE);
+      const transcript = resume ? requireTranscript("codex", resume.sessionId, resume.cwd) : [];
+      // `resume` takes `exec`'s flags before it.
+      const resumed = resume ? ` resume ${q(resume.sessionId)}` : "";
       if (env.OPTIO_PAIRED_CODEX) {
         return [
           `echo "[optio] Running ${label} (paired Codex)..."`,
           'export CODEX_HOME="$OPTIO_RUN_DIR/codex"',
           'mkdir -p "$CODEX_HOME" || exit 1',
-          pairedCodexCommand(env, codexModelFlags(env)),
+          ...transcript,
+          pairedCodexCommand(env, codexModelFlags(env) + resumed),
         ];
       }
       return [
@@ -90,10 +102,11 @@ export function buildPooledAgentCommand(
         observeSubagents("codex"),
         ...EXPORT_CODEX_API_KEY,
         ...EXPORT_CODEX_HOME,
+        ...transcript,
         // The pod is the sandbox; `--full-auto` is gone from recent Codex
         // releases. Codex reads a non-TTY stdin to EOF before its first model
         // call, and the run's stdin stays open for messages: give it none.
-        `codex exec --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)} "$OPTIO_PROMPT" --json </dev/null`,
+        `codex exec --dangerously-bypass-approvals-and-sandbox${codexModelFlags(env)}${resumed} "$OPTIO_PROMPT" --json </dev/null`,
       ];
     }
     case "copilot": {

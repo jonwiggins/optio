@@ -314,6 +314,54 @@ is for the machine's owner only. Nothing is stored in Optio.
   one listing at a time and stops after 5 seconds, so a page can be short, or empty, and
   still have a `nextCursor`; the page then says it is still checking.
 
+## Move a session to a pod
+
+**Move to a pod** continues a closed Claude Code or Codex session from a machine as an
+interactive session in an Optio pod: from the sessions list above, the claim dialog, or the
+page of an ended Optio Local session. It is the same conversation, resumed by the CLI
+itself. The session on the machine is not changed.
+
+**Code does not move.** The pod gets a fresh checkout of the folder's git remote, when the
+workspace has that repo, on the machine's branch if the remote has it and on the repo's
+default branch if not. The dialog says when the folder has uncommitted changes or unpushed
+commits, and the agent is told with the first message. When no repo matches, the person
+picks one or none. A repo that needs a secret proxy or a restricted network can't be used,
+as for any pod session.
+
+**The conversation is copied**, secrets and all, only when the person confirms; the dialog
+says so. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
+reading any of it, `POST` does it (`services/session-move-service.ts`).
+
+- **Who.** The machine's owner, as a member, in the workspace the machine is paired with.
+  The pod session is private to them. A session already moved and still open is returned
+  instead of a second copy (a unique index holds that across API instances).
+- **The machine's half** (`apps/cli/src/local/session-export.ts`) accepts what a claim
+  accepts, and needs `execute`. The server asks for one part at a time (512 KB, 64 MB in
+  all). Before each, the daemon checks again that the session is this pairing's, that every
+  folder it ran in is shared, and that the file is the one it opened, unchanged; the server
+  checks the owner, folder and pod session. A session outside the shared folders gets the
+  same answer as one that doesn't exist. The git remote is sent without any login in it.
+- **The pod's half** (`utils/session-transcript.ts`). The transcript goes over stdin into
+  the pod's home, mode 600, under a path made from the session id alone, after its SHA-256
+  matched. Its recorded directory becomes the pod's, and Codex's recorded model provider
+  becomes `openai`. Codex's sealed reasoning items are dropped, because another account can't
+  use them. Subagents' own transcripts stay on the machine; neither CLI needs them to resume.
+- **What Optio keeps**: the text of the last 1,000 things said, for the chat view, with
+  token shapes always masked (`docs/log-redaction.md`). Tool calls and output are not
+  stored. The transcript is not written to Postgres or Redis; when the machine is connected
+  to another API instance its parts pass through Redis pub/sub, which keeps nothing.
+- **Nothing runs by itself.** The agent starts with the person's first message, which tells
+  it that it is in a fresh checkout, at which commit, and not to pick interrupted work up.
+- **It never starts over.** `interactive_sessions.moved_from` says how the copy goes
+  (`copying`, `ready`, `failed`). A copy that fails removes what it wrote and ends the pod
+  session with the reason; one whose API instance went away is failed by the housekeeping
+  sweep. A turn fails, rather than begin a blank conversation, when the transcript is gone
+  from the pod or the CLI announces another session id.
+
+Limits: the chat view only (no agent terminal, `OPTIO_AGENT_TERMINAL`), Claude Code and Codex
+only, and the pod uses the deployment's default sign-in for the agent. The conversation lives
+in the pod's home, so losing the pod means moving the session again.
+
 ## Claude token refresh from your machine
 
 The cluster's `CLAUDE_CODE_OAUTH_TOKEN` expires; the old fix was a Keychain one-liner and a
@@ -991,7 +1039,7 @@ name, region, awsProfile?}`; see [model providers](model-providers.md)) runs Cla
 Daemon → server:
 
 - `{type:"hello", hostId, daemonVersion, dirs, terminals:[{terminalId, running}],
-claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?, listSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
+claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?, listSessions?, exportSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
   the daemon doesn't have → `exited`, reason `daemon_restart`) and flushes
   `pending/host_offline` spawns.
 - `{type:"started", terminalId}` / `{type:"spawn-error", terminalId, message}`
@@ -1037,6 +1085,8 @@ live?}`; `code` (`not_found`, `outside_allowlist`, `dir_missing`) says why it ca
   claimed. Delivered only to the request in flight, from the host it was sent to
 - `{type:"session-list-result", requestId, page?, error?}` — answer to `session-list`: one
   page of the machine's sessions (`LocalMachineSessionPage`), or why not
+- `{type:"session-export-result", requestId, info?, exportId?, dataB64?, sha256?, entries?,
+done?, error?, code?}` — answer to one `session-export` step
 - `{type:"dirs-result", requestId, dirs?, path?, error?}` — answer to `dirs`: the whole
   allowlist after the change (stored as the host's `dirs`) and the directory as resolved, or
   why the daemon refused
@@ -1082,6 +1132,9 @@ Server → daemon:
   (`services/local-claim-service.ts`, `cli/src/local/session-lookup.ts`)
 - `{type:"session-list", requestId, query}` — list the machine's sessions (`query` as in the
   REST call); only sent to daemons whose hello set `listSessions`
+- `{type:"session-export", requestId, op, sessionId, agent?, exportId?, offset?}` — hand a
+  closed session over: `inspect`, `open`, `read`, `history`, `close`; only sent to daemons
+  whose hello set `exportSessions`
 - `{type:"pong"}`
 
 Host liveness: sweeper marks hosts offline after 90 s without a ping and fails

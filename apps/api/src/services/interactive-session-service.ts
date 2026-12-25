@@ -21,12 +21,15 @@ import {
   type PresetImageId,
   type WorkSettings,
   type LocalTranscriptEntry,
+  type SessionMovedFrom,
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
+  id?: string;
+  movedFrom?: SessionMovedFrom;
   repoUrl?: string;
   repoBranch?: string | null;
   agentRuntime?: string | null;
@@ -41,7 +44,7 @@ export async function createSession(input: {
   title?: string | null;
 }) {
   const repoUrl = input.repoUrl ? normalizeRepoUrl(input.repoUrl) : "";
-  const sessionId = randomUUID();
+  const sessionId = input.id ?? randomUUID();
   if (input.agentRuntime) {
     const settings = input.settings?.motePost?.length
       ? {
@@ -71,6 +74,7 @@ export async function createSession(input: {
         settings,
         assistant: input.assistant ?? false,
         assistantDefault: input.assistantDefault ?? false,
+        movedFrom: input.movedFrom,
       })
       .returning();
     await publishEvent({

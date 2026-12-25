@@ -135,6 +135,12 @@ export interface LocalHost {
    */
   claimSessions?: boolean;
   /**
+   * Whether the connected daemon can hand over a closed session's transcript,
+   * to continue it in a pod (`.../sessions/:sessionId/move`). Live, so false
+   * whenever the host is offline.
+   */
+  exportSessions?: boolean;
+  /**
    * Whether the connected daemon can list the Claude Code and Codex sessions
    * on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
    * whenever the host is offline.
@@ -531,6 +537,8 @@ export type LocalDaemonMessage =
       claimSessions?: boolean;
       /** The daemon answers `session-list` (lists the sessions on the machine). */
       listSessions?: boolean;
+      /** The daemon answers `session-export` (hands over a closed session's transcript). */
+      exportSessions?: boolean;
       /**
        * The daemon answers its terminals' queries (cursor position, device
        * attributes, colors) itself and drops the viewers' answers: a program
@@ -577,6 +585,24 @@ export type LocalDaemonMessage =
       requestId: string;
       page?: LocalMachineSessionPage;
       error?: string;
+    }
+  /**
+   * Answer to one `session-export` step. `info` answers `inspect` and `open`;
+   * `dataB64` (and `sha256` with the last part) answers `read`; `entries`
+   * answers `history`. Or why the machine won't hand it over (`code`).
+   */
+  | {
+      type: "session-export-result";
+      requestId: string;
+      info?: LocalSessionExportInfo;
+      exportId?: string;
+      dataB64?: string;
+      /** Of the whole transcript, hex, with its last part. */
+      sha256?: string;
+      entries?: LocalTranscriptEntry[];
+      done?: boolean;
+      error?: string;
+      code?: LocalSessionExportError;
     }
   /**
    * Answer to the server's `credentials` request: the machine's current
@@ -723,6 +749,24 @@ export type LocalServerMessage =
    * set `listSessions`; answered with `session-list-result`.
    */
   | { type: "session-list"; requestId: string; query: LocalMachineSessionQuery }
+  /**
+   * Hand over a closed session's transcript, to continue it in a pod.
+   * `inspect` says what it is and what its folder's checkout looks like,
+   * without any of the conversation. `open` starts an export; `read` (from
+   * `offset`) and `history` (from entry `offset`) take it part by part;
+   * `close` ends it. The daemon checks the session again at every step. Only
+   * sent to daemons whose hello set `exportSessions`; answered with
+   * `session-export-result`.
+   */
+  | {
+      type: "session-export";
+      requestId: string;
+      op: "inspect" | "open" | "read" | "history" | "close";
+      sessionId: string;
+      agent?: LocalClaimAgent;
+      exportId?: string;
+      offset?: number;
+    }
   | { type: "pong" };
 
 /** The agents whose sessions can be claimed: the two that resume by id. */
@@ -844,6 +888,84 @@ export interface LocalMachineSessionsResponse {
  * directory is gone.
  */
 export type LocalSessionLookupError = "not_found" | "outside_allowlist" | "dir_missing";
+
+/** The largest transcript a machine hands over. */
+export const LOCAL_SESSION_EXPORT_MAX_BYTES = 64 * 1024 * 1024;
+
+/** A session the machine can hand over, and the state of the checkout it ran in. */
+export interface LocalSessionExportInfo {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  /** The shared directory it last worked in. */
+  dir: string;
+  lastActivityAt: string;
+  /** The transcript's size in bytes. */
+  size: number;
+  /** Why it looks open in another terminal, or absent. It isn't handed over then. */
+  live?: string;
+  /** The folder's `origin`, normalized, without any credentials in it. */
+  repoUrl?: string;
+  /** The branch checked out there now; absent when detached. */
+  branch?: string;
+  /** Whether the machine has seen that branch on `origin`. */
+  branchPushed?: boolean;
+  commit?: string;
+  /** Uncommitted changes in the checkout; null when git couldn't say. */
+  dirty: boolean | null;
+  /** Commits on no remote branch the machine knows of; null when git couldn't say. */
+  unpushedCommits: number | null;
+}
+
+export type LocalSessionExportError = "not_found" | "session_live" | "too_large" | "changed";
+
+/** What `GET .../sessions/:sessionId/move` shows before a session is moved to a pod. */
+export interface LocalSessionMovePreview {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  hostName: string;
+  dir: string;
+  /** The transcript's size in bytes. */
+  size: number;
+  /** Why it can't be moved yet: it still looks open on the machine. */
+  live: string | null;
+  /** The folder's remote, whether or not the workspace has it. */
+  remoteUrl: string | null;
+  /** The workspace's repo for that remote; null when none matches. */
+  repoUrl: string | null;
+  /** The branch the pod checks out, when a repo matched. */
+  branch: string | null;
+  /** The branch checked out on the machine. */
+  machineBranch: string | null;
+  commit: string | null;
+  dirty: boolean | null;
+  unpushedCommits: number | null;
+  /** The workspace's repos, to pick from when none matched. */
+  repos: string[];
+  /** The open pod session this one was already moved to. */
+  existingSessionId: string | null;
+}
+
+/** On a pod session continued from one on a machine. */
+export interface SessionMovedFrom {
+  hostId: string;
+  hostName: string;
+  agent: LocalClaimAgent;
+  /** The agent CLI's own session id, which the pod resumes. */
+  sessionId: string;
+  /** The directory it worked in on the machine. */
+  dir: string;
+  /** `copying` until the pod has the conversation; the session is ended when it `failed`. */
+  state: "copying" | "ready" | "failed";
+  error?: string;
+  machineBranch: string | null;
+  machineCommit: string | null;
+  dirty: boolean | null;
+  unpushedCommits: number | null;
+  /** The commit the pod checked out. */
+  commit?: string | null;
+  /** The agent has been told where it is now. */
+  continued?: boolean;
+}
 
 export type LocalDirOp = "add" | "remove";
 

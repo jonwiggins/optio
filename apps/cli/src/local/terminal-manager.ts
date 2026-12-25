@@ -21,7 +21,7 @@ import {
 } from "@optio/shared";
 import type { AttentionTracker } from "./attention.js";
 import { buildAgentCommand } from "./agent-command.js";
-import { lookupSession } from "./session-lookup.js";
+import { lookupSession, type LookupOptions, type LookupResult } from "./session-lookup.js";
 import type { ClaudeCliCaps } from "./cli-probes.js";
 import { buildPreview } from "./preview.js";
 import { RingBuffer } from "./ring-buffer.js";
@@ -84,7 +84,7 @@ interface ManagedTerminal {
 
 export interface TerminalManagerOptions {
   send: (msg: LocalDaemonMessage) => void;
-  lookupClaim?: typeof lookupSession;
+  lookupClaim?: (opts: LookupOptions) => Promise<LookupResult>;
   attention: AttentionTracker;
   /** Current allowlist (absolute paths); re-read on every spawn. */
   getAllowedDirs: () => string[];

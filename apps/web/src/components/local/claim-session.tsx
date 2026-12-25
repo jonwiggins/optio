@@ -10,6 +10,7 @@ import { useLocalHosts } from "@/hooks/use-local-hosts";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { inputClass } from "@/components/ui/input";
+import { MoveToPodButton } from "./move-to-pod";
 
 /**
  * Why a machine can't take a claim right now, or null when it can. A claim
@@ -135,6 +136,15 @@ export function ClaimSessionDialog({
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
+          {host?.exportSessions && parsed && !blocked && (
+            <MoveToPodButton
+              variant="secondary"
+              hostId={host.id}
+              sessionId={parsed.sessionId}
+              agent={parsed.agent}
+              disabled={busy}
+            />
+          )}
           <Button
             onClick={() => claim()}
             disabled={busy || !parsed || !!blocked}

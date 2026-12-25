@@ -38,6 +38,7 @@ import { codexThreadIdFromPath } from "./codex-transcript.js";
 import { readSessionTranscript } from "./transcript-backfill.js";
 import { lookupSession } from "./session-lookup.js";
 import { machineSessions } from "./session-list.js";
+import { SessionExporter } from "./session-export.js";
 import { fetchCodexLimitsLive, readAgentLimits } from "./codex-limits.js";
 import { probeClaudeCli, probeCodexModels, type ClaudeCliCaps } from "./cli-probes.js";
 import { freshCodexCredentials, hasCodexCredentials } from "./codex-credentials.js";
@@ -291,6 +292,11 @@ export async function servePairing(opts: Connection): Promise<void> {
     onStatus: (line) => status(JSON.stringify(line)),
   });
 
+  const exporter = new SessionExporter({
+    allowedDirs: () => allowedDirs().map((d) => d.path),
+    available: (id) => owners.available(owner, id),
+  });
+
   // Agent session ids already reported, so each terminal sends its id once.
   const reportedSessions = new Map<string, string>();
   const reportSession = (terminalId: string, agentSessionId: string) => {
@@ -442,6 +448,14 @@ export async function servePairing(opts: Connection): Promise<void> {
         case "session-list":
           sendRaw({ type: "session-list-result", requestId: msg.requestId, error });
           break;
+        case "session-export":
+          sendRaw({
+            type: "session-export-result",
+            requestId: msg.requestId,
+            error,
+            code: "not_found",
+          });
+          break;
         case "transcript-request":
           sendRaw({
             type: "transcript-backfill",
@@ -510,6 +524,8 @@ export async function servePairing(opts: Connection): Promise<void> {
         return answerSessionLookup(msg, valid);
       case "session-list":
         return answerSessionList(msg, valid);
+      case "session-export":
+        return answerSessionExport(msg, valid);
       case "pong":
         return;
     }
@@ -612,6 +628,16 @@ export async function servePairing(opts: Connection): Promise<void> {
         error: "Could not list this machine's sessions. Try again.",
       });
     }
+  }
+
+  /** The person moves a session to a pod: hand its transcript over (session-export.ts). */
+  async function answerSessionExport(
+    msg: Extract<LocalServerMessage, { type: "session-export" }>,
+    valid: () => boolean,
+  ): Promise<void> {
+    const answer = await exporter.answer(msg);
+    if (!valid()) return exporter.closeAll();
+    sendRaw({ type: "session-export-result", requestId: msg.requestId, ...answer });
   }
 
   /**
@@ -919,6 +945,7 @@ export async function servePairing(opts: Connection): Promise<void> {
           refreshLimits: execute,
           claimSessions: execute,
           listSessions: execute,
+          exportSessions: execute,
           answersQueries: execute,
           awsProfiles: execute ? listAwsProfiles() : [],
         };
@@ -991,6 +1018,7 @@ export async function servePairing(opts: Connection): Promise<void> {
         }
         if (ws === socket) {
           manager.cancelPendingClaims();
+          exporter.closeAll();
           ws = null;
         }
         if (!shuttingDown) {

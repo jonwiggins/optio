@@ -1983,6 +1983,12 @@ data class LocalHost(
      */
     val claimSessions: Boolean? = null,
     /**
+     * Whether the connected daemon can hand over a closed session's transcript,
+     * to continue it in a pod (`.../sessions/:sessionId/move`). Live, so false
+     * whenever the host is offline.
+     */
+    val exportSessions: Boolean? = null,
+    /**
      * Whether the connected daemon can list the Claude Code and Codex sessions
      * on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
      * whenever the host is offline.
@@ -2509,6 +2515,8 @@ sealed interface LocalDaemonMessage {
         val claimSessions: Boolean? = null,
         /** The daemon answers `session-list` (lists the sessions on the machine). */
         val listSessions: Boolean? = null,
+        /** The daemon answers `session-export` (hands over a closed session's transcript). */
+        val exportSessions: Boolean? = null,
         /**
          * The daemon answers its terminals' queries (cursor position, device
          * attributes, colors) itself and drops the viewers' answers: a program
@@ -2545,6 +2553,20 @@ sealed interface LocalDaemonMessage {
         val requestId: String,
         val page: LocalMachineSessionPage? = null,
         val error: String? = null,
+    ) : LocalDaemonMessage
+
+    @Serializable
+    data class SessionExportResult(
+        val requestId: String,
+        val info: LocalSessionExportInfo? = null,
+        val exportId: String? = null,
+        val dataB64: String? = null,
+        /** Of the whole transcript, hex, with its last part. */
+        val sha256: String? = null,
+        val entries: List<LocalTranscriptEntry>? = null,
+        val done: Boolean? = null,
+        val error: String? = null,
+        val code: LocalSessionExportError? = null,
     ) : LocalDaemonMessage
 
     @Serializable
@@ -2686,6 +2708,7 @@ sealed interface LocalDaemonMessage {
             "dirs-result" -> json.decodeFromJsonElement(DirsResult.serializer(), element.withoutDiscriminator())
             "session-lookup-result" -> json.decodeFromJsonElement(SessionLookupResult.serializer(), element.withoutDiscriminator())
             "session-list-result" -> json.decodeFromJsonElement(SessionListResult.serializer(), element.withoutDiscriminator())
+            "session-export-result" -> json.decodeFromJsonElement(SessionExportResult.serializer(), element.withoutDiscriminator())
             "credentials-result" -> json.decodeFromJsonElement(CredentialsResult.serializer(), element.withoutDiscriminator())
             "started" -> json.decodeFromJsonElement(Started.serializer(), element.withoutDiscriminator())
             "spawn-error" -> json.decodeFromJsonElement(SpawnError.serializer(), element.withoutDiscriminator())
@@ -2715,6 +2738,7 @@ sealed interface LocalDaemonMessage {
             is DirsResult -> tagged("dirs-result", json.encodeToJsonElement(DirsResult.serializer(), value))
             is SessionLookupResult -> tagged("session-lookup-result", json.encodeToJsonElement(SessionLookupResult.serializer(), value))
             is SessionListResult -> tagged("session-list-result", json.encodeToJsonElement(SessionListResult.serializer(), value))
+            is SessionExportResult -> tagged("session-export-result", json.encodeToJsonElement(SessionExportResult.serializer(), value))
             is CredentialsResult -> tagged("credentials-result", json.encodeToJsonElement(CredentialsResult.serializer(), value))
             is Started -> tagged("started", json.encodeToJsonElement(Started.serializer(), value))
             is SpawnError -> tagged("spawn-error", json.encodeToJsonElement(SpawnError.serializer(), value))
@@ -2827,6 +2851,29 @@ sealed interface LocalServerMessage {
         val query: LocalMachineSessionQuery,
     ) : LocalServerMessage
 
+    @Serializable
+    data class SessionExport(
+        val requestId: String,
+        val op: Op,
+        val sessionId: String,
+        val agent: LocalClaimAgent? = null,
+        val exportId: String? = null,
+        val offset: Double? = null,
+    ) : LocalServerMessage {
+        @Serializable(with = Op.Companion::class)
+        enum class Op(override val raw: String) : RawEnum {
+            INSPECT("inspect"),
+            OPEN("open"),
+            READ("read"),
+            HISTORY("history"),
+            CLOSE("close"),
+            /** Fallback for raw values this client does not know about yet. */
+            UNKNOWN("__unknown__");
+
+            companion object : RawEnumSerializer<Op>("dev.optio.core.model.LocalServerMessage.SessionExport.Op", entries, UNKNOWN)
+        }
+    }
+
     data object Pong : LocalServerMessage
 
     /** Fallback for discriminator values this client does not know about yet. */
@@ -2846,6 +2893,7 @@ sealed interface LocalServerMessage {
             "dirs" -> json.decodeFromJsonElement(Dirs.serializer(), element.withoutDiscriminator())
             "session-lookup" -> json.decodeFromJsonElement(SessionLookup.serializer(), element.withoutDiscriminator())
             "session-list" -> json.decodeFromJsonElement(SessionList.serializer(), element.withoutDiscriminator())
+            "session-export" -> json.decodeFromJsonElement(SessionExport.serializer(), element.withoutDiscriminator())
             "pong" -> Pong
             else -> null
         }
@@ -2863,6 +2911,7 @@ sealed interface LocalServerMessage {
             is Dirs -> tagged("dirs", json.encodeToJsonElement(Dirs.serializer(), value))
             is SessionLookup -> tagged("session-lookup", json.encodeToJsonElement(SessionLookup.serializer(), value))
             is SessionList -> tagged("session-list", json.encodeToJsonElement(SessionList.serializer(), value))
+            is SessionExport -> tagged("session-export", json.encodeToJsonElement(SessionExport.serializer(), value))
             is Pong -> tagged("pong")
             is Unknown -> value.raw
         }
@@ -3032,6 +3081,105 @@ enum class LocalSessionLookupError(override val raw: String) : RawEnum {
     UNKNOWN("__unknown__");
 
     companion object : RawEnumSerializer<LocalSessionLookupError>("dev.optio.core.model.LocalSessionLookupError", entries, UNKNOWN)
+}
+
+/** A session the machine can hand over, and the state of the checkout it ran in. */
+@Serializable
+data class LocalSessionExportInfo(
+    val agent: LocalClaimAgent,
+    val sessionId: String,
+    /** The shared directory it last worked in. */
+    val dir: String,
+    val lastActivityAt: String,
+    /** The transcript's size in bytes. */
+    val size: Double,
+    /** Why it looks open in another terminal, or absent. It isn't handed over then. */
+    val live: String? = null,
+    /** The folder's `origin`, normalized, without any credentials in it. */
+    val repoUrl: String? = null,
+    /** The branch checked out there now; absent when detached. */
+    val branch: String? = null,
+    /** Whether the machine has seen that branch on `origin`. */
+    val branchPushed: Boolean? = null,
+    val commit: String? = null,
+    /** Uncommitted changes in the checkout; null when git couldn't say. */
+    val dirty: Boolean? = null,
+    /** Commits on no remote branch the machine knows of; null when git couldn't say. */
+    val unpushedCommits: Double? = null,
+)
+
+@Serializable(with = LocalSessionExportError.Companion::class)
+enum class LocalSessionExportError(override val raw: String) : RawEnum {
+    NOT_FOUND("not_found"),
+    SESSION_LIVE("session_live"),
+    TOO_LARGE("too_large"),
+    CHANGED("changed"),
+    /** Fallback for raw values this client does not know about yet. */
+    UNKNOWN("__unknown__");
+
+    companion object : RawEnumSerializer<LocalSessionExportError>("dev.optio.core.model.LocalSessionExportError", entries, UNKNOWN)
+}
+
+/** What `GET .../sessions/:sessionId/move` shows before a session is moved to a pod. */
+@Serializable
+data class LocalSessionMovePreview(
+    val agent: LocalClaimAgent,
+    val sessionId: String,
+    val hostName: String,
+    val dir: String,
+    /** The transcript's size in bytes. */
+    val size: Double,
+    /** Why it can't be moved yet: it still looks open on the machine. */
+    val live: String? = null,
+    /** The folder's remote, whether or not the workspace has it. */
+    val remoteUrl: String? = null,
+    /** The workspace's repo for that remote; null when none matches. */
+    val repoUrl: String? = null,
+    /** The branch the pod checks out, when a repo matched. */
+    val branch: String? = null,
+    /** The branch checked out on the machine. */
+    val machineBranch: String? = null,
+    val commit: String? = null,
+    val dirty: Boolean? = null,
+    val unpushedCommits: Double? = null,
+    /** The workspace's repos, to pick from when none matched. */
+    val repos: List<String>,
+    /** The open pod session this one was already moved to. */
+    val existingSessionId: String? = null,
+)
+
+/** On a pod session continued from one on a machine. */
+@Serializable
+data class SessionMovedFrom(
+    val hostId: String,
+    val hostName: String,
+    val agent: LocalClaimAgent,
+    /** The agent CLI's own session id, which the pod resumes. */
+    val sessionId: String,
+    /** The directory it worked in on the machine. */
+    val dir: String,
+    /** `copying` until the pod has the conversation; the session is ended when it `failed`. */
+    val state: State,
+    val error: String? = null,
+    val machineBranch: String? = null,
+    val machineCommit: String? = null,
+    val dirty: Boolean? = null,
+    val unpushedCommits: Double? = null,
+    /** The commit the pod checked out. */
+    val commit: String? = null,
+    /** The agent has been told where it is now. */
+    val continued: Boolean? = null,
+) {
+    @Serializable(with = State.Companion::class)
+    enum class State(override val raw: String) : RawEnum {
+        COPYING("copying"),
+        READY("ready"),
+        FAILED("failed"),
+        /** Fallback for raw values this client does not know about yet. */
+        UNKNOWN("__unknown__");
+
+        companion object : RawEnumSerializer<State>("dev.optio.core.model.SessionMovedFrom.State", entries, UNKNOWN)
+    }
 }
 
 @Serializable(with = LocalDirOp.Companion::class)
@@ -4260,6 +4408,8 @@ data class InteractiveSession(
     val state: InteractiveSessionState,
     val podId: String? = null,
     val costUsd: String? = null,
+    /** Set when the session was moved here from a machine. */
+    val movedFrom: SessionMovedFrom? = null,
     val createdAt: String,
     val endedAt: String? = null,
 )

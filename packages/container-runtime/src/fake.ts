@@ -230,6 +230,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
   ): Promise<ExecSession> {
     const script = command.join(" ");
     if (script.includes(COMMAND_RUN_MARKER)) return this.commandSession(script);
+    const moved = this.movedSessionExec(handle, command);
+    if (moved) return moved;
     if (!script.includes(AGENT_EXEC_MARKER)) {
       if (UNSUPPORTED_AGENT_MARKERS.some((m) => script.includes(m))) {
         // A non-claude agent invocation would otherwise get an empty utility
@@ -637,6 +639,47 @@ export class FakeContainerRuntime implements ContainerRuntime {
   }
 
   /** Empty session for non-agent shell execs: ends immediately, exit-ok. */
+  /**
+   * What moving a machine's session to a pod asks of it: the checkout is
+   * always there, and the script that takes the transcript really runs, with
+   * a home of the container's own (`<dir>/homes/<id>`).
+   */
+  private movedSessionExec(handle: ContainerHandle, command: string[]): ExecSession | null {
+    if (command.join(" ") === "bash -s") {
+      const session = this.utilitySession();
+      const stdout = new PassThrough();
+      const stdin = new Writable({
+        write: (chunk, _encoding, done) => {
+          stdout.end(
+            String(chunk).includes("echo OPTIO_CHECKOUT_READY") ? "OPTIO_CHECKOUT_READY\n" : "",
+          );
+          done();
+        },
+      });
+      return { ...session, stdin, stdout };
+    }
+    if (command[0] === "git" && command.includes("rev-parse"))
+      return this.utilitySession(`${"c0ffee".padEnd(40, "0")}\n`);
+    if (
+      !command.some(
+        (c) => c.includes("OPTIO_TRANSCRIPT_READY") || c.startsWith('rm -f -- "$HOME/.'),
+      )
+    )
+      return null;
+    const home = join(this.dir, "homes", handle.id);
+    mkdirSync(home, { recursive: true });
+    const child = spawn(command[0] === "node" ? process.execPath : command[0], command.slice(1), {
+      env: { PATH: process.env.PATH, HOME: home },
+    });
+    return {
+      stdin: child.stdin,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      resize: () => {},
+      close: () => child.kill(),
+    };
+  }
+
   private utilitySession(output = ""): ExecSession {
     const stdout = new PassThrough();
     const stderr = new PassThrough();

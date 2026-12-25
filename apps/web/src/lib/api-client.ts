@@ -1,6 +1,7 @@
 import type {
   LocalMachineSessionQuery,
   LocalMachineSessionsResponse,
+  LocalSessionMovePreview,
   AnySignInSettings,
   InstanceUpdatePlan,
   PrCheckDetails,
@@ -2736,6 +2737,26 @@ export const api = {
       signal,
     });
   },
+
+  /** What moving a machine's session to a pod would do. Copies nothing. */
+  previewSessionMove: (hostId: string, sessionId: string, agent?: "claude-code" | "codex") =>
+    request<{ move: LocalSessionMovePreview }>(
+      `/api/local/hosts/${hostId}/sessions/${sessionId}/move${agent ? `?agent=${agent}` : ""}`,
+    ),
+
+  /**
+   * Copy a machine's session into a new pod session (`movedFrom.state` says
+   * how the copy goes). `repoUrl` null is no repo; unset, the folder's own.
+   */
+  moveSessionToPod: (
+    hostId: string,
+    sessionId: string,
+    body: { agent?: "claude-code" | "codex"; repoUrl?: string | null },
+  ) =>
+    request<{ session: any; reused: boolean }>(
+      `/api/local/hosts/${hostId}/sessions/${sessionId}/move`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
 
   /**
    * Claim a Claude Code or Codex session started outside Optio on a machine:

@@ -22,6 +22,7 @@ import { logger } from "../logger.js";
 import { sweepGlanceDue } from "../services/glance-service.js";
 import { withLease } from "../services/lease-service.js";
 import { recoverSessionTurns } from "../services/session-turn-service.js";
+import { recoverSessionMoves } from "../services/session-move-service.js";
 import { getBullMQOptions } from "../services/redis-config.js";
 
 export const GLANCE_SWEEP_QUEUE = "glance-sweep";
@@ -55,6 +56,9 @@ export function startGlanceSweepWorker(): { close(): Promise<void> } {
     async () => {
       await runGlanceSweep(intervalMs).catch((err) => logger.warn({ err }, "glance sweep failed"));
       await recoverSessionTurns().catch((err) => logger.warn({ err }, "chat turn recovery failed"));
+      await recoverSessionMoves().catch((err) =>
+        logger.warn({ err }, "session move recovery failed"),
+      );
     },
     { ...bullmqOpts, concurrency: 1 },
   );

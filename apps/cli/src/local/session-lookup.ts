@@ -1,5 +1,12 @@
 import { execFile } from "node:child_process";
-import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  createReadStream,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
 import { basename, join, sep } from "node:path";
 import {
   CLAIM_SESSION_ID_RE,
@@ -77,11 +84,21 @@ export type LookupResult =
       code: LocalSessionLookupError;
     };
 
+/** A session that was found, with what the daemon keeps to itself, like `path`. */
+export type FoundSession = Extract<LookupResult, { path: string }> & {
+  /** The file as it was checked. */
+  stat: Stats;
+  /** Every working directory it recorded, all of them shared. */
+  directories: string[];
+};
+
 /** A transcript written to more recently than this looks open somewhere. */
 const RECENT_WRITE_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 3000;
 
-export async function lookupSession(opts: LookupOptions): Promise<LookupResult> {
+export async function lookupSession(
+  opts: LookupOptions,
+): Promise<FoundSession | Exclude<LookupResult, { path: string }>> {
   const sessionId = opts.sessionId.trim().toLowerCase();
   if (!CLAIM_SESSION_ID_RE.test(sessionId)) {
     return { error: "Not a session id", code: "not_found" };
@@ -154,7 +171,7 @@ export async function lookupSession(opts: LookupOptions): Promise<LookupResult> 
   } else if (live) {
     session.live = live;
   }
-  return { session, path };
+  return { session, path, stat, directories: [...directories] };
 }
 
 // A CLI may resume in a different directory. Check the whole history before

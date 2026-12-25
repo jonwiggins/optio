@@ -12,7 +12,7 @@ import { canJoinSession } from "../services/session-sharing-service.js";
  */
 import { LimitsRefreshError, refreshHostLimits } from "../services/local-limits-service.js";
 import { modelProviderIdFrom, parseSessionKey } from "@optio/shared";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -30,11 +30,14 @@ import {
   LocalBlueprintSchema,
   LocalHostDirSchema,
   LocalHostSchema,
+  SessionMovePreviewSchema,
   LocalTerminalSchema,
   LocalTerminalSpecSchema,
   LocalTranscriptEntrySchema,
   LocalTriggerSchema,
 } from "../schemas/local.js";
+import { InteractiveSessionSchema } from "../schemas/session.js";
+import { logAction } from "../services/optio-action-service.js";
 import { localProof, localChallenge } from "../services/local-identity.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import * as hostService from "../services/local-host-service.js";
@@ -44,6 +47,7 @@ import * as blueprintService from "../services/local-blueprint-service.js";
 import { HostDirError, changeHostDir } from "../services/local-dirs-service.js";
 import { ClaimError, claimSession } from "../services/local-claim-service.js";
 import { SessionListError, listMachineSessions } from "../services/local-session-list-service.js";
+import { MoveError, moveSession, previewMove } from "../services/session-move-service.js";
 import * as triggerService from "../services/trigger-service.js";
 import {
   CreateTriggerBodySchema,
@@ -249,6 +253,14 @@ const ClaimErrorResponse = ErrorResponseSchema.extend({
     "What the machine found, when it found the session but can't open it (outside the allowlist, still open elsewhere)",
   ),
 });
+const MoveErrorResponse = ErrorResponseSchema.extend({
+  repos: z.array(z.string()).optional().describe("With `no_repo`: the repos to pick from"),
+});
+const MovePreviewResponse = z.object({ move: SessionMovePreviewSchema });
+const MoveResponse = z.object({
+  session: InteractiveSessionSchema,
+  reused: z.boolean().describe("The session was already moved: this is that pod session"),
+});
 const BlueprintResponse = z.object({ blueprint: LocalBlueprintSchema });
 const BlueprintsResponse = z.object({ blueprints: z.array(LocalBlueprintSchema) });
 const TriggerResponse = z.object({ trigger: LocalTriggerSchema });
@@ -276,6 +288,7 @@ function withLiveCapabilities<T extends hostService.LocalHostRow>(host: T) {
     refreshLimits: caps?.refreshLimits === true,
     claimSessions: caps?.claimSessions === true,
     listSessions: caps?.listSessions === true,
+    exportSessions: caps?.exportSessions === true,
   };
 }
 
@@ -696,6 +709,115 @@ export async function localRoutes(rawApp: FastifyInstance) {
             .send({ error: err.message, ...(err.details ? { details: err.details } : {}) });
         }
         throw err;
+      }
+    },
+  );
+
+  const moveParams = z.object({ id: z.string().uuid(), sessionId: z.string().uuid() });
+  const moveErrors = {
+    400: MoveErrorResponse,
+    404: MoveErrorResponse,
+    409: MoveErrorResponse,
+    502: MoveErrorResponse,
+    504: MoveErrorResponse,
+  };
+  const moveInput = async (req: {
+    params: z.infer<typeof moveParams>;
+    user?: FastifyRequest["user"];
+  }) => {
+    const host = await hostService.getHost(req.params.id);
+    if (!host || !hostService.canAccessHost(host, req.user?.id))
+      throw new MoveError("Host not found", 404);
+    return {
+      host,
+      userId: req.user?.id ?? null,
+      workspaceId: req.user?.workspaceId ?? null,
+      sessionId: req.params.sessionId.toLowerCase(),
+    };
+  };
+  const sendMoveError = (reply: FastifyReply, err: unknown) => {
+    if (!(err instanceof MoveError)) throw err;
+    return reply.status(err.status).send({
+      error: err.message,
+      ...(err.details ? { details: err.details } : {}),
+      ...(err.repos ? { repos: err.repos } : {}),
+    });
+  };
+
+  app.get(
+    "/api/local/hosts/:id/sessions/:sessionId/move",
+    {
+      ...member,
+      schema: {
+        operationId: "previewSessionMove",
+        summary: "What moving a machine's session to a pod would do",
+        description:
+          "The repo and branch the pod would check out, and whether the session's folder has " +
+          "uncommitted changes or unpushed commits, which don't move. Nothing of the " +
+          "conversation is read.",
+        tags: ["Local"],
+        params: moveParams,
+        querystring: z.object({ agent: z.enum(["claude-code", "codex"]).optional() }),
+        response: { 200: MovePreviewResponse, ...moveErrors },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const input = await moveInput(req);
+        return reply.send({ move: await previewMove({ ...input, agent: req.query.agent }) });
+      } catch (err) {
+        return sendMoveError(reply, err);
+      }
+    },
+  );
+
+  app.post(
+    "/api/local/hosts/:id/sessions/:sessionId/move",
+    {
+      ...member,
+      schema: {
+        operationId: "moveSessionToPod",
+        summary: "Continue a machine's session in a pod",
+        description:
+          "Copies a closed Claude Code or Codex conversation from the machine into a new " +
+          "private pod session, which resumes it when its owner sends a message. The pod gets " +
+          "a fresh checkout of the folder's repo; uncommitted changes and unpushed commits " +
+          "stay on the machine, and so does the original session. Answers once the pod " +
+          "session exists: its `movedFrom.state` goes from `copying` to `ready` or `failed`. " +
+          "409 `no_repo` with `repos` when the workspace doesn't have the folder's repo and " +
+          "`repoUrl` doesn't say what to use (null for none); 409 `session_live` while it is " +
+          "open on the machine, `offline` / `unsupported` when the machine can't be asked. A " +
+          "session already moved and still open is returned with 200 and `reused`.",
+        tags: ["Local"],
+        params: moveParams,
+        body: z.object({
+          agent: z.enum(["claude-code", "codex"]).optional(),
+          repoUrl: z
+            .string()
+            .max(1000)
+            .nullable()
+            .optional()
+            .describe("One of the workspace's repos, or null for none"),
+        }),
+        response: { 200: MoveResponse, 201: MoveResponse, ...moveErrors },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const input = await moveInput(req);
+        const { session, reused } = await moveSession({ ...input, ...req.body });
+        if (!reused)
+          logAction({
+            workspaceId: input.workspaceId,
+            userId: req.user?.id,
+            action: "session.create",
+            params: { movedFromHost: input.host.id, repoUrl: session.repoUrl },
+            result: { id: session.id },
+            success: true,
+          }).catch(() => {});
+        return reply.status(reused ? 200 : 201).send({ session, reused });
+      } catch (err) {
+        return sendMoveError(reply, err);
       }
     },
   );

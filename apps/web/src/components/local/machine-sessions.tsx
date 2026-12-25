@@ -19,7 +19,8 @@ import { inputClass } from "@/components/ui/input";
 import { SearchField } from "@/components/ui/search-field";
 import { Segmented } from "@/components/ui/segmented";
 import { ClaimSessionWithHosts } from "./claim-session";
-import { MachineSessionRow } from "./machine-session-row";
+import { MachineSessionRow, machineSessionTitle } from "./machine-session-row";
+import { MoveToPodButton } from "./move-to-pod";
 
 /** Why a machine can't list its sessions right now, or null when it can. */
 export function sessionsBlockedReason(host: {
@@ -169,6 +170,19 @@ export function MachineSessionsList({ host, onOpened }: { host: any; onOpened?: 
               resuming={resuming === s.sessionId}
               error={refused?.sessionId === s.sessionId ? refused.text : null}
               onResume={() => void resume(s)}
+              actions={
+                host.exportSessions && (
+                  <MoveToPodButton
+                    size="sm"
+                    variant="ghost"
+                    hostId={host.id}
+                    sessionId={s.sessionId}
+                    agent={s.agent}
+                    name={machineSessionTitle(s)}
+                    disabled={resuming !== null || s.open}
+                  />
+                )
+              }
             />
           ))}
         </ul>

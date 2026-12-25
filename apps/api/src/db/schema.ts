@@ -24,6 +24,7 @@ import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/sh
 import type {
   AgentPolicy,
   ConfigApplyResult,
+  SessionMovedFrom,
   WorkLink,
   ConnectionHealthCheck,
   WorkDefinitionKind,
@@ -730,6 +731,8 @@ export const interactiveSessions = pgTable(
     settings: jsonb("settings").$type<WorkSettings>(),
     assistant: boolean("assistant").notNull().default(false),
     assistantDefault: boolean("assistant_default").notNull().default(false),
+    // The machine's session this one continues (session-move-service.ts).
+    movedFrom: jsonb("moved_from").$type<SessionMovedFrom>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
@@ -738,6 +741,10 @@ export const interactiveSessions = pgTable(
     index("interactive_sessions_state_idx").on(table.state),
     index("interactive_sessions_user_id_idx").on(table.userId),
     index("interactive_sessions_workspace_id_idx").on(table.workspaceId),
+    // One open copy of a machine's session at a time.
+    uniqueIndex("interactive_sessions_moved_from_key")
+      .on(sql`(${table.movedFrom}->>'hostId')`, sql`(${table.movedFrom}->>'sessionId')`)
+      .where(sql`${table.movedFrom} IS NOT NULL AND ${table.state} = 'active'`),
     uniqueIndex("interactive_sessions_assistant_owner_key")
       .on(
         sql`COALESCE(${table.workspaceId}, '00000000-0000-0000-0000-000000000000'::uuid)`,

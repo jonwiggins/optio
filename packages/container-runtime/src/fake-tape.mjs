@@ -123,7 +123,8 @@ export function planCommandRun(script) {
  */
 export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessionId }) {
   const haystack = collectDirectiveHaystack(script, prompt);
-  const sid = sessionId ?? randomUUID();
+  // `claude --resume <id>` goes on in the same session.
+  const sid = script.match(/\s--resume\W{1,6}([0-9a-f-]{36})/)?.[1] ?? sessionId ?? randomUUID();
   if (directive(haystack, "silent")) return { kind: "silent", sessionId: sid };
 
   const init = { type: "system", subtype: "init", session_id: sid, model: "fake-model", tools: [] };

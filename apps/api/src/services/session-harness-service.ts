@@ -42,7 +42,12 @@ import {
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
-import { assistantInstructions, buildSessionPrompt } from "./session-prompt.js";
+import {
+  assistantInstructions,
+  buildMovedSessionPrompt,
+  buildSessionPrompt,
+} from "./session-prompt.js";
+import { markMoveContinued, sessionCwd, settledMove } from "./session-move-service.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -182,8 +187,18 @@ async function runHarnessSessionTurn(
     });
     if (hold) throw new Error(hold);
     const runtime = session.agentRuntime!;
-    const history = await listSessionChatEvents(sessionId, { limit: 1000 });
-    const fullPrompt = buildSessionPrompt(session, history, prompt);
+    if (session.movedFrom) {
+      broadcastSessionChat(sessionId, { type: "status", status: "thinking", provisioning: true });
+      session = await settledMove(session, () => turnShouldStop(turnId));
+    }
+    const { movedFrom } = session;
+    const fullPrompt = movedFrom
+      ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt)
+      : buildSessionPrompt(
+          session,
+          await listSessionChatEvents(sessionId, { limit: 1000 }),
+          prompt,
+        );
     await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
     broadcastSessionChat(sessionId, {
       type: "status",
@@ -235,7 +250,13 @@ async function runHarnessSessionTurn(
       : (repo?.maxTurnsCoding ?? DEFAULT_MAX_TURNS_CODING);
     const command = native
       ? agentTerminalCommand(runtime, env, turnId, maxTurns)
-      : buildPooledAgentCommand(runtime, env, { maxTurns, label: "interactive session" });
+      : buildPooledAgentCommand(runtime, env, {
+          maxTurns,
+          label: "interactive session",
+          ...(movedFrom
+            ? { resume: { sessionId: movedFrom.sessionId, cwd: sessionCwd(session) } }
+            : {}),
+        });
     const runDir = runHome(turnId).podDir;
     const initialStdin =
       (!native && runtime === "claude-code" ? buildInitialClaudeStreamMessage(fullPrompt) : "") +
@@ -288,8 +309,18 @@ async function runHarnessSessionTurn(
     const parse = getEventParser(runtime);
     const usage = getAdapter(runtime).createResultParser();
     let buffer = "";
+    let resumed = !movedFrom;
     const line = async (value: string) => {
       if (terminal) return terminal.line(value);
+      if (movedFrom && !resumed) {
+        const id = announcedSession(value);
+        // A CLI that starts another conversation must not pass for this one.
+        if (id !== undefined && id !== movedFrom.sessionId)
+          throw new Error(
+            `${runtime === "codex" ? "Codex" : "Claude Code"} did not continue the moved conversation. Move it again.`,
+          );
+        resumed = id !== undefined;
+      }
       if (!value.startsWith('{"type":"optio.subagent",')) usage.push(value);
       for (const entry of parse(value, sessionId).entries) {
         if (entry.metadata?.subagent) {
@@ -333,12 +364,14 @@ async function runHarnessSessionTurn(
         exit.kind === "exited" &&
         exit.code === 0 &&
         result.success &&
+        resumed &&
         (!native || !(await turnShouldStop(turnId)));
       if (!completed)
         throw new Error(
           result.error ||
             `The ${runtime} session stopped. Check its credentials in Settings and its session history before retrying.`,
         );
+      if (movedFrom && !movedFrom.continued) await markMoveContinued(sessionId);
     } finally {
       attached.close();
     }
@@ -372,4 +405,17 @@ async function runHarnessSessionTurn(
       recoverStart: !completed && sessionId === requestId,
     });
   }
+}
+
+/** The CLI's own id for its conversation, from the event that announces it. */
+function announcedSession(line: string): string | undefined {
+  if (!/"(?:session_id|thread_id)"/.test(line)) return undefined;
+  try {
+    const event = JSON.parse(line) as Record<string, unknown>;
+    if (event.type === "system" && event.subtype === "init") return String(event.session_id);
+    if (event.type === "thread.started") return String(event.thread_id);
+  } catch {
+    // Not an event.
+  }
+  return undefined;
 }
