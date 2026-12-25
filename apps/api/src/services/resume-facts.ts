@@ -71,7 +71,7 @@ export async function loadResumeFacts(
     return await Promise.race([gather(snapshot, reason, fallback), timeout]);
   } catch (err) {
     logger.warn(
-      { taskId: run.ref.id, reason, err: errorMessage(err, String(err)) },
+      { taskId: run.ref.id, reason, err: errorMessage(err) },
       "Resume: could not read the MR's target branch or failed jobs; using the fallback",
     );
     return fallback;
@@ -111,7 +111,7 @@ async function gather(
     const read = fetchFailedJobLogs(ri, token, headSha, { mrIid: pr.prNumber });
     facts.ciFailure = await read.catch((err) => {
       logger.warn(
-        { taskId: run.ref.id, err: errorMessage(err, String(err)) },
+        { taskId: run.ref.id, err: errorMessage(err) },
         "Resume: could not read the failed jobs' logs",
       );
       return null;

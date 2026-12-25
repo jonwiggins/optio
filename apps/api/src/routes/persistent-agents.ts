@@ -264,7 +264,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
 
         reply.code(201).send({ agent });
       } catch (err) {
-        const msg = errorMessage(err, String(err));
+        const msg = errorMessage(err);
         if (msg.includes("unique") || msg.includes("23505")) {
           return reply.code(409).send({ error: `Slug "${body.slug}" already exists` });
         }
@@ -544,7 +544,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
         reply.code(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, body)) return;
-        reply.code(400).send({ error: errorMessage(err, String(err)) });
+        reply.code(400).send({ error: errorMessage(err) });
       }
     },
   );

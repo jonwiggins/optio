@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { createHash, randomBytes } from "node:crypto";
 import { guardedFetch } from "../../utils/outbound-url.js";
 import {
@@ -240,7 +241,7 @@ export async function discoverOidc(
 export function describeFetchError(err: unknown): string {
   const cause = (err as { cause?: { code?: string } })?.cause;
   const code = cause?.code ?? "";
-  const message = err instanceof Error ? err.message : "";
+  const message = errorMessage(err, "");
   if (
     /CERT_|UNABLE_TO_GET_ISSUER|UNABLE_TO_VERIFY_LEAF_SIGNATURE|certificate|self.signed/i.test(
       `${code} ${message}`,
@@ -426,9 +427,7 @@ export class GenericOIDCProvider implements OAuthProvider {
       });
       if (nonce && payload.nonce !== nonce) throw new Error("nonce mismatch");
     } catch (err) {
-      throw new Error(
-        `OIDC ID token verification failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new Error(`OIDC ID token verification failed: ${errorMessage(err)}`);
     }
   }
 

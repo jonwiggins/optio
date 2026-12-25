@@ -350,7 +350,7 @@ export async function promptTemplateRoutes(rawApp: FastifyInstance) {
         });
         reply.status(201).send({ template });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

@@ -29,11 +29,16 @@ function describe(errors: Loose[]): string {
 }
 
 /** An error's message, fit to show or keep: never a query or its values. */
-export function errorMessage(err: unknown, fallback: string): string {
+export function errorMessage(err: unknown, fallback = String(err)): string {
   if (!(err instanceof Error)) return fallback;
   const errors = chain(err);
   const first = errors.findIndex(fromDatabase);
   return first === 0 ? describe(errors) : err.message;
+}
+
+/** `String(err)`, likewise. */
+export function errorText(err: unknown): string {
+  return err instanceof Error ? `${err.name}: ${errorMessage(err)}` : String(err);
 }
 
 /** The `err` serializer of every logger here. */

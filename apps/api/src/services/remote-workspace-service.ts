@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { stripTrailingSlashes } from "@optio/shared";
 import { remoteWorkspacesEnabled } from "./remote-workspace-policy.js";
 /**
@@ -522,7 +523,7 @@ export async function testConnection(
       user: { username: me.username, ...(me.email !== undefined ? { email: me.email } : {}) },
     };
   } catch (err) {
-    result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    result = { ok: false, error: errorMessage(err) };
   }
   await db
     .update(remoteWorkspaceConnections)
@@ -1010,7 +1011,7 @@ export async function wakeRemoteWorkspaceWork(
     if (!(err instanceof RemoteWorkspaceError && err.status === 404 && launch.workspaceId)) {
       // Runs that parked on it while this one woke it would wait forever.
       if (host) {
-        await failParkedRuns(host, err instanceof Error ? err.message : String(err), {
+        await failParkedRuns(host, errorMessage(err), {
           queued: false,
         });
       }

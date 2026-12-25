@@ -38,6 +38,7 @@
  * `onTicketWorkTransition` once per committed transition of work from a
  * ticket. Nothing here throws to the caller.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import {
   ROUND_TRIP_STEPS,
@@ -683,7 +684,7 @@ export async function deliverWriteback(
     }
     return await finish("done", note);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorMessage(err);
     logger.warn(
       { err: message, rowId: row.id, event: row.event, ticket: row.ticketExternalId },
       "[ticket-writeback] Writing to the ticket failed; the ticket sync tries again",

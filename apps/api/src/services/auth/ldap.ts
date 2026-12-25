@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import type { ConnectionOptions as TlsConnectionOptions } from "node:tls";
 import {
   AndFilter,
@@ -184,10 +185,7 @@ function compileFilter(
     rendered = renderLdapFilter(template, vars);
     FilterParser.parseString(rendered);
   } catch (err) {
-    throw new LdapAuthError(
-      `The LDAP ${what} filter is invalid: ${err instanceof Error ? err.message : String(err)}`,
-      "config",
-    );
+    throw new LdapAuthError(`The LDAP ${what} filter is invalid: ${errorMessage(err)}`, "config");
   }
   return rendered;
 }
@@ -358,7 +356,7 @@ function resolveSettings(settings: LdapSettings): ResolvedSettings {
 
 /** ldapts appends " Code: 0x31" to result messages — admins don't need it. */
 function reasonOf(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   return message
     .replace(/\s*Code: 0x[0-9a-f]+$/i, "")
     .replace(/\s+/g, " ")
@@ -792,7 +790,7 @@ export async function ldapTest(
       },
     };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   } finally {
     await session?.close();
   }

@@ -1,4 +1,4 @@
-import { errorText } from "../utils/route-errors.js";
+import { errorText } from "../utils/log-errors.js";
 import type { GitPlatformType, PlatformLocation } from "@optio/shared";
 import {
   getGitPlatformForRepo,

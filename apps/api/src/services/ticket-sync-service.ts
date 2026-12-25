@@ -1,3 +1,4 @@
+import { errorMessage as messageOf } from "../utils/log-errors.js";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { ticketProviders, repos, ticketSyncClaims } from "../db/schema.js";
@@ -472,7 +473,7 @@ export async function syncAllTickets(): Promise<number> {
           .where(eq(ticketProviders.id, providerConfig.id));
       }
     } catch (err: any) {
-      const errorMessage = err?.message ?? String(err);
+      const errorMessage = messageOf(err, err?.message);
       const prevFailures = (providerConfig as any).consecutiveFailures ?? 0;
       const newFailures = prevFailures + 1;
       const prevError = (providerConfig as any).lastError;

@@ -168,7 +168,7 @@ export async function slackRoutes(rawApp: FastifyInstance) {
       } catch (err) {
         reply.status(400).send({
           ok: false,
-          error: errorMessage(err, String(err)),
+          error: errorMessage(err),
         });
       }
     },

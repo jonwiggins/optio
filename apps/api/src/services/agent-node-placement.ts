@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { ContainerSpec } from "@optio/shared";
 import { deploymentRuntimeClass } from "../utils/agent-policy-env.js";
 
@@ -11,9 +12,7 @@ export function parseJsonEnv(name: string, value: string | undefined): unknown {
   try {
     return JSON.parse(value);
   } catch (err) {
-    throw new Error(
-      `Invalid JSON in ${name}: ${err instanceof Error ? err.message : err} (raw value: ${value})`,
-    );
+    throw new Error(`Invalid JSON in ${name}: ${errorMessage(err)} (raw value: ${value})`);
   }
 }
 

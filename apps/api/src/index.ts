@@ -1,3 +1,4 @@
+import { errorMessage } from "./utils/log-errors.js";
 import "dotenv/config";
 import { parseIntEnv } from "@optio/shared";
 import { initTelemetry, shutdownTelemetry, registerMetricCallbacks } from "./telemetry.js";
@@ -8,7 +9,7 @@ import { INSTANCE_ID } from "./services/instance.js";
 // Prevent Redis connection errors from crashing the process
 process.on("uncaughtException", (err) => {
   if (err.message?.includes("Connection is closed") || err.message?.includes("ECONNREFUSED")) {
-    logger.warn({ err: err.message }, "Redis connection error (will reconnect)");
+    logger.warn({ err: errorMessage(err) }, "Redis connection error (will reconnect)");
     return;
   }
   logger.error(err, "Uncaught exception");
@@ -42,7 +43,7 @@ async function checkMetricsServer() {
     }
   } catch (err) {
     logger.warn(
-      { err: err instanceof Error ? err.message : String(err) },
+      { err: errorMessage(err) },
       "metrics-server not detected — resource utilization will be unavailable. " +
         "Install with: kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml",
     );
@@ -152,7 +153,7 @@ async function main() {
       }
     } catch (err) {
       logger.warn(
-        { ...redisInfo, err: err instanceof Error ? err.message : String(err) },
+        { ...redisInfo, err: errorMessage(err) },
         "Could not inspect Redis (continuing; clients reconnect on their own)",
       );
     }
@@ -175,7 +176,7 @@ async function main() {
   await waitForDatabase(() => db.execute(rawSql`SELECT 1`), {
     log: (attempt, err) =>
       logger.warn(
-        { attempt, err: err instanceof Error ? err.message : String(err) },
+        { attempt, err: errorMessage(err) },
         "Database not reachable yet (starting, or PostgreSQL upgrading); retrying",
       ),
   });

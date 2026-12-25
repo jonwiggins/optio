@@ -312,7 +312,7 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
         return reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        return reply.status(400).send({ error: errorMessage(err, String(err)) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -376,7 +376,7 @@ export async function tasksUnifiedRoutes(rawApp: FastifyInstance) {
         return reply.send({ trigger: triggerService.publicTrigger(trigger) });
       } catch (err) {
         if (replyTriggerError(reply, err, req.body)) return;
-        return reply.status(400).send({ error: errorMessage(err, String(err)) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

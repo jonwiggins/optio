@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { getDeploymentSetting, setDeploymentSetting } from "../deployment-settings.js";
 import { getGitToken } from "../git-token-service.js";
 import { retrieveSecret } from "../secret-service.js";
@@ -248,7 +249,7 @@ export async function botIdentity(
       discovered = {
         at: Date.now(),
         identity: null,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
       };
     }
     cache.set(key, discovered);
@@ -295,7 +296,7 @@ export async function githubBotIdentity(
       const slug = await githubAppSlug(await generateJwt());
       found = { identity: { username: slug, id: null, source: "token" }, error: null };
     } catch (err) {
-      found = { identity: null, error: err instanceof Error ? err.message : String(err) };
+      found = { identity: null, error: errorMessage(err) };
     }
   }
   cache.set(key, { at: Date.now(), ...found });

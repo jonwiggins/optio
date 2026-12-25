@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { notify } from "./notify.js";
 /** LDAP directory synchronization with email alerts for held or failed runs.
  * Lookup errors leave accounts unchanged; runs record their operator and force flag.
@@ -485,7 +486,7 @@ async function runUnderLease(opts: RunOptions): Promise<DirectorySyncRunView> {
     // Held (too many leavers at once) or failed (the directory couldn't be
     // read): either way nobody was changed.
     status = err instanceof HeldError ? "held" : "failed";
-    error = err instanceof Error ? err.message : String(err);
+    error = errorMessage(err);
     logger.warn({ status, error }, "Directory sync changed nobody");
   }
   const [done] = await db
@@ -619,7 +620,7 @@ async function syncOnce(
           userId: user.id,
           email: user.email,
           outcome: "error",
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errorMessage(err),
         });
         continue;
       }
@@ -724,7 +725,7 @@ async function syncOnce(
         userId: user.id,
         email: user.email,
         outcome: "error",
-        reason: err instanceof Error ? err.message : String(err),
+        reason: errorMessage(err),
       });
       logger.warn({ err, userId: user.id }, "directory sync: applying one person failed");
     }

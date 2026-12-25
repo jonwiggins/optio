@@ -144,7 +144,7 @@ export async function commentRoutes(rawApp: FastifyInstance) {
         );
         reply.send({ comment });
       } catch (err) {
-        const message = errorMessage(err, String(err));
+        const message = errorMessage(err);
         if (message === "Comment not found") return reply.status(404).send({ error: message });
         if (message.includes("Not authorized")) return reply.status(403).send({ error: message });
         throw err;
@@ -182,7 +182,7 @@ export async function commentRoutes(rawApp: FastifyInstance) {
         await commentService.deleteComment(taskId, commentId, req.user?.id);
         reply.status(204).send(null);
       } catch (err) {
-        const message = errorMessage(err, String(err));
+        const message = errorMessage(err);
         if (message === "Comment not found") return reply.status(404).send({ error: message });
         if (message.includes("Not authorized")) return reply.status(403).send({ error: message });
         throw err;

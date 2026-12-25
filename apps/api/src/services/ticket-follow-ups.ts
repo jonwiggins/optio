@@ -480,7 +480,7 @@ async function resumeFromComments(
       ),
     );
     logger.info(
-      { taskId: task.id, err: errorMessage(err, String(err)) },
+      { taskId: task.id, err: errorMessage(err) },
       "[ticket-follow-ups] The work moved on before its follow-up; the comment waits",
     );
     return false;

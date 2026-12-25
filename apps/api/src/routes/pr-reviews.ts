@@ -265,7 +265,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prUrl: req.body.prUrl }, "Failed to launch PR review");
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -337,7 +337,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         const review = await prReviewService.updatePrReviewDraft(req.params.id, req.body);
         reply.send({ review });
       } catch (err: unknown) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -366,7 +366,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to submit PR review");
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -391,7 +391,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to re-review PR");
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -466,7 +466,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to post review chat");
         const forbidden = err instanceof Error && "statusCode" in err && err.statusCode === 403;
-        reply.status(forbidden ? 403 : 400).send({ error: errorMessage(err, String(err)) });
+        reply.status(forbidden ? 403 : 400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -506,9 +506,9 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
           req,
           action: "pr.merge",
           success: false,
-          details: { ...merge, reason: errorMessage(err, String(err)) },
+          details: { ...merge, reason: errorMessage(err) },
         });
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -589,7 +589,7 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
         reply.send(status);
       } catch (err: unknown) {
         logger.warn({ err, prUrl: req.query.prUrl }, "Failed to get PR status");
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

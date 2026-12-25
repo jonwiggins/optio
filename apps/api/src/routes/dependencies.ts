@@ -142,7 +142,7 @@ export async function dependencyRoutes(rawApp: FastifyInstance) {
         await dependencyService.addDependencies(id, body.dependsOnIds);
         reply.status(201).send({ ok: true });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

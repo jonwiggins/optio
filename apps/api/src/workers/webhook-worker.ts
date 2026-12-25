@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { Queue, Worker } from "bullmq";
 import { logger } from "../logger.js";
 import {
@@ -81,7 +82,7 @@ export function startWebhookWorker() {
 
   worker.on("failed", (job, err) => {
     logger.warn(
-      { jobId: job?.id, webhookId: job?.data?.webhookId, err: err.message },
+      { jobId: job?.id, webhookId: job?.data?.webhookId, err: errorMessage(err) },
       "Webhook delivery job failed",
     );
   });

@@ -535,7 +535,7 @@ export async function workspaceRoutes(rawApp: FastifyInstance) {
       try {
         await workspaceService.addMember(id, req.body.userId, req.body.role);
       } catch (err) {
-        const msg = errorMessage(err, String(err));
+        const msg = errorMessage(err);
         if (msg === "User not found") {
           return reply.status(404).send({ error: "User not found" });
         }

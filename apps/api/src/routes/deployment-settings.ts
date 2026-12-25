@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import {
   REMOTE_WORKSPACES_SWITCH,
   remoteWorkspacesPolicy,
@@ -424,7 +425,7 @@ export async function deploymentSettingsRoutes(rawApp: FastifyInstance) {
         try {
           await saveSharedGitTokenRules(req.body.repos, req.user?.id ?? null);
         } catch (err) {
-          return reply.status(400).send({ error: (err as Error).message });
+          return reply.status(400).send({ error: errorMessage(err) });
         }
         await log(SHARED_GIT_TOKEN_REPOS_KEY, { entries: req.body.repos.length });
       }

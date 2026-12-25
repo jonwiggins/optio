@@ -394,7 +394,7 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ session: updated });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

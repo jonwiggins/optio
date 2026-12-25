@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { createHash } from "node:crypto";
 import {
   PROVIDER_CATALOGS,
@@ -481,7 +482,7 @@ async function probeProviderOptions(
       refreshedAt,
     };
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = errorMessage(err);
     // The message comes from the fetch / outbound guard / our own status line:
     // it can name the gateway, never the credential (that is in a header).
     logger.warn({ provider, err: detail }, "Live model list probe failed; serving the baseline");

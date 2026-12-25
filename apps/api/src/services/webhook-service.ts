@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { eq, desc } from "drizzle-orm";
 import { guardedFetch } from "../utils/outbound-url.js";
 import { db } from "../db/client.js";
@@ -409,7 +410,7 @@ export async function deliverWebhook(
       error = `HTTP ${res.status}: ${responseBody?.slice(0, 200) ?? ""}`;
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = errorMessage(err);
     logger.warn({ webhookId: webhook.id, event, attempt, error }, "Webhook delivery failed");
   }
 

@@ -139,7 +139,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -205,7 +205,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         reply.send({ trigger: triggerService.publicTrigger(trigger) });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

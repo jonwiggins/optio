@@ -396,7 +396,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -524,7 +524,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -655,7 +655,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ run });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -748,7 +748,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -792,7 +792,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

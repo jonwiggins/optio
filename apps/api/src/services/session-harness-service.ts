@@ -1,4 +1,5 @@
 /** Interactive work runs the same harnesses and MCP environment as other pod work. */
+import { errorMessage } from "../utils/log-errors.js";
 import {
   agentTerminalEnabled,
   rememberTerminalState,
@@ -345,7 +346,7 @@ async function runHarnessSessionTurn(
   } catch (err) {
     await stopRun?.().catch(() => {});
     logger.error({ err, sessionId, turnId }, "Session harness failed");
-    const message = err instanceof Error ? err.message : "Session failed";
+    const message = errorMessage(err, "Session failed");
     blocked =
       /Secret not found|no .* secret found|auth failed|credential .*removed|missing (?:api key|credential)/i.test(
         message,

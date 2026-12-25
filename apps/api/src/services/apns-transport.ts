@@ -6,6 +6,7 @@
  * and returns scripted results for unit tests and `OPTIO_APNS_TRANSPORT=fake`
  * pipeline e2e runs.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import type { ApnsMessage } from "./apns-payloads.js";
 
 export type ApnsEnvironment = "sandbox" | "production";
@@ -109,7 +110,7 @@ export class Apns2Transport implements ApnsTransport {
       if (err instanceof m.ApnsError) {
         return { ok: false, status: err.statusCode, reason: err.reason };
       }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       return { ok: false, status: 0, reason: `transport:${message}` };
     }
   }

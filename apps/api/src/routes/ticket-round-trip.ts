@@ -188,7 +188,7 @@ export async function ticketRoundTripRoutes(rawApp: FastifyInstance) {
       try {
         reply.send(await found.rt.statuses(config));
       } catch (err) {
-        reply.status(502).send({ error: errorMessage(err, String(err)) });
+        reply.status(502).send({ error: errorMessage(err) });
       }
     },
   );
@@ -249,7 +249,7 @@ export async function ticketRoundTripRoutes(rawApp: FastifyInstance) {
         reply.send({
           ok: false,
           issueKey,
-          error: errorMessage(err, String(err)),
+          error: errorMessage(err),
         });
       }
     },

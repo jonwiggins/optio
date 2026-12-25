@@ -170,7 +170,7 @@ export async function gitlabBotRoutes(rawApp: FastifyInstance) {
         try {
           await saveBotSettings(platform, req.body, req.user.id ?? null);
         } catch (err) {
-          return reply.status(400).send({ error: errorMessage(err, String(err)) });
+          return reply.status(400).send({ error: errorMessage(err) });
         }
         // Deployment-wide: no workspace, so the action log shows it to deployment admins.
         logAction({

@@ -642,7 +642,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
           if (isUniqueViolation(err)) {
             return reply.status(409).send({ error: `A Job named "${name}" already exists` });
           }
-          return reply.status(400).send({ error: errorMessage(err, String(err)) });
+          return reply.status(400).send({ error: errorMessage(err) });
         }
       }
 
@@ -700,7 +700,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
               .status(409)
               .send({ error: `A scheduled Task named "${name}" already exists` });
           }
-          return reply.status(400).send({ error: errorMessage(err, String(err)) });
+          return reply.status(400).send({ error: errorMessage(err) });
         }
       }
 
@@ -1296,7 +1296,7 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ reviewTaskId });
       } catch (err) {
-        reply.status(400).send({ error: errorMessage(err, String(err)) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

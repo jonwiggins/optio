@@ -6,6 +6,7 @@
  * is its own unit: one bad file is one error item, the rest still apply.
  * `dryRun` plans and writes nothing. docs/config-as-code.md.
  */
+import { errorMessage } from "../../utils/log-errors.js";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import {
@@ -210,7 +211,7 @@ async function recordObject(
 
 function messageOf(err: unknown): string {
   if (err instanceof ManifestError || err instanceof WorkError) return err.message;
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorMessage(err);
   logger.warn({ err }, "config apply: unexpected error applying a manifest");
   return message;
 }
