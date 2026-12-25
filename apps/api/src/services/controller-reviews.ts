@@ -9,23 +9,32 @@ import {
 import { reviewControllerGrant, type ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireReviewWorkspace, tenant } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
-import { startMembers } from "./agent-teams.js";
+import { isAPersons, startMembers } from "./agent-teams.js";
 import { runAsPerson } from "./agent-team-person.js";
-import { mayChange } from "./agent-team-reach.js";
+import { actsAlone, mayChange, mayEnd, mayRun } from "./agent-team-reach.js";
 import { db } from "../db/client.js";
 import { repos, prReviewChatMessages } from "../db/schema.js";
 import * as reviews from "./pr-review-service.js";
 import { agentMergeBlocker } from "./auto-merge-guard.js";
 import { mergeConfirmationRequired } from "./deployment-settings.js";
 
-async function reviewTarget(p: ControllerPrincipal, id: string, write = false) {
+/** `may`: what is about to be done to it. An agent on its own may only have a person's run again. */
+async function reviewTarget(p: ControllerPrincipal, id: string, may?: typeof mayChange) {
   const work = await getControllerWork(p, id);
   if (work.kind !== "review") throw new ControllerError(400, "Use a review id");
-  if (write) {
+  if (may) {
     requireReviewWorkspace(p);
-    await mayChange(p, work.data);
+    await may(p, work.data);
   }
   return work.data;
+}
+/** Running a review again replaces its draft, so not over one a person has worked on. */
+async function requireNoDraft(p: ControllerPrincipal, row: reviews.PrReview) {
+  if (row.userEngaged && ["ready", "stale"].includes(row.state) && (await actsAlone(p)))
+    throw new ControllerError(
+      409,
+      "A person has worked on this review and hasn't submitted it. Ask them before it runs again.",
+    );
 }
 export async function createControllerReview(p: ControllerPrincipal, prUrl: string) {
   requireReviewWorkspace(p);
@@ -37,6 +46,12 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
     .from(repos)
     .where(and(eq(repos.repoUrl, repoUrl), tenant(repos.workspaceId, p.actor.workspaceId)));
   if (!repo) throw new ControllerError(404, "Repository not found in this workspace");
+  const found = p.run ? await reviews.findReviewByUrl(prUrl) : undefined;
+  const before = found?.workspaceId === p.actor.workspaceId ? found : undefined;
+  if (before) await requireNoDraft(p, before);
+  const theirs = !!before && (await isAPersons(before.id));
+  // Asked for by an agent, a review the repo started by itself goes on doing that.
+  const origin = before && (await actsAlone(p)) ? (before.origin as "auto" | "manual") : undefined;
   const launch = (runId?: string) =>
     reviews.launchPrReview({
       prUrl,
@@ -44,6 +59,7 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
       createdBy: p.actor.userId ?? undefined,
       expectedWorkspaceId: p.actor.workspaceId,
       runId,
+      origin,
     });
   try {
     let result: Awaited<ReturnType<typeof launch>>;
@@ -57,7 +73,9 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
           lifetime: "finite",
           create: async ({ id }) => {
             const made = await launch(id);
-            return { runId: made.review.id, result: made };
+            // Somebody else's, started since.
+            const raced = !before && "raced" in made;
+            return { runId: made.review.id, theirs: theirs || raced, result: made };
           },
         },
       ]);
@@ -77,14 +95,18 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
 /** Another run of a review: it counts for the team of the agent that asked for it. */
 async function reviewAgain(p: ControllerPrincipal, id: string, goal: string, chat?: string) {
   const user = p.actor.userId ?? undefined;
+  // Only a person taking it up ends the repo's automatic reviews of it.
+  const engages = !(await actsAlone(p));
+  const theirs = await isAPersons(id);
   const run = async (runId?: string) => {
-    if (!chat) return (await reviews.reReview(id, user, runId)).run;
+    if (!chat) return (await reviews.reReview(id, user, runId, engages)).run;
     return reviews.postReviewChat({
       prReviewId: id,
       message: chat,
       userId: user,
       controllerGrant: user ? undefined : reviewControllerGrant(p),
       runId,
+      engages,
     });
   };
   if (!p.run) {
@@ -98,6 +120,7 @@ async function reviewAgain(p: ControllerPrincipal, id: string, goal: string, cha
       role: "Reviewer",
       goal,
       lifetime: "finite",
+      theirs,
       create: async ({ id: runId }) => ({ runId: id, result: await run(runId) }),
     },
   ]);
@@ -112,7 +135,7 @@ export async function updateControllerReview(
     fileComments?: PrReviewFileComment[] | null;
   },
 ) {
-  const row = await reviewTarget(p, id, true);
+  const row = await reviewTarget(p, id, mayChange);
   if (!["ready", "stale"].includes(row.state))
     throw new ControllerError(409, `Cannot edit review in ${row.state} state`);
   await reviews.updatePrReviewDraft(id, updates);
@@ -123,17 +146,23 @@ export async function controlControllerReview(
   id: string,
   action: "cancel" | "rereview" | "submit",
 ) {
-  const row = await reviewTarget(p, id, true);
+  const may = { cancel: mayEnd, rereview: mayRun, submit: mayChange }[action];
+  const row = await reviewTarget(p, id, may);
   if (action === "submit") {
     if (!["ready", "stale"].includes(row.state))
       throw new ControllerError(409, `Cannot submit review in ${row.state} state`);
     const result = await reviews.submitReview(id, p.actor.userId ?? undefined);
     return { id, state: result.review.state, reviewUrl: result.reviewUrl };
   }
-  if (action === "rereview" && ["reviewing", "queued"].includes(row.state))
-    throw new ControllerError(409, "This review is already running");
-  if (action === "rereview") await reviewAgain(p, id, `Review ${row.prUrl} again`);
-  else await reviews.setControlIntent(id, action);
+  if (action === "cancel") await reviews.setControlIntent(id, action);
+  // A person's API key asks as it always has: the reconciler starts the run.
+  else if (!p.run) await runAsPerson([id], () => reviews.setControlIntent(id, action));
+  else {
+    if (["reviewing", "queued"].includes(row.state))
+      throw new ControllerError(409, "This review is already running");
+    await requireNoDraft(p, row);
+    await reviewAgain(p, id, `Review ${row.prUrl} again`);
+  }
   return { id, action, accepted: true };
 }
 export async function controllerReviewChat(
@@ -166,7 +195,7 @@ export async function sendControllerReviewMessage(
   id: string,
   message: string,
 ) {
-  const row = await reviewTarget(p, id, true);
+  const row = await reviewTarget(p, id, mayChange);
   if (["reviewing", "waiting_ci", "queued"].includes(row.state))
     throw new ControllerError(409, "Wait for the review to finish before sending a message");
   const controllerGrant = p.actor.userId ? undefined : reviewControllerGrant(p);
@@ -190,7 +219,7 @@ export async function mergeControllerPr(
 ) {
   requireReviewWorkspace(p);
   const work = await getControllerWork(p, id);
-  await mayChange(p, work.data);
+  await mayRun(p, work.data);
   const prUrl = work.kind === "review" || work.kind === "run" ? work.data.prUrl : null;
   if (!prUrl) throw new ControllerError(400, "This work has no pull request");
   // While the deployment's merge confirmation is on, a person merges; an

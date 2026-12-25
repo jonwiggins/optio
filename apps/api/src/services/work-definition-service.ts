@@ -109,9 +109,8 @@ export async function updateDefinition(
 /** A definition's automatic-merge confirmation (shared work/auto-merge.ts); nulls when none. */
 export async function autoMergeConfirmationOf(
   id: string,
-  tx: Pick<Db, "select"> = db,
 ): Promise<{ autoMergeConfirmedAt: Date | null; autoMergeConfirmedBy: string | null }> {
-  const [row] = await tx
+  const [row] = await db
     .select()
     .from(workAutoMergeConfirmations)
     .where(eq(workAutoMergeConfirmations.workId, id));

@@ -128,6 +128,13 @@ export function createControllerMcp(
         : `${CONTROLLER_INSTRUCTIONS} ${REVIEW_SIGN_IN}`;
   const server = new McpServer({ name: "optio-controller", version: "1.0.0" }, { instructions });
   const effects = new Map<string, ToolEffect>();
+  // What `mayChange` enforces (agent-team-reach.ts), said before it is tried.
+  const alone = !!principal.run && !principal.run.sessionId;
+  const changes = alone
+    ? " Only for work your team made that no person has saved or changed since. A person's work you can read and run, not change."
+    : "";
+  const schedules = alone ? `${changes} You may also set your own schedule.` : "";
+  const prompts = alone ? " Not one that saved work uses." : "";
   toolEffects.set(server, effects);
   function tool<S extends z.ZodRawShape>(
     name: string,
@@ -773,7 +780,7 @@ export function createControllerMcp(
   if (principal.run) registerTeamTools();
   tool(
     "update_work",
-    "Replace a recurring definition's five attributes. Supply the complete desired spec; its kind stays fixed. Use set_schedule for a focused schedule change.",
+    `Replace a recurring definition's five attributes. Supply the complete desired spec; its kind stays fixed. Use set_schedule for a focused schedule change.${changes}`,
     { id, spec: WorkSpecSchema },
     "changes",
     (input, recordOwner, approved) =>
@@ -783,7 +790,7 @@ export function createControllerMcp(
   );
   tool(
     "set_work_enabled",
-    "Pause or enable a recurring definition. Pausing stops new trigger runs; existing runs finish.",
+    `Pause or enable a recurring definition. Pausing stops new trigger runs; existing runs finish.${changes}`,
     { id, enabled: z.boolean() },
     "changes",
     (input, _recordOwner, approved) =>
@@ -810,7 +817,7 @@ export function createControllerMcp(
   );
   tool(
     "set_schedule",
-    "Add a cron schedule, or replace one by its triggerId. Use list_triggers first to avoid creating a duplicate schedule. Five-field cron with an explicit IANA timezone. Set enabled=false to pause this schedule.",
+    `Add a cron schedule, or replace one by its triggerId. Use list_triggers first to avoid creating a duplicate schedule. Five-field cron with an explicit IANA timezone. Set enabled=false to pause this schedule.${schedules}`,
     {
       id,
       triggerId: z.string().uuid().optional(),
@@ -825,7 +832,7 @@ export function createControllerMcp(
   );
   tool(
     "delete_schedule",
-    "Remove one schedule by trigger id. Existing runs are preserved.",
+    `Remove one schedule by trigger id. Existing runs are preserved.${schedules}`,
     { id, triggerId: z.string().uuid() },
     true,
     (input) => controller.deleteControllerSchedule(principal, input.id, input.triggerId),
@@ -986,7 +993,7 @@ export function createControllerMcp(
   );
   tool(
     "update_prompt",
-    "Edit a reusable prompt. Omitted fields are preserved.",
+    `Edit a reusable prompt. Omitted fields are preserved.${prompts}`,
     { id, changes: z.object(promptFields).partial() },
     "changes",
     async (input) =>
@@ -1000,7 +1007,7 @@ export function createControllerMcp(
   );
   tool(
     "delete_prompt",
-    "Delete a reusable prompt from the library.",
+    `Delete a reusable prompt from the library.${prompts}`,
     { id },
     true,
     async (input) =>
@@ -1021,7 +1028,7 @@ export function createControllerMcp(
   );
   tool(
     "create_trigger",
-    "Attach a manual, cron, webhook, ticket or service-event trigger to existing work. Use list_triggers first to avoid duplicates. Configure receiver secrets in the UI; Pylon/Alertmanager/Datadog/Jenkins creation requires its one-time secret handoff there.",
+    `Attach a manual, cron, webhook, ticket or service-event trigger to existing work. Use list_triggers first to avoid duplicates. Configure receiver secrets in the UI; Pylon/Alertmanager/Datadog/Jenkins creation requires its one-time secret handoff there.${changes}`,
     { id, trigger: CreateTriggerBodySchema },
     "changes",
     async (input, _recordOwner, approved) =>
@@ -1036,7 +1043,7 @@ export function createControllerMcp(
   );
   tool(
     "update_trigger",
-    "Edit a trigger's full config, parameter mapping or enabled state. Omitted fields and existing secrets are preserved; secrets cannot be supplied through MCP.",
+    `Edit a trigger's full config, parameter mapping or enabled state. Omitted fields and existing secrets are preserved; secrets cannot be supplied through MCP.${changes}`,
     { id, triggerId: id, changes: UpdateTriggerBodySchema },
     "changes",
     async (input, _recordOwner, approved) =>
@@ -1052,7 +1059,7 @@ export function createControllerMcp(
   );
   tool(
     "delete_trigger",
-    "Remove one trigger from its work. Running work is preserved.",
+    `Remove one trigger from its work. Running work is preserved.${changes}`,
     { id, triggerId: id },
     true,
     async (input) =>
@@ -1065,7 +1072,7 @@ export function createControllerMcp(
   );
   tool(
     "control_run",
-    "Cancel/retry a task or Job run. Tasks also support resume (same agent session), restart (fresh session on its PR branch), redo (reset completely), and run-now (override off-peak hold). Do not repeat after a timeout: inspect get_work first.",
+    `Cancel/retry a task or Job run. Tasks also support resume (same agent session), restart (fresh session on its PR branch), redo (reset completely), and run-now (override off-peak hold). Do not repeat after a timeout: inspect get_work first.${alone ? " On a person's run you may only retry, resume, restart or run it now, without a prompt." : ""}`,
     {
       id,
       action: z.enum(["cancel", "retry", "resume", "restart", "redo", "run-now"]),
@@ -1083,7 +1090,7 @@ export function createControllerMcp(
   );
   tool(
     "delete_work",
-    "Delete a recurring definition and its triggers. A Job's run history is also deleted; tasks and terminals spawned by other definitions remain. Cancel runs or archive agents with their control tools instead.",
+    `Delete a recurring definition and its triggers. A Job's run history is also deleted; tasks and terminals spawned by other definitions remain. Cancel runs or archive agents with their control tools instead.${changes}`,
     { id },
     true,
     async (input, recordOwner) =>
@@ -1096,7 +1103,7 @@ export function createControllerMcp(
   );
   tool(
     "control_agent",
-    "Pause, resume, archive or restart a persistent agent. The reconciler applies the request asynchronously; inspect get_work afterward.",
+    `Pause, resume, archive or restart a persistent agent. The reconciler applies the request asynchronously; inspect get_work afterward.${alone ? " You may do this to agents your team made, and pause yourself." : ""}`,
     { id, action: z.enum(["pause", "resume", "archive", "restart"]) },
     "wakes",
     async (input) =>

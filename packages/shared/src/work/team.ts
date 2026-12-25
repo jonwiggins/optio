@@ -11,8 +11,7 @@ export type TeamChildKind = WorkKind | "pr-review" | "run";
 /**
  * How a member ends. `finite`: with its run. `persistent`: when it reports
  * done, expires, or its root ends. `scheduled`: a definition an agent saved,
- * paused when it expires, or a person's own that an agent changed, put back
- * then. `kept`: work the person asked for in the conversation (a session, a
+ * paused when it expires. `kept`: work the person asked for in the conversation (a session, a
  * schedule, a task that follows its PR); it leaves the team at its expiry
  * instead of being stopped.
  */
@@ -109,12 +108,6 @@ export interface WorkStartedBy {
   name: string;
   href: string;
   role: string | null;
-  /**
-   * It is a person's own: this agent only changed it, without being asked to.
-   * Its team's limits and Stop hold for it until a person saves it; else it
-   * goes back to how it was when the agent's part ends, at this time at the latest.
-   */
-  changedUntil?: string;
 }
 
 /** A team as the person sees it before approving it (`optio_start_team`). */

@@ -24,7 +24,6 @@ import { OwnerChip } from "@/components/ui/owner-chip";
 import { WorkLinkBadges } from "@/components/local/work-links";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { WorkRow, WorkStatus, WorkTrigger } from "@/lib/work-feed";
-import { StartedByLine } from "@/components/changed-by-agent";
 
 /**
  * One piece of work as a row: status, name, its four attributes, recency. Shared
@@ -87,7 +86,17 @@ export function WorkRowView({ row, whereLabel }: { row: WorkRow; whereLabel?: st
           max={4}
           className="relative z-10 mt-2"
         />
-        {row.startedBy && <StartedByLine by={row.startedBy} />}
+        {row.startedBy && (
+          <p className="mt-1 truncate text-xs text-text-muted">
+            {row.startedBy.role ? `${row.startedBy.role}, started by ` : "Started by "}
+            <Link
+              href={row.startedBy.href}
+              className="relative z-10 hover:text-primary hover:underline"
+            >
+              {row.startedBy.name}
+            </Link>
+          </p>
+        )}
         {row.note && (
           <p className="mt-1 truncate text-xs text-text-muted" title={row.note}>
             {row.note}

@@ -45,7 +45,6 @@ import { Panel, PanelEmpty } from "@/components/ui/panel";
 import { Segmented } from "@/components/ui/segmented";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { ManagedBanner } from "@/components/ui/managed-banner";
-import { ChangedByAgentBanner } from "@/components/changed-by-agent";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { ManagedBy } from "@optio/shared";
 
@@ -379,7 +378,6 @@ export default function WorkflowDetailPage({ params }: { params: Promise<{ id: s
           className="mx-6 mt-4"
         />
       )}
-      <ChangedByAgentBanner workId={workflow.id} version={workflow} className="mx-6 mt-4" />
 
       <div className="page-column py-6">
         {/* Stats bar */}

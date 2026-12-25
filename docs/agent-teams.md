@@ -58,20 +58,36 @@ limit and the team, in **Work → Trigger history**. It isn't tried again by its
 
 ### Your own work
 
-An agent can also change or repeat work it didn't create. That work counts for
-the agent's team from then on. The one exception is saved work the Optio Agent
-edits for you, which stays yours.
+An agent acting on its own can read and run your saved work, but can't change it:
+not its settings, prompt, schedule or triggers, and it can't switch it on or off
+or delete it. An agent acts on its own unless it is your own conversation with
+the Optio Agent. What you ask for there is your change, with the usual approval.
 
-An agent that changes your saved work without you asking only borrows it. Its row
-and page say "Changed by" that agent, "limited with its team until you save it".
-Save it to keep the change. Otherwise your earlier settings and schedule come
-back when the agent's part ends, and a trigger it added is switched off. What you
-changed yourself in the meantime stays. An agent can't delete a trigger of yours
-it has borrowed.
+Your work is anything the agent's team didn't make. It is also anything the team
+made that you have since saved, switched on, edited or applied from a
+[manifest](config-as-code.md). Work from before Optio recorded teams counts as
+yours. An agent that is refused is told to make its own work or ask you.
 
-If your saved work has secrets, connections or a sign-in the agent lacks, the
-agent can change when it runs but not what it does: not its prompt or command,
-agent, repo, setup commands or access. Ask the Optio Agent, or change it yourself.
+A run of your work that an agent starts or tries again counts for the agent's
+team while it is part of it: a place, the spend and the time limit. It doesn't
+change your settings. When its time in the team is up it is yours again as you
+had it, also in the middle of a run, and a task goes on following its pull
+request. **Stop** cancels it while it is running. With its pull request open, it
+is only handed back to you.
+
+An agent can't give a run of yours a new prompt, reset it, or cancel one it didn't
+start. It can give its own team's work new instructions as long as that work has
+no secrets, connections or sign-in the agent lacks.
+
+An agent can ask for another review of a pull request. A review that was there
+already stays yours: the agent can't schedule, edit, submit or chat with it, or
+replace a draft you have worked on, and your repo goes on reviewing the pull
+request by itself.
+
+A persistent agent can also change its own schedule and pause itself, and nothing
+else about itself. Once it has set its own schedule, its turns count toward the
+spend limit of its team (for an agent no other agent started, per 24 hours) until
+you save when it wakes.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
@@ -109,6 +125,8 @@ after that nothing.
   follows its pull request and a terminal that is still open haven't ended.
 - **Persistent agent**: archived when it reports done, expires, or the
   conversation or agent at the top ends.
+- **A run of your own work that an agent started or tried again**: handed back at
+  its time limit, as described under [Your own work](#your-own-work).
 - **A schedule or trigger an agent saved**: switched off when it expires, and a
   run in progress is ended. Nothing goes on by itself without a person's approval.
 - **A task that follows its pull request** and that you started, tried again or
@@ -180,8 +198,9 @@ hold the record; admission locks the team's row, so calls made at the same time
 can't pass a limit. The same check runs in the transaction that writes any run
 (`admitRun`), and again before a run or turn starts (`teamHold`), whatever caused
 it. What a person does goes through `runAsPerson` and `editAsPerson`, which approve
-only what worked. A person's work as it was before an agent changed it is kept on
-the member (`prior`) and put back in the transaction that records its end. A run
+only what worked. `mayChange` refuses an agent acting on its own anything its team
+has no untouched record of making; a member is marked `taken_on` when it is a run
+of a person's work, and `person_edited_at` when a person has changed it. A run
 held by its team says so with a message that starts "Agent team:". Every
 controller tool declares whether it can cause a run (`ToolEffect`), which picks
 its checks. The sweep that ends expired members is safe on several API

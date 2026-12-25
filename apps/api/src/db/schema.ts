@@ -2223,6 +2223,8 @@ export const persistentAgents = pgTable(
     // What the work changes about the repo's / workspace's agent environment
     // (null = the defaults; packages/shared/src/work/settings.ts).
     settings: jsonb("settings").$type<WorkSettings>(),
+    // It chose when it wakes: its own turns count towards its team's limit since.
+    selfScheduledAt: timestamp("self_scheduled_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2691,20 +2693,6 @@ export const agentTeams = pgTable("agent_teams", {
   closedAt: timestamp("closed_at", { withTimezone: true }),
 });
 
-/** How a person's work was before an agent changed it by itself (services/agent-team-person.ts). */
-export interface WorkBefore {
-  /** Null for a review, which only has triggers. */
-  definition: Record<string, unknown> | null;
-  /** Who confirmed that it merges by itself. */
-  merging: { at: string; by: string | null } | null;
-  triggers: {
-    id: string;
-    config: Record<string, unknown> | null;
-    paramMapping: Record<string, unknown> | null;
-    enabled: boolean;
-  }[];
-}
-
 export const agentTeamMembers = pgTable("agent_team_members", {
   id: uuid("id").primaryKey().defaultRandom(),
   teamId: uuid("team_id")
@@ -2732,10 +2720,10 @@ export const agentTeamMembers = pgTable("agent_team_members", {
   lastNotice: text("last_notice"),
   // The instance ending it has until then before another one may try.
   endingUntil: timestamp("ending_until", { withTimezone: true }),
-  // Work that existed before an agent changed it or ran it again.
+  // A run or review of a person's own work that an agent only asked for: it goes back to them.
   takenOn: boolean("taken_on").notNull().default(false),
-  // A person's work an agent changed without asking: what comes back when its part ends.
-  prior: jsonb("prior").$type<WorkBefore>(),
+  // A person changed it since: no agent acting on its own may any more.
+  personEditedAt: timestamp("person_edited_at", { withTimezone: true }),
   // A person approved it as lasting, or took it over after it ended. Once it
   // has left the team, this is what makes it a person's own work again.
   approvedAt: timestamp("approved_at", { withTimezone: true }),

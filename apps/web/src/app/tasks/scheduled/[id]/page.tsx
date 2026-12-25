@@ -37,7 +37,6 @@ import { Segmented } from "@/components/ui/segmented";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ManagedBanner } from "@/components/ui/managed-banner";
-import { ChangedByAgentBanner } from "@/components/changed-by-agent";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { ManagedBy } from "@optio/shared";
 
@@ -352,7 +351,6 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
       {config.managedBy && (
         <ManagedBanner managedBy={config.managedBy} resourceId={config.id} className="mx-6 mt-4" />
       )}
-      <ChangedByAgentBanner workId={config.id} version={config} className="mx-6 mt-4" />
 
       <div className="page-column py-6">
         {scheduleTrigger && scheduleTrigger.enabled && config.enabled && (

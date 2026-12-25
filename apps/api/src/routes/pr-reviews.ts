@@ -7,7 +7,7 @@
  * ids are globally unique across all Task-like resources).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { runAsPerson } from "../services/agent-team-person.js";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { normalizeRepoUrl, parsePrUrl } from "@optio/shared";
@@ -334,7 +334,9 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const review = await prReviewService.updatePrReviewDraft(req.params.id, req.body);
+        const review = await editAsPerson(req.params.id, false, () =>
+          prReviewService.updatePrReviewDraft(req.params.id, req.body),
+        );
         reply.send({ review });
       } catch (err: unknown) {
         reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });

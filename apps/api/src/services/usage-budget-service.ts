@@ -52,13 +52,14 @@ export async function runBudgetHold(kind: "task" | "job" | "agent" | "review", i
     FROM tasks t LEFT JOIN tasks p ON p.id=t.parent_task_id LEFT JOIN work_definitions d ON d.id=t.work_id WHERE t.id=${id}::uuid`
       : kind === "agent"
         ? sql`SELECT workspace_id,owner_user_id,id AS work_id,NULL::text AS budget_usd,NULL::text AS cost_usd FROM persistent_agents WHERE id=${id}::uuid`
-        : sql`SELECT p.workspace_id,NULL::uuid AS owner_user_id,p.id AS work_id,NULL::text AS budget_usd,NULL::text AS cost_usd FROM pr_review_runs r JOIN pr_reviews p ON p.id=r.pr_review_id WHERE r.id=${id}::uuid`;
+        : sql`SELECT p.workspace_id,NULL::uuid AS owner_user_id,p.id AS work_id,NULL::text AS budget_usd,NULL::text AS cost_usd,(r.metadata->>'auto')::boolean AS auto FROM pr_review_runs r JOIN pr_reviews p ON p.id=r.pr_review_id WHERE r.id=${id}::uuid`;
   const [r] = await db.execute<{
     workspace_id: string | null;
     owner_user_id: string | null;
     work_id: string;
     budget_usd: string | null;
     cost_usd: string | null;
+    auto?: boolean | null;
   }>(query);
   if (!r) return null;
   if (r.budget_usd != null && Number(r.cost_usd ?? 0) >= Number(r.budget_usd))
@@ -70,6 +71,8 @@ export async function runBudgetHold(kind: "task" | "job" | "agent" | "review", i
   });
   if (hold) return hold;
   // An agent started it: its team has limits of its own, and may have been stopped.
-  const { teamHold } = await import("./agent-teams.js");
-  return teamHold([id, r.work_id]);
+  const { teamHold, ownScheduleHold } = await import("./agent-teams.js");
+  // The repo's own automatic review of a pull request is nobody's agent's.
+  const ids = r.auto ? [id] : [id, r.work_id];
+  return (await teamHold(ids)) ?? (kind === "agent" ? ownScheduleHold(id) : null);
 }

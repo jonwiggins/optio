@@ -553,6 +553,7 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
       prContext,
       repoConfig,
       createdBy: input.createdBy,
+      auto: origin === "auto" && !input.runId,
     });
   try {
     // No sweep and no agent asked for it, so a person did.
@@ -598,6 +599,10 @@ export async function enqueueReviewRun(
     repoConfig?: RepoConfigLike;
     createdBy?: string;
     controllerGrant?: ReviewControllerGrant;
+    /** The repo's own automatic review, which no agent's team has a say in. */
+    auto?: boolean;
+    /** False for an agent's chat: a person hasn't taken the review up. */
+    engages?: boolean;
   },
 ): Promise<PrReviewRun> {
   if (opts.id) {
@@ -689,7 +694,7 @@ export async function enqueueReviewRun(
 
   const runId = opts.id ?? randomUUID();
   const { admitRun } = await import("./agent-teams.js");
-  const admit = await admitRun({ id: runId, workId: prReviewId });
+  const admit = opts.auto ? null : await admitRun({ id: runId, workId: prReviewId });
   const context =
     kind === "chat"
       ? await reviewChatContext(review, { controllerGrant: opts.controllerGrant })
@@ -706,6 +711,7 @@ export async function enqueueReviewRun(
       taskFilePath: REVIEW_TASK_FILE_PATH,
       claudeModel: repoConfig.reviewModel ?? "sonnet",
       maxTurnsReview: plan.maxTurnsReview,
+      ...(opts.auto ? { auto: true } : {}),
       ...(context
         ? {
             rootRunId: context.id,
@@ -724,7 +730,11 @@ export async function enqueueReviewRun(
       await admit?.(tx);
       const [claimed] = await tx
         .update(prReviews)
-        .set({ state: PrReviewState.REVIEWING, userEngaged: true, updatedAt: new Date() })
+        .set({
+          state: PrReviewState.REVIEWING,
+          ...(opts.engages === false ? {} : { userEngaged: true }),
+          updatedAt: new Date(),
+        })
         .where(
           and(
             eq(prReviews.id, review.id),
@@ -1011,16 +1021,19 @@ export async function reReview(
   id: string,
   userId?: string,
   runId?: string,
+  /** False for an agent: the repo goes on reviewing the PR by itself. */
+  engages = true,
 ): Promise<{ review: PrReview; run: PrReviewRun }> {
   const [review] = await db.select().from(prReviews).where(eq(prReviews.id, id));
   if (!review) throw new Error("PR review not found");
 
   // Mark as manual origin on user-initiated re-review so auto-submit
   // doesn't kick in.
-  await db
-    .update(prReviews)
-    .set({ origin: "manual", userEngaged: true, updatedAt: new Date() })
-    .where(eq(prReviews.id, id));
+  if (engages)
+    await db
+      .update(prReviews)
+      .set({ origin: "manual", userEngaged: true, updatedAt: new Date() })
+      .where(eq(prReviews.id, id));
 
   const run = await enqueueReviewRun(id, "rereview", {
     createdBy: userId,
@@ -1376,9 +1389,11 @@ export async function postReviewChat(input: {
   controllerGrant?: ReviewControllerGrant;
   /** Chosen by a caller that has recorded it already (agent-teams.ts). */
   runId?: string;
+  engages?: boolean;
 }) {
   const run = await enqueueReviewRun(input.prReviewId, "chat", {
     ...(input.runId ? { id: input.runId } : {}),
+    ...(input.engages === false ? { engages: false } : {}),
     prompt: input.message,
     createdBy: input.userId,
     controllerGrant: input.controllerGrant,

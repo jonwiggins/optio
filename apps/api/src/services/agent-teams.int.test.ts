@@ -668,10 +668,10 @@ describe("team reports", () => {
       })
       .where(eq(agentTeamMembers.id, m.id));
     await upsertSettings({ teamMaxMembers: 1 }, ws.id);
-    await teams.takeOn(
+    await teams.runAgain(
       p,
       { id: task.id, kind: "repo-task", name: "A", goal: "Again" },
-      { lasting: false },
+      async () => {},
     );
     await db.update(workRuns).set({ state: "queued" }).where(eq(workRuns.id, task.id));
     expect(await row(m.id)).toMatchObject({ status: "active", endedAt: null });

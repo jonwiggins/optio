@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
+import { editAsPerson } from "../agent-team-person.js";
 import {
   MANIFEST_APPLY_ORDER,
   isManifestKind,
@@ -251,6 +252,9 @@ async function applyOne(
   }
 
   const record = async (r: unknown) => {
+    // Written down by a person, so it is theirs whichever agent made it.
+    if (kind === "Work" && !opts.dryRun)
+      await editAsPerson(handler.identify(r).id, true, async () => true);
     if (source && !opts.dryRun) {
       await recordObject(source, kind, name, p.path, handler.identify(r), p.hash);
     }

@@ -5,7 +5,7 @@
  * where it is, and named in the report.
  */
 import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
-import { PersistentAgentPodLifecycle, TaskState } from "@optio/shared";
+import { PersistentAgentPodLifecycle, TaskState, type TeamChildKind } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   agentPods,
@@ -17,6 +17,7 @@ import {
   prReviews,
   repos,
   workDefinitions,
+  workflowTriggers,
   workRuns,
   type agentTeamMembers,
 } from "../db/schema.js";
@@ -382,9 +383,11 @@ export async function endChild(m: Member): Promise<Ended> {
     case "pod-session":
       return endPodSession(m);
     case "pr-review": {
-      // Its record is the review's schedule, which is put back as it was with the record of the end.
-      if (!m.runId)
+      // Its record is the schedule of a review an agent made.
+      if (!m.runId) {
+        await switchOff(m.childKind, m.childId);
         return { finished: true, note: "What an agent had it review by itself is off." };
+      }
       await (await import("./pr-review-service.js")).setControlIntent(m.runId, "cancel");
       return { finished: true };
     }
@@ -408,11 +411,16 @@ async function endRun(m: Member, id: string): Promise<Ended> {
   // Its pull request is open and it is waiting for it: that stays, for a person
   // to go on with. Only nobody works on it by itself any more.
   if (
-    m.endReason === "expired" &&
+    (m.takenOn || m.endReason === "expired") &&
     run.kind === "repo" &&
     run.state === "pr_opened" &&
     !(await isLive(run))
   ) {
+    if (m.takenOn)
+      return {
+        finished: true,
+        note: `Pull request: ${run.prUrl}\nIt stays open, and is the person's again as they had it.`,
+      };
     await db.update(workRuns).set({ autoResume: false }).where(eq(workRuns.id, id));
     return {
       finished: true,
@@ -471,15 +479,20 @@ async function endTerminal(id: string): Promise<Ended> {
   };
 }
 
+/** What it does by itself stops: a definition as a whole, a review's triggers. */
+export async function switchOff(kind: TeamChildKind, id: string): Promise<void> {
+  const off = { enabled: false, updatedAt: new Date() };
+  if (kind === "pr-review")
+    await db
+      .update(workflowTriggers)
+      .set({ ...off, nextFireAt: null })
+      .where(and(eq(workflowTriggers.targetType, "pr_review"), eq(workflowTriggers.targetId, id)));
+  else await db.update(workDefinitions).set(off).where(eq(workDefinitions.id, id));
+}
+
 /** A definition is switched off, never deleted, and what it is running now is ended. */
 async function endDefinition(m: Member): Promise<Ended> {
-  // A person's own work, borrowed: its runs in the team have records of their
-  // own, and it is put back as it was with the record of the end.
-  if (m.prior) return { finished: true, note: "It is back as it was before an agent changed it." };
-  await db
-    .update(workDefinitions)
-    .set({ enabled: false, updatedAt: new Date() })
-    .where(eq(workDefinitions.id, m.childId));
+  await switchOff(m.childKind, m.childId);
   const [runs, terminals] = await Promise.all([
     db
       .select({ id: workRuns.id })

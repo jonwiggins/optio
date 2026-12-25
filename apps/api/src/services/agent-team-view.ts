@@ -201,10 +201,13 @@ export async function teamsAbout(id: string, actor: Actor): Promise<AgentTeam[]>
     .where(or(eq(agentTeams.rootId, id), member ? eq(agentTeams.id, member.teamId) : undefined))
     .orderBy(desc(agentTeams.createdAt))
     .limit(10);
-  return Promise.all(rows.filter((t) => canSeeTeam(t, actor)).map((t) => teamView(t, actor)));
+  const teams = await Promise.all(
+    rows.filter((t) => canSeeTeam(t, actor)).map((t) => teamView(t, actor)),
+  );
+  return teams.filter((t) => t.members.length);
 }
 
-/** Who started each piece of work, or changed a person's, where an agent did. Only the owner sees the name. */
+/** Who started each piece of work, where an agent did. Only the owner sees the name. */
 export async function startedBy(
   ids: string[],
   userId: string | null,
@@ -216,22 +219,17 @@ export async function startedBy(
     .from(agentTeamMembers)
     .innerJoin(agentTeams, eq(agentTeams.id, agentTeamMembers.teamId))
     .where(or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)));
-  // Work that was there before an agent changed it wasn't started by one.
+  // Work that was there before an agent ran it again wasn't started by one.
   const visible = rows.filter(
     ({ member: m, ownerUserId }) =>
-      canUse(ownerUserId, userId) && (!m.takenOn || m.childKind === "run" || !!m.prior),
+      canUse(ownerUserId, userId) && (!m.takenOn || m.childKind === "run"),
   );
   const named = await starters(
     visible.map(({ member: m }) => ({ kind: m.parentKind, id: m.parentId })),
   );
   for (const { member: m } of visible) {
     const { name, href } = named.get(m.parentId)!;
-    const by = {
-      name,
-      href,
-      role: m.role,
-      ...(m.prior ? { changedUntil: m.expiresAt.toISOString() } : {}),
-    };
+    const by = { name, href, role: m.role };
     found.set(m.childId, by);
     if (m.runId) found.set(m.runId, by);
   }

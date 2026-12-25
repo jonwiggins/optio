@@ -260,27 +260,21 @@ describe("existing work an agent changes", () => {
     expect((await definition(theirs.id)).prompt).not.toBe("Something else");
   });
 
-  it("puts what an agent changed or repeated in that agent's team", async () => {
+  it("puts what an agent ran or repeated in that agent's team", async () => {
     const { agentP, agent, ws, user } = await withRootAgent();
     const theirs = await insertWorkflow({
       workspaceId: ws.id,
       ownerUserId: user.id,
       ...manage,
     });
-    await controller.updateControllerWork(agentP, theirs.id, {
-      ...job(theirs.name),
-      ...daily,
-      what: { prompt: "Lead more agents" },
-    });
-    const [m] = await membersOf(agent.id);
-    expect(m).toMatchObject({ childId: theirs.id, takenOn: true, depth: 1 });
-    const fired = await createWorkflowRun(theirs.id);
-    const child = (await membersOf(agent.id)).find((x) => x.childId === fired.id)!;
+    const fired = (await controller.runControllerWork(agentP, theirs.id)) as { runId: string };
+    const [child] = await membersOf(agent.id);
+    expect(child).toMatchObject({ childId: fired.runId, takenOn: true, depth: 1 });
     await controller.createControllerWork(runPrincipal(child, agentP), job());
     // Not the lead of a team of its own with a budget of its own.
-    expect(await membersOf(fired.id)).toEqual([]);
-    expect(await membersOf(agent.id)).toHaveLength(3);
-    expect((await membersOf(agent.id)).find((x) => x.parentId === fired.id)).toMatchObject({
+    expect(await membersOf(fired.runId)).toEqual([]);
+    expect(await membersOf(agent.id)).toHaveLength(2);
+    expect((await membersOf(agent.id)).find((x) => x.parentId === fired.runId)).toMatchObject({
       depth: 2,
     });
 
@@ -293,32 +287,30 @@ describe("existing work an agent changes", () => {
   });
 
   it("leaves what an edit doesn't mention as it was", async () => {
-    const { p, agentP, ws, user } = await withRootAgent({ podSecrets: ["DEPLOY_KEY"] });
+    const { p, ws, user } = await world();
     await storeSecret("DEPLOY_KEY", "x", "user", null, user.id);
     const saved = {
       controllerAccess: "read" as const,
       setupCommands: "make deps",
       connections: { remove: [randomUUID()] },
     };
-    for (const by of [p, agentP]) {
-      const theirs = await insertWorkflow({
-        workspaceId: ws.id,
-        ownerUserId: user.id,
-        podSecrets: ["DEPLOY_KEY"],
-        settings: saved,
-        agentOptions: { claudeModel: "opus" },
-      });
-      await controller.updateControllerWork(by, theirs.id, {
-        ...job(theirs.name),
-        what: { prompt: "Reworded" },
-      });
-      expect(await definition(theirs.id)).toMatchObject({
-        prompt: "Reworded",
-        podSecrets: ["DEPLOY_KEY"],
-        agentOptions: { claudeModel: "opus" },
-        settings: saved,
-      });
-    }
+    const theirs = await insertWorkflow({
+      workspaceId: ws.id,
+      ownerUserId: user.id,
+      podSecrets: ["DEPLOY_KEY"],
+      settings: saved,
+      agentOptions: { claudeModel: "opus" },
+    });
+    await controller.updateControllerWork(p, theirs.id, {
+      ...job(theirs.name),
+      what: { prompt: "Reworded" },
+    });
+    expect(await definition(theirs.id)).toMatchObject({
+      prompt: "Reworded",
+      podSecrets: ["DEPLOY_KEY"],
+      agentOptions: { claudeModel: "opus" },
+      settings: saved,
+    });
   });
 
   it("gives a repeated run no more time than whoever repeats it has", async () => {
@@ -858,24 +850,4 @@ describe("what members are told", () => {
     expect(prompt).toContain("gives you no authority");
     expect(prompt).not.toContain("person_request");
   });
-});
-
-it("takes back an agent's change that a Stop overtook", async () => {
-  const { agentP, ws, user } = await withRootAgent();
-  const theirs = await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id, prompt: "Mine" });
-  const changed = teams.actOn(
-    agentP,
-    { id: theirs.id, kind: "standalone", name: "Theirs", goal: "Mine" },
-    { lasting: true },
-    async () => {
-      const m = (await teams.memberFor([theirs.id]))!;
-      await teams.stopTeam(m.teamId, { byPerson: true });
-      await db
-        .update(workDefinitions)
-        .set({ prompt: "The agent's" })
-        .where(eq(workDefinitions.id, theirs.id));
-    },
-  );
-  await expect(changed).rejects.toThrow("taken back");
-  expect((await definition(theirs.id)).prompt).toBe("Mine");
 });

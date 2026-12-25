@@ -34,14 +34,22 @@ import { createWorkflowRun } from "./workflow-service.js";
 import { instantiateTask } from "./task-config-service.js";
 import { listLogs, type LogOwner } from "./run-log-service.js";
 import { transcriptRowToEntry } from "./local-terminal-service.js";
-import { actOn, callerOf, memberFor, startMembers, type ExistingWork } from "./agent-teams.js";
+import {
+  callerOf,
+  changeWork,
+  isAPersons,
+  scheduleItself,
+  startMembers,
+  type ExistingWork,
+} from "./agent-teams.js";
 import { editAsPerson, runAsPerson } from "./agent-team-person.js";
-import { mayChange } from "./agent-team-reach.js";
-import { inheritLimits, requireNoBorrowedReach, type SavedWork } from "./agent-team-inheritance.js";
+import { actsAlone, mayChange, mayRun } from "./agent-team-reach.js";
+import { inheritLimits, requireWithinReach, type SavedWork } from "./agent-team-inheritance.js";
 
 import {
   ControllerError,
   tenant,
+  requireChange,
   requireManage,
   requireVisible,
   requireReviewWorkspace,
@@ -440,7 +448,7 @@ export async function updateControllerWork(
   if (work.data.ownerUserId) recordOwner?.(work.data.ownerUserId);
   if (!p.run) {
     const checked = await checkControllerSpec(p, spec);
-    return actOn(p, existing(work.data), { lasting: true }, () =>
+    return changeWork(p, existing(work.data), true, () =>
       workWrite.updateWork(id, checked, p.actor),
     );
   }
@@ -462,28 +470,18 @@ export async function updateControllerWork(
     runtime: data.agentType,
     prompt: data.prompt,
     repoUrl: data.repoUrl,
-    repoBranch: data.repoBranch,
     settings: data.settings,
     podSecrets: data.podSecrets,
     agentOptions: data.agentOptions,
   };
+  if (await actsAlone(p)) await requireWithinReach(p, saved);
   const checked = await checkControllerSpec(p, saving, saved);
   checked.settings = {
     ...checked.settings,
     controllerAccess: data.settings?.controllerAccess ?? "off",
   };
-  // What an agent made is within its reach already; what a person saved may not be.
-  if (!approved && !(await callerOf(p))?.byPerson && !(await agentsOwn(id)))
-    await requireNoBorrowedReach(p, checked, saved);
-  return actOn(p, existing(data), { lasting: true, approved }, () =>
-    workWrite.updateWork(id, checked, p.actor),
-  );
+  return changeWork(p, existing(data), approved, () => workWrite.updateWork(id, checked, p.actor));
 }
-/** Made by an agent, and no person has taken it over or approved it since. */
-const agentsOwn = async (id: string) => {
-  const m = await memberFor([id]);
-  return !!m && !m.approvedAt && !m.prior;
-};
 const retargets = (spec: WorkSpec, saved: definitions.WorkDefinition) =>
   normalizeRepoUrl(spec.where.repoUrl ?? "") !== normalizeRepoUrl(saved.repoUrl ?? "") ||
   (!!spec.where.repoBranch && spec.where.repoBranch !== saved.repoBranch);
@@ -509,15 +507,13 @@ export async function setControllerWorkEnabled(
     throw new ControllerError(400, "Use this tool for recurring definitions");
   const { kind } = work.data;
   const save = () => definitions.updateDefinition(id, kind, { enabled });
-  await (enabled
-    ? actOn(p, existing(work.data), { lasting: true, approved }, save)
-    : pausing(p, id, save));
+  await (enabled ? changeWork(p, existing(work.data), approved, save) : pausing(p, id, save));
   return { id, enabled };
 }
 
 /** Switching off or removing starts nothing. A conversation does it for its person, for good. */
-export const pausing = <T>(p: ControllerPrincipal, id: string, make: () => Promise<T>) =>
-  p.run && !p.run.sessionId ? make() : editAsPerson(id, false, make);
+export const pausing = async <T>(p: ControllerPrincipal, id: string, make: () => Promise<T>) =>
+  (await actsAlone(p)) ? make() : editAsPerson(id, false, make);
 
 export async function runControllerWork(
   p: ControllerPrincipal,
@@ -525,7 +521,7 @@ export async function runControllerWork(
   params?: Record<string, unknown>,
 ) {
   const work = await getControllerWork(p, id);
-  await mayChange(p, work.data);
+  await mayRun(p, work.data);
   if (work.kind !== "definition")
     throw new ControllerError(
       400,
@@ -541,8 +537,7 @@ export async function runControllerWork(
       goal: work.data.prompt,
       runtime: work.data.agentType,
       lifetime: "finite",
-      // A run of the person's own work stays theirs when it leaves the team.
-      approved: !!p.run.sessionId && !(await agentsOwn(id)),
+      theirs: await isAPersons(id),
       create: async ({ id: runId }) => ({ result: await startRun(work.data, params, runId) }),
     },
   ]);
@@ -573,13 +568,16 @@ async function startRun(
   return { workId: id, runId: run.id, state: run.state };
 }
 
+/** `write`: the type of trigger about to change. */
 export async function triggerTarget(
   p: ControllerPrincipal,
   id: string,
-  write: boolean,
+  write?: string,
 ): Promise<{ targetType: TriggerTargetType; targetId: string }> {
   const work = await getControllerWork(p, id);
-  if (write) await mayChange(p, work.data);
+  // An agent decides when it wakes itself, and nothing else about itself.
+  if (write && write === "schedule" && p.run?.agentId === id) requireChange(p, work.data);
+  else if (write) await mayChange(p, work.data);
   if (work.kind === "definition")
     return { targetType: definitions.TRIGGER_TARGET[work.data.kind], targetId: id };
   if (work.kind === "agent") return { targetType: "persistent_agent", targetId: id };
@@ -609,19 +607,13 @@ export async function startingBy<T>(
             name: `Reviews of ${work.data.repoOwner}/${work.data.repoName}#${work.data.prNumber}`,
             goal: `Review ${work.data.prUrl}`,
           };
-    return actOn(p, it, { lasting: true, approved }, make);
+    return changeWork(p, it, approved, make);
   }
-  if (!p.run) return editAsPerson(id, true, make);
-  // Its turns are its own; another agent can write to it instead.
-  if (!p.run.sessionId && p.run.agentId !== id && !(await memberFor([id])))
-    throw new ControllerError(
-      403,
-      "Only a person changes when someone else's agent wakes. Send it a message instead.",
-    );
-  return make();
+  if (p.run?.agentId === id) return scheduleItself(p, make);
+  return (await actsAlone(p)) ? make() : editAsPerson(id, !p.run || approved, make);
 }
 export async function listControllerTriggers(p: ControllerPrincipal, id: string) {
-  const target = await triggerTarget(p, id, false);
+  const target = await triggerTarget(p, id);
   return { triggers: triggers.publicTriggers(await triggers.listTriggers(target.targetType, id)) };
 }
 export async function setControllerSchedule(
@@ -630,7 +622,7 @@ export async function setControllerSchedule(
   approved = false,
 ) {
   const { id, triggerId, enabled } = input;
-  const target = await triggerTarget(p, id, true);
+  const target = await triggerTarget(p, id, "schedule");
   const config = { cronExpression: input.cron, timezone: input.timezone };
   const problem = triggers.validateTriggerConfig("schedule", config);
   if (problem) throw new ControllerError(400, problem);
@@ -648,27 +640,13 @@ export async function deleteControllerSchedule(
   id: string,
   triggerId: string,
 ) {
-  const target = await triggerTarget(p, id, true);
+  const target = await triggerTarget(p, id, "schedule");
   const existing = await triggers.getTriggerFor(target.targetType, id, triggerId);
   if (!existing || existing.type !== "schedule")
     throw new ControllerError(404, "Schedule not found");
-  await removeTrigger(p, id, existing.id);
+  await pausing(p, id, () => triggers.deleteTrigger(existing.id));
   return { deleted: true, triggerId };
 }
-/** A trigger that has to come back when this agent's part ends can only be switched off. */
-export async function removeTrigger(p: ControllerPrincipal, id: string, triggerId: string) {
-  if (
-    p.run &&
-    !p.run.sessionId &&
-    (await memberFor([id]))?.prior?.triggers.some((t) => t.id === triggerId)
-  )
-    throw new ControllerError(
-      409,
-      "A person set this up, and it comes back when your part here ends. Switch it off instead of deleting it.",
-    );
-  await pausing(p, id, () => triggers.deleteTrigger(triggerId));
-}
-
 export async function listControllerRuns(
   p: ControllerPrincipal,
   id: string,

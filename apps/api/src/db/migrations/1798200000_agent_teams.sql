@@ -54,7 +54,7 @@ CREATE TABLE "agent_team_members" (
   "last_notice" text,
   "ending_until" timestamp with time zone,
   "taken_on" boolean NOT NULL DEFAULT false,
-  "prior" jsonb,
+  "person_edited_at" timestamp with time zone,
   "approved_at" timestamp with time zone,
   "stopped_by_person" boolean NOT NULL DEFAULT false,
   "expires_at" timestamp with time zone NOT NULL,
@@ -94,3 +94,5 @@ ALTER TABLE "optio_settings"
   ADD COLUMN "team_max_depth" integer NOT NULL DEFAULT 2,
   ADD COLUMN "team_max_spend_usd" numeric NOT NULL DEFAULT 25,
   ADD COLUMN "team_default_expiry_hours" integer NOT NULL DEFAULT 24;
+--> statement-breakpoint
+ALTER TABLE "persistent_agents" ADD COLUMN "self_scheduled_at" timestamp with time zone;

@@ -72,12 +72,6 @@ const WorkRowSchema = z
         name: z.string(),
         href: z.string(),
         role: z.string().nullable(),
-        changedUntil: z
-          .string()
-          .optional()
-          .describe(
-            "Set when an agent only changed a person's work: until then (ISO-8601) its team's limits hold for it, unless a person saves it",
-          ),
       })
       .optional()
       .describe("The conversation, agent or run whose agent started this (agent teams)"),

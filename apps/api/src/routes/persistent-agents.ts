@@ -312,17 +312,19 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
             })
           : null;
       if (promptRefusal) return reply.code(400).send({ error: promptRefusal });
-      const updated = await paService.updatePersistentAgent(
-        id,
-        {
-          ...fields,
-          ...(controllerAccess ? { settings: { ...existing.settings, controllerAccess } } : {}),
-          ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
-          ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
-          podLifecycle: body.podLifecycle as PersistentAgentPodLifecycle | undefined,
-        },
-        workspaceId,
-      );
+      const save = () =>
+        paService.updatePersistentAgent(
+          id,
+          {
+            ...fields,
+            ...(controllerAccess ? { settings: { ...existing.settings, controllerAccess } } : {}),
+            ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
+            ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
+            podLifecycle: body.podLifecycle as PersistentAgentPodLifecycle | undefined,
+          },
+          workspaceId,
+        );
+      const updated = await editAsPerson(id, body.enabled === true, save);
       if (!updated) return reply.code(404).send({ error: "Not found" });
       reply.send({ agent: updated });
     },
@@ -576,7 +578,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       // (or another tenant) can't be removed via a valid-for-caller :id.
       const existing = await triggerService.getTriggerFor("persistent_agent", id, triggerId);
       if (!existing) return reply.code(404).send({ error: "Not found" });
-      await triggerService.deleteTrigger(triggerId);
+      await editAsPerson(id, false, () => triggerService.deleteTrigger(triggerId));
       reply.code(204).send();
     },
   );
@@ -606,7 +608,7 @@ export async function persistentAgentRoutes(rawApp: FastifyInstance) {
       const control = () => paService.setControlIntent(id, intent, workspaceId);
       // Pausing or archiving it isn't asking it to go on.
       if (intent === "resume" || intent === "restart") await runAsPerson([id], control);
-      else await control();
+      else await editAsPerson(id, false, control);
       // Wake the reconciler so it observes the intent immediately.
       const { enqueueReconcile } = await import("../services/reconcile-queue.js");
       await enqueueReconcile(

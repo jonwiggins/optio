@@ -1,12 +1,13 @@
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { ControllerError, requireReviewWorkspace } from "./controller-access.js";
+import { ControllerError, requireChange, requireReviewWorkspace } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
 import { controlTask, TaskControlError, type TaskControl } from "./task-control-service.js";
 import { deleteWork } from "./work-write-service.js";
 import { cancelWorkflowRun, retryWorkflowRun } from "./workflow-service.js";
 import { setControlIntent } from "./persistent-agent-service.js";
-import { actOn } from "./agent-teams.js";
-import { mayChange } from "./agent-team-reach.js";
+import { runAgain } from "./agent-teams.js";
+import { requireWithinReach } from "./agent-team-inheritance.js";
+import { actsAlone, mayChange, mayEnd, mayRun } from "./agent-team-reach.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
 
 export async function controlControllerRun(
@@ -16,16 +17,26 @@ export async function controlControllerRun(
   prompt?: string,
 ) {
   const work = await getControllerWork(p, id);
-  await mayChange(p, work.data);
+  if (p.run?.id === id) throw new ControllerError(409, "Cannot control your own run");
+  // As it is, anyone may run it again. New instructions, or wiping what it did, change it.
+  const changes = !!prompt || action === "redo";
+  await (action === "cancel" ? mayEnd : changes ? mayChange : mayRun)(p, work.data);
   if (work.kind !== "run") throw new ControllerError(400, "Use a run id from list_runs");
   if (work.data.taskType === "review") requireReviewWorkspace(p);
-  if (p.run?.id === id) throw new ControllerError(409, "Cannot control your own run");
   if (work.data.kind === "standalone" && action !== "cancel" && action !== "retry")
     throw new ControllerError(400, "Job runs support cancel or retry");
   const { data } = work;
   if (action === "cancel") return control(p, data, action);
+  if (prompt && (await actsAlone(p)))
+    await requireWithinReach(p, {
+      runtime: data.agentType,
+      repoUrl: data.repoUrl,
+      settings: data.settings,
+      podSecrets: data.podSecrets,
+      agentOptions: (data.metadata?.agentOptions as Record<string, unknown> | undefined) ?? null,
+    });
   // Whoever runs it again answers for it, in their own team and within its limits.
-  return actOn(
+  return runAgain(
     p,
     {
       id,
@@ -34,7 +45,6 @@ export async function controlControllerRun(
       goal: data.prompt ?? "",
       runtime: data.agentType,
     },
-    { lasting: false },
     () => control(p, data, action, prompt),
   );
 }
@@ -87,9 +97,12 @@ export async function controlControllerAgent(
   action: "pause" | "resume" | "archive" | "restart",
 ) {
   const work = await getControllerWork(p, id);
-  await mayChange(p, work.data);
+  const itself = p.run?.agentId === id;
+  if (itself) requireChange(p, work.data);
+  else await mayChange(p, work.data);
   if (work.kind !== "agent") throw new ControllerError(400, "Use a persistent agent id");
-  if (p.run?.agentId === id) throw new ControllerError(409, "Cannot control your own agent");
+  if (itself && action !== "pause")
+    throw new ControllerError(409, "You can only pause yourself. A person resumes you.");
   await setControlIntent(id, action, p.actor.workspaceId);
   await enqueueReconcile({ kind: "persistent-agent", id }, { reason: `control_intent_${action}` });
   return { id, action, accepted: true };

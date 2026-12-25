@@ -19,6 +19,7 @@ import {
   workRuns,
   workspaceMembers,
 } from "../../db/schema.js";
+import { startMembers } from "../../services/agent-teams.js";
 import type { startTeam } from "../../services/agent-team-tools.js";
 import type { ControllerPrincipal } from "../../services/controller-auth.js";
 import { createControllerMcp } from "../../services/controller-mcp.js";
@@ -29,6 +30,7 @@ import { workRoutes } from "../../routes/work.js";
 import { workflowRoutes } from "../../routes/workflows.js";
 import { workflowTriggerRoutes } from "../../routes/workflow-triggers.js";
 import { taskConfigRoutes } from "../../routes/task-configs.js";
+import { bulkRoutes } from "../../routes/bulk.js";
 import { prReviewRoutes } from "../../routes/pr-reviews.js";
 import { buildRouteTestApp } from "../build-route-test-app.js";
 import { insertWorkspace } from "./fixtures.js";
@@ -141,6 +143,21 @@ export const runPrincipal = (m: typeof agentTeamMembers.$inferSelect, p: Control
   sessionPolicy: undefined,
   run: { kind: "work-run" as const, id: m.runId ?? m.childId },
 });
+/** Work or a run that exists already, recorded as something this agent made. */
+export const madeBy = (
+  p: ControllerPrincipal,
+  kind: Parameters<typeof startMembers>[1][number]["kind"],
+  id: string,
+) =>
+  startMembers(p, [
+    {
+      kind,
+      name: "Made",
+      goal: "Do it",
+      lifetime: "finite",
+      create: async () => ({ runId: id, result: null }),
+    },
+  ]);
 export const charge = (workId: string, costUsd: string | null) =>
   db.execute(sql`INSERT INTO usage_ledger
     (source_kind, source_id, subject_id, subject_kind, subject_name, work_id, work_name, href, cost_usd, cost_basis, input_tokens, occurred_at)
@@ -239,6 +256,7 @@ export async function person(w: { user: { id: string }; ws: { id: string } }) {
       await a.register(taskConfigRoutes);
       await a.register(workflowTriggerRoutes);
       await a.register(prReviewRoutes);
+      await a.register(bulkRoutes);
     },
     { user: { id: w.user.id, workspaceId: w.ws.id, workspaceRole: "member" } },
   );

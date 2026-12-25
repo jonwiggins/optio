@@ -4,10 +4,11 @@
  * isn't a member (the person's conversation, an agent a person started) is
  * held only by the ordinary owner and workspace rules.
  */
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   agentTeamMembers,
+  agentTeams,
   localTerminals,
   persistentAgentTurns,
   persistentAgents,
@@ -18,7 +19,14 @@ import {
 } from "../db/schema.js";
 import { ControllerError, requireChange } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
-import { callerOf, memberFor, scheduleNote, withDescendants, type Member } from "./agent-teams.js";
+import {
+  callerOf,
+  isAPersons,
+  memberFor,
+  scheduleNote,
+  withDescendants,
+  type Member,
+} from "./agent-teams.js";
 
 const OUTSIDE =
   "You are part of an agent team, so you can only act on work you started. For anything else, tell your coordinator with optio_report.";
@@ -53,13 +61,60 @@ export async function requireReach(p: ControllerPrincipal, ids: (string | null)[
     throw new ControllerError(403, OUTSIDE);
 }
 
-/** `requireChange`, and within the caller's reach when it is a team member. */
-export async function mayChange(
-  p: ControllerPrincipal,
-  row: Parameters<typeof requireChange>[1] & { id: string },
-): Promise<void> {
+type Row = Parameters<typeof requireChange>[1] & { id: string };
+
+/** To run it as it is: `requireChange`, and within the caller's reach when it is a team member. */
+export async function mayRun(p: ControllerPrincipal, row: Row): Promise<void> {
   requireChange(p, row);
   await requireReach(p, [row.id]);
+}
+
+const THEIRS =
+  "This is a person's work: your team has no record of making it (work from before teams were recorded counts as a person's), or a person has saved or changed it since. You can read it and run it as it is. For anything else start work of your own, or ask the person to change it.";
+
+/**
+ * To change it in any way. An agent acting on its own may only change what its
+ * own team made and no person has touched since. A person's conversation acts
+ * for them, on their approval (controller-mcp.ts).
+ */
+export async function mayChange(p: ControllerPrincipal, row: Row): Promise<void> {
+  await mayRun(p, row);
+  if ((await actsAlone(p)) && !(await madeByTeamOf(p, row.id)))
+    throw new ControllerError(403, THEIRS);
+}
+
+/** Every agent but the conversation a person leads. */
+export async function actsAlone(p: ControllerPrincipal): Promise<boolean> {
+  if (!p.run) return false;
+  return !p.run.sessionId || !!(await callerOf(p))?.member;
+}
+
+/** Whether the caller's team made this work, or this run, and no person has made it theirs. */
+async function madeByTeamOf(p: ControllerPrincipal, id: string): Promise<boolean> {
+  return !(await isAPersons(id)) && inTeamOf(p, id);
+}
+
+/** Whether every record of this work is of a team the caller leads or is in. */
+async function inTeamOf(p: ControllerPrincipal, id: string): Promise<boolean> {
+  const caller = await callerOf(p);
+  const rows = await db
+    .selectDistinct({ teamId: agentTeams.id, rootId: agentTeams.rootId })
+    .from(agentTeamMembers)
+    .innerJoin(agentTeams, eq(agentTeams.id, agentTeamMembers.teamId))
+    .where(or(eq(agentTeamMembers.childId, id), eq(agentTeamMembers.runId, id)));
+  return (
+    !!caller &&
+    rows.length > 0 &&
+    rows.every((t) => (caller.member ? t.teamId === caller.member.teamId : t.rootId === caller.id))
+  );
+}
+
+/** To end a run: one the caller's team made, or is running for a person. */
+export async function mayEnd(p: ControllerPrincipal, row: Row): Promise<void> {
+  await mayRun(p, row);
+  if (!(await actsAlone(p)) || (await madeByTeamOf(p, row.id))) return;
+  const m = await memberFor([row.id]);
+  if (!m || m.endedAt || !(await inTeamOf(p, row.id))) throw new ControllerError(403, THEIRS);
 }
 
 /** Of these agents and runs, the ones this one may message: a member only reaches its own team. */
@@ -149,7 +204,7 @@ async function leavesManagers(what: Lasting): Promise<boolean> {
 
 /** An agent on its own may not rewrite the instructions of work it didn't start. */
 export async function requireOwnPrompt(p: ControllerPrincipal, promptId: string): Promise<void> {
-  if (!p.run || p.run.sessionId) return;
+  if (!(await actsAlone(p))) return;
   if ((await callerOf(p))?.member) throw new ControllerError(403, OUTSIDE);
   const [[work], [agent]] = await Promise.all([
     db
