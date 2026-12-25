@@ -24,6 +24,49 @@ describe("ActionCard", () => {
     expect(screen.getByText("Update concurrency to 4")).toBeInTheDocument();
   });
 
+  it("shows a whole team plan and its limits on one card", () => {
+    render(
+      <ActionCard
+        action={{
+          ...baseAction,
+          items: ["for older clients"],
+          plan: {
+            summary: "Check it",
+            members: [
+              {
+                name: "Ada",
+                role: "verifier",
+                goal: "Run the tests",
+                acceptance: "They pass",
+                runtime: "codex",
+                lifetime: "persistent",
+                expiresInHours: 6,
+                controllerAccess: "manage",
+                whereText: "Optio pod",
+                connectionNames: ["Team Linear"],
+                podSecrets: ["NPM_TOKEN"],
+              },
+            ],
+            limits: { members: 10, active: 1, depth: 2, spendUsd: 25, spent: "$3.00" },
+          },
+        }}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+      />,
+    );
+    for (const text of [
+      "Run the tests",
+      "They pass",
+      "Can read and change work in Optio",
+      "Team Linear",
+      "NPM_TOKEN",
+    ])
+      expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText(/10 agents at once \(1 working now\)/)).toBeInTheDocument();
+    expect(screen.queryByText("for older clients")).toBeNull();
+    expect(screen.getAllByText("Approve")).toHaveLength(1);
+  });
+
   it("shows Approve and Deny buttons when undecided", () => {
     render(<ActionCard action={baseAction} onApprove={vi.fn()} onDeny={vi.fn()} />);
     expect(screen.getByText("Approve")).toBeInTheDocument();

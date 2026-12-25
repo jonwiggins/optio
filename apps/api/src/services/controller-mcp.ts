@@ -569,7 +569,7 @@ export function createControllerMcp(
       true,
       (input) => teams.startTeam(principal, input),
       false,
-      { show: (input) => teams.planForApproval(principal, input) },
+      { show: async (input) => ({ ...(await teams.planForApproval(principal, input)) }) },
     );
     tool(
       "team_status",

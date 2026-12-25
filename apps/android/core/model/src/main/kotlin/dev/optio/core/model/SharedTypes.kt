@@ -3481,6 +3481,14 @@ data class OptioSettings(
     val enabledTools: List<String>,
     val confirmWrites: Boolean,
     val maxTurns: Double,
+    /** Agent teams: at most this many members working at once, per team. */
+    val teamMaxMembers: Double? = null,
+    /** How many levels of agents starting agents (1 = members start none). */
+    val teamMaxDepth: Double? = null,
+    /** Nothing new starts once a team has spent this much (USD). */
+    val teamMaxSpendUsd: Double? = null,
+    /** How long a member lasts when its plan doesn't say (hours). */
+    val teamDefaultExpiryHours: Double? = null,
     /**
      * Workspace-level review-agent fallback. When a repo doesn't set its own
      * `reviewAgentType` and `defaultAgentType`, the resolver in
@@ -3503,6 +3511,10 @@ data class UpdateOptioSettingsInput(
     val enabledTools: List<String>? = null,
     val confirmWrites: Boolean? = null,
     val maxTurns: Double? = null,
+    val teamMaxMembers: Double? = null,
+    val teamMaxDepth: Double? = null,
+    val teamMaxSpendUsd: Double? = null,
+    val teamDefaultExpiryHours: Double? = null,
     val defaultReviewAgentType: String? = null,
     val defaultReviewModel: String? = null,
 )

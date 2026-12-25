@@ -177,6 +177,7 @@ async function liveControllerPrincipal(
   let settings: WorkSettings | null;
   let name: string;
   let previewOrigin: PreviewOrigin | undefined;
+  let assistant = false;
   let sessionPolicy: ControllerPrincipal["sessionPolicy"];
   let run: NonNullable<ControllerPrincipal["run"]> = { kind: g.kind, id: g.id };
   if (g.kind === "session-turn") {
@@ -192,6 +193,7 @@ async function liveControllerPrincipal(
     workspace = session.workspaceId;
     settings = session.settings;
     name = session.title ?? "Interactive session";
+    assistant = session.assistant;
     const { getSettings } = await import("./optio-settings-service.js");
     if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
@@ -285,8 +287,9 @@ async function liveControllerPrincipal(
   // A removed member or a newly read-only owner cannot keep delegating writes.
   const role = owner && workspace ? await getUserRole(workspace, owner) : null;
   if (owner && workspace && (!role || role === "viewer")) return null;
-  if (previewOrigin && sessionPolicy) {
-    sessionPolicy.instancePreview = await mayPreviewInstance(previewOrigin, owner, workspace, role);
+  if (assistant && sessionPolicy) {
+    sessionPolicy.instancePreview =
+      !!previewOrigin && (await mayPreviewInstance(previewOrigin, owner, workspace, role));
   }
   return {
     actor: { workspaceId: workspace, userId: owner, isAdmin: false },

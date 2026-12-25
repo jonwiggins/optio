@@ -27,6 +27,10 @@ child report?” With the two subagent discovery tools enabled, Optio can inspec
 your saved Claude Code and Codex children on a machine or in a pod. Usage may
 be unavailable. Follow-ups go to the parent conversation.
 
+For larger requests the Optio Agent can propose a team: several agents started from
+one plan you approve on one card, shown under **Team**, with limits on number, spend
+and time. Their reports return to this conversation. See [Agent teams](agent-teams.md).
+
 ## Where a turn runs
 
 Every turn runs in an **isolated agent pod per conversation**, using the same

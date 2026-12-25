@@ -107,3 +107,31 @@ export interface WorkStartedBy {
   href: string;
   role: string | null;
 }
+
+/** A team as the person sees it before approving it (`optio_start_team`). */
+export interface TeamPlan {
+  summary: string;
+  members: {
+    name: string;
+    role: string;
+    goal: string;
+    acceptance: string;
+    runtime: string;
+    agentOptions?: Record<string, string | boolean>;
+    lifetime: "finite" | "persistent";
+    expiresInHours: number;
+    controllerAccess: "off" | "read" | "manage";
+    whereText: string;
+    connectionNames: string[];
+    podSecrets?: string[];
+  }[];
+  limits: {
+    members: number;
+    /** Working in the team already. */
+    active: number;
+    depth: number;
+    spendUsd: number;
+    /** What the team has spent so far, in words. */
+    spent: string;
+  };
+}

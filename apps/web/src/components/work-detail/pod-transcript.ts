@@ -29,6 +29,10 @@ export function podTranscript(
     if ("text" in event) {
       turn++;
       entry.role = "user";
+      if (event.origin && event.origin !== "person") {
+        entry.role = "system";
+        entry.source = "agent";
+      }
       if (seq === 1 && prompt && event.text === prompt) entry.source = "prompt";
     } else {
       const meta = event.metadata;
@@ -65,7 +69,7 @@ export function podTranscript(
   );
   let outstanding = 0;
   for (const [index, entry] of entries.entries()) {
-    if (entry.role === "user") outstanding = 0;
+    if (entry.role === "user" || entry.source === "agent") outstanding = 0;
     if (entry.kind === "tool_use") outstanding++;
     if (entry.kind !== "tool_result") continue;
     const call = entries[index - 1];

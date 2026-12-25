@@ -5,10 +5,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { TEAM_MAX_EXPIRY_HOURS, kindOfSpec, slugify, type WorkSpec } from "@optio/shared";
+import {
+  TEAM_MAX_EXPIRY_HOURS,
+  kindOfSpec,
+  slugify,
+  type TeamPlan,
+  type WorkSpec,
+} from "@optio/shared";
 import { AgentTypeSchema } from "../schemas/task.js";
 import { db } from "../db/client.js";
-import { agentTeamMembers, agentTeams, localHosts } from "../db/schema.js";
+import { agentTeamMembers, agentTeams, connections, localHosts } from "../db/schema.js";
 import { ControllerError } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import {
@@ -117,7 +123,7 @@ function specOf(m: PlanMember, prompt: string): WorkSpec {
 }
 
 /** Everything a member is told. The person's words go in as they were written. */
-export function memberPrompt(
+function memberPrompt(
   m: Pick<PlanMember, "role" | "goal" | "acceptance" | "lifetime">,
   request: string,
 ): string {
@@ -151,7 +157,7 @@ async function requireCaller(p: ControllerPrincipal): Promise<TeamCaller> {
  * touch, how long it lasts, and the limits it all runs under. A plan that
  * couldn't start is refused here, before anyone is asked.
  */
-export async function planForApproval(p: ControllerPrincipal, plan: Plan) {
+export async function planForApproval(p: ControllerPrincipal, plan: Plan): Promise<TeamPlan> {
   requireManage(p);
   const names = new Set(plan.members.map((m) => m.name.toLowerCase()));
   if (names.size !== plan.members.length)
@@ -167,10 +173,20 @@ export async function planForApproval(p: ControllerPrincipal, plan: Plan) {
         .from(localHosts)
         .where(and(inArray(localHosts.id, hostIds), eq(localHosts.userId, p.actor.userId!)))
     : [];
+  const connectionIds = [...new Set(plan.members.flatMap((m) => m.connections ?? []))];
+  const linked = connectionIds.length
+    ? await db
+        .select({ id: connections.id, name: connections.name })
+        .from(connections)
+        .where(inArray(connections.id, connectionIds))
+    : [];
   return {
     summary: plan.summary,
     members: plan.members.map((m) => ({
       ...m,
+      connectionNames: (m.connections ?? []).map(
+        (id) => linked.find((c) => c.id === id)?.name ?? id,
+      ),
       expiresInHours: m.expiresInHours ?? limits.teamDefaultExpiryHours,
       whereText: m.where.localHostId
         ? `${hosts.find((h) => h.id === m.where.localHostId)?.name ?? "Unknown machine"}: ${m.where.localDir ?? ""}`

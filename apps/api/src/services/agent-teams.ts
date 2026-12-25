@@ -464,7 +464,7 @@ export async function startMembers(
     return tx
       .insert(agentTeamMembers)
       .values(
-        wanted.map((w) => {
+        wanted.map((w, i) => {
           const hours = Math.min(
             w.expiresInHours ?? limits.teamDefaultExpiryHours,
             TEAM_MAX_EXPIRY_HOURS,
@@ -472,6 +472,8 @@ export async function startMembers(
           const expiresAt = new Date(Date.now() + hours * 3_600_000);
           return {
             teamId: team.id,
+            // In the order they were asked for, wherever they are listed.
+            createdAt: sql`now() + ${i} * interval '1 millisecond'`,
             parentMemberId: parent?.id ?? null,
             parentKind: caller.kind,
             parentId: caller.id,
@@ -715,7 +717,7 @@ const outcome = (m: Member, s: ChildState) =>
     .join("\n") || null;
 
 /** Settles members whose work has ended by itself, and notes the ones that are stuck. */
-export async function settleTeam(teamId: string): Promise<void> {
+async function settleTeam(teamId: string): Promise<void> {
   const members = await db
     .select()
     .from(agentTeamMembers)
@@ -767,7 +769,7 @@ export async function settleTeam(teamId: string): Promise<void> {
  * the record is written once. False while the work hasn't stopped yet; the
  * sweep comes back to it.
  */
-export async function endMember(memberId: string): Promise<boolean> {
+async function endMember(memberId: string): Promise<boolean> {
   const [claimed] = await db
     .update(agentTeamMembers)
     .set({ endingUntil: new Date(Date.now() + ENDING_LEASE_MS) })

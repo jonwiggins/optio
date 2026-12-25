@@ -37,8 +37,11 @@ import {
   DEFAULT_OPTIO_AGENT_MODEL,
   providerForAgentType,
   getProviderCatalog,
+  TEAM_LIMIT_DEFAULTS,
+  type TeamLimitSettings,
   type AgentType,
 } from "@optio/shared";
+import { TEAM_LIMIT_FIELDS } from "@/components/agent-team";
 import { NotificationPreferences } from "@/components/notifications/notification-preferences";
 import { ApiKeysManager } from "@/components/settings/api-keys-manager";
 import { CredentialLifetimeSettings } from "@/components/settings/credential-lifetime-settings";
@@ -1379,6 +1382,7 @@ function OptioAgentSettings() {
   const [enabledTools, setEnabledTools] = useState<string[]>([...ALL_CONTROLLER_TOOL_NAMES]);
   const [confirmWrites, setConfirmWrites] = useState(true);
   const [maxTurns, setMaxTurns] = useState(20);
+  const [teamLimits, setTeamLimits] = useState<TeamLimitSettings>(TEAM_LIMIT_DEFAULTS);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showBasePrompt, setShowBasePrompt] = useState(false);
@@ -1401,6 +1405,12 @@ function OptioAgentSettings() {
         );
         setConfirmWrites(s.confirmWrites);
         setMaxTurns(s.maxTurns);
+        setTeamLimits((prev) => ({
+          teamMaxMembers: s.teamMaxMembers ?? prev.teamMaxMembers,
+          teamMaxDepth: s.teamMaxDepth ?? prev.teamMaxDepth,
+          teamMaxSpendUsd: s.teamMaxSpendUsd ?? prev.teamMaxSpendUsd,
+          teamDefaultExpiryHours: s.teamDefaultExpiryHours ?? prev.teamDefaultExpiryHours,
+        }));
       })
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -1424,6 +1434,7 @@ function OptioAgentSettings() {
         enabledTools: toolsToSave,
         confirmWrites,
         maxTurns,
+        ...teamLimits,
       });
       useOptioChatStore.getState().setAgentConfiguration(runtime, model);
       toast.success("Optio agent settings saved");
@@ -1602,6 +1613,31 @@ function OptioAgentSettings() {
             className={inputClass({ className: "w-28" })}
           />
         </Field>
+      </div>
+
+      <div className="pt-4 border-t border-border space-y-3">
+        <div>
+          <h4 className="text-xs font-medium text-text">Agent teams</h4>
+          <p className="mt-1 text-xs text-text-muted">
+            Limits on the agents one conversation or agent can start. Nothing new starts once a
+            limit is reached.
+          </p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {TEAM_LIMIT_FIELDS.map((field) => (
+            <Field key={field.key} label={field.label}>
+              <NumberInput
+                aria-label={field.label}
+                min={field.min}
+                max={field.max}
+                value={teamLimits[field.key]}
+                onChange={(v) => setTeamLimits((prev) => ({ ...prev, [field.key]: v }))}
+                fallback={TEAM_LIMIT_DEFAULTS[field.key]}
+                className={inputClass({ className: "w-28" })}
+              />
+            </Field>
+          ))}
+        </div>
       </div>
 
       <CardFooter>

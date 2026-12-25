@@ -11,6 +11,12 @@ const message = (content: string) => ({
   timestamp: new Date().toISOString(),
 });
 
+/** What started a turn, when it wasn't the person. Older history has no origin. */
+const messageOrigin = (frame: { type?: string; origin?: unknown }) =>
+  frame.type === "user_message" && typeof frame.origin === "string" && frame.origin !== "person"
+    ? frame.origin
+    : undefined;
+
 /** One socket for the panel's lifetime. Never replay a write after a disconnect. */
 export function useOptioConnection(
   conversation: OptioConversationStore = useOptioChatStore,
@@ -71,6 +77,7 @@ export function useOptioConnection(
                 ...message(content),
                 role: f.type === "user_message" ? ("user" as const) : ("assistant" as const),
                 isError: f.type === "error",
+                origin: messageOrigin(f),
                 instanceUpdate: f.type === "action_result" ? f.instanceUpdate : undefined,
               };
               s.addMessage(next);
@@ -83,7 +90,11 @@ export function useOptioConnection(
           break;
         case "user_message":
           if (typeof frame.content === "string")
-            s.addMessage({ ...message(frame.content), role: "user" });
+            s.addMessage({
+              ...message(frame.content),
+              role: "user",
+              origin: messageOrigin(frame),
+            });
           streamId.current = null;
           break;
         case "status":
@@ -121,6 +132,7 @@ export function useOptioConnection(
               items: frame.items,
               decision: null,
               work: frame.work,
+              plan: frame.plan,
             },
           });
           break;

@@ -1,3 +1,4 @@
+import type { TeamPlan } from "@optio/shared";
 import { and, eq, exists, isNull, ne } from "drizzle-orm";
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../db/client.js";
@@ -53,9 +54,7 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
       ],
     };
   if (row.tool === "start_team") {
-    const plan = row.args as unknown as Awaited<
-      ReturnType<typeof import("./agent-team-tools.js").planForApproval>
-    >;
+    const plan = row.args as unknown as TeamPlan;
     return {
       type: "action_proposal",
       actionId: row.id,
@@ -76,7 +75,9 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
               : [
                   `Optio access: ${m.controllerAccess === "read" ? "can read" : "can read and change work"}`,
                 ]),
-            ...(m.connections?.length ? [`Extra connections: ${m.connections.join(", ")}`] : []),
+            ...(m.connectionNames.length
+              ? [`Extra connections: ${m.connectionNames.join(", ")}`]
+              : []),
             ...(m.podSecrets?.length ? [`Secrets: ${m.podSecrets.join(", ")}`] : []),
           ].join("\n"),
         ),

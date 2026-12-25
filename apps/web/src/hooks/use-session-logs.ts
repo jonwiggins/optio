@@ -153,6 +153,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
                 description: msg.description,
                 items: msg.items,
                 work: msg.work,
+                plan: msg.plan,
                 decision: null,
               },
             ]);
@@ -234,6 +235,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
                 ...prev,
                 {
                   text: msg.content,
+                  origin: msg.origin,
                   requestId: msg.requestId,
                   timestamp: new Date().toISOString(),
                   status: "sent",
@@ -279,6 +281,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
           .filter((l) => l.logType === "user_message")
           .map((l) => ({
             text: l.content,
+            origin: (l.metadata?.frame as { origin?: string } | undefined)?.origin,
             requestId: l.metadata?.requestId as string | undefined,
             timestamp: l.timestamp,
             status: "sent" as const,

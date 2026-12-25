@@ -7425,6 +7425,14 @@ public struct OptioSettings: Codable, Hashable, Sendable {
     public let enabledTools: [String]
     public let confirmWrites: Bool
     public let maxTurns: Double
+    /// Agent teams: at most this many members working at once, per team.
+    public let teamMaxMembers: Double?
+    /// How many levels of agents starting agents (1 = members start none).
+    public let teamMaxDepth: Double?
+    /// Nothing new starts once a team has spent this much (USD).
+    public let teamMaxSpendUsd: Double?
+    /// How long a member lasts when its plan doesn't say (hours).
+    public let teamDefaultExpiryHours: Double?
     /// Workspace-level review-agent fallback. When a repo doesn't set its own
     /// `reviewAgentType` and `defaultAgentType`, the resolver in
     /// `apps/api/src/services/review-config.ts` picks this up. Null = no
@@ -7444,6 +7452,10 @@ public struct OptioSettings: Codable, Hashable, Sendable {
         case enabledTools = "enabledTools"
         case confirmWrites = "confirmWrites"
         case maxTurns = "maxTurns"
+        case teamMaxMembers = "teamMaxMembers"
+        case teamMaxDepth = "teamMaxDepth"
+        case teamMaxSpendUsd = "teamMaxSpendUsd"
+        case teamDefaultExpiryHours = "teamDefaultExpiryHours"
         case defaultReviewAgentType = "defaultReviewAgentType"
         case defaultReviewModel = "defaultReviewModel"
         case workspaceId = "workspaceId"
@@ -7460,6 +7472,10 @@ public struct OptioSettings: Codable, Hashable, Sendable {
         enabledTools: [String],
         confirmWrites: Bool,
         maxTurns: Double,
+        teamMaxMembers: Double? = nil,
+        teamMaxDepth: Double? = nil,
+        teamMaxSpendUsd: Double? = nil,
+        teamDefaultExpiryHours: Double? = nil,
         defaultReviewAgentType: String? = nil,
         defaultReviewModel: String? = nil,
         workspaceId: String? = nil,
@@ -7474,6 +7490,10 @@ public struct OptioSettings: Codable, Hashable, Sendable {
         self.enabledTools = enabledTools
         self.confirmWrites = confirmWrites
         self.maxTurns = maxTurns
+        self.teamMaxMembers = teamMaxMembers
+        self.teamMaxDepth = teamMaxDepth
+        self.teamMaxSpendUsd = teamMaxSpendUsd
+        self.teamDefaultExpiryHours = teamDefaultExpiryHours
         self.defaultReviewAgentType = defaultReviewAgentType
         self.defaultReviewModel = defaultReviewModel
         self.workspaceId = workspaceId
@@ -7490,6 +7510,10 @@ public struct UpdateOptioSettingsInput: Codable, Hashable, Sendable {
     public let enabledTools: [String]?
     public let confirmWrites: Bool?
     public let maxTurns: Double?
+    public let teamMaxMembers: Double?
+    public let teamMaxDepth: Double?
+    public let teamMaxSpendUsd: Double?
+    public let teamDefaultExpiryHours: Double?
     public let defaultReviewAgentType: String?
     public let defaultReviewModel: String?
 
@@ -7501,6 +7525,10 @@ public struct UpdateOptioSettingsInput: Codable, Hashable, Sendable {
         case enabledTools = "enabledTools"
         case confirmWrites = "confirmWrites"
         case maxTurns = "maxTurns"
+        case teamMaxMembers = "teamMaxMembers"
+        case teamMaxDepth = "teamMaxDepth"
+        case teamMaxSpendUsd = "teamMaxSpendUsd"
+        case teamDefaultExpiryHours = "teamDefaultExpiryHours"
         case defaultReviewAgentType = "defaultReviewAgentType"
         case defaultReviewModel = "defaultReviewModel"
     }
@@ -7513,6 +7541,10 @@ public struct UpdateOptioSettingsInput: Codable, Hashable, Sendable {
         enabledTools: [String]? = nil,
         confirmWrites: Bool? = nil,
         maxTurns: Double? = nil,
+        teamMaxMembers: Double? = nil,
+        teamMaxDepth: Double? = nil,
+        teamMaxSpendUsd: Double? = nil,
+        teamDefaultExpiryHours: Double? = nil,
         defaultReviewAgentType: String? = nil,
         defaultReviewModel: String? = nil
     ) {
@@ -7523,6 +7555,10 @@ public struct UpdateOptioSettingsInput: Codable, Hashable, Sendable {
         self.enabledTools = enabledTools
         self.confirmWrites = confirmWrites
         self.maxTurns = maxTurns
+        self.teamMaxMembers = teamMaxMembers
+        self.teamMaxDepth = teamMaxDepth
+        self.teamMaxSpendUsd = teamMaxSpendUsd
+        self.teamDefaultExpiryHours = teamDefaultExpiryHours
         self.defaultReviewAgentType = defaultReviewAgentType
         self.defaultReviewModel = defaultReviewModel
     }

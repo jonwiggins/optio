@@ -149,6 +149,9 @@ are not copied into the audit.
 | `optio_list_work` / `optio_get_work`           | Discover work; inspect configuration, state, results, PR checks and usage                                       |
 | `optio_list_repos`                             | Find configured repositories and default branches                                                               |
 | `optio_create_work` / `optio_update_work`      | Create work or replace a recurring definition's attributes                                                      |
+| `optio_start_team` / `optio_team_status`       | Start a team from one approved plan and read its state; see [Agent teams](agent-teams.md)                       |
+| `optio_message_team` / `optio_wait_for_team`   | Message members and collect their reports                                                                       |
+| `optio_stop_team` / `optio_report`             | End a member or the team; a member's report to whoever started it                                               |
 | `optio_run_work`                               | Start an enabled recurring definition with template parameters                                                  |
 | `optio_set_work_enabled`                       | Pause or enable future runs; existing runs finish                                                               |
 | `optio_list_triggers`                          | Inspect triggers, secrets omitted                                                                               |

@@ -53,3 +53,15 @@ it("does not guess among parallel calls or steal a later explicit match", () => 
   expect(explicit[1]?.toolUseId).toBeNull();
   expect(explicit[2]?.toolUseId).toBe(explicit[0]?.toolUseId);
 });
+
+it("does not show what other agents wrote as the person's words", () => {
+  const entries = podTranscript(
+    [],
+    [
+      { timestamp, text: "Mine", status: "sent", origin: "person" },
+      { timestamp, text: "2 reports", status: "sent", origin: "team" },
+      { timestamp, text: "Older", status: "sent" },
+    ],
+  );
+  expect(entries.map((e) => e.role)).toEqual(["user", "system", "user"]);
+});

@@ -9,10 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Optio Agent can run a team of agents. It proposes one plan with each member's goal, agent, place, time limit and acceptance check, and you approve it on one card. **Team** shows who started whom, what each member is doing and what it spent, with Stop on each one and on the whole team. Their reports come back to the conversation. Workspace admins limit agents working at once, levels, spend and time in Settings → Agents → Optio agent. See `docs/agent-teams.md`.
 - Limit Google sign-in to named accounts, personal Gmail addresses included, in Settings → Access → Sign-in.
 - On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.
 - A `dotnet` agent image preset (`optio-agent-dotnet`, amd64 and arm64): the base image plus the .NET 10 SDK (LTS) and the .NET 11 SDK side by side, 10.0.405 and 11.0.101, from Microsoft's release archives checked against the SHA-512s Microsoft publishes for each architecture (the image download check, `scripts/image-downloads.test.mjs`, now takes a pinned SHA-512 per architecture as well as a SHA-256). A repo with a `global.json`, `*.sln`, `*.slnx`, `*.csproj` or `*.fsproj` at its root is detected as `dotnet` with `dotnet test`, also when it has a `package.json` (the base image has Node.js, the `full` preset has no .NET); with any other language it still gets `full`. The offline kit and the Zarf package carry it with the other presets. `docs/image-presets.md` says how to move to a new SDK release.
 - `agent.pvc.singleVolume` keeps a repo pod's home and workspace on one claim instead of two, so a node that can attach few disks fits more repo pods. Off by default; existing StatefulSets keep the claims they were created with.
+
+### Changed
+
+- Work an agent starts now counts toward its team's limits and ends with it. A persistent agent that another agent creates is archived after 24 hours unless you approve keeping it, and a schedule saved by an agent other than the Optio Agent is switched off then. If your workspace limits the Optio Agent to chosen tools, enable the new Agent teams tools in Settings.
 
 ### Fixed
 

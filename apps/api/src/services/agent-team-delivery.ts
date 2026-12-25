@@ -38,7 +38,7 @@ const MAX_UNATTENDED = () => parseIntEnv("OPTIO_TEAM_UNATTENDED_TURNS", 20);
 const MAX_BATCH = 20;
 
 /** Report turns in a conversation since its person last wrote. */
-export async function unattendedTurns(sessionId: string): Promise<number> {
+async function unattendedTurns(sessionId: string): Promise<number> {
   const [{ n }] = await db
     .select({ n: sql<number>`COUNT(*)::int` })
     .from(sessionChatTurns)
@@ -85,7 +85,7 @@ async function readiness(t: Target): Promise<"now" | "later" | "never"> {
 }
 
 /** The message a batch becomes. Rendered from its rows alone, so a repeat is identical. */
-export function renderReports(items: { report: Report; member: Member }[]): string {
+function renderReports(items: { report: Report; member: Member }[]): string {
   const lines = items.map(({ report, member }) =>
     JSON.stringify({
       member: member.name,

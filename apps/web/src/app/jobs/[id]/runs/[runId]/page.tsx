@@ -202,6 +202,7 @@ export default function WorkflowRunDetailPage({
 
   return (
     <RunWorkspace
+      workId={runId}
       local={isLocalRun}
       icon={<ResolvedWorkAvatar id={runId} />}
       title={run.title ?? `Run ${run.id.slice(0, 8)}`}

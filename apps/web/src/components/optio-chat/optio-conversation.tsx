@@ -28,7 +28,14 @@ import { InstanceUpdateCard } from "@/components/instance-update-card";
 import { ActionCard } from "./action-card.js";
 import { api } from "@/lib/api-client";
 import { QueuedMessages } from "@/components/queued-messages";
+import { TeamButton } from "@/components/agent-team";
 import { ChatMarkdown } from "./chat-markdown.js";
+
+const TURN_LABEL: Record<string, string> = {
+  team: "Reports from the agent team",
+  agent: "Message from another agent",
+  board: "Message board post",
+};
 
 const SUGGESTIONS = [
   {
@@ -353,7 +360,16 @@ export function OptioConversation({
           <div className="space-y-5" role="log" aria-label="Conversation">
             {messages.map((msg) => (
               <div key={msg.id} className={cn("min-w-0", msg.role === "user" && "ml-6")}>
-                {msg.role === "user" ? (
+                {msg.role === "user" && msg.origin ? (
+                  <details className="-ml-6 rounded-lg border border-dashed border-border px-3 py-2 text-xs text-text-muted">
+                    <summary className="cursor-pointer">
+                      {TURN_LABEL[msg.origin] ?? "Message that isn’t from you"}
+                    </summary>
+                    <p className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed">
+                      {msg.content}
+                    </p>
+                  </details>
+                ) : msg.role === "user" ? (
                   <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-border/60 bg-bg-card px-3.5 py-3 text-sm leading-relaxed text-text">
                     {msg.content}
                   </div>
@@ -537,6 +553,7 @@ export function OptioConversation({
             {statusLabel === "Ready" && agentRuntime ? runtimeLabel(agentRuntime) : statusLabel}
           </span>
         </div>
+        <TeamButton id={sessionId} active={isOpen} className="border-0 bg-transparent px-2 py-2" />
         <button
           className={cn(iconButton, "hidden lg:block", docked && "bg-primary/10 text-primary")}
           title={docked ? "Float assistant" : "Dock assistant beside the page"}
