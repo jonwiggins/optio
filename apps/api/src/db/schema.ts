@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   pgTable,
   bigint,
   numeric,
@@ -21,11 +22,14 @@ import {
 import { sql } from "drizzle-orm";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
+  AgentPolicy,
   ConfigApplyResult,
   WorkLink,
   ConnectionHealthCheck,
   WorkDefinitionKind,
   WorkSettings,
+  ChatFormat,
+  WebhookFormat,
 } from "@optio/shared";
 
 // ── Workspace enums ─────────────────────────────────────────────────────────
@@ -52,6 +56,16 @@ export const users = pgTable("users", {
   // May change how everyone signs in (Settings → Sign-in); instance-wide,
   // apart from workspace roles. See services/sign-in-config-service.ts.
   deploymentAdmin: boolean("deployment_admin").notNull().default(false),
+  deploymentAdminSources: jsonb("deployment_admin_sources").$type<{
+    manual: boolean;
+    groups: Record<string, boolean>;
+  }>(),
+  ssoGroups: jsonb("sso_groups").$type<string[]>().notNull().default([]),
+  disabledAt: timestamp("disabled_at", { withTimezone: true }),
+  disabledReason: text("disabled_reason"),
+  disabledBy: uuid("disabled_by").references((): AnyPgColumn => users.id, {
+    onDelete: "set null",
+  }),
   defaultWorkspaceId: uuid("default_workspace_id"), // last-used workspace
   // The New work form's last-used settings (where it ran, runtime, per-runtime options).
   workDefaults: jsonb("work_defaults").$type<{
@@ -73,10 +87,13 @@ export const workspaces = pgTable("workspaces", {
   slug: text("slug").notNull().unique(),
   description: text("description"),
   createdBy: uuid("created_by"),
+  organization: boolean("organization").notNull().default(false),
   allowDockerInDocker: boolean("allow_docker_in_docker").notNull().default(false),
   // Verified email domains whose people join this workspace when they sign in.
   autoJoinDomains: jsonb("auto_join_domains").$type<string[]>().notNull().default([]),
   autoJoinRole: workspaceRoleEnum("auto_join_role").notNull().default("member"),
+  accessGroups: jsonb("access_groups").$type<string[]>().notNull().default([]),
+  accessGroupsRole: workspaceRoleEnum("access_groups_role").notNull().default("member"),
   // Pods get only the secrets a piece of work picks (off: legacy "every org secret").
   restrictPodSecrets: boolean("restrict_pod_secrets").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -94,6 +111,7 @@ export const workspaceMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: workspaceRoleEnum("role").notNull().default("member"),
+    joinedViaGroups: boolean("joined_via_groups"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -154,6 +172,7 @@ function runColumns() {
     prChecksStatus: text("pr_checks_status"), // "pending" | "passing" | "failing" | "none"
     prReviewStatus: text("pr_review_status"), // "approved" | "changes_requested" | "pending" | "none"
     prReviewComments: text("pr_review_comments"), // latest review comments (for resume)
+    prReviewSeenId: text("pr_review_seen_id"), // provider id of the latest changes-requested review acted on
     resultSummary: text("result_summary"),
     costUsd: text("cost_usd"), // stored as string to avoid float precision issues
     inputTokens: integer("input_tokens"), // total input tokens used
@@ -205,7 +224,15 @@ function runColumns() {
     // auto_resume (and auto_merge unless the person merges themselves).
     autoResume: boolean("auto_resume"),
     autoMerge: boolean("auto_merge"),
+    // When and by whom "merge automatically" was confirmed (the checkbox AND
+    // the dialog). With OPTIO_MERGE_CONFIRMATION on, the reconciler merges
+    // only with it set (packages/shared/src/work/auto-merge.ts).
+    autoMergeConfirmedAt: timestamp("auto_merge_confirmed_at", { withTimezone: true }),
+    autoMergeConfirmedBy: uuid("auto_merge_confirmed_by"),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }), // stall detection: last parsed agent event
+    // Stall detection: the last time the run's processes were seen working
+    // while its output was silent (services/run-progress.ts).
+    lastProgressAt: timestamp("last_progress_at", { withTimezone: true }),
     activitySubstate: taskActivitySubstateEnum("activity_substate").notNull().default("active"),
     workspaceId: uuid("workspace_id"), // nullable for backward compat; new tasks should always set this
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
@@ -408,6 +435,10 @@ export const repos = pgTable(
     worktreeSetup: jsonb("worktree_setup").$type<{ commands: string; reviews?: boolean }>(),
     customDockerfile: text("custom_dockerfile"), // full Dockerfile override (advanced)
     autoMerge: boolean("auto_merge").notNull().default(false),
+    // Who accepted the "merge automatically" dialog, and when; null = never
+    // confirmed. Read only while OPTIO_MERGE_CONFIRMATION is on.
+    autoMergeConfirmedAt: timestamp("auto_merge_confirmed_at", { withTimezone: true }),
+    autoMergeConfirmedBy: uuid("auto_merge_confirmed_by"),
     cautiousMode: boolean("cautious_mode").notNull().default(false),
     defaultAgentType: text("default_agent_type").notNull().default("claude-code"),
     promptTemplateOverride: text("prompt_template_override"), // null = use global default
@@ -439,6 +470,7 @@ export const repos = pgTable(
     reviewEnabled: boolean("review_enabled").notNull().default(false),
     reviewTrigger: text("review_trigger").default("on_ci_pass"), // "manual" | "on_pr" | "on_ci_pass"
     reviewPromptTemplate: text("review_prompt_template"), // null = use default
+    reviewDepth: text("review_depth"), // "thorough" | "light"; null = the workspace's
     testCommand: text("test_command"), // "npm test", "cargo test", etc.
     reviewAgentType: text("review_agent_type"), // null = inherit (defaultAgentType / global)
     reviewModel: text("review_model").default("sonnet"), // can use cheaper model for reviews
@@ -617,6 +649,8 @@ export const webhooks = pgTable(
     secretAuthTag: bytea("secret_auth_tag"),
     secretAlg: smallint("secret_alg").notNull().default(1), // 1 = AES_256_GCM_V1
     description: text("description"),
+    // generic or a chat service's body (services/notify/chat-formats.ts); null = by the URL.
+    format: text("format").$type<WebhookFormat>(),
     active: boolean("active").notNull().default(true),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -963,6 +997,21 @@ export const workDefinitions = pgTable(
   ],
 );
 
+/**
+ * Who confirmed a work definition's automatic merging, and when (the
+ * checkbox AND the dialog; shared work/auto-merge.ts): one row while its
+ * "Works until merged" merges by itself and a person confirmed it, none
+ * otherwise. Read only while the deployment's merge confirmation is on; the
+ * tasks a definition spawns copy it onto `tasks.auto_merge_confirmed_at/by`.
+ */
+export const workAutoMergeConfirmations = pgTable("work_auto_merge_confirmations", {
+  workId: uuid("work_id")
+    .primaryKey()
+    .references(() => workDefinitions.id, { onDelete: "cascade" }),
+  confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+  confirmedBy: uuid("confirmed_by"),
+});
+
 // Generic trigger table — dispatches to any target: a work definition (by its
 // kind's target type: "job", "task_config", "local_blueprint"), a persistent
 // agent, or a PR review. Historical name "workflow_triggers" kept to avoid a
@@ -1059,6 +1108,8 @@ export const workflowRuns = pgTable("workflow_runs", {
   maxRetries: integer("max_retries"),
   // Stall detection: the attempt's last agent event.
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
+  // …and the last time its processes were seen working through a silence.
+  lastProgressAt: timestamp("last_progress_at", { withTimezone: true }),
   // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
   // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
   // set) | "exited". consumed_bytes: how much of the pod-side output file
@@ -1296,6 +1347,35 @@ export const deploymentSettings = pgTable("deployment_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+// ── Agent policy (docs/agent-policy.md) ─────────────────────────────────────
+
+/**
+ * The deny rules a workspace adds to every agent run (`repo_id` null) and the
+ * rules a repo adds for work in it (services/agent-policy.ts). A row stays
+ * once written, `{}` when emptied (1797721000_agent_policy.sql).
+ */
+export const agentPolicies = pgTable(
+  "agent_policies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    repoId: uuid("repo_id").references(() => repos.id, { onDelete: "cascade" }),
+    policy: jsonb("policy").$type<AgentPolicy>().notNull().default({}),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("agent_policies_workspace_key")
+      .on(t.workspaceId)
+      .where(sql`${t.repoId} IS NULL`),
+    uniqueIndex("agent_policies_repo_key")
+      .on(t.repoId)
+      .where(sql`${t.repoId} IS NOT NULL`),
+  ],
+);
+
 // ── Config as code (docs/plans/config-as-code.md) ───────────────────────────
 
 /**
@@ -1390,10 +1470,13 @@ export const mcpServers = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
-    command: text("command").notNull(),
+    command: text("command"),
     args: jsonb("args").$type<string[]>().notNull().default([]),
     env: jsonb("env").$type<Record<string, string>>(),
     installCommand: text("install_command"),
+    transport: text("transport"),
+    url: text("url"),
+    headers: jsonb("headers_json").$type<Record<string, string>>(),
     scope: text("scope").notNull().default("global"), // "global" or repo URL
     repoUrl: text("repo_url"), // null = global, set = repo-scoped
     workspaceId: uuid("workspace_id"),
@@ -1618,6 +1701,9 @@ export const optioSettings = pgTable(
     // NULL means "fall back to repo's defaultAgentType / catalog default".
     defaultReviewAgentType: text("default_review_agent_type"),
     defaultReviewModel: text("default_review_model"),
+    // How deep a code review goes in this workspace when the repo doesn't
+    // say: "thorough" or "light" (review-defaults.ts).
+    reviewDepth: text("review_depth").notNull().default("thorough"),
     workspaceId: uuid("workspace_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1645,14 +1731,27 @@ export const optioActions = pgTable(
     success: boolean("success").notNull(),
     conversationSnippet: text("conversation_snippet"), // user message that triggered this
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    clientIp: text("client_ip"),
   },
   (table) => [
     index("optio_actions_user_id_idx").on(table.userId),
     index("optio_actions_action_idx").on(table.action),
     index("optio_actions_created_at_idx").on(table.createdAt.desc()),
     index("optio_actions_workspace_id_idx").on(table.workspaceId),
+    index("optio_actions_workspace_created_idx").on(table.workspaceId, table.createdAt.desc()),
   ],
 );
+
+// Deployment-wide audit settings (docs/audit.md): one row, id 1. A null
+// retention follows OPTIO_AUDIT_RETENTION_DAYS (default 365 days);
+// `lastPrunedAt` paces the daily prune (services/audit-retention.ts).
+export const auditSettings = pgTable("audit_settings", {
+  id: integer("id").primaryKey().default(1),
+  retentionDays: integer("retention_days"),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastPrunedAt: timestamp("last_pruned_at", { withTimezone: true }),
+});
 
 // ── PR Reviews (first-class primitive) ──────────────────────────────────────
 //
@@ -1947,6 +2046,7 @@ export const notificationPreferences = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     workspaceId: uuid("workspace_id"), // reserved for future per-workspace prefs
     preferences: jsonb("preferences").$type<Record<string, { push: boolean }>>().notNull(),
+    channels: jsonb("channels").$type<NotifyChannelPrefs>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2383,6 +2483,8 @@ export const localTerminals = pgTable(
       model: string | null;
       costUsd: number | null;
       updatedAt: string;
+      // Each subagent's usage, kept when run retention deletes local_subagents.
+      subagents?: import("@optio/shared").LocalTerminalUsage[];
     } | null>(),
     costUsd: text("cost_usd"),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }),
@@ -2564,5 +2666,350 @@ export const userIdentities = pgTable(
   (table) => [
     uniqueIndex("user_identities_provider_external_key").on(table.provider, table.externalId),
     index("user_identities_user_idx").on(table.userId),
+  ],
+);
+
+export const pausedAutomations = pgTable(
+  "paused_automations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    targetType: text("target_type").$type<"work_definition" | "persistent_agent">().notNull(),
+    targetId: uuid("target_id").notNull(),
+    workspaceId: uuid("workspace_id"),
+    name: text("name").notNull(),
+    kind: text("kind").notNull(),
+    reason: text("reason").notNull(),
+    pausedAt: timestamp("paused_at", { withTimezone: true }).notNull().defaultNow(),
+    resumedAt: timestamp("resumed_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("paused_automations_user_idx").on(table.userId),
+    uniqueIndex("paused_automations_open_target_key")
+      .on(table.targetType, table.targetId)
+      .where(sql`${table.resumedAt} IS NULL`),
+  ],
+);
+
+/** One directory sync run (services/directory-sync.ts); the newest 50 are kept. */
+export const directorySyncRuns = pgTable(
+  "directory_sync_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    trigger: text("trigger").$type<"schedule" | "manual">().notNull(),
+    forced: boolean("forced").notNull().default(false),
+    startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
+    status: text("status")
+      .$type<"running" | "ok" | "held" | "failed">()
+      .notNull()
+      .default("running"),
+    checked: integer("checked").notNull().default(0),
+    changed: integer("changed").notNull().default(0),
+    disabled: integer("disabled").notNull().default(0),
+    enabled: integer("enabled").notNull().default(0),
+    errors: integer("errors").notNull().default(0),
+    error: text("error"),
+    details: jsonb("details")
+      .$type<Array<{ userId: string; email: string; outcome: string; reason?: string }>>()
+      .notNull()
+      .default([]),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [index("directory_sync_runs_started_idx").on(table.startedAt)],
+);
+
+// ── GitLab @-mentions (services/gitlab-bot/, docs/gitlab-bot.md) ─────
+// One row per GitLab comment that mentions someone on a project Optio knows
+// (1797223005_mentions.sql): what Optio made of it and the run it
+// started or resumed, whose result goes back to the comment's thread.
+
+/** The merge request's or issue's fields a mention command needs. */
+export interface GitLabMentionSubject {
+  /** Where the comment was made: GitHub's say so; absent = GitLab. */
+  platform?: "github";
+  title?: string;
+  description?: string;
+  state?: string;
+  url?: string;
+  sourceBranch?: string | null;
+  targetBranch?: string | null;
+  sourceProjectId?: number | null;
+  targetProjectId?: number | null;
+  headSha?: string | null;
+  authorEmail?: string | null;
+}
+
+export const gitlabMentions = pgTable(
+  "gitlab_mentions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    host: text("host").notNull(),
+    noteId: bigint("note_id", { mode: "number" }).notNull(),
+    deliveryUuid: text("delivery_uuid"),
+    projectId: bigint("project_id", { mode: "number" }).notNull(),
+    projectUrl: text("project_url").notNull(),
+    noteableType: text("noteable_type").$type<"MergeRequest" | "Issue">().notNull(),
+    noteableIid: integer("noteable_iid").notNull(),
+    discussionId: text("discussion_id"),
+    noteUrl: text("note_url"),
+    authorGitlabId: bigint("author_gitlab_id", { mode: "number" }),
+    authorUsername: text("author_username").notNull(),
+    note: text("note").notNull(),
+    subject: jsonb("subject").$type<GitLabMentionSubject>().notNull().default({}),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    command: text("command"),
+    status: text("status")
+      .$type<
+        | "received"
+        | "processing"
+        | "ignored"
+        | "refused"
+        | "rate_limited"
+        | "started"
+        | "done"
+        | "failed"
+      >()
+      .notNull()
+      .default("received"),
+    reason: text("reason"),
+    taskId: uuid("task_id").references(() => workRuns.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    repliedAt: timestamp("replied_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("gitlab_mentions_note_key").on(table.host, table.noteId),
+    index("gitlab_mentions_subject_idx").on(
+      table.host,
+      table.projectId,
+      table.noteableType,
+      table.noteableIid,
+      table.createdAt,
+    ),
+    index("gitlab_mentions_task_idx")
+      .on(table.taskId)
+      .where(sql`${table.status} = 'started'`),
+    index("gitlab_mentions_status_idx").on(table.status, table.createdAt),
+  ],
+);
+export interface NotifyChannelPrefs {
+  email?: Record<string, boolean>;
+  /** Per kind: the person's own chat hook (services/notify/chat-hooks.ts). */
+  chat?: Record<string, boolean>;
+  teamWork?: boolean;
+}
+export const notifySmtpSettings = pgTable(
+  "notify_smtp_settings",
+  {
+    id: text("id").primaryKey().default("default"),
+    host: text("host").notNull(),
+    port: integer("port").notNull(),
+    security: text("security")
+      .$type<"starttls" | "starttls-required" | "tls" | "none">()
+      .notNull()
+      .default("starttls"),
+    username: text("username"),
+    encryptedPassword: bytea("encrypted_password"),
+    passwordIv: bytea("password_iv"),
+    passwordAuthTag: bytea("password_auth_tag"),
+    fromAddress: text("from_address").notNull(),
+    caPem: text("ca_pem"),
+    insecureSkipVerify: boolean("insecure_skip_verify").notNull().default(false),
+    enabled: boolean("enabled").notNull().default(true),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [check("notify_smtp_settings_singleton", sql`${table.id} = 'default'`)],
+);
+
+export const notifyOutbox = pgTable(
+  "notify_outbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    channel: text("channel").$type<"email" | "chat">().notNull(),
+    kind: text("kind").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id"),
+    summary: text("summary").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<"pending" | "dead">().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    deadAt: timestamp("dead_at", { withTimezone: true }),
+  },
+  (table) => [index("notify_outbox_status_idx").on(table.status, table.updatedAt)],
+);
+
+/**
+ * A person's own chat incoming webhook (services/notify/chat-hooks.ts;
+ * 1797800105_notify_chat.sql). The URL is a credential: sealed (AES-256-GCM,
+ * AAD `notify_chat_hook|<id>`) and shown only as `url_hint`.
+ */
+export const notifyChatHooks = pgTable(
+  "notify_chat_hooks",
+  {
+    id: uuid("id").primaryKey(),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    format: text("format").$type<ChatFormat>().notNull(),
+    encryptedUrl: bytea("encrypted_url").notNull(),
+    urlIv: bytea("url_iv").notNull(),
+    urlAuthTag: bytea("url_auth_tag").notNull(),
+    urlHint: text("url_hint").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("notify_chat_hooks_owner_key").on(table.ownerUserId)],
+);
+
+/** The bearer tokens an identity provider pushes SCIM changes with (services/scim.ts); hashed. */
+export const scimTokens = pgTable(
+  "scim_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    prefix: text("prefix").notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [uniqueIndex("scim_tokens_hash_key").on(table.tokenHash)],
+);
+
+/** An account as SCIM provisioned it: its SCIM `id` is the user's id. */
+export const scimUsers = pgTable(
+  "scim_users",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    externalId: text("external_id"),
+    userName: text("user_name").notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("scim_users_user_name_key").on(sql`lower(${table.userName})`)],
+);
+
+/** A group SCIM pushed; its members' groups are its display name (services/scim.ts). */
+export const scimGroups = pgTable("scim_groups", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  displayName: text("display_name").notNull(),
+  externalId: text("external_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const scimGroupMembers = pgTable(
+  "scim_group_members",
+  {
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => scimGroups.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.groupId, table.userId] }),
+    index("scim_group_members_user_idx").on(table.userId),
+  ],
+);
+
+// ── Run credentials ─────────────────────────────────────────────────────────
+//
+// Which credentials each run was given (services/run-credentials.ts), so an
+// admin can list the work a leaked token or key touched. Identities only:
+// the kind, scope, name, the stored row's id, the host, and a keyed
+// fingerprint. Never a value. No foreign keys: the record outlives the run,
+// the secret and the person it names, which is when it is needed.
+export const runCredentials = pgTable(
+  "run_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // task | job-run | review | agent-turn | session
+    runKind: text("run_kind").notNull(),
+    runId: uuid("run_id").notNull(),
+    workspaceId: uuid("workspace_id"),
+    // Whose work it was (null for the organization's).
+    userId: uuid("user_id"),
+    repoUrl: text("repo_url"),
+    // git-token | model-key | secret | github-app | model-provider
+    kind: text("kind").notNull(),
+    // personal | workspace | deployment | repo | environment
+    scope: text("scope").notNull(),
+    name: text("name").notNull(),
+    // The stored row: a secret's, an agent credential's or a model provider's id.
+    credentialId: uuid("credential_id"),
+    host: text("host"),
+    // HMAC-SHA-256 of the value under a key derived from OPTIO_ENCRYPTION_KEY, 16 hex.
+    fingerprint: text("fingerprint"),
+    usedAt: timestamp("used_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("run_credentials_fingerprint_idx").on(t.fingerprint),
+    index("run_credentials_credential_id_idx").on(t.credentialId),
+    index("run_credentials_name_idx").on(t.name),
+    index("run_credentials_used_at_idx").on(t.usedAt.desc()),
+    index("run_credentials_run_idx").on(t.runKind, t.runId),
+  ],
+);
+
+/**
+ * The ticket round trip (services/ticket-writeback.ts, docs/ticket-round-trip.md) —
+ * what Optio wrote, or still has to write, on the ticket a piece of work came
+ * from, one row per event (`dedupe_key`), and the comments it took as
+ * follow-ups. `comment_id` is a comment Optio posted and `link_id` the link it
+ * keeps as a comment or attachment (never read back as instructions).
+ */
+export const ticketWritebacks = pgTable(
+  "ticket_writebacks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dedupeKey: text("dedupe_key").notNull(),
+    taskId: uuid("task_id").references(() => workRuns.id, { onDelete: "cascade" }),
+    providerId: uuid("provider_id").references(() => ticketProviders.id, {
+      onDelete: "set null",
+    }),
+    ticketSource: text("ticket_source").notNull(),
+    ticketExternalId: text("ticket_external_id").notNull(),
+    event: text("event").notNull(),
+    status: text("status")
+      .$type<"pending" | "sending" | "done" | "failed" | "skipped">()
+      .notNull()
+      .default("pending"),
+    doneSteps: jsonb("done_steps").$type<string[]>().notNull().default([]),
+    commentId: text("comment_id"),
+    /** The link kept as a comment or an attachment (1797223006_ticket_round_trip.sql). */
+    linkId: text("link_id"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("ticket_writebacks_dedupe_key").on(table.dedupeKey),
+    index("ticket_writebacks_task_idx").on(table.taskId),
+    index("ticket_writebacks_ticket_idx").on(table.ticketSource, table.ticketExternalId),
+    index("ticket_writebacks_open_idx")
+      .on(table.providerId, table.createdAt)
+      .where(sql`${table.status} IN ('pending', 'sending', 'failed')`),
   ],
 );

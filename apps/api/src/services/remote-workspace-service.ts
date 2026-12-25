@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@optio/shared";
 import { remoteWorkspacesEnabled } from "./remote-workspace-policy.js";
 /**
  * Remote workspaces (docs/remote-workspaces.md): Optio starts a piece of work
@@ -374,7 +375,7 @@ function editableColumns(
 ): Partial<typeof remoteWorkspaceConnections.$inferInsert> {
   const out: Partial<typeof remoteWorkspaceConnections.$inferInsert> = {};
   if (input.name !== undefined) out.name = input.name.trim();
-  if (input.url !== undefined) out.url = input.url.trim().replace(/\/+$/, "");
+  if (input.url !== undefined) out.url = stripTrailingSlashes(input.url.trim());
   if (input.caPem !== undefined) out.caPem = input.caPem?.trim() || null;
   if (input.insecureSkipVerify !== undefined) out.insecureSkipVerify = input.insecureSkipVerify;
   if (input.organizationId !== undefined) out.organizationId = input.organizationId || null;
@@ -439,7 +440,7 @@ export async function createConnection(
         id,
         provider,
         name: input.name.trim(),
-        url: input.url.trim().replace(/\/+$/, ""),
+        url: stripTrailingSlashes(input.url.trim()),
         workspaceId: actor.workspaceId,
         createdBy: actor.userId,
         ...owner,
@@ -619,9 +620,9 @@ export function workspaceNameFor(
   const slug = (workName ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/^-|-$/g, "")
     .slice(0, 32 - "optio--".length - suffix.length)
-    .replace(/-+$/g, "");
+    .replace(/-$/, "");
   return slug ? `optio-${slug}-${suffix}` : `optio-${suffix}`;
 }
 
@@ -635,7 +636,7 @@ export interface RemoteWorkspaceStarted {
 
 /** The checkout, as an absolute path in the workspace (refused otherwise). */
 function checkoutPath(dir: string): string {
-  const path = dir.replace(/\/+$/, "");
+  const path = stripTrailingSlashes(dir);
   if (!path.startsWith("/") || path.split("/").includes("..")) {
     throw new RemoteWorkspaceError(`${path} isn't an absolute path in the workspace`);
   }

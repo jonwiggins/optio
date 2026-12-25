@@ -113,6 +113,19 @@ function CopyField({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** Who the saved Google settings let in, in a line. */
+function whoMaySignIn(google: SignInProviderView): string {
+  const accounts = google.allowedEmailCount ?? 0;
+  const allowed = [
+    ...google.allowedDomains,
+    ...(accounts > 0 ? [`${accounts} named account${accounts === 1 ? "" : "s"}`] : []),
+  ];
+  if (allowed.length > 0) return `Only ${allowed.join(", ")}`;
+  return google.enabled
+    ? "Anyone with a Google account"
+    : "The organization's Google Workspace sign-in";
+}
+
 /** The Google form: client, allowed domains, and — while bootstrapping — the organization. */
 function GoogleForm({
   provider,
@@ -130,21 +143,46 @@ function GoogleForm({
   const [clientId, setClientId] = useState(provider.clientId ?? "");
   const [clientSecret, setClientSecret] = useState("");
   const [domains, setDomains] = useState(provider.allowedDomains.join(", "));
-  const [restrict, setRestrict] = useState(provider.allowedDomains.length > 0 || config.bootstrap);
+  const { user } = useCurrentUser();
+  const [emails, setEmails] = useState((provider.allowedEmails ?? []).join(", "));
+  const [byDomain, setByDomain] = useState(provider.allowedDomains.length > 0 || config.bootstrap);
+  const [byEmail, setByEmail] = useState((provider.allowedEmailCount ?? 0) > 0);
+  const savedAccounts = provider.allowedEmailCount ?? 0;
+  const anyone = !byDomain && !byEmail;
   const [organizationName, setOrganizationName] = useState("");
   const [saving, setSaving] = useState(false);
   const bootstrap = config.bootstrap;
   const needsSecret = !provider.hasClientSecret || provider.source !== "database";
 
   const save = async (thenSignIn: boolean) => {
-    const allowedDomains = restrict ? parseDomains(domains) : [];
-    if (restrict && allowedDomains.length === 0) {
-      toast.error("Add at least one domain, or allow anyone with a Google account");
+    const allowedDomains = byDomain ? parseDomains(domains) : [];
+    // The addresses aren't shown before the setup token is checked: leave them
+    // as they are unless new ones were typed.
+    const keepHidden = byEmail && !emails.trim() && !provider.allowedEmails && savedAccounts > 0;
+    const allowedEmails = keepHidden ? undefined : byEmail ? parseDomains(emails) : [];
+    if (byDomain && allowedDomains.length === 0) {
+      toast.error("Add at least one domain, or untick it");
+      return;
+    }
+    if (byEmail && allowedEmails?.length === 0) {
+      toast.error("Add at least one account, or untick it");
       return;
     }
     if (bootstrap && !setupToken.trim()) {
       toast.error("The setup token is required while nobody can sign in yet");
       return;
+    }
+    if (allowedEmails && allowedEmails.length > 0) {
+      const mine = user?.email?.toLowerCase();
+      const domainOk = !!mine && allowedDomains.includes(mine.split("@")[1]);
+      if (bootstrap && allowedDomains.length === 0) {
+        const who = allowedEmails.join(", ");
+        const ask = `Only ${who} will be able to sign in. A typo here locks everyone out. Is it right?`;
+        if (!confirm(ask)) return;
+      } else if (mine && !allowedEmails.includes(mine) && !domainOk) {
+        const ask = `Your own account (${mine}) isn't on this list, so you couldn't sign in with Google again. Save anyway?`;
+        if (!confirm(ask)) return;
+      }
     }
     setSaving(true);
     try {
@@ -154,6 +192,7 @@ function GoogleForm({
           clientId: clientId.trim(),
           ...(clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
           allowedDomains,
+          ...(allowedEmails ? { allowedEmails } : {}),
           enabled: true,
           ...(bootstrap && organizationName.trim()
             ? { organizationName: organizationName.trim() }
@@ -221,18 +260,17 @@ function GoogleForm({
         <legend className={LABEL}>Who may sign in</legend>
         <label className="flex items-start gap-2 text-sm">
           <input
-            type="radio"
-            name="restrict"
-            checked={restrict}
-            onChange={() => setRestrict(true)}
+            type="checkbox"
+            checked={byDomain}
+            onChange={(e) => setByDomain(e.target.checked)}
             className="mt-1"
           />
           <span>
-            Only people from these Google Workspace domains
+            People from these Google Workspace domains
             <input
               value={domains}
               onChange={(e) => setDomains(e.target.value)}
-              disabled={!restrict}
+              disabled={!byDomain}
               placeholder="acme.com, acme.io"
               className={INPUT + " mt-1.5"}
             />
@@ -242,20 +280,36 @@ function GoogleForm({
             </span>
           </span>
         </label>
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-start gap-2 text-sm">
           <input
-            type="radio"
-            name="restrict"
-            checked={!restrict}
-            onChange={() => setRestrict(false)}
+            type="checkbox"
+            checked={byEmail}
+            onChange={(e) => {
+              setByEmail(e.target.checked);
+              if (e.target.checked && !emails.trim() && !bootstrap) setEmails(user?.email ?? "");
+            }}
+            className="mt-1"
           />
-          Anyone with a Google account
-          {!restrict && (
-            <span className="text-[11px] text-warning">
-              — every Google user can create an account here
+          <span>
+            These Google accounts
+            <input
+              value={emails}
+              onChange={(e) => setEmails(e.target.value)}
+              disabled={!byEmail}
+              placeholder="you@gmail.com, someone@acme.com"
+              className={INPUT + " mt-1.5"}
+            />
+            <span className={HELP + " block"}>
+              Any Google account, personal ones included, by its verified email. Google's own
+              test-user list doesn't limit who can sign in to Optio.
             </span>
-          )}
+          </span>
         </label>
+        {anyone && (
+          <p className="text-[11px] text-warning">
+            With neither ticked, anyone with a Google account can create an account here.
+          </p>
+        )}
       </fieldset>
 
       {bootstrap && (
@@ -572,13 +626,7 @@ export function SignInSetupForm({
             </span>
             <div className="min-w-0">
               <p className="text-sm font-medium">Google</p>
-              <p className="text-[11px] text-text-muted">
-                {google.allowedDomains.length > 0
-                  ? `Only ${google.allowedDomains.join(", ")}`
-                  : google.enabled
-                    ? "Anyone with a Google account"
-                    : "The organization's Google Workspace sign-in"}
-              </p>
+              <p className="text-[11px] text-text-muted">{whoMaySignIn(google)}</p>
             </div>
           </div>
           <Status p={google} />

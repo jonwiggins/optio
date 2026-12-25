@@ -143,6 +143,7 @@ describe("deployment workspace-creation policy", () => {
           max: 36_500,
         },
         deploymentAdminsAllWorkspaces: { value: false, environment: false, source: "environment" },
+        mergeConfirmation: { value: false, environment: false, source: "environment" },
         canEdit: false,
         mayCreateWorkspace: true,
       });

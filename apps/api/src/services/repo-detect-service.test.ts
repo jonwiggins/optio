@@ -120,6 +120,51 @@ describe("repo-detect-service", () => {
     expect(result.testCommand).toBe("dart test");
   });
 
+  it.each(["Optio.sln", "Optio.slnx", "Optio.csproj", "Optio.fsproj", "global.json"])(
+    "detects dotnet project from %s",
+    async (name) => {
+      mockPlatform.listRepoContents.mockResolvedValue([{ name, type: "file" }]);
+
+      const result = await detectRepoConfig("https://github.com/owner/repo");
+      expect(result.imagePreset).toBe("dotnet");
+      expect(result.languages).toEqual(["dotnet"]);
+      expect(result.testCommand).toBe("dotnet test");
+    },
+  );
+
+  it("does not take a file that only starts like a project file for dotnet", async () => {
+    mockPlatform.listRepoContents.mockResolvedValue([
+      { name: "Optio.csproj.user", type: "file" },
+      { name: "Optio.sln.DotSettings", type: "file" },
+    ]);
+
+    const result = await detectRepoConfig("https://github.com/owner/repo");
+    expect(result).toEqual({ imagePreset: "base", languages: [] });
+  });
+
+  it("uses the dotnet preset and test command for dotnet with package.json", async () => {
+    mockPlatform.listRepoContents.mockResolvedValue([
+      { name: "package.json", type: "file" },
+      { name: "Optio.slnx", type: "file" },
+    ]);
+
+    const result = await detectRepoConfig("https://github.com/owner/repo");
+    expect(result.imagePreset).toBe("dotnet");
+    expect(result.languages).toEqual(["dotnet", "node"]);
+    expect(result.testCommand).toBe("dotnet test");
+  });
+
+  it("uses full preset for dotnet with another language than node", async () => {
+    mockPlatform.listRepoContents.mockResolvedValue([
+      { name: "Optio.sln", type: "file" },
+      { name: "go.mod", type: "file" },
+    ]);
+
+    const result = await detectRepoConfig("https://github.com/owner/repo");
+    expect(result.imagePreset).toBe("full");
+    expect(result.languages).toEqual(["dotnet", "go"]);
+  });
+
   it("uses full preset for multi-language projects", async () => {
     mockPlatform.listRepoContents.mockResolvedValue([
       { name: "package.json", type: "file" },

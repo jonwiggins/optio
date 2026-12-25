@@ -22,9 +22,10 @@ import {
   cleanupOrphanedRepoTasks,
 } from "../services/zombie-cleanup-service.js";
 import { getRuntime } from "../services/container-service.js";
-import { TaskState, parseIntEnv, describeError, shellQuote } from "@optio/shared";
+import { TaskState, assessStall, parseIntEnv, describeError, shellQuote } from "@optio/shared";
 import { RUN_ALIVE_HELPER } from "@optio/container-runtime";
 import * as taskService from "../services/task-service.js";
+import { stallQuietWorkLimitMs } from "../services/stall-settings.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { cleanupExpiredSessions } from "../services/session-service.js";
 import { publishEvent } from "../services/event-bus.js";
@@ -391,7 +392,10 @@ export async function sweepPods(): Promise<void> {
   }
 
   // ── Soft stall detection ──────────────────────────────────────────────
-  // Flag running tasks that have been silent beyond their threshold.
+  // Flag running tasks that have been silent beyond their threshold, unless
+  // their processes are working through the silence (`assessStall`: the
+  // rule the reconciler fails a run by, so the flag never says "stalled"
+  // about a run the reconciler considers healthy).
   // This does NOT fail/retry the task — it's an observable warning only.
   try {
     // Local runs report activity on their terminal, not the pod task row.
@@ -402,6 +406,7 @@ export async function sweepPods(): Promise<void> {
         repoUrl: tasks.repoUrl,
         workspaceId: tasks.workspaceId,
         lastActivityAt: tasks.lastActivityAt,
+        lastProgressAt: tasks.lastProgressAt,
         activitySubstate: tasks.activitySubstate,
       })
       .from(tasks)
@@ -409,15 +414,12 @@ export async function sweepPods(): Promise<void> {
         sql`${tasks.runTarget} = 'cluster'
             AND ${tasks.state} = 'running' AND ${tasks.lastActivityAt} IS NOT NULL`,
       );
+    const quietWorkLimitMs = stallQuietWorkLimitMs();
 
     // Cache repo configs to avoid repeated queries
     const repoConfigCache = new Map<string, typeof repos.$inferSelect | null>();
 
     for (const task of runningTasks) {
-      const now = Date.now();
-      const lastActivity = new Date(task.lastActivityAt!).getTime();
-      const silentForMs = now - lastActivity;
-
       // Get per-repo threshold
       let repoConfig = repoConfigCache.get(task.repoUrl);
       if (repoConfig === undefined) {
@@ -426,8 +428,10 @@ export async function sweepPods(): Promise<void> {
         repoConfigCache.set(task.repoUrl, repoConfig);
       }
       const threshold = taskService.getStallThresholdForRepo(repoConfig);
+      const stall = assessStall(task, new Date(), { thresholdMs: threshold, quietWorkLimitMs });
+      const silentForMs = stall.silentForMs;
 
-      if (silentForMs >= threshold && task.activitySubstate !== "stalled") {
+      if (stall.isStale && task.activitySubstate !== "stalled") {
         // Mark as stalled
         await db.update(tasks).set({ activitySubstate: "stalled" }).where(eq(tasks.id, task.id));
 
@@ -444,9 +448,10 @@ export async function sweepPods(): Promise<void> {
         });
 
         logger.info({ taskId: task.id, silentForMs, threshold }, "Task flagged as stalled (soft)");
-      } else if (silentForMs < threshold && task.activitySubstate === "stalled") {
+      } else if (!stall.isStale && task.activitySubstate === "stalled") {
         // Recovered — activity flush in task-worker already handles this,
-        // but catch edge cases here too
+        // but catch edge cases here too (and a silent run whose processes
+        // were found working after it was flagged)
         await db.update(tasks).set({ activitySubstate: "recovered" }).where(eq(tasks.id, task.id));
 
         await publishEvent({
@@ -476,6 +481,13 @@ export async function sweepPods(): Promise<void> {
   // Until then, this loop owns stall recovery for tasks whose updatedAt
   // hasn't moved in OPTIO_STALE_TASK_MS — the reconciler's heartbeat-based
   // decideRunning stall handler is a safety net, not a replacement.
+  //
+  // A running task under a live attachment lease is not this loop's: a
+  // worker streams it, so its silence is the reconciler's to judge, by the
+  // run's own stall threshold and what its processes are doing. Judged here
+  // too, a repo's threshold above OPTIO_STALE_TASK_MS was never honored. The
+  // same goes for a started run whose lease lapsed or was given up recently
+  // (an API restart): the attach sweep has it streamed again within seconds.
   const STALE_TASK_MS = parseIntEnv("OPTIO_STALE_TASK_MS", 600000); // 10 min
   const staleTasks = await db
     .select()
@@ -483,7 +495,12 @@ export async function sweepPods(): Promise<void> {
     .where(
       sql`${tasks.runTarget} = 'cluster'
               AND ${tasks.state} IN ('running', 'provisioning')
-              AND ${tasks.updatedAt} < NOW() - INTERVAL '1 millisecond' * ${STALE_TASK_MS}`,
+              AND ${tasks.updatedAt} < NOW() - INTERVAL '1 millisecond' * ${STALE_TASK_MS}
+              AND NOT (${tasks.state} = 'running' AND COALESCE(
+                ${tasks.attachLeaseUntil} > NOW()
+                OR (${tasks.execState} = 'started'
+                    AND ${tasks.attachLeaseUntil} > NOW() - INTERVAL '1 millisecond' * ${STALE_TASK_MS}),
+                false))`,
     );
 
   for (const task of staleTasks) {

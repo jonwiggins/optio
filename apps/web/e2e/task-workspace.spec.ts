@@ -77,11 +77,15 @@ test("task and Local URLs share live session controls and complete task context 
       await expect(
         workspace.locator("header").first().getByText("Running", { exact: true }),
       ).toBeVisible();
+      await expect(
+        workspace.getByRole("button", { name: "Switch work", exact: true }),
+      ).toBeVisible();
       await expect(workspace.getByText("Agent looks stuck", { exact: false })).toHaveCount(0);
       await expect(workspace.getByPlaceholder("Agent is running...")).toHaveCount(0);
       await expect(
         workspace.getByRole("button", { name: "Open terminal here", exact: true }),
       ).toBeVisible();
+      await workspace.getByRole("button", { name: "Split", exact: true }).click();
       await workspace.getByText("Read task instructions", { exact: true }).click();
       await expect(workspace.getByText(run.task.prompt, { exact: true })).toBeVisible();
       await workspace.getByRole("button", { name: "Pipeline", exact: true }).click();
@@ -180,7 +184,10 @@ test("real Local failures remain visible and old session links keep their origin
     await expect(
       workspace.locator("header").first().getByText("Failed", { exact: true }),
     ).toBeVisible();
+    await expect(workspace.getByText(/See Details for the error/)).toBeVisible();
+    await workspace.getByRole("button", { name: "Details", exact: true }).click();
     await expect(workspace.getByText("Suggested fix", { exact: true })).toBeVisible();
+    await workspace.getByRole("button", { name: "Session", exact: true }).click();
     await workspace.getByRole("button", { name: "Retry", exact: true }).click();
     await expect.poll(async () => (await run.getTask()).state).toBe("running");
     const currentId = (await run.getTask()).localTerminalId;
@@ -271,6 +278,7 @@ test("PR follow-up is presented as attention, while an unavailable task still le
       ).toBeVisible();
       await expect(workspace.getByText("Task failed", { exact: true })).toHaveCount(0);
       await expect(workspace.getByText("Suggested fix", { exact: true })).toHaveCount(0);
+      await workspace.getByRole("button", { name: "Split", exact: true }).click();
       await expect(
         workspace
           .getByRole("region", { name: "Details", exact: true })
@@ -384,6 +392,7 @@ test("Local task Overview requests CI for the task's primary PR across terminal 
     for (const path of [`/work/${run.task.id}`, `/local/${run.terminalId}`]) {
       await page.goto(path);
       const workspace = page.getByTestId("task-workspace");
+      await workspace.getByRole("button", { name: "Split", exact: true }).click();
       await workspace.getByRole("button", { name: "Overview", exact: true }).click();
       await workspace.getByRole("button", { name: "CI: passing", exact: true }).click();
       const panel = page.getByRole("dialog", { name: "CI checks" });

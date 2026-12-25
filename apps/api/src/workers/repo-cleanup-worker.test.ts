@@ -100,7 +100,9 @@ vi.mock("../db/schema.js", () => ({
     retryCount: "tasks.retryCount",
     maxRetries: "tasks.maxRetries",
     lastActivityAt: "tasks.lastActivityAt",
+    lastProgressAt: "tasks.lastProgressAt",
     activitySubstate: "tasks.activitySubstate",
+    attachLeaseUntil: "tasks.attachLeaseUntil",
     workspaceId: "tasks.workspaceId",
   },
   taskEvents: {
@@ -1271,6 +1273,84 @@ describe("repo-cleanup-worker", () => {
       // Should NOT have published stall event
       expect(mockPublishEvent).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: "task:stalled" }),
+      );
+    });
+
+    it("does NOT flag a silent task whose processes are working (issue #1014)", async () => {
+      const quietWork = {
+        id: "task-typechecking",
+        repoUrl: "https://github.com/test/repo",
+        workspaceId: null,
+        lastActivityAt: new Date(Date.now() - 572_000),
+        lastProgressAt: new Date(Date.now() - 20_000),
+        activitySubstate: "active",
+      };
+
+      selectResults = [
+        [quietWork], // running tasks
+        [], // repo config
+        [], // stale tasks
+      ];
+
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockGetStallThreshold.mockReturnValue(300_000);
+
+      await processorFn();
+
+      expect(mockPublishEvent).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "task:stalled" }),
+      );
+    });
+
+    it("un-flags a stalled task once its processes are found working", async () => {
+      const recovered = {
+        id: "task-found-working",
+        repoUrl: "https://github.com/test/repo",
+        workspaceId: null,
+        lastActivityAt: new Date(Date.now() - 572_000),
+        lastProgressAt: new Date(Date.now() - 20_000),
+        activitySubstate: "stalled",
+      };
+
+      selectResults = [
+        [recovered], // running tasks
+        [], // repo config
+        [], // stale tasks
+      ];
+
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockGetStallThreshold.mockReturnValue(300_000);
+
+      await processorFn();
+
+      expect(mockPublishEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "task:recovered", taskId: "task-found-working" }),
+      );
+    });
+
+    it("flags a task whose processes stopped working a threshold ago", async () => {
+      const stopped = {
+        id: "task-work-stopped",
+        repoUrl: "https://github.com/test/repo",
+        workspaceId: null,
+        lastActivityAt: new Date(Date.now() - 900_000),
+        lastProgressAt: new Date(Date.now() - 310_000),
+        activitySubstate: "active",
+      };
+
+      selectResults = [
+        [stopped], // running tasks
+        [], // repo config
+        [], // stale tasks
+      ];
+
+      mockRtStatus.mockResolvedValue({ state: "running" });
+      mockGetStallThreshold.mockReturnValue(300_000);
+
+      await processorFn();
+
+      expect(mockPublishEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "task:stalled", taskId: "task-work-stopped" }),
       );
     });
 

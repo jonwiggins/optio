@@ -11,8 +11,12 @@ import { resolveProviderConfig } from "../sign-in-config-service.js";
 export class GoogleOAuthProvider implements OAuthProvider {
   name = "google";
 
-  private config: { clientId: string; clientSecret: string; allowedDomains: string[] } | null =
-    null;
+  private config: {
+    clientId: string;
+    clientSecret: string;
+    allowedDomains: string[];
+    allowedEmails?: string[];
+  } | null = null;
 
   private async load() {
     const resolved = await resolveProviderConfig("google");
@@ -21,6 +25,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
           clientId: resolved.clientId,
           clientSecret: resolved.clientSecret,
           allowedDomains: resolved.allowedDomains,
+          allowedEmails: resolved.allowedEmails,
         }
       : {
           clientId: process.env.GOOGLE_OAUTH_CLIENT_ID ?? "",
@@ -38,6 +43,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
     const cfg = this.config ?? {
       clientId: process.env.GOOGLE_OAUTH_CLIENT_ID ?? "",
       allowedDomains: [] as string[],
+      allowedEmails: undefined,
     };
     const params = new URLSearchParams({
       client_id: cfg.clientId,
@@ -49,8 +55,10 @@ export class GoogleOAuthProvider implements OAuthProvider {
       prompt: "consent",
     });
     // A hint to Google's account chooser only; the callback enforces the
-    // domains (`domainDecision`) from what Google actually returns.
-    if (cfg.allowedDomains.length === 1) params.set("hd", cfg.allowedDomains[0]);
+    // rule (`accessDecision`) from what Google actually returns. Not sent when
+    // accounts are named too: it would steer them away from their own.
+    if (cfg.allowedDomains.length === 1 && !cfg.allowedEmails?.length)
+      params.set("hd", cfg.allowedDomains[0]);
     return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
   }
 

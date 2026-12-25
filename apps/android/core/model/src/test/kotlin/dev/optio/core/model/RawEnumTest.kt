@@ -52,7 +52,7 @@ class RawEnumTest {
         assertEquals(ContainerSpec.ImagePullPolicy.IF_NOT_PRESENT, ContainerSpec.ImagePullPolicy.fromRaw("IfNotPresent"))
         // `keyof typeof PRESET_IMAGES`, sorted like gen-swift.
         assertEquals(
-            listOf("base", "dart", "dind", "full", "go", "node", "python", "ruby", "rust"),
+            listOf("base", "dart", "dind", "dotnet", "full", "go", "node", "python", "ruby", "rust"),
             PresetImageId.allCases.map { it.raw },
         )
         assertEquals(PersistentAgentPodLifecycle.ALWAYS_ON, PersistentAgentPodLifecycle.fromRaw("always-on"))

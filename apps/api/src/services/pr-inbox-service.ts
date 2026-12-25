@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@optio/shared";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import {
   comparePrInboxItems,
@@ -476,14 +477,14 @@ async function findPrFacts(
     })
     .from(repos)
     .where(workspaceId ? eq(repos.workspaceId, workspaceId) : undefined);
-  const target = prUrl.replace(/\/+$/, "").toLowerCase();
+  const target = stripTrailingSlashes(prUrl).toLowerCase();
   for (const repo of repoRows) {
     const prefix = normalizeRepoUrl(repo.repoUrl)
       .replace(/\.git$/, "")
       .toLowerCase();
     if (!target.startsWith(`${prefix}/`)) continue;
     const facts = await repoFacts(repo, workspaceId, true);
-    const hit = facts.find((f) => f.url.replace(/\/+$/, "").toLowerCase() === target);
+    const hit = facts.find((f) => stripTrailingSlashes(f.url).toLowerCase() === target);
     if (hit) return { facts: hit, repo };
   }
   return null;

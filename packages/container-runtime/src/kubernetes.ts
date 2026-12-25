@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from "@optio/shared";
 import {
   KubeConfig,
   CoreV1Api,
@@ -36,6 +37,8 @@ import type {
   RunAttachInput,
   RunAttachment,
   RunKillInput,
+  RunProbe,
+  RunProbeInput,
   RunStartInput,
   RunStartResult,
   RunStdinInput,
@@ -299,6 +302,8 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
     if (spec.tolerations && spec.tolerations.length > 0) {
       podSpec.tolerations = spec.tolerations as V1PodSpec["tolerations"];
     }
+    // A sandboxed runtime such as gVisor or Kata (docs/agent-policy.md).
+    if (spec.runtimeClassName) podSpec.runtimeClassName = spec.runtimeClassName;
     // Workload identity (GKE / EKS IRSA). The token itself is never mounted.
     if (spec.serviceAccountName) {
       podSpec.serviceAccountName = spec.serviceAccountName;
@@ -527,6 +532,10 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
     return execRunProtocol.killRun(this, handle, input);
   }
 
+  probeRun(handle: ContainerHandle, input: RunProbeInput): Promise<RunProbe | null> {
+    return execRunProtocol.probeRun(this, handle, input);
+  }
+
   async destroy(handle: ContainerHandle): Promise<void> {
     try {
       await this.coreApi.deleteNamespacedPod({
@@ -577,7 +586,7 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
    * Throws if the path is not under any allowed prefix.
    */
   private validateHostPath(path: string): void {
-    const normalizedPath = path.replace(/\/+$/, "");
+    const normalizedPath = stripTrailingSlashes(path);
     const allowed = ALLOWED_HOST_PATH_PREFIXES.some(
       (prefix) => normalizedPath === prefix || normalizedPath.startsWith(prefix + "/"),
     );

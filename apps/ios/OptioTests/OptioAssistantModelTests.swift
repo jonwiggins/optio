@@ -228,6 +228,21 @@ final class OptioAssistantModelTests: XCTestCase {
         XCTAssertEqual(model.rows.count, 1)
     }
 
+    func testQueueAcknowledgementRemovesOnlyTheSubmittedPartOfTheDraft() throws {
+        let model = loadedModel()
+        model.handle(.json(["type": "status", "status": "thinking"]))
+        model.draft = "  First\n"
+        let id = try XCTUnwrap(model.prepareSend()?["requestId"] as? String)
+        model.draft += "Second "
+        model.handle(.json(["type": "queue", "messages": [["requestId": id, "content": "First"]]]))
+        XCTAssertEqual(model.draft, "Second ")
+
+        let next = try XCTUnwrap(model.prepareSend()?["requestId"] as? String)
+        model.draft = "Secondly"
+        model.handle(.json(["type": "user_message", "requestId": next, "content": "Second"]))
+        XCTAssertEqual(model.draft, "Secondly")
+    }
+
     func testQueueRejectionPreservesDraftAndReconnectSnapshotReplacesQueue() throws {
         let model = loadedModel()
         model.handle(.json(["type": "status", "status": "waiting_for_approval"]))

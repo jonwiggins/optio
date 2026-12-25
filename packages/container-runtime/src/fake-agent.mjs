@@ -93,11 +93,38 @@ export function processStartToken() {
   }
 }
 
+// What a probe of this run reads (fake.ts `probeRun`): the CPU time this
+// process has used so far, in microseconds, and when that was. Written
+// before the pid file, so a reading never pairs this pid with the previous
+// attempt's account.
+function writeCpu() {
+  const { user, system } = process.cpuUsage();
+  try {
+    writeFileSync(join(runDir, "cpu.tmp"), `${user + system} ${Date.now()}\n`);
+    renameSync(join(runDir, "cpu.tmp"), join(runDir, "cpu"));
+  } catch {
+    // The run directory was moved aside by a newer attempt: nobody reads this one.
+  }
+}
+writeCpu();
+setInterval(writeCpu, 200).unref();
+
 // Only now — handlers in place — does the parent get to know us.
 writeFileSync(join(runDir, `${FILES.pid}.tmp`), `${process.pid} ${processStartToken()}\n`);
 renameSync(join(runDir, `${FILES.pid}.tmp`), join(runDir, FILES.pid));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Works for `ms` without printing: spins in short slices, so a signal still lands at once. */
+async function busy(ms, betweenSlices) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    const slice = Math.min(until, Date.now() + 40);
+    while (Date.now() < slice);
+    betweenSlices();
+    await sleep(1);
+  }
+}
 
 // ── stdin: new complete lines of stdin.ndjson since the last read ──────────
 
@@ -213,6 +240,8 @@ async function playAgent() {
       await sleep(100);
     }
   }
+
+  if (plan.busyMs > 0) await busy(plan.busyMs, () => consumeStdin(readStdinLines()));
 
   if (plan.sleepMs > 0) {
     const until = Date.now() + plan.sleepMs;

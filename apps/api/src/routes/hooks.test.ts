@@ -4,6 +4,8 @@ import type { FastifyInstance } from "fastify";
 import { triggerSecretDigest } from "../utils/webhook-signature.js";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
+const pylonVerifier = await triggerSecretDigest("pylon-shared");
+
 // ─── Mocks ───
 
 const mockGetWebhookTriggerByPath = vi.fn();
@@ -474,7 +476,7 @@ describe("POST /api/hooks/pylon/:triggerId", () => {
     targetType: "job",
     targetId: "wf-1",
     type: "pylon",
-    config: { secret: triggerSecretDigest("pylon-shared"), events: ["issue.created"] },
+    config: { secret: pylonVerifier, events: ["issue.created"] },
     paramMapping: null,
     enabled: true,
     createdAt: new Date(),
@@ -583,7 +585,7 @@ describe("POST /api/hooks/pylon/:triggerId", () => {
   it("fires any kind for a trigger with no events filter, with the whole payload", async () => {
     mockGetTrigger.mockResolvedValue({
       ...PYLON_TRIGGER,
-      config: { secret: triggerSecretDigest("pylon-shared") },
+      config: { secret: pylonVerifier },
     });
     const res = await post({ "x-optio-secret": "pylon-shared" }, { hello: "world" });
     expect(res.statusCode).toBe(202);

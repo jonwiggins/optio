@@ -51,9 +51,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   missing_params: "Missing authorization parameters.",
   domain_not_allowed:
     "That account isn't from an organization allowed to sign in here. Use your work account.",
+  email_not_allowed:
+    "That account isn't on this Optio's list of people who may sign in. Try another account, or ask an administrator to add you.",
   unverified_email:
-    "Your email address isn't verified with the sign-in provider, so it can't be checked against the allowed domains.",
+    "Your email address isn't verified with the sign-in provider, so it can't be checked against who may sign in.",
   provider_error: "The sign-in provider refused the request. Please try again.",
+  group_not_allowed: "Your account isn't in a group allowed to use Optio",
+  // A disabled account (docs/directory-sync.md).
+  account_disabled:
+    "Your Optio account is disabled. Ask an Optio administrator if you should still have access.",
   auth_failed:
     "Sign-in failed. Please try again; if it keeps failing, ask your administrator to test the sign-in settings.",
 };

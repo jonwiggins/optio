@@ -10,6 +10,8 @@ export type {
   RunExit,
   RunStdinInput,
   RunKillInput,
+  RunProbeInput,
+  RunProbe,
 } from "./types.js";
 export {
   RUN_STARTED_MARKER,

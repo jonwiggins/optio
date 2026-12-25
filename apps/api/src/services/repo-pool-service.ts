@@ -40,7 +40,7 @@ import {
   PROXIED_SECRET_ENV_VARS,
   type SecretProxySecrets,
 } from "./envoy-sidecar.js";
-import { DEFAULT_STALL_THRESHOLD_MS, parseIntEnv } from "@optio/shared";
+import { assessStall, parseIntEnv, type StallLimits } from "@optio/shared";
 import { withSpan } from "../telemetry/spans.js";
 import {
   buildEnvExports,
@@ -57,6 +57,7 @@ import {
   type trustedWorktreeSetup,
 } from "./task-worktree-setup.js";
 import { restrictedAgentNetworkPolicy } from "../utils/agent-network-policy.js";
+import { agentEgressAllowlistOn } from "../utils/agent-policy-env.js";
 import { resolveSecretsForSetup, workspaceRestrictsPodSecrets } from "./secret-service.js";
 
 /** The run env a repo pod starts with: git sign-in and the repo's setup. */
@@ -995,6 +996,15 @@ function taskSetupLines(
     `flock 9`,
     `echo "[optio] Repo lock acquired"`,
     `cd /workspace/repo`,
+    // The fetch below is the run's first git network operation. A freshly
+    // cloned checkout carries no [credential] section and the exec user's
+    // (root's) global config has none either — repo init registers the
+    // helper for the agent user only. Configure the helper before the
+    // fetch, or the first task on a new pod dies at the username prompt.
+    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
+    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
+    `  echo "[optio] Credential helper configured before fetch"`,
+    `fi`,
     `git fetch origin`,
     `git checkout ${shellQuote(branch)} 2>/dev/null || true`,
     `git reset --hard ${shellQuote(`origin/${branch}`)}`,
@@ -1013,11 +1023,8 @@ function taskSetupLines(
       (file) => `rm -rf -- ${shellQuote(`/workspace/tasks/${taskId}/${file}`)}`,
     ),
     ...worktreeInstallLines(branch, opts.worktreeSetup),
-    // Configure git at worktree scope so concurrent tasks don't interfere
-    `if [ -n "\${OPTIO_GIT_CREDENTIAL_URL:-}" ] && [ -f /usr/local/bin/optio-git-credential ]; then`,
-    `  git config --local credential.helper '/usr/local/bin/optio-git-credential'`,
-    `  echo "[optio] Worktree credential helper configured"`,
-    `fi`,
+    // Git identity for the run's commits; the credential helper is already
+    // in the common config from before the fetch, so worktrees see it too.
     `git config --local user.name "${gitBotIdentity().name}"`,
     `git config --local user.email "${gitBotIdentity().email}"`,
     `echo "${runToken}" > /workspace/tasks/${taskId}/.optio-run-token`,
@@ -1325,7 +1332,8 @@ export async function listRepoPodsForRepo(repoUrl: string): Promise<RepoPod[]> {
 
 /**
  * Apply a restricted egress NetworkPolicy to a repo pod.
- * Allows cluster DNS, public HTTPS, and the Optio API port. Standard
+ * Allows cluster DNS, public HTTPS (unless the agent egress allowlist is on),
+ * and the Optio API port. Standard
  * NetworkPolicy is IP/port based; it cannot restrict destinations by domain.
  */
 async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
@@ -1337,6 +1345,8 @@ async function applyRestrictedNetworkPolicy(podName: string): Promise<void> {
     namespace,
     Number.parseInt(process.env.API_PORT ?? "4000", 10),
     JSON.parse(process.env.OPTIO_AGENT_DENIED_EGRESS_CIDRS ?? "[]"),
+    // The agent egress allowlist replaces public HTTPS (docs/agent-policy.md).
+    { publicHttps: !agentEgressAllowlistOn() },
   );
 
   const { execFile } = await import("node:child_process");
@@ -1533,6 +1543,51 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
 }
 
 /**
+ * The pod of each task that is past `running` while an instance still
+ * streams its agent, unless that agent is stalled: `assessStall` under the
+ * task's own repo's threshold, the rule and the numbers the reconciler holds
+ * its PR by (`agent_still_running`). One entry per task.
+ */
+async function podsOfActiveAttachedTasks(): Promise<string[]> {
+  const attached = await db
+    .select({
+      podId: tasks.lastPodId,
+      repoUrl: tasks.repoUrl,
+      workspaceId: tasks.workspaceId,
+      lastActivityAt: tasks.lastActivityAt,
+      lastProgressAt: tasks.lastProgressAt,
+    })
+    .from(tasks)
+    .where(
+      sql`${tasks.lastPodId} IS NOT NULL
+        AND ${tasks.state} NOT IN ('running', 'provisioning')
+        AND ${tasks.attachLeaseUntil} > now()
+        AND ${tasks.lastActivityAt} IS NOT NULL`,
+    );
+  if (attached.length === 0) return [];
+  const { loadStallLimits } = await import("./reconcile-snapshot.js");
+  const now = new Date();
+  // One policy read per repo and workspace. A failed one cannot say which
+  // threshold applies, so its tasks keep their pods until the next sweep.
+  const limits = new Map<string, Promise<StallLimits | null>>();
+  const pods: string[] = [];
+  for (const task of attached) {
+    const key = JSON.stringify([task.workspaceId, task.repoUrl]);
+    let read = limits.get(key);
+    if (!read) {
+      read = loadStallLimits(task.repoUrl, task.workspaceId).catch((err) => {
+        logger.warn({ err, repoUrl: task.repoUrl }, "Could not read a repo's stall threshold");
+        return null;
+      });
+      limits.set(key, read);
+    }
+    const repoLimits = await read;
+    if (!repoLimits || !assessStall(task, now, repoLimits).isStale) pods.push(task.podId!);
+  }
+  return pods;
+}
+
+/**
  * Reconcile each repo pod's active count (`agent_pods.active_count`) to match
  * the tasks and reviews whose agents are using it.
  *
@@ -1541,22 +1596,14 @@ export async function listTaskBranchesInPod(podId: string, taskId: string): Prom
  * of tasks that reference that pod via lastPodId and are running/provisioning
  * or still have an instance streaming an agent that is active (a PR-state task
  * can). The lease renews on a timer, so activity is what lets a hung agent's
- * pod be reaped.
+ * pod be reaped: its output, or its processes working through a silent
+ * command, judged as the reconciler judges it (`podsOfActiveAttachedTasks`).
  */
 export async function reconcileActiveTaskCounts(): Promise<number> {
-  const stallThresholdMs = parseIntEnv("OPTIO_STALL_THRESHOLD_MS", DEFAULT_STALL_THRESHOLD_MS);
   const rows = await db
     .select({ podId: tasks.lastPodId, n: sql<number>`count(*)::int` })
     .from(tasks)
-    .where(
-      sql`${tasks.lastPodId} IS NOT NULL AND (
-        ${tasks.state} IN ('running', 'provisioning')
-        OR (
-          ${tasks.attachLeaseUntil} > now()
-          AND ${tasks.lastActivityAt} > now() - ${stallThresholdMs} * interval '1 millisecond'
-        )
-      )`,
-    )
+    .where(sql`${tasks.lastPodId} IS NOT NULL AND ${tasks.state} IN ('running', 'provisioning')`)
     .groupBy(tasks.lastPodId);
   const reviews = await db
     .select({ podId: prReviewRuns.podId, n: sql<number>`count(*)::int` })
@@ -1566,6 +1613,9 @@ export async function reconcileActiveTaskCounts(): Promise<number> {
     )
     .groupBy(prReviewRuns.podId);
   const counts = new Map(rows.map((r) => [r.podId as string, r.n]));
+  for (const podId of await podsOfActiveAttachedTasks()) {
+    counts.set(podId, (counts.get(podId) ?? 0) + 1);
+  }
   for (const review of reviews) {
     const podId = review.podId as string;
     counts.set(podId, (counts.get(podId) ?? 0) + review.n);

@@ -7,6 +7,7 @@ import type {
   DependencyObservation,
 } from "./types.js";
 import { readExecution } from "./attachment.js";
+import { assessStall, describeStall } from "../utils/is-stalled.js";
 
 /**
  * Pure decision function for Repo Task runs (tasks table).
@@ -38,10 +39,15 @@ export function reconcileRepo(snapshot: WorldSnapshot): RepoAction {
 
   // If any upstream world read failed, defer rather than act on stale data.
   // Exception: capacity reads are only needed in QUEUED.
-  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   const hasBlockingReadError = snapshot.readErrors.some((e) =>
     e.source === "capacity" ? status.state === TaskState.QUEUED : true,
   );
+  // A stall is read off the run's own row, so neither a PR that cannot be
+  // read nor one that is not this task's may keep a hung agent running.
+  if ((snapshot.pr?.targetMismatch || hasBlockingReadError) && isAttachedAndStalled(snapshot)) {
+    return stalled(snapshot);
+  }
+  if (snapshot.pr?.targetMismatch) return { kind: "noop", reason: "pr_target_mismatch" };
   if (hasBlockingReadError) {
     return {
       kind: "deferWithBackoff",
@@ -358,21 +364,41 @@ function decideRunning(snapshot: WorldSnapshot): RepoAction {
   }
 
   // Stall detection: only while an instance streams the run.
-  if (snapshot.heartbeat.isStale) {
-    return {
-      kind: "transition",
-      to: TaskState.FAILED,
-      statusPatch: {
-        errorMessage: `Agent stalled: no activity for ${Math.round(
-          snapshot.heartbeat.silentForMs / 1000,
-        )}s`,
-      },
-      trigger: "stall_detected",
-      reason: "heartbeat_stale",
-    };
-  }
+  if (snapshot.heartbeat.isStale) return stalled(snapshot);
 
   return { kind: "noop", reason: "running_healthy" };
+}
+
+/** Fails a stalled run. The snapshot has already told silence from quiet work (`assessStall`). */
+function stalled(snapshot: WorldSnapshot): RepoAction {
+  const { silentForMs, staleReason } = snapshot.heartbeat;
+  return {
+    kind: "transition",
+    to: TaskState.FAILED,
+    statusPatch: {
+      errorMessage: describeStall(
+        { silentForMs, staleReason: staleReason ?? "silent" },
+        { quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs },
+      ),
+    },
+    trigger: "stall_detected",
+    reason: staleReason === "quiet_work_limit" ? "quiet_work_limit_reached" : "heartbeat_stale",
+  };
+}
+
+/**
+ * A running task an instance streams, whose agent is stalled. The cleanup
+ * worker's stale sweep leaves attached runs to this module, so nothing else
+ * ends one.
+ */
+function isAttachedAndStalled(snapshot: WorldSnapshot): boolean {
+  return (
+    snapshot.run.kind === "repo" &&
+    snapshot.run.status.state === TaskState.RUNNING &&
+    snapshot.run.spec.runTarget !== "local" &&
+    snapshot.heartbeat.isStale &&
+    readExecution(snapshot.execution, snapshot.now).kind === "attached"
+  );
 }
 
 function decideNeedsAttention(snapshot: WorldSnapshot): RepoAction {
@@ -400,6 +426,14 @@ function decideFailed(snapshot: WorldSnapshot): RepoAction {
     return decideFromPrStatus(snapshot, /*allowFailComplete*/ true);
   }
   return { kind: "noop", reason: "failed_no_pr" };
+}
+
+/**
+ * What the deployment's merge confirmation adds to the auto-merge path
+ * (work/auto-merge.ts): a setting a person confirmed. With it off, nothing.
+ */
+function autoMergeAllowed(settings: WorldSnapshot["settings"]): boolean {
+  return settings.mergeConfirmationRequired !== true || settings.autoMergeConfirmed === true;
 }
 
 function decideSettledPr(
@@ -468,7 +502,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   // The agent still streaming is the one on the PR (a conflicts or CI
   // resume starts on a PR that is already open): what is wrong with the PR
   // is its job, and the next pass judges the result. The lease renews on a
-  // timer, not on output, so only recent activity keeps a hung agent from
+  // timer, not on output, so only recent activity (its output, or its
+  // processes working through a silent command) keeps a hung agent from
   // holding the PR forever.
   const lease = snapshot.execution?.attachLeaseUntil;
   const lastActivity = snapshot.heartbeat.lastActivityAt;
@@ -476,7 +511,14 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     lease &&
     lease.getTime() > snapshot.now.getTime() &&
     lastActivity &&
-    snapshot.now.getTime() - lastActivity.getTime() < snapshot.settings.stallThresholdMs
+    !assessStall(
+      { lastActivityAt: lastActivity, lastProgressAt: snapshot.heartbeat.lastProgressAt },
+      snapshot.now,
+      {
+        thresholdMs: snapshot.settings.stallThresholdMs,
+        quietWorkLimitMs: snapshot.settings.stallQuietWorkLimitMs,
+      },
+    ).isStale
   ) {
     return { kind: "noop", reason: "agent_still_running" };
   }
@@ -501,6 +543,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         reason: "pr_conflicts_auto_resume",
       };
     }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "pr_conflicts_failed_task",
+      };
+    }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
@@ -517,6 +566,13 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
         kind: "resumeAgent",
         resumeReason: "ci_failure",
         reason: "ci_failing_auto_resume",
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch: { prChecksStatus: "failing" },
+        reason: "ci_failing_failed_task",
       };
     }
     return {
@@ -551,7 +607,8 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     return { kind: "launchReview", reason: "on_pr_launch_review" };
   }
 
-  // Auto-merge path.
+  // Auto-merge path. With the deployment's merge confirmation on, only a
+  // setting a person confirmed (the checkbox AND the dialog) merges.
   const checksOk = pr.checksStatus === "passing" || pr.checksStatus === "none";
   if (
     checksOk &&
@@ -562,25 +619,55 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
     pr.reviewStatus !== "changes_requested" &&
     (!(snapshot.settings.reviewEnabled || snapshot.settings.hasReviewSubtask) ||
       (!!pr.headSha && pr.headApproved === true)) &&
+    autoMergeAllowed(snapshot.settings) &&
     !snapshot.settings.cautiousMode &&
     blockingSubtasksComplete(snapshot.blockingSubtasks)
   ) {
     return { kind: "autoMergePr", reason: "auto_merge_ready" };
   }
 
-  // Review requested changes (edge-triggered).
-  if (pr.reviewStatus === "changes_requested" && prev.review !== "changes_requested") {
+  // Review requested changes (edge-triggered on status or review identity).
+  // The newest open change request gets its own monotonic provider id, so a
+  // newer one is a new edge even when the aggregate status and commit did not
+  // change; a dismissal that exposes an older review never fires.
+  const liveReviewId = pr.changesRequestedReviewId ?? null;
+  // A temporarily empty review response can reset the aggregate status. A
+  // known numeric id still has to advance before we spend another resume.
+  const comparableIds =
+    /^\d+$/.test(liveReviewId ?? "") && /^\d+$/.test(status.prReviewSeenId ?? "");
+  const reviewStatusEdge =
+    pr.reviewStatus === "changes_requested" &&
+    prev.review !== "changes_requested" &&
+    !comparableIds;
+  const reviewIdEdge =
+    pr.reviewStatus === "changes_requested" &&
+    liveReviewId !== null &&
+    (status.prReviewSeenId === null || isNewerReviewId(liveReviewId, status.prReviewSeenId));
+  if (reviewStatusEdge || reviewIdEdge) {
+    const statusPatch: Partial<RepoRunStatus> = { prReviewStatus: "changes_requested" };
+    if (liveReviewId !== null) statusPatch.prReviewSeenId = liveReviewId;
+    if (status.prReviewComments !== pr.latestReviewComments) {
+      statusPatch.prReviewComments = pr.latestReviewComments;
+    }
     if (autoResumeAllowed) {
       return {
         kind: "resumeAgent",
         resumeReason: "review",
         reason: "review_changes_auto_resume",
+        statusPatch,
+      };
+    }
+    if (!canResume) {
+      return {
+        kind: "patchStatus",
+        statusPatch,
+        reason: "review_changes_failed_task",
       };
     }
     return {
       kind: "transition",
       to: TaskState.NEEDS_ATTENTION,
-      statusPatch: { prReviewStatus: "changes_requested" },
+      statusPatch,
       trigger: "review_changes_requested",
       reason: "review_changes_needs_attention",
     };
@@ -592,6 +679,10 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
   if (prev.checks !== effectiveChecks) patch.prChecksStatus = effectiveChecks;
   if (prev.review !== pr.reviewStatus) patch.prReviewStatus = pr.reviewStatus;
   if (status.prState !== pr.state) patch.prState = pr.state;
+  if (status.prNumber !== pr.number) patch.prNumber = pr.number;
+  if (status.prReviewComments !== pr.latestReviewComments) {
+    patch.prReviewComments = pr.latestReviewComments;
+  }
   if (Object.keys(patch).length > 0) {
     return {
       kind: "patchStatus",
@@ -604,6 +695,12 @@ function decideFromPrStatus(snapshot: WorldSnapshot, allowFailComplete: boolean)
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Strictly newer provider review id; nonnumeric ids cannot be ordered, so no id edge. */
+function isNewerReviewId(live: string, stored: string): boolean {
+  if (!/^\d+$/.test(live) || !/^\d+$/.test(stored)) return false;
+  return BigInt(live) > BigInt(stored);
+}
 
 function blockingSubtasksComplete(subs: DependencyObservation[]): boolean {
   if (subs.length === 0) return true;

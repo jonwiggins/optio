@@ -20,6 +20,8 @@ export const CONTROLLER_TOOL_CATEGORIES = [
       { name: "list_machines", description: "Find your machines" },
       { name: "list_runs", description: "Read run history" },
       { name: "get_run_logs", description: "Read run logs" },
+      { name: "list_subagents", description: "Inspect subagent status and usage in your sessions" },
+      { name: "get_subagent_history", description: "Read a subagent’s saved transcript" },
       { name: "get_session_history", description: "Read your session conversations" },
     ],
   },

@@ -42,6 +42,7 @@ function makeStatus(overrides: Partial<RepoRunStatus> = {}): RepoRunStatus {
     prChecksStatus: null,
     prReviewStatus: null,
     prReviewComments: null,
+    prReviewSeenId: null,
     containerId: null,
     sessionId: null,
     worktreeState: null,
@@ -163,6 +164,71 @@ describe("reconcileRepo — world-read failures", () => {
       { readErrors: [{ source: "capacity", message: "timeout" }] },
     );
     expect(reconcileRepo(s).kind).toBe("deferWithBackoff");
+  });
+});
+
+describe("reconcileRepo — a stall while the PR gives no answer", () => {
+  const NO_ANSWER: Array<[string, Partial<WorldSnapshot>, string]> = [
+    [
+      "the PR read fails",
+      { readErrors: [{ source: "pr", message: "502" }] },
+      "world_read_failed:pr",
+    ],
+    [
+      "the PR is not the task's",
+      { pr: { ...makePr(), targetMismatch: true } },
+      "pr_target_mismatch",
+    ],
+  ];
+  const attached = {
+    runId: "task-1",
+    execState: "started" as const,
+    attachedBy: "api-1/hold",
+    attachLeaseUntil: new Date(NOW.getTime() + 60_000),
+    touchedAt: NOW,
+  };
+  const hung = {
+    lastActivityAt: new Date(NOW.getTime() - 572_000),
+    isStale: true,
+    silentForMs: 572_000,
+    staleReason: "silent" as const,
+  };
+  const running = { state: TaskState.RUNNING, prUrl: "https://github.com/org/repo/pull/7" };
+
+  it.each(NO_ANSWER)("%s: an attached, hung agent is failed all the same", (_name, extras) => {
+    expect(
+      reconcileRepo(snapshot({}, running, { ...extras, execution: attached, heartbeat: hung })),
+    ).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      statusPatch: { errorMessage: "Agent stalled: no activity for 572s" },
+    });
+  });
+
+  it.each(NO_ANSWER)("%s: every other run waits for the PR as before", (_name, extras, reason) => {
+    const healthy = { ...hung, isStale: false, staleReason: null };
+    const detached = { ...attached, attachLeaseUntil: new Date(NOW.getTime() - 1) };
+    for (const s of [
+      snapshot({}, running, { ...extras, execution: attached, heartbeat: healthy }),
+      snapshot({}, running, { ...extras, execution: detached, heartbeat: hung }),
+      snapshot({ runTarget: "local" }, running, {
+        ...extras,
+        execution: attached,
+        heartbeat: hung,
+      }),
+      snapshot(
+        {},
+        { ...running, state: TaskState.PR_OPENED },
+        {
+          ...extras,
+          execution: attached,
+          heartbeat: hung,
+        },
+      ),
+    ]) {
+      expect(reconcileRepo(s).reason).toBe(reason);
+    }
   });
 });
 
@@ -482,6 +548,109 @@ describe("reconcileRepo — RUNNING", () => {
     }
   });
 
+  it("stall detected → FAILED names the silence", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          isStale: true,
+          silentForMs: 572_000,
+          staleReason: "silent",
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      reason: "heartbeat_stale",
+      statusPatch: { errorMessage: "Agent stalled: no activity for 572s" },
+    });
+  });
+
+  it("quiet work (issue #1014): silent past the threshold, processes working → healthy", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        pod: { podName: "p1", phase: "running", lastError: null },
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toEqual({ kind: "noop", reason: "running_healthy" });
+  });
+
+  it("processes busy past the quiet-work limit → FAILED, and the message says so", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 1_800_000),
+          lastProgressAt: new Date(NOW.getTime() - 5_000),
+          isStale: true,
+          silentForMs: 1_800_000,
+          staleReason: "quiet_work_limit",
+        },
+      },
+    );
+    s.settings = { ...s.settings, stallQuietWorkLimitMs: 1_800_000 };
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "stall_detected",
+      reason: "quiet_work_limit_reached",
+      statusPatch: {
+        errorMessage:
+          "Agent stalled: no output for 1800s. Its processes were still working, past the quiet-work limit of 1800s",
+      },
+    });
+  });
+
+  it("a cancel still wins over quiet work", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING, controlIntent: "cancel" },
+      {
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({ kind: "transition", to: TaskState.CANCELLED });
+  });
+
+  it("a dead pod still fails a run that was working quietly", () => {
+    const s = snapshot(
+      {},
+      { state: TaskState.RUNNING },
+      {
+        pod: { podName: "p1", phase: "terminated", lastError: "OOMKilled" },
+        heartbeat: {
+          lastActivityAt: new Date(NOW.getTime() - 572_000),
+          lastProgressAt: new Date(NOW.getTime() - 20_000),
+          isStale: false,
+          silentForMs: 572_000,
+        },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.FAILED,
+      trigger: "running_pod_died",
+    });
+  });
+
   it("pod died → FAILED", () => {
     const s = snapshot(
       {},
@@ -661,6 +830,30 @@ describe("reconcileRepo — PR_OPENED", () => {
     const action = reconcileRepo(s);
     expect(action.kind).toBe("transition");
     if (action.kind === "transition") expect(action.to).toBe(TaskState.NEEDS_ATTENTION);
+  });
+
+  it("an attached agent working through a silent command still holds the PR", () => {
+    const s = snapshot({}, openedStatus({ prChecksStatus: "passing" }), {
+      pr: makePr({ mergeable: false, checksStatus: "failing" }),
+      execution: attachedExecution,
+      heartbeat: {
+        ...heartbeatSilentFor(572_000),
+        lastProgressAt: new Date(NOW.getTime() - 20_000),
+      },
+    });
+    s.settings = { ...s.settings, stallQuietWorkLimitMs: 1_800_000 };
+    expect(reconcileRepo(s)).toMatchObject({ kind: "noop", reason: "agent_still_running" });
+    // Without the allowance, or once the work stopped, the PR is acted on.
+    const off = { ...s, settings: { ...s.settings, stallQuietWorkLimitMs: 0 } };
+    expect(reconcileRepo(off).reason).not.toBe("agent_still_running");
+    const stopped = {
+      ...s,
+      heartbeat: {
+        ...heartbeatSilentFor(900_000),
+        lastProgressAt: new Date(NOW.getTime() - 300_000),
+      },
+    };
+    expect(reconcileRepo(stopped).reason).not.toBe("agent_still_running");
   });
 
   it("an attached agent with no recorded activity does not hold back the PR", () => {
@@ -1144,5 +1337,315 @@ describe("review precedence over auto-merge", () => {
   );
   it("still merges an eligible passing PR", () => {
     expect(ready()).toMatchObject({ kind: "autoMergePr" });
+  });
+});
+
+describe("reconcileRepo — changes-requested review identity", () => {
+  const openedStatus = (o: Partial<RepoRunStatus> = {}): Partial<RepoRunStatus> => ({
+    state: TaskState.PR_OPENED,
+    prUrl: "https://github.com/acme/repo/pull/1",
+    prNumber: 1,
+    ...o,
+  });
+  const autoResumeOn = {
+    stallThresholdMs: 300_000,
+    autoMerge: false,
+    cautiousMode: false,
+    autoResume: true,
+    reviewEnabled: false,
+    reviewTrigger: null,
+    offPeakOnly: false,
+    offPeakActive: false,
+    hasReviewSubtask: false,
+    maxAutoResumes: 10,
+    recentAutoResumeCount: 0,
+  };
+
+  it("resumes when a new changes-requested review has a newer id", () => {
+    const s = snapshot(
+      {},
+      openedStatus({
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "100",
+        prReviewComments: "Fix",
+      }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+          latestReviewComments: "Fix",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it("resumes for a new reviewer's request on the same commit (newer id)", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+          headSha: "head-1",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: { prReviewSeenId: "101" },
+    });
+  });
+
+  it("does not resume when the same review is still open, even if the PR head moved", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "100",
+          headSha: "head-2",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("fires once for a legacy row with NULL seen id, then persists the live id", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it("fires once for a legacy NULL seen id when autoResume is off", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+        }),
+        settings: { ...autoResumeOn, autoResume: false },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.NEEDS_ATTENTION,
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it("resumes and persists the id on a status edge", () => {
+    const s = snapshot({}, openedStatus({ prReviewStatus: "approved", prReviewSeenId: "100" }), {
+      pr: makePr({
+        reviewStatus: "changes_requested",
+        changesRequestedReviewId: "101",
+      }),
+      settings: autoResumeOn,
+    });
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "resumeAgent",
+      resumeReason: "review",
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+      },
+    });
+  });
+
+  it.each(["99", "100"])("does not replay review %s after an empty poll", (id) => {
+    const s = snapshot({}, openedStatus({ prReviewStatus: "none", prReviewSeenId: "100" }), {
+      pr: makePr({ reviewStatus: "changes_requested", changesRequestedReviewId: id }),
+      settings: autoResumeOn,
+    });
+    const action = reconcileRepo(s);
+    expect(action).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: { prReviewStatus: "changes_requested" },
+    });
+    if (action.kind === "patchStatus")
+      expect(action.statusPatch).not.toHaveProperty("prReviewSeenId");
+  });
+
+  it("does not resume when the live review id decreases", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "200" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "150",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    const action = reconcileRepo(s);
+    expect(action.kind).not.toBe("resumeAgent");
+    expect(action).not.toMatchObject({ kind: "transition" });
+    if (action.kind === "patchStatus") {
+      expect(action.statusPatch).not.toHaveProperty("prReviewSeenId");
+    }
+  });
+
+  it("does not resume when the latest change request is dismissed, and keeps the stored id", () => {
+    for (const live of ["approved", "pending", "none"] as const) {
+      const s = snapshot(
+        {},
+        openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "200" }),
+        {
+          pr: makePr({ reviewStatus: live, changesRequestedReviewId: null }),
+          settings: autoResumeOn,
+        },
+      );
+      const action = reconcileRepo(s);
+      expect(action.kind).not.toBe("resumeAgent");
+      expect(action).not.toMatchObject({ kind: "transition" });
+      expect(action).toMatchObject({
+        kind: "patchStatus",
+        statusPatch: expect.objectContaining({ prReviewStatus: live }),
+      });
+      if (action.kind === "patchStatus") {
+        expect(action.statusPatch).not.toHaveProperty("prReviewSeenId");
+      }
+    }
+  });
+
+  it("is conservative for non-numeric review ids: status edge only", () => {
+    const steady = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "review-a" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "review-b",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(steady).kind).not.toBe("resumeAgent");
+
+    const first = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: null }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "review-a",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(first)).toMatchObject({
+      kind: "resumeAgent",
+      statusPatch: { prReviewSeenId: "review-a" },
+    });
+  });
+
+  it("does not resume when headSha changes but review status is not changes_requested", () => {
+    const s = snapshot({}, openedStatus({ prReviewStatus: "approved", prReviewSeenId: "100" }), {
+      pr: makePr({ reviewStatus: "approved", headSha: "new-sha" }),
+      settings: autoResumeOn,
+    });
+    expect(reconcileRepo(s).kind).not.toBe("resumeAgent");
+  });
+
+  it("requests attention and persists the new review id when autoResume is off", () => {
+    const s = snapshot(
+      {},
+      openedStatus({ prReviewStatus: "changes_requested", prReviewSeenId: "100" }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "101",
+          latestReviewComments: "Fix again",
+        }),
+        settings: { ...autoResumeOn, autoResume: false },
+      },
+    );
+    expect(reconcileRepo(s)).toMatchObject({
+      kind: "transition",
+      to: TaskState.NEEDS_ATTENTION,
+      statusPatch: {
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "101",
+        prReviewComments: "Fix again",
+      },
+    });
+  });
+
+  it("updates or clears stored review comments through the status patch", () => {
+    const updated = snapshot(
+      {},
+      openedStatus({
+        prReviewStatus: "changes_requested",
+        prReviewSeenId: "100",
+        prReviewComments: "old",
+      }),
+      {
+        pr: makePr({
+          reviewStatus: "changes_requested",
+          changesRequestedReviewId: "100",
+          latestReviewComments: "new",
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(updated)).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: { prReviewComments: "new" },
+    });
+
+    const cleared = snapshot(
+      {},
+      openedStatus({
+        prReviewStatus: "approved",
+        prReviewSeenId: "100",
+        prReviewComments: "old",
+      }),
+      {
+        pr: makePr({
+          reviewStatus: "approved",
+          latestReviewComments: null,
+        }),
+        settings: autoResumeOn,
+      },
+    );
+    expect(reconcileRepo(cleared)).toMatchObject({
+      kind: "patchStatus",
+      statusPatch: expect.objectContaining({ prReviewComments: null }),
+    });
   });
 });

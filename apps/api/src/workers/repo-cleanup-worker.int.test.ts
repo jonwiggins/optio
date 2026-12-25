@@ -92,6 +92,38 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
       lastActivityAt: old,
       updatedAt: new Date(),
     });
+    // A worker streams this one (a live attachment lease): its silence is the
+    // reconciler's to judge, by its own stall threshold, not this sweep's.
+    const podStreamed = await insertTask({
+      state: "running",
+      updatedAt: old,
+      attachedBy: "api-1/hold",
+      attachLeaseUntil: new Date(Date.now() + 60_000),
+    });
+    // Its API restarted: the lease is just over and the attach sweep has not
+    // come round yet. One nobody came back for is this sweep's after all.
+    const detached = { state: "running", updatedAt: old, attachedBy: "api-1/hold" } as const;
+    const podRestarting = await insertTask({
+      ...detached,
+      execState: "started",
+      attachLeaseUntil: new Date(Date.now() - 5_000),
+    });
+    const podAbandoned = await insertTask({
+      ...detached,
+      execState: "started",
+      attachLeaseUntil: old,
+    });
+    const podNeverStarted = await insertTask({
+      ...detached,
+      attachLeaseUntil: new Date(Date.now() - 5_000),
+    });
+    // …and this one is silent but its processes are working.
+    const podQuietWork = await insertTask({
+      state: "running",
+      lastActivityAt: old,
+      lastProgressAt: new Date(Date.now() - 20_000),
+      updatedAt: new Date(),
+    });
 
     await sweepPods();
 
@@ -126,6 +158,19 @@ describe("pod cleanup leaves Local task liveness to its daemon", () => {
     expect(await getTask(podSilent.id)).toMatchObject({
       state: "running",
       activitySubstate: "stalled",
+    });
+    expect(await getTask(podStreamed.id)).toMatchObject({
+      state: "running",
+      worktreeState: null,
+      updatedAt: old,
+    });
+    expect(await getTask(podRestarting.id)).toMatchObject({ state: "running", updatedAt: old });
+    for (const left of [podAbandoned, podNeverStarted]) {
+      expect(await getTask(left.id)).toMatchObject({ state: "needs_attention" });
+    }
+    expect(await getTask(podQuietWork.id)).toMatchObject({
+      state: "running",
+      activitySubstate: "active",
     });
   });
 });

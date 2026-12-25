@@ -1,3 +1,4 @@
+import { searchSignInGroups } from "../services/sign-in-groups.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -69,6 +70,11 @@ const saveSchema = z.object({
   clientId: z.string().trim().max(500).optional(),
   clientSecret: z.string().min(1).optional(),
   allowedDomains: z.array(z.string()).max(20).optional(),
+  allowedEmails: z
+    .array(z.string().max(320))
+    .max(100)
+    .optional()
+    .describe("Google: accounts that may sign in whatever their domain; absent keeps the list"),
   enabled: z.boolean().optional(),
   displayName: z.string().max(60).nullable().optional(),
   /**
@@ -137,7 +143,8 @@ export async function signInRoutes(rawApp: FastifyInstance) {
         summary: "How people sign in",
         description:
           "Every OAuth provider — stored in the app or from the environment — with its " +
-          "redirect URI and allowed domains (never a secret), whether the deployment is in " +
+          "redirect URI, allowed domains and how many accounts are allowed by email (the list " +
+          "itself only for who may change it; never a secret), whether the deployment is in " +
           "bootstrap mode (nobody can sign in yet), whether the caller may change it, whether " +
           "LDAP must use TLS (`ldapRequireTls`), and the " +
           "deployment admins (deployment admins only). Public while in bootstrap mode.",
@@ -152,13 +159,15 @@ export async function signInRoutes(rawApp: FastifyInstance) {
       const canEdit = admin || tokenOk;
       // A signed-in person with no deployment admin anywhere can claim the role with the token.
       const canClaim = !!req.user && !admin && !(await hasDeploymentAdmin());
+      const providers = await listSignInProviders();
       reply.send({
         bootstrap,
         canEdit,
         canClaim,
         publicUrl: process.env.PUBLIC_URL ?? null,
         ldapRequireTls: ldapTlsRequired(),
-        providers: await listSignInProviders(),
+        // People's addresses are for who may change them; everyone else gets the count.
+        providers: canEdit ? providers : providers.map((p) => ({ ...p, allowedEmails: undefined })),
         deploymentAdmins: admin ? await listDeploymentAdmins() : undefined,
       });
     },
@@ -195,12 +204,18 @@ export async function signInRoutes(rawApp: FastifyInstance) {
             provider,
             organizationName: organizationName?.trim() || null,
             domains: "domains" in domains ? domains.domains : [],
+            emails: view.allowedEmails?.length ? view.allowedEmails : undefined,
           });
         }
         logAction({
           userId: req.user?.id,
           action: "sign_in.provider_saved",
-          params: { provider, allowedDomains: input.allowedDomains, enabled: input.enabled },
+          params: {
+            provider,
+            allowedDomains: input.allowedDomains,
+            enabled: input.enabled,
+            fields: Object.keys(input),
+          },
           result: { provider },
           success: true,
         }).catch(() => {});
@@ -388,6 +403,30 @@ export async function signInRoutes(rawApp: FastifyInstance) {
         success: true,
       }).catch(() => {});
       reply.send({ ok: true });
+    },
+  );
+  app.get(
+    "/api/auth/groups",
+    {
+      preHandler: [requireDeploymentAdminOrToken],
+      schema: {
+        operationId: "searchSignInGroups",
+        summary: "Search identity-provider groups",
+        description:
+          "Groups whose name contains `q`: from groups people signed in with, provider settings and workspace access groups.",
+        tags: ["Auth & Sessions"],
+        querystring: z.object({
+          q: z.string().max(200).default(""),
+          limit: z.coerce.number().int().min(1).max(50).default(50),
+        }),
+        response: { 200: z.unknown(), 401: ErrorResponseSchema, 403: ErrorResponseSchema },
+      },
+    },
+    async (req, reply) => {
+      if (!isAuthDisabled() && !req.user) {
+        return reply.status(401).send({ error: "Authentication required" });
+      }
+      reply.send(await searchSignInGroups(req.query.q, req.query.limit));
     },
   );
 }

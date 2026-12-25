@@ -1,11 +1,24 @@
+import { logger } from "../logger.js";
+import {
+  ACCOUNT_DISABLED_MESSAGE,
+  signInAccountCheck,
+  type SignInLink,
+} from "../services/offboarding.js";
 import { LdapAuthError, ldapAuthenticate } from "../services/auth/ldap.js";
-import { ldapLoginSchema } from "../schemas/sign-in.js";
+import { clientNameSchema, ldapLoginSchema } from "../schemas/sign-in.js";
+import { getCallbackUrl } from "../services/oauth/provider.js";
 import type { OAuthTokens, OAuthUser } from "../services/oauth/provider.js";
 import { getSamlProvider } from "../services/oauth/index.js";
 import type { OAuthFlowState } from "../services/oauth/provider.js";
 import { createHash, randomBytes } from "node:crypto";
+import {
+  auditEvent,
+  auditPersonEvent,
+  auditSignIn,
+  auditSignInFailure,
+} from "../services/audit.js";
 import { joinWorkspacesByEmailDomain } from "../services/workspace-service.js";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import {
@@ -19,10 +32,55 @@ import { getOAuthProvider, listEnabledProviders, isAuthDisabled } from "../servi
 import {
   SIGN_IN_PROVIDERS,
   completeSignIn,
-  domainDecision,
+  accessDecision,
   resolveProviderConfig,
   type SignInProviderName,
 } from "../services/sign-in-config-service.js";
+
+async function signInLinkFor(providerName: string, profile: OAuthUser): Promise<SignInLink> {
+  const { scimAccountFor } = await import("../services/scim.js");
+  const config = isSignInProvider(providerName)
+    ? await resolveProviderConfig(providerName).catch(() => null)
+    : null;
+  const providerLinks = config?.settings?.linkByEmail === true;
+  return {
+    linkByEmail: linkAccountsByEmailEnabled() || providerLinks,
+    claimAccount: await scimAccountFor(providerName, profile).catch((err) => {
+      logger.warn({ err }, "SCIM account lookup failed");
+      return null;
+    }),
+  };
+}
+
+/**
+ * The groups the sign-in brings, plus the ones SCIM provisioned for the
+ * account it lands in — so required groups, admin groups and team mappings
+ * work whichever of them supplies the groups.
+ */
+const providerGroupsAtSignIn = new WeakMap<OAuthUser, string[]>();
+
+async function withProvisionedGroups(
+  providerName: string,
+  profile: OAuthUser,
+  link: SignInLink,
+): Promise<OAuthUser> {
+  const { scimGroupsForSignIn } = await import("../services/scim.js");
+  const provisioned = await scimGroupsForSignIn(
+    providerName,
+    profile.externalId,
+    link.claimAccount ?? null,
+  ).catch((err) => {
+    logger.warn({ err }, "SCIM groups lookup failed");
+    return [] as string[];
+  });
+  if (provisioned.length === 0) return profile;
+  const combined = {
+    ...profile,
+    groups: [...new Set([...(profile.groups ?? []), ...provisioned])],
+  };
+  providerGroupsAtSignIn.set(combined, profile.groups ?? []);
+  return combined;
+}
 
 const isSignInProvider = (name: string): name is SignInProviderName =>
   (SIGN_IN_PROVIDERS as readonly string[]).includes(name);
@@ -69,7 +127,9 @@ const CliStartBodySchema = z
     state: z.string(),
     code_challenge: z.string(),
     code_challenge_method: z.string().optional(),
-    client_name: z.string().optional(),
+    client_name: clientNameSchema
+      .optional()
+      .describe("Names the key a native app's sign-in creates (e.g. iPhone)"),
     client_version: z.string().optional(),
   })
   .describe("Body for starting the CLI PKCE login flow");
@@ -94,6 +154,8 @@ const AuthProvidersResponseSchema = z
     authDisabled: z.boolean(),
     /** Nobody can sign in yet: the setup wizard's Sign-in step configures the first provider. */
     setupRequired: z.boolean().optional(),
+    /** `POST /api/auth/cli/start` accepts the native app's callback (`optio://auth/callback`). */
+    appSignIn: z.boolean().optional(),
   })
   .describe("Enabled OAuth providers + auth config");
 
@@ -146,6 +208,12 @@ const ExchangeCodeResponseSchema = z
 const CliStartResponseSchema = z
   .object({
     url: z.string().describe("Provider authorize URL the CLI should open in the browser"),
+    redirectUri: z
+      .string()
+      .describe(
+        "Where the provider sends the browser back to. A native app on another device " +
+          "relays it to the server when it is a localhost address",
+      ),
   })
   .describe("CLI login start result");
 
@@ -181,11 +249,20 @@ const OkResponseSchema = z.object({ ok: z.boolean() });
 const WEB_URL = process.env.PUBLIC_URL ?? "http://localhost:3000";
 
 /**
- * The key a CLI login creates: named after the day, and expiring when the
- * deployment sets a CLI key lifetime (services/credential-lifetimes.ts).
+ * Where the native app's sign-in ends: its own URL scheme. One fixed address, so
+ * the redirect can't be pointed anywhere else. A scheme isn't proof of which app
+ * is asking; the code in it is useless without the PKCE verifier of whoever
+ * started the flow.
  */
-async function createCliKey(userId: string) {
-  const name = `CLI (${new Date().toISOString().slice(0, 10)})`;
+const APP_CALLBACK = "optio://auth/callback";
+
+/**
+ * The key a CLI or app login creates: named after the client and the day, and
+ * expiring when the deployment sets a CLI key lifetime
+ * (services/credential-lifetimes.ts).
+ */
+async function createCliKey(userId: string, client = "CLI") {
+  const name = `${client} (${new Date().toISOString().slice(0, 10)})`;
   const expiresAt = await cliKeyExpiry();
   return expiresAt ? createApiKey(userId, name, expiresAt) : createApiKey(userId, name);
 }
@@ -251,31 +328,68 @@ const AUTH_RATE_LIMIT = {
   },
 };
 
+/**
+ * Ends a redirect sign-in that failed: back to the app that started it, which
+ * has no login page to land on, else the web's login page.
+ */
+async function redirectSignInError(reply: FastifyReply, error: string, state?: string) {
+  const dotIdx = state?.indexOf(".") ?? -1;
+  if (state && dotIdx > 0) {
+    const cliState = state.slice(dotIdx + 1);
+    const redis = getRedisClient();
+    const raw = await redis.get(`cli_flow:${cliState}`);
+    // Only the app's flow ends here: a CLI login still waits on its loopback
+    // callback, and its person may go back and approve after all.
+    if (raw && (JSON.parse(raw) as { callback: string }).callback === APP_CALLBACK) {
+      await redis.del(`cli_flow:${cliState}`);
+      const url = new URL(APP_CALLBACK);
+      url.searchParams.set("error", error);
+      url.searchParams.set("state", cliState);
+      return reply.redirect(url.toString());
+    }
+  }
+  return reply.redirect(`${WEB_URL}/login?error=${error}`);
+}
+
 export async function authRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
   async function completeRedirectSignIn(
+    req: FastifyRequest,
     reply: FastifyReply,
     providerName: string,
     state: string,
-    profile: OAuthUser,
+    vouched: OAuthUser,
     tokens?: OAuthTokens,
     browserChallenge?: string,
   ) {
+    const link = await signInLinkFor(providerName, vouched);
+    const profile = await withProvisionedGroups(providerName, vouched, link);
+    // Who may sign in with this provider (Settings → Sign-in → allowed
+    // domains): refused before any account is created.
     const config = isSignInProvider(providerName)
       ? await resolveProviderConfig(providerName)
       : null;
-    const decision = domainDecision(profile, config?.allowedDomains ?? []);
+    const decision = accessDecision(profile, {
+      allowedDomains: config?.allowedDomains ?? [],
+      allowedEmails: config?.allowedEmails,
+      settings: config?.settings,
+    });
     if (decision !== "allowed") {
       app.log.info(
         { provider: providerName, domain: profile.email.split("@")[1], decision },
-        "Sign-in refused by allowed domains",
+        "Sign-in refused by who may sign in",
       );
-      return reply.redirect(`${WEB_URL}/login?error=${decision}`);
+      void auditSignInFailure(req, {
+        provider: providerName,
+        reason: decision,
+        email: profile.email,
+      });
+      return redirectSignInError(reply, decision, state);
     }
-    const session = await createSession(providerName, profile, {
-      linkByEmail: config?.settings?.linkByEmail === true || linkAccountsByEmailEnabled(),
-    });
+    const refused = await signInAccountCheck(providerName, profile, req, link);
+    if (refused !== "allowed") return redirectSignInError(reply, refused, state);
+    const session = await createSession(providerName, profile, link);
     // Workspaces that let people with this (verified) email domain in.
     await joinWorkspacesByEmailDomain(
       session.user.id,
@@ -285,13 +399,28 @@ export async function authRoutes(rawApp: FastifyInstance) {
     // Deployment admins named by the environment, and the first sign-in
     // after the wizard's Sign-in step (it makes this person the deployment
     // admin and their workspace the organization's).
-    await completeSignIn({
-      id: session.user.id,
-      email: profile.email,
-      emailVerified: (profile.emailVerifiedByProvider ?? profile.emailVerified) === true,
-      directoryEmail: profile.directoryEmail,
+    await completeSignIn(
+      {
+        id: session.user.id,
+        email: profile.email,
+        emailVerified: (profile.emailVerifiedByProvider ?? profile.emailVerified) === true,
+        directoryEmail: profile.directoryEmail,
+        provider: providerName,
+      },
+      // A missing groups claim is no statement: it must not revoke group access.
+      {
+        provider: providerName,
+        groups: profile.groupsClaimMissing
+          ? undefined
+          : (providerGroupsAtSignIn.get(profile) ?? profile.groups),
+      },
+    ).catch((err) => app.log.warn({ err }, "sign-in completion step failed"));
+
+    void auditSignIn(req, {
       provider: providerName,
-    }).catch((err) => app.log.warn({ err }, "sign-in completion step failed"));
+      userId: session.user.id,
+      via: state.indexOf(".") > 0 ? "cli" : "web",
+    });
 
     // Store GitHub App user tokens for git/API operations
     if (providerName === "github" && tokens?.refreshToken && tokens.expiresIn) {
@@ -313,6 +442,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
           callback: string;
           codeChallenge: string;
           codeChallengeMethod: string;
+          client?: string;
         };
 
         // Mint a one-time CLI auth code
@@ -324,10 +454,11 @@ export async function authRoutes(rawApp: FastifyInstance) {
             sessionToken: session.token,
             codeChallenge: cliFlow.codeChallenge,
             codeChallengeMethod: cliFlow.codeChallengeMethod,
+            client: cliFlow.client,
           }),
         );
 
-        // Redirect to the CLI's loopback callback
+        // Redirect to the CLI's loopback callback, or the app's own scheme
         const callbackUrl = new URL(cliFlow.callback);
         callbackUrl.searchParams.set("code", cliCode);
         callbackUrl.searchParams.set("state", cliState);
@@ -568,6 +699,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         providers,
         authDisabled: isAuthDisabled(),
         setupRequired: !isAuthDisabled() && providers.length === 0,
+        appSignIn: true,
       });
     },
   );
@@ -653,30 +785,35 @@ export async function authRoutes(rawApp: FastifyInstance) {
       const { code, state, error } = req.query;
 
       if (error) {
-        return reply.redirect(`${WEB_URL}/login?error=provider_error`);
+        void auditSignInFailure(req, { provider: providerName, reason: "provider_error" });
+        // Only a state this server issued may end a flow.
+        const issued = state && (await getRedisClient().get(`${OAUTH_STATE_PREFIX}${state}`));
+        return redirectSignInError(reply, "provider_error", issued ? state : undefined);
       }
 
       if (!code || !state) {
+        void auditSignInFailure(req, { provider: providerName, reason: "missing_params" });
         return reply.redirect(`${WEB_URL}/login?error=missing_params`);
       }
 
       // Verify state
       const storedState = await consumeOAuthState(state);
       if (!storedState || storedState.provider !== providerName) {
+        void auditSignInFailure(req, { provider: providerName, reason: "invalid_state" });
         return reply.redirect(`${WEB_URL}/login?error=invalid_state`);
       }
 
       const provider = getOAuthProvider(providerName);
       if (!provider) {
-        return reply.redirect(`${WEB_URL}/login?error=unknown_provider`);
+        void auditSignInFailure(req, { provider: providerName, reason: "unknown_provider" });
+        return redirectSignInError(reply, "unknown_provider", state);
       }
 
       try {
         const tokens = await provider.exchangeCode(code, storedState.flow);
         const profile = await provider.fetchUser(tokens.accessToken, tokens);
-        // Who may sign in with this provider (Settings → Sign-in → allowed
-        // domains): refused before any account is created.
         return await completeRedirectSignIn(
+          req,
           reply,
           providerName,
           state,
@@ -686,7 +823,8 @@ export async function authRoutes(rawApp: FastifyInstance) {
         );
       } catch (err) {
         app.log.error(err, "OAuth callback failed");
-        reply.redirect(`${WEB_URL}/login?error=auth_failed`);
+        void auditSignInFailure(req, { provider: providerName, reason: "auth_failed" });
+        return redirectSignInError(reply, "auth_failed", state);
       }
     },
   );
@@ -747,6 +885,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       // person's password spread over many addresses are limited too.
       if (await loginAttemptsExhausted("ldap", username)) {
         app.log.warn({ username }, "LDAP sign-in refused: too many failed attempts");
+        void auditSignInFailure(req, { provider: "ldap", reason: "too_many_attempts", username });
         return reply
           .status(429)
           .send({ error: "Too many failed sign-ins for this account — try again later" });
@@ -775,6 +914,11 @@ export async function authRoutes(rawApp: FastifyInstance) {
         );
       } catch (err) {
         if (err instanceof LdapAuthError) {
+          void auditSignInFailure(req, {
+            provider: "ldap",
+            reason: err.code,
+            username,
+          });
           if (err.code === "invalid_credentials" || err.code === "user_not_found") {
             app.log.info({ code: err.code, username }, "LDAP sign-in refused");
             await recordLoginFailure("ldap", username);
@@ -808,29 +952,52 @@ export async function authRoutes(rawApp: FastifyInstance) {
         directoryEmail: !!found.email && !trusted,
         groups: found.groups,
       };
-      const decision = domainDecision(vouched, config.allowedDomains);
-      if (decision !== "allowed")
-        return reply
-          .status(403)
-          .send({ error: "Your email address isn't from a domain allowed to sign in here" });
-      const session = await createSession("ldap", vouched, {
-        linkByEmail: config.settings?.linkByEmail === true || linkAccountsByEmailEnabled(),
+      const link = await signInLinkFor("ldap", vouched);
+      const profile = await withProvisionedGroups("ldap", vouched, link);
+      const decision = accessDecision(profile, {
+        allowedDomains: config.allowedDomains,
+        settings: config.settings,
       });
+      if (decision !== "allowed") {
+        void auditSignInFailure(req, {
+          provider: "ldap",
+          reason: decision,
+          username: req.body.username,
+          email: vouched.email,
+        });
+        return reply.status(403).send({
+          error:
+            decision === "group_not_allowed"
+              ? "You aren't in a group allowed to use Optio"
+              : "Your email address isn't from a domain allowed to sign in here",
+        });
+      }
+      const refused = await signInAccountCheck("ldap", profile, req, link);
+      if (refused !== "allowed") return reply.status(403).send({ error: ACCOUNT_DISABLED_MESSAGE });
+      const session = await createSession("ldap", profile, link);
       await joinWorkspacesByEmailDomain(
         session.user.id,
         vouched.email,
         vouched.emailVerified === true,
       ).catch((err) => app.log.warn({ err }, "auto-join by email domain failed"));
-      await completeSignIn({
-        id: session.user.id,
-        email: vouched.email,
-        emailVerified: vouched.emailVerified === true,
-        directoryEmail: vouched.directoryEmail,
+      await completeSignIn(
+        {
+          id: session.user.id,
+          email: vouched.email,
+          emailVerified: vouched.emailVerified === true,
+          directoryEmail: vouched.directoryEmail,
+          provider: "ldap",
+        },
+        { provider: "ldap", groups: providerGroupsAtSignIn.get(profile) ?? profile.groups },
+      ).catch((err) => app.log.warn({ err }, "sign-in completion step failed"));
+      void auditSignIn(req, {
         provider: "ldap",
-      }).catch((err) => app.log.warn({ err }, "sign-in completion step failed"));
+        userId: session.user.id,
+        via: req.body.cli ? "cli" : "web",
+      });
       if (req.body.cli) {
         await revokeSession(session.token);
-        const result = await createCliKey(session.user.id);
+        const result = await createCliKey(session.user.id, req.body.client_name);
         return reply.send({
           token: result.token,
           tokenId: result.tokenId,
@@ -873,15 +1040,18 @@ export async function authRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       const state = req.body.RelayState;
       if (!state) {
+        void auditSignInFailure(req, { provider: "saml", reason: "missing_params" });
         return reply.redirect(`${WEB_URL}/login?error=missing_params`);
       }
       const storedState = await consumeOAuthState(state);
       if (!storedState || storedState.provider !== "saml") {
+        void auditSignInFailure(req, { provider: "saml", reason: "invalid_state" });
         return reply.redirect(`${WEB_URL}/login?error=invalid_state`);
       }
       try {
         const profile = await getSamlProvider().validateResponse(req.body.SAMLResponse, state);
         return await completeRedirectSignIn(
+          req,
           reply,
           "saml",
           state,
@@ -891,7 +1061,8 @@ export async function authRoutes(rawApp: FastifyInstance) {
         );
       } catch (err) {
         app.log.error(err, "SAML sign-in failed");
-        return reply.redirect(`${WEB_URL}/login?error=auth_failed`);
+        void auditSignInFailure(req, { provider: "saml", reason: "auth_failed" });
+        return redirectSignInError(reply, "auth_failed", state);
       }
     },
   );
@@ -1068,6 +1239,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
   };
 
   function validateCliCallback(callback: string): string | null {
+    if (callback === APP_CALLBACK) return null;
     let parsed: URL;
     try {
       parsed = new URL(callback);
@@ -1100,7 +1272,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         summary: "Start a CLI login flow",
         description:
           "Begin a PKCE-backed CLI login flow. The CLI posts its loopback " +
-          "callback, PKCE challenge, and a client-chosen state; the API " +
+          "callback (the native app `optio://auth/callback`), PKCE challenge, and a client-chosen state; the API " +
           "stores the state in Redis and returns the provider authorize URL " +
           "the CLI should open in the browser. Publicly accessible so the " +
           "CLI can bootstrap before any credentials exist.",
@@ -1121,6 +1293,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         state: cliState,
         code_challenge,
         code_challenge_method,
+        client_name,
       } = req.body;
 
       const oauthProvider = getOAuthProvider(provider);
@@ -1148,6 +1321,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
           callback,
           codeChallenge: code_challenge,
           codeChallengeMethod: pkceMethod,
+          client: callback === APP_CALLBACK ? (client_name ?? "Optio app") : undefined,
         }),
       );
 
@@ -1158,7 +1332,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
 
       if (oauthProvider.prepare) await oauthProvider.prepare();
       const url = await oauthProvider.authorizeUrl(oauthState, flow);
-      reply.send({ url });
+      reply.send({ url, redirectUri: getCallbackUrl(provider) });
     },
   );
 
@@ -1194,6 +1368,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
         sessionToken: string;
         codeChallenge: string;
         codeChallengeMethod: string;
+        client?: string;
       };
 
       // Verify PKCE: hash the verifier and compare with the stored challenge
@@ -1213,7 +1388,12 @@ export async function authRoutes(rawApp: FastifyInstance) {
       await revokeSession(entry.sessionToken);
 
       // Create a PAT for the CLI (expiring when the deployment sets a CLI key lifetime)
-      const result = await createCliKey(user.id);
+      const result = await createCliKey(user.id, entry.client);
+      void auditPersonEvent(req, {
+        action: "api_key.create",
+        userId: user.id,
+        details: { id: result.tokenId, name: result.name, via: entry.client ? "app" : "cli" },
+      });
 
       reply.send({
         token: result.token,
@@ -1252,6 +1432,11 @@ export async function authRoutes(rawApp: FastifyInstance) {
       const expiresAt = req.body.expiresAt ? new Date(req.body.expiresAt) : undefined;
 
       const result = await createApiKey(req.user.id, name, expiresAt);
+      void auditEvent({
+        req,
+        action: "api_key.create",
+        details: { id: result.tokenId, name, via: "settings", expiresAt },
+      });
       reply.status(201).send(result);
     },
   );
@@ -1302,6 +1487,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       if (!revoked) {
         return reply.status(404).send({ error: "API key not found" });
       }
+      void auditEvent({ req, action: "api_key.delete", details: { id: req.params.id } });
       reply.send({ ok: true });
     },
   );
@@ -1335,6 +1521,7 @@ export async function authRoutes(rawApp: FastifyInstance) {
       if (token) {
         await revokeSession(token);
       }
+      if (req.user) void auditEvent({ req, action: "auth.sign_out" });
 
       const secure =
         process.env.PUBLIC_URL?.startsWith("https://") || process.env.NODE_ENV === "production"

@@ -1,4 +1,8 @@
-import { BUDGET_RETRY_MS, runBudgetHold } from "../services/usage-budget-service.js";
+import {
+  BUDGET_RETRY_MS,
+  runBudgetHold,
+  admissionHoldMessage,
+} from "../services/usage-budget-service.js";
 import { workCredentialProfile } from "../services/pod-isolation.js";
 import { Worker, Queue } from "bullmq";
 import {
@@ -14,7 +18,7 @@ import {
 import { getEventParser } from "../services/event-parsers.js";
 import { db } from "../db/client.js";
 import { workflowRuns, workRuns } from "../db/schema.js";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 import * as workflowService from "../services/workflow-service.js";
 import {
@@ -54,8 +58,12 @@ import { RunOutputDigest } from "../services/run-output-digest.js";
 import { runHome } from "../utils/harness-config.js";
 import { addUsage } from "../services/run-usage.js";
 import { activityFlusher } from "../services/activity-flush.js";
+import { watchRunQuietWork } from "../services/run-progress.js";
+import { stallThresholdMs } from "../services/stall-settings.js";
 import { WORKFLOW_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 import { resolvePodSecrets } from "../services/secret-service.js";
+import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { attributeRunCredentials } from "../services/run-credentials.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import {
   buildInitialClaudeStreamMessage,
@@ -207,7 +215,7 @@ export function startWorkflowWorker() {
           .where(
             and(
               eq(workflowRuns.id, workflowRunId),
-              sql`${workflowRuns.errorMessage} LIKE 'Usage budget reached:%'`,
+              admissionHoldMessage(workflowRuns.errorMessage),
             ),
           );
 
@@ -271,7 +279,7 @@ export function startWorkflowWorker() {
             workflowRunId,
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
-            { startedAt: now, lastActivityAt: now },
+            { startedAt: now, lastActivityAt: now, lastProgressAt: null },
           );
         });
 
@@ -310,6 +318,13 @@ export function startWorkflowWorker() {
         // Personal work runs with its owner's secrets; organization work never
         // sees anyone's (see services/work-ownership.ts).
         const workflowUserId = workflow.ownerUserId ?? null;
+        // Record which credentials this run is given (run-credentials.ts).
+        attributeRunCredentials({
+          kind: "job-run",
+          id: workflowRunId,
+          workspaceId,
+          userId: workflowUserId,
+        });
         const picked = await resolvePodSecrets(workflow.podSecrets, {
           workspaceId,
           ownerUserId: workflowUserId,
@@ -323,7 +338,7 @@ export function startWorkflowWorker() {
           ...picked.env,
           ...(command
             ? { OPTIO_COMMAND: rendered }
-            : await pooledAgentEnv(workflow, rendered, workspaceId, workflowUserId)),
+            : await pooledAgentEnv(workflow, rendered, workspaceId, workflowUserId, "job")),
         };
 
         // The agent's environment: the workspace's MCP servers, connections,
@@ -338,11 +353,12 @@ export function startWorkflowWorker() {
           runId: workflowRunId,
           controllerRunKind: "work-run" as const,
         };
+        const connectionEnv = await connectionShellEnv(environmentInput);
         Object.assign(
           env,
           await buildAgentEnvironment(environmentInput, log),
           // Last: a connection's shell env is the Job's own choice.
-          await connectionShellEnv(environmentInput),
+          connectionEnv,
         );
 
         // ── Provision pod (shared across runs within the workflow) ────
@@ -391,6 +407,8 @@ export function startWorkflowWorker() {
         // once the supervisor runs; any API instance can attach to the
         // run's output from here on, and this one does so right away.
         executionAttempted = true;
+        // Its secrets, masked in its output wherever it is stored or shown.
+        await registerRunSecrets(workflowRunId, runSecretValues(env, [picked.env, connectionEnv]));
         const started = await workflowPool.startRunInPod(pod, workflowRunId, agentCommand, env, {
           slotReserved: true,
           // For claude-code, the prompt arrives via stdin (stream-json mode).
@@ -615,6 +633,22 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
         void activity.maybeFlush().catch(() => {});
       }, ACTIVITY_FLUSH_MS)
     : null;
+  // An agent is not alive just because its stream is open: while its output
+  // is silent, what counts is whether its processes are working (a tool
+  // call's build or test suite prints nothing for minutes). This attempt's
+  // only, like its activity.
+  const quietWork = command
+    ? null
+    : watchRunQuietWork({
+        runtime,
+        handle: pod.handle,
+        runId: workflowRunId,
+        runDir,
+        hold,
+        thresholdMs: stallThresholdMs(),
+        record: (at) => db.update(workflowRuns).set({ lastProgressAt: at }).where(thisAttempt()),
+        log,
+      });
 
   let streamed: StreamRunResult;
   try {
@@ -637,7 +671,11 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
       },
       // Stall detection: meaningful agent events are signs of life.
       onEntries(entries) {
-        for (const entry of entries) activity.mark(entry.type);
+        // Only what counts as activity: the watch reads the processes of a
+        // run whose activity clock is not moving.
+        for (const entry of entries) {
+          if (activity.mark(entry.type)) quietWork?.noteOutput();
+        }
       },
       // The live frame (WS) for the stored row.
       publish: (row) =>
@@ -654,6 +692,7 @@ async function finishWorkflowRun(input: FinishWorkflowRunInput): Promise<RunEnd>
     });
   } finally {
     if (keepAlive) clearInterval(keepAlive);
+    quietWork?.stop();
   }
   await activity.flush();
   const { outcome } = streamed;

@@ -25,6 +25,11 @@ extension WorkFormState {
     }
 
     var compactWhere: String {
+        let count = draft.motePost.count
+        return count == 0 ? locationSummary : "\(locationSummary) · Message board (\(count))"
+    }
+
+    private var locationSummary: String {
         if isLocal {
             guard let host else { return "Choose a machine" }
             let dir = WorkForm.shortDir(draft.location.localDir)

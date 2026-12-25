@@ -116,6 +116,7 @@ describe("sign-in configuration", () => {
       clientId: "db-id",
       clientSecret: "db-secret",
       allowedDomains: ["acme.com"],
+      allowedEmails: [],
       source: "database",
     });
 
@@ -137,6 +138,26 @@ describe("sign-in configuration", () => {
         null,
       ),
     ).rejects.toThrow(/Anyone can get a gmail.com address/);
+  });
+
+  it("keeps the named Google accounts across saves that don't mention them", async () => {
+    const client = { clientId: "id", clientSecret: "s" };
+    const view = await saveSignInConfig(
+      "google",
+      { ...client, allowedEmails: [" Me@Gmail.com ", "me@gmail.com"] },
+      null,
+    );
+    expect(view.allowedEmails).toEqual(["me@gmail.com"]);
+    await saveSignInConfig("google", { clientId: "id-2", allowedDomains: [] }, null);
+    expect((await resolveProviderConfig("google"))?.allowedEmails).toEqual(["me@gmail.com"]);
+    await expect(
+      saveSignInConfig("google", { ...client, allowedEmails: ["gmail.com"] }, null),
+    ).rejects.toThrow(/isn't an email address/);
+    await expect(
+      saveSignInConfig("google", { ...client, allowedEmails: [" "] }, null),
+    ).rejects.toThrow(/at least one account/);
+    await saveSignInConfig("google", { clientId: "id-2", allowedEmails: [] }, null);
+    expect((await resolveProviderConfig("google"))?.allowedEmails).toEqual([]);
   });
 
   it("is in bootstrap mode until a provider exists anywhere; the setup token is shared and exact", async () => {
@@ -238,6 +259,18 @@ describe("sign-in configuration", () => {
     delete process.env.OPTIO_DEPLOYMENT_ADMINS;
     expect(await isDeploymentAdmin(ops)).toBe(false);
     expect(await listDeploymentAdmins()).toEqual([]);
+  });
+
+  it("leaves a disabled account out of the enabled admins, also when the environment lists it", async () => {
+    const email = `gone-${randomBytes(3).toString("hex")}@acme.com`;
+    const gone = await insertUser("Gone", email);
+    await db.update(users).set({ disabledAt: new Date() }).where(eq(users.id, gone.id));
+    process.env.OPTIO_DEPLOYMENT_ADMINS = email;
+    expect((await listDeploymentAdmins()).map((a) => a.id)).toContain(gone.id);
+    expect((await listDeploymentAdmins({ enabledOnly: true })).map((a) => a.id)).not.toContain(
+      gone.id,
+    );
+    delete process.env.OPTIO_DEPLOYMENT_ADMINS;
   });
 
   it("at boot, drops the copies earlier versions stored for listed emails, and only those", async () => {
@@ -349,6 +382,23 @@ describe("sign-in configuration", () => {
     });
     expect(await isDeploymentAdmin(person)).toBe(false);
     expect(await pendingBootstrapClaim()).not.toBeNull();
+  });
+
+  it("lets a named account outside the domains complete the setup", async () => {
+    const owner = await insertUser("NamedOwner");
+    await recordBootstrapClaim({
+      provider: "google",
+      organizationName: "Acme",
+      domains: ["acme.com"],
+      emails: ["owner@gmail.com"],
+    });
+    expect(await completeSignIn({ ...owner, email: "other@gmail.com" })).toMatchObject({
+      bootstrapped: false,
+    });
+    expect(await completeSignIn({ ...owner, email: "Owner@gmail.com" })).toMatchObject({
+      deploymentAdmin: true,
+      bootstrapped: true,
+    });
   });
 
   it("allows only one simultaneous first sign-in to become the deployment admin", async () => {

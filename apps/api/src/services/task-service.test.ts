@@ -76,6 +76,7 @@ import {
   updateTaskPr,
   searchTasks,
   updateTaskActivity,
+  recordTaskProgress,
   getStallThresholdForRepo,
   getTaskByPrUrl,
 } from "./task-service.js";
@@ -220,6 +221,23 @@ describe("transitionTask", () => {
         state: TaskState.PR_OPENED,
         errorMessage: null,
         resultSummary: null,
+      }),
+    );
+  });
+
+  it("a new attempt starts its stall clocks over: activity now, no quiet work yet", async () => {
+    // The previous attempt's processes were seen working; this one's were not.
+    const task = { id: "t1", state: "provisioning", startedAt: null, ticketSource: null };
+    vi.mocked(db.select().from(undefined as any).where).mockResolvedValueOnce([task]);
+    vi.mocked(db as any).returning.mockResolvedValueOnce([{ ...task, state: "running" }]);
+    vi.mocked(db.insert(undefined as any).values).mockResolvedValueOnce(undefined as any);
+    await transitionTask("t1", TaskState.RUNNING, "agent_started");
+    expect(db.update(undefined as any).set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: TaskState.RUNNING,
+        lastActivityAt: expect.any(Date),
+        lastProgressAt: null,
+        activitySubstate: "active",
       }),
     );
   });
@@ -459,6 +477,21 @@ describe("updateTaskActivity", () => {
     );
     // Restore original where mock
     mockDb.where = origWhere;
+  });
+});
+
+describe("recordTaskProgress", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("writes quiet work and the row's heartbeat, and nothing about the output's clock", async () => {
+    const at = new Date("2026-12-15T12:00:00Z");
+    await recordTaskProgress("t1", "api-1/hold-a", at);
+    expect(db.update(undefined as any).set).toHaveBeenCalledWith({
+      lastProgressAt: at,
+      updatedAt: at,
+    });
+    // Conditional on the hold (the integration tier proves the predicate).
+    expect(db.update(undefined as any).set({}).where).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -45,6 +45,24 @@ describe("GitHubPlatform", () => {
     expect(platform.type).toBe("github");
   });
 
+  it("uses the configured GitHub Enterprise origin for repository metadata", async () => {
+    vi.stubEnv("OPTIO_GITHUB_HOSTS", "git.example.test:8443");
+    try {
+      mockJsonResponse({ full_name: "acme/widgets" });
+      await platform.getRepoMetadata({
+        ...ri,
+        host: "git.example.test:8443",
+        apiBaseUrl: "https://git.example.test:8443/api/v3",
+      });
+      expect(mockFetch).toHaveBeenCalledWith(
+        "https://git.example.test:8443/api/v3/repos/acme/widgets",
+        expect.objectContaining({ redirect: "error" }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("getCheckDetails", () => {
     it("lists latest check runs and external status contexts on the same SHA, with pagination", async () => {
       const queued = { name: "Tests", status: "queued" };
@@ -370,6 +388,15 @@ describe("GitHubPlatform", () => {
       );
       mockJsonResponse({ message: "outage" }, false, 503);
       await expect(platform.getReviews(ri, 42)).rejects.toThrow();
+    });
+    it("maps the provider review id", async () => {
+      mockJsonResponse([
+        { id: 9007199254, user: { login: "carol" }, state: "CHANGES_REQUESTED", body: "Fix" },
+      ]);
+
+      const [review] = await platform.getReviews(ri, 42);
+
+      expect(review).toMatchObject({ id: "9007199254", author: "carol" });
     });
     it("fetches reviews and maps response", async () => {
       mockJsonResponse([

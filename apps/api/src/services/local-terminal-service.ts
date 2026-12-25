@@ -703,6 +703,37 @@ export async function killTerminal(row: LocalTerminalRow, signal?: string): Prom
   }
 }
 
+// Child snapshots are cumulative and keyed by (terminal, agent), including
+// grandchildren. Combine each once at read time so replay and polling never
+// compound totals or change the usage ledger used for jobs and budgets.
+// Once run retention deletes the child rows, their usage is on the parent's.
+function sessionUsage(row: LocalTerminalRow["usage"], live: LocalTerminalUsage[]) {
+  const { subagents, ...parent } = row ?? { turns: 0 };
+  let total = parent.turns ? (parent as LocalTerminalUsage) : null;
+  const children = subagents ?? live;
+  for (const child of children) {
+    if (!total) {
+      total = { ...child };
+      continue;
+    }
+    total.turns += child.turns;
+    total.inputTokens += child.inputTokens;
+    total.outputTokens += child.outputTokens;
+    total.cacheReadTokens += child.cacheReadTokens;
+    total.cacheWriteTokens += child.cacheWriteTokens;
+    if (total.model !== child.model) total.model = null;
+    if (Date.parse(child.updatedAt) > Date.parse(total.updatedAt))
+      total.updatedAt = child.updatedAt;
+    // An unpriced model makes the whole estimate unknown. The daemon
+    // prices each transcript to six decimals.
+    total.costUsd =
+      total.costUsd == null || child.costUsd == null
+        ? null
+        : Math.round((total.costUsd + child.costUsd) * 1e6) / 1e6;
+  }
+  return total;
+}
+
 /**
  * Rows as the API returns them: each with the type of the trigger that
  * started it (`github`, `schedule`, …), so its badge can say where it came
@@ -712,6 +743,8 @@ export async function killTerminal(row: LocalTerminalRow, signal?: string): Prom
  */
 export async function presentTerminals<
   T extends {
+    usage: LocalTerminalRow["usage"];
+    costUsd: string | null;
     id: string;
     hostId: string;
     state: string;
@@ -738,7 +771,12 @@ export async function presentTerminals<
   }
   const childRows = rows.length
     ? await db
-        .select({ id: localSubagents.terminalId, count: sql<number>`count(*)::int` })
+        .select({
+          id: localSubagents.terminalId,
+          count: sql<number>`count(*)::int`,
+          usage: sql<LocalTerminalUsage[] | null>`jsonb_agg(${localSubagents.summary}->'usage')
+            filter (where ${localSubagents.summary}->>'usage' is not null)`,
+        })
         .from(localSubagents)
         .where(
           inArray(
@@ -748,19 +786,25 @@ export async function presentTerminals<
         )
         .groupBy(localSubagents.terminalId)
     : [];
-  const childCounts = new Map(childRows.map((row) => [row.id, row.count]));
+  const children = new Map(childRows.map((row) => [row.id, row]));
   const positions = await queuePositions(
     rows.filter((r) => r.state === "pending" && r.pendingReason === "capacity"),
   );
-  return rows.map((r) => ({
-    ...r,
-    // The ticket it was started for is one of its links, once: a client that
-    // adds the ticket itself finds its URL already there.
-    links: r.links || r.ticketUrl ? collectWorkLinks(r) : r.links,
-    triggerType: r.triggerId ? (types.get(r.triggerId) ?? null) : null,
-    queuePosition: positions.get(r.id) ?? null,
-    subagentCount: childCounts.get(r.id) ?? 0,
-  }));
+  return rows.map((r) => {
+    const child = children.get(r.id);
+    const usage = sessionUsage(r.usage, child?.usage ?? []);
+    return {
+      ...r,
+      usage,
+      costUsd: usage ? (usage.costUsd?.toString() ?? null) : r.costUsd,
+      // The ticket it was started for is one of its links, once: a client that
+      // adds the ticket itself finds its URL already there.
+      links: r.links || r.ticketUrl ? collectWorkLinks(r) : r.links,
+      triggerType: r.triggerId ? (types.get(r.triggerId) ?? null) : null,
+      queuePosition: positions.get(r.id) ?? null,
+      subagentCount: child?.count ?? 0,
+    };
+  });
 }
 
 /** Each queued terminal's place in its host's queue (1 = the next to start). */
@@ -1675,7 +1719,14 @@ export async function handleUsage(
   if (!clean) return;
   const [row] = await db
     .update(localTerminals)
-    .set({ usage: clean, updatedAt: new Date() })
+    .set({
+      // Keep the subagents' usage that run retention moved here.
+      usage: sql`${JSON.stringify(clean)}::text::jsonb || CASE
+        WHEN ${localTerminals.usage} ? 'subagents'
+        THEN jsonb_build_object('subagents', ${localTerminals.usage}->'subagents')
+        ELSE '{}'::jsonb END`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(localTerminals.id, terminalId),

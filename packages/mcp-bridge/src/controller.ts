@@ -38,11 +38,30 @@ export function createControllerProxy(client: Client): Server {
   return server;
 }
 
-export async function connectController(env: NodeJS.ProcessEnv = process.env) {
+/** External servers must never inherit controller credentials or the workspace header. */
+export function endpoint(env: NodeJS.ProcessEnv, mode?: string) {
+  if (mode === "--linear") {
+    if (!env.LINEAR_API_KEY) throw new Error("Linear requires an API key");
+    return {
+      url: new URL("https://mcp.linear.app/mcp"),
+      headers: { Authorization: `Bearer ${env.LINEAR_API_KEY}` },
+    };
+  }
+  if (mode === "--remote") {
+    const url = controllerUrl(env.OPTIO_REMOTE_MCP_URL ?? "");
+    const headers: Record<string, string> = JSON.parse(env.OPTIO_REMOTE_MCP_HEADERS ?? "{}");
+    return { url, headers };
+  }
+  if (mode) throw new Error("Unknown bridge mode");
   const url = controllerUrl(env.OPTIO_MCP_URL ?? "http://localhost:30400/api/mcp");
   const headers: Record<string, string> = {};
   if (env.OPTIO_MCP_TOKEN) headers.Authorization = `Bearer ${env.OPTIO_MCP_TOKEN}`;
   if (env.OPTIO_WORKSPACE_ID) headers["X-Workspace-Id"] = env.OPTIO_WORKSPACE_ID;
+  return { url, headers };
+}
+
+export async function connectController(env: NodeJS.ProcessEnv = process.env, mode?: string) {
+  const { url, headers } = endpoint(env, mode);
   const client = new Client({ name: "optio-controller-stdio", version: "1.0.0" });
   await client.connect(
     new StreamableHTTPClientTransport(url, {

@@ -1,8 +1,18 @@
 "use client";
 
-import { useState, useRef, useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { PaneControls, REVEAL_PANE } from "./work-detail/pane-controls";
+import { SessionViews } from "./local/session-view-toggle";
+import { useContext, useState, useRef, useEffect, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { PanelLeftClose, PanelRightClose } from "lucide-react";
+import {
+  PanelLeftClose,
+  PanelRightClose,
+  Columns2,
+  MessagesSquare,
+  Terminal,
+  PanelRight,
+} from "lucide-react";
 
 const STORAGE_KEY = "optio-split-pane";
 const MIN_PANE_PCT = 15;
@@ -39,7 +49,10 @@ export function SplitPane({
     }
     return clamp(defaultLeftPct);
   });
-  const [collapsed, setCollapsed] = useState<CollapseState>("none");
+  const slot = useContext(PaneControls);
+  // In the shared workspace, give the session the same full width as Local
+  // until the user asks for another pane. Keep both streams mounted.
+  const [collapsed, setCollapsed] = useState<CollapseState>(slot === undefined ? "none" : "right");
   const [compact, setCompact] = useState(false);
   const [active, setActive] = useState<"left" | "right">("left");
   const [isDragging, setIsDragging] = useState(false);
@@ -49,6 +62,22 @@ export function SplitPane({
     const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 640));
     observer.observe(containerRef.current);
     return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const reveal = (event: Event) => {
+      const side =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-split-side]")?.dataset.splitSide
+          : undefined;
+      if (side !== "right" && side !== "left") return;
+      event.stopPropagation();
+      setActive(side);
+      setCollapsed((current) => (current === side ? "none" : current));
+    };
+    container.addEventListener(REVEAL_PANE, reveal);
+    return () => container.removeEventListener(REVEAL_PANE, reveal);
   }, []);
   useEffect(() => {
     if (revealRightKey) {
@@ -85,39 +114,49 @@ export function SplitPane({
   // when the last optional shell is closed.
   const single = right == null;
   const leftWidth = collapsed === "left" ? 0 : collapsed === "right" ? 100 : leftPct;
+  type View = "left" | "right" | "split";
+  const view = compact
+    ? active
+    : collapsed === "none"
+      ? "split"
+      : collapsed === "left"
+        ? "right"
+        : "left";
+  const picker =
+    !single && (slot || compact) ? (
+      <SessionViews<View>
+        view={view}
+        onChange={(side) => {
+          if (side !== "split") setActive(side);
+          if (!compact)
+            setCollapsed(side === "split" ? "none" : side === "left" ? "right" : "left");
+        }}
+        options={[
+          {
+            value: "left",
+            label: leftLabel,
+            icon: MessagesSquare,
+          },
+          {
+            value: "right",
+            label: rightLabel,
+            icon:
+              rightLabel === "Terminal" || rightLabel === "Checkout shell" ? Terminal : PanelRight,
+          },
+          ...(!compact ? [{ value: "split" as const, label: "Split", icon: Columns2 }] : []),
+        ]}
+      />
+    ) : null;
   return (
     <div ref={containerRef} className="relative flex h-full min-w-0 flex-col">
-      {!single && compact && (
-        <div
-          role="group"
-          aria-label="Session view"
-          className="flex shrink-0 gap-1 border-b border-border/70 bg-bg-card/40 p-2"
-        >
-          {(["left", "right"] as const).map((side) => (
-            <button
-              key={side}
-              type="button"
-              aria-pressed={active === side}
-              onClick={() => setActive(side)}
-              className={cn(
-                "flex-1 rounded-lg px-3 py-2 text-xs font-medium transition-colors",
-                active === side
-                  ? "bg-primary/10 text-primary"
-                  : "text-text-muted hover:bg-bg-hover",
-              )}
-            >
-              {side === "left" ? leftLabel : rightLabel}
-            </button>
-          ))}
-        </div>
-      )}
+      {slot ? createPortal(picker, slot) : picker}
       <div className="flex min-h-0 flex-1">
         {(["left", "right"] as const).map((side) => (
           <Pane
             key={side}
             side={side}
             label={side === "left" ? leftLabel : rightLabel}
-            compact={single || compact}
+            compact={single || compact || slot !== undefined}
             hidden={single ? side === "right" : compact ? active !== side : collapsed === side}
             width={single || compact ? 100 : side === "left" ? leftWidth : 100 - leftWidth}
             onHide={() => setCollapsed(side)}
@@ -159,7 +198,7 @@ export function SplitPane({
           </div>
         )}
       </div>
-      {!single && !compact && collapsed !== "none" && (
+      {slot === undefined && !single && !compact && collapsed !== "none" && (
         <button
           type="button"
           onClick={() => setCollapsed("none")}
@@ -201,6 +240,7 @@ function Pane({
   return (
     <section
       aria-label={label}
+      data-split-side={side}
       aria-hidden={hidden}
       inert={hidden}
       className={cn(

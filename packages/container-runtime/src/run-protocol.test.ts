@@ -7,6 +7,7 @@ import {
   RUN_EXIT_MARKER,
   RUN_FILES,
   RUN_LOST_MARKER,
+  RUN_PROBE_MARKER,
   RUN_STARTED_MARKER,
   RUN_STDIN_BYTES_ENV,
   RunDeliverError,
@@ -22,7 +23,9 @@ import {
   killRunScript,
   normalizeFromByte,
   parseRunExitLine,
+  parseRunProbe,
   parseRunStartedPid,
+  probeRunScript,
   startRunBootstrap,
   startRunPayload,
   startRunPrelude,
@@ -298,6 +301,62 @@ describe("killRunScript", () => {
     expect(s).toContain(`if pid=$(optio_run_pid "$d") && [ "$pid" = "4242" ]; then`);
     expect(() => killRunScript(RUN_DIR, "TERM", 1)).toThrow(/Invalid pid/);
     expect(() => killRunScript(RUN_DIR, "TERM", 2.5)).toThrow(/Invalid pid/);
+  });
+});
+
+describe("probeRunScript", () => {
+  it("measures only the live supervisor's process tree, walked by parent pid", () => {
+    const script = probeRunScript(RUN_DIR);
+    expect(script).toContain(`d='${RUN_DIR}'`);
+    // The pid file is trusted the way every other script trusts it.
+    expect(script).toContain(RUN_ALIVE_HELPER.join("\n"));
+    expect(script).toContain(
+      `pid=$(optio_run_pid "$d") || { echo "${RUN_PROBE_MARKER}:none"; exit 0; }`,
+    );
+    // Before anything is looked up on the container's PATH.
+    expect(script.startsWith("PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH\n")).toBe(true);
+    // By parent, not by session or process group: an agent's tool calls run
+    // in sessions of their own.
+    expect(script).toContain(`-v root="$pid"`);
+    expect(script).toContain("parent[$1] = $3");
+    // utime + stime + cutime + cstime, past the (comm).
+    expect(script).toContain("cpu[$1] = $13 + $14 + $15 + $16");
+    expect(script).toContain(`LC_ALL=C sed 's/^\\([0-9]*\\) (.*) /\\1 /'`);
+  });
+
+  it("refuses a run directory that is not a plain absolute path", () => {
+    expect(() => probeRunScript("/tmp/x; rm -rf /")).toThrow(/Invalid run directory/);
+    expect(() => probeRunScript("/tmp/../etc")).toThrow(/Invalid run directory/);
+  });
+});
+
+describe("parseRunProbe", () => {
+  it("reads the supervisor's identity, its tree's CPU ticks, and the pod's clock", () => {
+    expect(parseRunProbe(`${RUN_PROBE_MARKER}:14274:13722091:8627:100:137559.30\n`)).toEqual({
+      pid: 14274,
+      startTime: "13722091",
+      cpuTicks: 8627,
+      ticksPerSecond: 100,
+      uptimeMs: 137_559_300,
+    });
+  });
+
+  it("is null when there is nothing to measure, or the reading is not one", () => {
+    for (const output of [
+      "",
+      `${RUN_PROBE_MARKER}:none\n`,
+      // The supervisor went between the pid check and the reading.
+      `${RUN_PROBE_MARKER}:14274:13722091:none:100:137559.30\n`,
+      `${RUN_PROBE_MARKER}:14274:13722091:8627:0:137559.30\n`,
+      `${RUN_PROBE_MARKER}:14274:13722091:8627:100:\n`,
+      `${RUN_PROBE_MARKER}:1:13722091:8627:100:137559.30\n`,
+      `${RUN_PROBE_MARKER}:14274:13722091:-5:100:137559.30\n`,
+      `${RUN_PROBE_MARKER}:14274:13722091:8627:100:137559.30:extra\n`,
+      `x${RUN_PROBE_MARKER}:14274:13722091:8627:100:137559.30\n`,
+      `${RUN_PROBE_MARKER}:14274:$(reboot):8627:100:137559.30\n`,
+    ]) {
+      expect(parseRunProbe(output), output).toBeNull();
+    }
   });
 });
 
@@ -609,6 +668,99 @@ describe("execRunProtocol", () => {
       expect(() => killRunScript(RUN_DIR, "KILL", 73, afterResult)).toThrow();
     },
   );
+
+  it("probeRun runs the probe script and parses its reading", async () => {
+    const live = stubExec((_cmd, s) => {
+      s.stdoutW.end(`${RUN_PROBE_MARKER}:73:555:1200:100:42.50\n`);
+      s.stderrW.end();
+    });
+    expect(await execRunProtocol.probeRun(live.rt, HANDLE, { runDir: RUN_DIR })).toEqual({
+      pid: 73,
+      startTime: "555",
+      cpuTicks: 1200,
+      ticksPerSecond: 100,
+      uptimeMs: 42_500,
+    });
+    expect(live.calls[0]).toEqual(["/bin/bash", "-c", probeRunScript(RUN_DIR)]);
+    const gone = stubExec((_cmd, s) => {
+      s.stdoutW.end(`${RUN_PROBE_MARKER}:none\n`);
+      s.stderrW.end();
+    });
+    expect(await execRunProtocol.probeRun(gone.rt, HANDLE, { runDir: RUN_DIR })).toBeNull();
+  });
+
+  it("probeRun gives up on an exec that never answers", async () => {
+    const hung = stubExec(() => {});
+    expect(
+      await execRunProtocol.probeRun(hung.rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 }),
+    ).toBeNull();
+    // The exec is not left open behind the caller.
+    expect(hung.sessions[0].stdoutW.writableEnded).toBe(true);
+  });
+
+  it("probeRun survives frames that arrive after it gave up (an unhandled stream error ends the API)", async () => {
+    const hung = stubExec(() => {});
+    await execRunProtocol.probeRun(hung.rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 });
+    const { stdoutW, stderrW } = hung.sessions[0];
+    const failed: string[] = [];
+    for (const [name, stream] of [
+      ["stdout", stdoutW],
+      ["stderr", stderrW],
+    ] as const) {
+      // With no listener of the probe's own, this one would hide the crash.
+      expect(stream.listenerCount("error"), name).toBeGreaterThan(0);
+      stream.on("error", (err: NodeJS.ErrnoException) => failed.push(`${name}:${err.code}`));
+      stream.write("late frame\n");
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(failed.sort()).toEqual([
+      "stderr:ERR_STREAM_WRITE_AFTER_END",
+      "stdout:ERR_STREAM_WRITE_AFTER_END",
+    ]);
+  });
+
+  it("probeRun closes an exec that floods it, on either stream, without keeping the output", async () => {
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    const flood = stubExec((_cmd, s) => {
+      for (let i = 0; i < 16; i++) s.stderrW.write(chunk);
+      s.stdoutW.write(chunk);
+    });
+    // Long before the deadline, and even though a reading may follow.
+    const started = Date.now();
+    expect(
+      await execRunProtocol.probeRun(flood.rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 5_000 }),
+    ).toBeNull();
+    expect(Date.now() - started).toBeLessThan(4_000);
+    const { stdoutW, stderrW } = flood.sessions[0];
+    expect(stdoutW.writableEnded).toBe(true);
+    expect([stdoutW.readableLength, stderrW.readableLength]).toEqual([0, 0]);
+  });
+
+  it("probeRun's deadline covers opening the exec, and a session that opens late is closed", async () => {
+    let open!: (session: ExecSession) => void;
+    const rt = {
+      exec: () => new Promise<ExecSession>((resolve) => (open = resolve)),
+    };
+    expect(
+      await execRunProtocol.probeRun(rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 }),
+    ).toBeNull();
+    const late = stubExec(() => {});
+    open(await late.rt.exec(HANDLE, []));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(late.sessions[0].stdoutW.writableEnded).toBe(true);
+    expect(late.sessions[0].stderrW.listenerCount("error")).toBeGreaterThan(0);
+  });
+
+  it("probeRun ignores an exec that fails to open after the deadline", async () => {
+    let fail!: (err: Error) => void;
+    const rt = { exec: () => new Promise<ExecSession>((_resolve, reject) => (fail = reject)) };
+    expect(
+      await execRunProtocol.probeRun(rt, HANDLE, { runDir: RUN_DIR, timeoutMs: 20 }),
+    ).toBeNull();
+    fail(new Error("handshake reset"));
+    // An unhandled rejection would fail the run.
+    await new Promise((r) => setTimeout(r, 10));
+  });
 
   it("killRun reports whether anything was signalled", async () => {
     const killed = stubExec((_cmd, s) => {

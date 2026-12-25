@@ -115,7 +115,7 @@ export function planCommandRun(script) {
  * The plan for an agent run.
  *
  *   { kind: "silent" }                        → nothing at all, exit 0
- *   { kind: "play", init, hang, sleepMs,
+ *   { kind: "play", init, hang, sleepMs, busyMs,
  *     lines: Array<{ event } | { raw }>,
  *     exitCode, echoStdin }
  *
@@ -128,7 +128,11 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
 
   const init = { type: "system", subtype: "init", session_id: sid, model: "fake-model", tools: [] };
   const hang = directive(haystack, "hang");
-  const sleepMs = Number(directiveArg(haystack, "sleep") ?? 0);
+  // Long-lived fixtures use the explicit hang directive.
+  const sleepMs = Math.min(600_000, Number(directiveArg(haystack, "sleep") ?? 0));
+  // [[mock:busy:MS]] → MS of work that prints nothing (CPU time a probe sees
+  // advancing), before any sleep: a command the agent waits on quietly.
+  const busyMs = Math.min(600_000, Number(directiveArg(haystack, "busy") ?? 0));
   // [[mock:ticks:N]] or [[mock:ticks:N:MS]] → N assistant text events
   // `tick 1`…`tick N`, MS apart (default 100), after init: a run that is
   // busy for a while with numbered lines, so a consumer that changed hands
@@ -161,15 +165,30 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     raw(`env ${m[1]}=${value}`);
   }
 
+  // Consume each directive in one pass, allowing opening brackets inside paths and scripts.
+  function* mockValues(kind) {
+    const prefix = "[[mock:" + kind + ":";
+    let offset = 0;
+    while (offset < haystack.length) {
+      const open = haystack.indexOf(prefix, offset);
+      if (open < 0) return;
+      const start = open + prefix.length;
+      const end = haystack.indexOf("]", start);
+      if (end < 0) return;
+      if (end > start && haystack[end + 1] === "]") yield haystack.slice(start, end);
+      offset = end + 1;
+    }
+  }
+
   // [[mock:file:PATH]] → the setup file the exec script would write, as
   // `file PATH=<content>`; `<missing>` when the script carries no such file.
-  for (const m of haystack.matchAll(/\[\[mock:file:([^\]]+)\]\]/g)) {
+  for (const value of mockValues("file")) {
     const blob = extractScriptExport(script, "OPTIO_SETUP_FILES") ?? specEnv.OPTIO_SETUP_FILES;
     let content = "<missing>";
     if (blob) {
       try {
         const files = JSON.parse(Buffer.from(blob, "base64").toString("utf8"));
-        const want = m[1];
+        const want = value;
         const f = files.find((x) =>
           want.startsWith("*") ? x.path.endsWith(want.slice(1)) : x.path === want,
         );
@@ -183,14 +202,14 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
       }
     }
     // One line: the content as a JSON string literal (log lines are split on newlines).
-    raw(`file ${m[1]}=${JSON.stringify(content)}`);
+    raw(`file ${value}=${JSON.stringify(content)}`);
   }
 
   // [[mock:script:TEXT]] → whether the exec script carries TEXT — outside
   // the prompt's own export line, which carries the directive itself.
   const scriptSansPrompt = script.replace(/export OPTIO_PROMPT='[^']*(?:'\\''[^']*)*'/, "");
-  for (const m of haystack.matchAll(/\[\[mock:script:([^\]]+)\]\]/g)) {
-    raw(`script ${m[1]}=${scriptSansPrompt.includes(m[1]) ? "present" : "absent"}`);
+  for (const value of mockValues("script")) {
+    raw(`script ${value}=${scriptSansPrompt.includes(value) ? "present" : "absent"}`);
   }
 
   const repoUrl = (specEnv.OPTIO_REPO_URL ?? "https://github.com/mock/repo").replace(/\.git$/, "");
@@ -252,6 +271,7 @@ export function planAgentRun({ script, prompt, specEnv = {}, prNumber = 1, sessi
     init,
     hang,
     sleepMs,
+    busyMs,
     ticks,
     mark,
     lines,

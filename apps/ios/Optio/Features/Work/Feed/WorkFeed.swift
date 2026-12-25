@@ -205,6 +205,27 @@ struct WorkRow: Identifiable, Hashable, Sendable {
     var whoGlyph: Glyph { .agent(who) }
 }
 
+/// Each active counter opens exactly the rows included in its total.
+enum WorkFocus {
+    case needsYou, running, waiting
+
+    func includes(_ row: WorkRow) -> Bool {
+        switch self {
+        case .needsYou: return row.status == .needsYou
+        case .running: return row.status == .running || row.status == .queued
+        case .waiting: return row.status == .waiting && row.source != .persistentAgent
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .needsYou: return "bell"
+        case .running: return "waveform"
+        case .waiting: return "clock"
+        }
+    }
+}
+
 struct WorkCounts: Hashable, Sendable {
     var needsYou = 0
     var running = 0
@@ -414,9 +435,9 @@ enum WorkFeed {
     static func count(_ rows: [WorkRow]) -> WorkCounts {
         var c = WorkCounts()
         for r in rows {
-            if r.status == .needsYou { c.needsYou += 1 }
-            if r.status == .running || r.status == .queued { c.running += 1 }
-            if r.status == .waiting, r.source != .persistentAgent { c.waiting += 1 }
+            if WorkFocus.needsYou.includes(r) { c.needsYou += 1 }
+            if WorkFocus.running.includes(r) { c.running += 1 }
+            if WorkFocus.waiting.includes(r) { c.waiting += 1 }
             if r.recurring, r.status != .paused { c.recurring += 1 }
             if r.source == .persistentAgent, r.status != .done { c.agents += 1 }
         }

@@ -101,7 +101,11 @@ describe("sign-in provider configuration precedence", () => {
         source: "environment",
         ...(provider === "oidc"
           ? {
+              displayName: "SSO",
               settings: {
+                adminGroups: [],
+                requiredGroups: [],
+                autoJoinOrganization: false,
                 issuerUrl: "https://identity.acme.test",
                 scopes: "openid email profile",
                 groupsClaim: undefined,
@@ -154,6 +158,7 @@ describe("sign-in provider configuration precedence", () => {
       clientId: "stored-id",
       clientSecret: "decrypted-secret",
       allowedDomains: ["acme.test"],
+      allowedEmails: [],
       source: "database",
     });
     expect(fixtures.decrypt).toHaveBeenCalledWith(
@@ -175,6 +180,7 @@ describe("sign-in provider configuration precedence", () => {
       clientId: "stored-id",
       clientSecret: "",
       allowedDomains: [],
+      allowedEmails: [],
       source: "database",
     });
     expect(fixtures.decrypt).not.toHaveBeenCalled();

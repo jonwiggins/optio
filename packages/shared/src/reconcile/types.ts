@@ -74,6 +74,8 @@ export interface RepoRunStatus {
   prChecksStatus: "pending" | "passing" | "failing" | "none" | "conflicts" | null;
   prReviewStatus: "approved" | "changes_requested" | "pending" | "none" | null;
   prReviewComments: string | null;
+  /** Provider id of the latest open changes-requested review the reconciler acted on. */
+  prReviewSeenId: string | null;
   containerId: string | null;
   sessionId: string | null;
   worktreeState: string | null;
@@ -242,6 +244,8 @@ export interface PrStatus {
   baseRepoId?: string;
   reviewStatus: "none" | "pending" | "approved" | "changes_requested";
   latestReviewComments: string | null;
+  /** Provider id of the newest open changes_requested review, when the host reports it. */
+  changesRequestedReviewId?: string | null;
   /** Head SHA of the PR. Used by pr-review reconciler for stale detection. */
   headSha: string | null;
 }
@@ -279,12 +283,34 @@ export interface WorldSnapshot {
   };
   heartbeat: {
     lastActivityAt: Date | null;
+    /**
+     * The last time the run's processes were seen working while its output
+     * was silent (`assessStall`); absent for kinds that do not watch for it.
+     */
+    lastProgressAt?: Date | null;
     isStale: boolean;
     silentForMs: number;
+    /** Why a stale run is stale (`assessStall`); absent reads as `silent`. */
+    staleReason?: "silent" | "quiet_work_limit" | null;
   };
   settings: {
+    /** The run's stall threshold: its repo's override, else the deployment's. */
     stallThresholdMs: number;
+    /** How long working processes may keep a silent run alive (absent or 0: output only). */
+    stallQuietWorkLimitMs?: number;
     autoMerge: boolean;
+    /**
+     * The deployment asks for a confirmation before automatic merging
+     * (OPTIO_MERGE_CONFIRMATION, work/auto-merge.ts). Unset or false: the
+     * reconciler merges on `autoMerge` alone, as it always has.
+     */
+    mergeConfirmationRequired?: boolean;
+    /**
+     * With `mergeConfirmationRequired`: a person ticked "merge automatically"
+     * AND accepted the dialog for the setting `autoMerge` comes from. Anything
+     * but true then merges nothing.
+     */
+    autoMergeConfirmed?: boolean;
     cautiousMode: boolean;
     autoResume: boolean;
     reviewEnabled: boolean;
@@ -378,6 +404,7 @@ export type RepoAutoMerge = { kind: "autoMergePr" } & ActionBase;
 export type RepoResume = {
   kind: "resumeAgent";
   resumeReason: "ci_failure" | "conflicts" | "review";
+  statusPatch?: Partial<RepoRunStatus>;
 } & ActionBase;
 export type RepoRequeueForAgent = {
   kind: "requeueForAgent";

@@ -135,10 +135,10 @@ class WorkFormModelTest {
         assertEquals(Then.EXITS, flipped.then)
     }
 
-    /** model.test.ts: "a pod session chats with Claude Code, so other runtimes can't wait for you there". */
     @Test
-    fun podSessionChatsWithClaudeCode() {
-        assertFalse(Then.WAITS_FOR_ME in enabled(thenOptions(empty.copy(runtime = "codex"))))
+    fun manualPodSessionsSupportAgents() {
+        assertTrue(Then.WAITS_FOR_ME in enabled(thenOptions(empty.copy(runtime = "codex", withRepo = false))))
+        assertFalse(Then.WAITS_FOR_ME in enabled(thenOptions(empty.copy(runtime = TERMINAL, withRepo = false))))
         assertTrue(Then.WAITS_FOR_ME in enabled(thenOptions(empty.copy(runtime = "claude-code"))))
         assertTrue(Then.WAITS_FOR_ME in enabled(thenOptions(empty.copy(runtime = TERMINAL))))
         // On a machine any launchable CLI can wait for you.

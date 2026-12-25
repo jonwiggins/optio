@@ -82,6 +82,22 @@ final class TranscriptPinUITests: XCTestCase {
         assertShowsRows("foreground")
     }
 
+    func testDragDismissesKeyboardAndLetsReaderScrollBack() {
+        let field = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let hide = app.buttons["composer-hide-keyboard"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        log.swipeDown()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.keyboards.count, 0)
+        log.swipeDown()
+        XCTAssertTrue(jump.waitForExistence(timeout: 4))
+        assertShowsRows("after dismissing the keyboard")
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 4))
+    }
+
     func testAReaderWhoScrolledUpIsLeftThere() {
         log.swipeDown(velocity: .fast)
         log.swipeDown(velocity: .fast)

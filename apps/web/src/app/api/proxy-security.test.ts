@@ -1,9 +1,15 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { createHash } from "node:crypto";
+
 import { GET, POST } from "./[...path]/route.js";
 import { GET as callback } from "../auth/callback/route.js";
+
+// Independently check the standard S256 browser challenge using the browser API.
+async function expectedChallenge(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Buffer.from(digest).toString("base64url");
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -27,7 +33,7 @@ describe("browser authentication boundaries", () => {
     expect(response.headers.get("set-cookie")).toContain("HttpOnly");
     expect(response.headers.get("set-cookie")).toContain("Secure");
     expect(new URL(fetch.mock.calls[0][0]).searchParams.get("browserChallenge")).toBe(
-      createHash("sha256").update(verifier.value).digest("base64url"),
+      await expectedChallenge(verifier.value),
     );
     expect(await response.json()).toEqual({ code: "ldap-code" });
   });
@@ -135,8 +141,14 @@ describe("browser authentication boundaries", () => {
     expect(response.headers.get("set-cookie")).toContain("Secure");
     const target = new URL(fetch.mock.calls[0][0]);
     expect(target.searchParams.get("browserChallenge")).toBe(
-      createHash("sha256").update(verifier.value).digest("base64url"),
+      await expectedChallenge(verifier.value),
     );
+  });
+
+  it("tells a native app that this is the web's address, not the API's", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ providers: [] })));
+    const response = await GET(new NextRequest("http://my-mac.local:30310/api/auth/providers"));
+    expect(response.headers.get("x-optio-web-proxy")).toBe("1");
   });
 
   it("never accepts a sibling-domain cookie in place of the HTTPS session cookie", async () => {

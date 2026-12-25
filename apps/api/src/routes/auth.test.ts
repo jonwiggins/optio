@@ -20,6 +20,7 @@ const mockCompleteSignIn = vi.fn(async (..._args: unknown[]) => ({
 }));
 
 vi.mock("../services/session-service.js", () => ({
+  findAccountByIdentity: vi.fn().mockResolvedValue({ id: "user-1", disabledAt: null }),
   validateSession: (...args: unknown[]) => mockValidateSession(...args),
   createSession: (...args: unknown[]) => mockCreateSession(...args),
   linkAccountsByEmailEnabled: () => false,
@@ -34,6 +35,7 @@ const mockGetClaudeAuthToken = vi.fn<() => { available: boolean; token?: string;
 const mockInvalidateCredentialsCache = vi.fn();
 const mockInvalidateUsageCache = vi.fn();
 const mockListEnabledProviders = vi.fn().mockResolvedValue([]);
+const mockAccessDecision = vi.fn();
 let mockDomainDecision = "allowed";
 vi.mock("../services/auth-service.js", () => ({
   getClaudeAuthToken: () => mockGetClaudeAuthToken(),
@@ -70,13 +72,22 @@ vi.mock("../services/auth/ldap.js", () => ({
 // Sign-in configuration: no stored provider, no allowed-domain restriction,
 // nobody a deployment admin (covered by sign-in-config.int.test.ts).
 vi.mock("../services/sign-in-config-service.js", () => ({
-  SIGN_IN_PROVIDERS: ["google", "github", "gitlab", "oidc"],
+  SIGN_IN_PROVIDERS: ["google", "github", "gitlab", "oidc", "ldap"],
   completeSignIn: (...args: unknown[]) => mockCompleteSignIn(...args),
   domainDecision: () => mockDomainDecision,
+  accessDecision: (...args: unknown[]) => {
+    mockAccessDecision(...args);
+    return mockDomainDecision;
+  },
   isDeploymentAdmin: async () => deploymentAdmin,
   hasDeploymentAdmin: async () => designatedAdminExists,
   isFoundingWorkspaceAdmin: async () => foundingAdmin,
   resolveProviderConfig: (provider: string) => mockResolveProviderConfig(provider),
+}));
+
+vi.mock("../services/scim.js", () => ({
+  scimAccountFor: vi.fn(async () => null),
+  scimGroupsForSignIn: vi.fn(async () => []),
 }));
 
 vi.mock("../plugins/auth.js", async (importOriginal) => ({
@@ -135,6 +146,17 @@ vi.mock("../services/local-auth-refresh-service.js", () => ({
 }));
 vi.mock("../services/auth-failure-detector.js", () => ({
   getRecentAuthFailures: async () => ({ claude: false, github: false }),
+}));
+
+// Audit delivery has its own route tests. Keep these requests off the database.
+vi.mock("../services/audit.js", () => ({
+  auditEvent: vi.fn().mockResolvedValue(undefined),
+  auditPersonEvent: vi.fn().mockResolvedValue(undefined),
+  auditSignIn: vi.fn().mockResolvedValue(undefined),
+  auditSignInFailure: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../services/credential-lifetimes.js", () => ({
+  cliKeyExpiry: vi.fn().mockResolvedValue(null),
 }));
 
 const mockCreateApiKey = vi.fn();
@@ -206,6 +228,7 @@ describe("OIDC browser-bound protocol state", () => {
     });
     expect(mockCompleteSignIn).toHaveBeenCalledWith(
       expect.objectContaining({ emailVerified: false, provider: "oidc" }),
+      expect.objectContaining({ provider: "oidc" }),
     );
     expect((await app.inject(request)).headers.location).toContain("invalid_state");
     expect(mockOAuthProvider.exchangeCode).toHaveBeenCalledTimes(1);
@@ -932,6 +955,119 @@ describe("CLI one-time code and personal credential boundaries", () => {
     expect((await app.inject(exchange)).statusCode).toBe(400);
     expect(mockCreateApiKey).toHaveBeenCalledTimes(1);
   });
+  const startApp = async (extra = {}) => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/start",
+      payload: {
+        provider: "github",
+        callback: "optio://auth/callback",
+        state: "app-state",
+        code_challenge: browserChallenge,
+        client_name: "iPhone",
+        ...extra,
+      },
+    });
+    return res;
+  };
+  it("signs the native app in through its own scheme and names the key after the device", async () => {
+    const start = await startApp();
+    expect(start.statusCode).toBe(200);
+    expect(start.json().redirectUri).toMatch(/\/api\/auth\/github\/callback$/);
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const callback = await app.inject({
+      url: `/api/auth/github/callback?state=${encodeURIComponent(state)}&code=upstream-code`,
+    });
+    const redirect = new URL(callback.headers.location!);
+    expect(redirect.href).toMatch(/^optio:\/\/auth\/callback\?/);
+    expect(redirect.searchParams.get("state")).toBe("app-state");
+    const code = redirect.searchParams.get("code")!;
+    const wrong = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/token",
+      payload: { code, code_verifier: "someone-else" },
+    });
+    expect(wrong.statusCode).toBe(400);
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+  });
+  it("mints the app's key under the device's name", async () => {
+    const start = await startApp();
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const callback = await app.inject({
+      url: `/api/auth/github/callback?state=${encodeURIComponent(state)}&code=upstream-code`,
+    });
+    const code = new URL(callback.headers.location!).searchParams.get("code")!;
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/cli/token",
+      payload: { code, code_verifier: browserVerifier },
+    });
+    expect(res.json().token).toBe("optio_pat_new");
+    expect(mockCreateApiKey).toHaveBeenCalledWith(mockUser.id, expect.stringMatching(/^iPhone \(/));
+  });
+  it.each([
+    "optio://evil/callback",
+    "optio://auth/callback?next=https://evil.example",
+    "optio://auth/callback/../x",
+    "other://auth/callback",
+  ])("accepts only the app's exact callback, not %s", async (callback) => {
+    expect((await startApp({ callback })).statusCode).toBe(400);
+  });
+  it.each([
+    ["the person cancels at the provider", "error=access_denied", "provider_error"],
+    ["the exchange fails", "code=c", "auth_failed"],
+  ])("sends the app its error when %s", async (_name, query, error) => {
+    mockOAuthProvider.exchangeCode = vi.fn().mockRejectedValue(new Error("no"));
+    const start = await startApp();
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    const res = await app.inject({
+      url: `/api/auth/github/callback?${query}&state=${encodeURIComponent(state)}`,
+    });
+    expect(res.headers.location).toBe(`optio://auth/callback?error=${error}&state=app-state`);
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+  it("lets a CLI login go back and approve after cancelling at the provider", async () => {
+    const start = await startApp({ callback: "http://127.0.0.1:18271/cb" });
+    const state = encodeURIComponent(new URL(start.json().url).searchParams.get("state")!);
+    const cancelled = await app.inject({
+      url: `/api/auth/github/callback?error=access_denied&state=${state}`,
+    });
+    expect(cancelled.headers.location).toMatch(/\/login\?error=provider_error$/);
+    const approved = await app.inject({
+      url: `/api/auth/github/callback?code=c&state=${state}`,
+    });
+    expect(approved.headers.location).toMatch(/^http:\/\/127\.0\.0\.1:18271\/cb\?code=/);
+  });
+  it("ends an app flow only for a state this server issued", async () => {
+    await startApp();
+    const res = await app.inject({
+      url: "/api/auth/github/callback?error=x&state=made-up.app-state",
+    });
+    expect(res.headers.location).toMatch(/\/login\?error=provider_error$/);
+    expect(redisStore.has("cli_flow:app-state")).toBe(true);
+  });
+  it.each(["two\nlines", "\u202eenohPi", " "])(
+    "refuses the client name %j",
+    async (client_name) => {
+      expect((await startApp({ client_name })).statusCode).toBe(400);
+    },
+  );
+  it("sends the app a refusal by the sign-in rules, creating no account", async () => {
+    mockDomainDecision = "domain_not_allowed";
+    try {
+      const start = await startApp();
+      const state = new URL(start.json().url).searchParams.get("state")!;
+      const res = await app.inject({
+        url: `/api/auth/github/callback?code=c&state=${encodeURIComponent(state)}`,
+      });
+      expect(res.headers.location).toBe(
+        "optio://auth/callback?error=domain_not_allowed&state=app-state",
+      );
+      expect(mockCreateSession).not.toHaveBeenCalled();
+    } finally {
+      mockDomainDecision = "allowed";
+    }
+  });
   it("rejects an incorrect verifier before looking up a session or minting credentials", async () => {
     redisStore.set(
       "cli_code:wrong-verifier",
@@ -1199,6 +1335,23 @@ describe("remaining sign-in and credential access boundaries", () => {
     expect(res.headers.location).toContain("error=unverified_email");
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
+  it("checks the account against the saved domains and accounts", async () => {
+    mockDomainDecision = "email_not_allowed";
+    const saved = { allowedDomains: ["acme.test"], allowedEmails: ["me@gmail.com"] };
+    mockResolveProviderConfig.mockResolvedValue(saved);
+    redisStore.set(
+      "oauth_state:account-check",
+      JSON.stringify({ provider: "google", browserChallenge }),
+    );
+    const res = await app.inject({ url: "/api/auth/google/callback?state=account-check&code=c" });
+    mockResolveProviderConfig.mockResolvedValue(null);
+    expect(mockAccessDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ email: "attacker@elsewhere.test" }),
+      expect.objectContaining(saved),
+    );
+    expect(res.headers.location).toContain("error=email_not_allowed");
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
   it("only offers setup when authentication is enabled and no provider is configured", async () => {
     expect((await app.inject({ url: "/api/auth/providers" })).json()).toMatchObject({
       authDisabled: false,
@@ -1318,7 +1471,7 @@ describe("LDAP password login", () => {
           emailVerifiedByProvider: false,
           directoryEmail: true,
         }),
-        { linkByEmail },
+        { linkByEmail, claimAccount: null },
       );
       expect(JSON.parse(redisStore.get(`auth_code:${res.json().code}`)!)).toEqual({
         token: "session-token",
@@ -1401,6 +1554,7 @@ describe("LDAP password login", () => {
     expect([...redisStore.keys()].some((key) => key.startsWith("auth_code:"))).toBe(false);
     expect(mockCompleteSignIn).toHaveBeenCalledWith(
       expect.objectContaining({ emailVerified: false, directoryEmail: true, provider: "ldap" }),
+      { provider: "ldap", groups: [] },
     );
   });
 
@@ -1434,11 +1588,12 @@ describe("LDAP password login", () => {
     expect(mockCreateSession).toHaveBeenCalledWith(
       "ldap",
       expect.objectContaining({ emailVerified: true, emailVerifiedByProvider: true }),
-      { linkByEmail: false },
+      { linkByEmail: false, claimAccount: null },
     );
     expect(joinWorkspacesByEmailDomain).toHaveBeenCalledWith("user-1", "ada@acme.com", true);
     expect(mockCompleteSignIn).toHaveBeenCalledWith(
       expect.objectContaining({ emailVerified: true, directoryEmail: false }),
+      { provider: "ldap", groups: [] },
     );
 
     vi.mocked(joinWorkspacesByEmailDomain).mockClear();

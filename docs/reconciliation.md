@@ -68,7 +68,7 @@ The repo decision function evaluates capacity, dependency state, pod health, PR 
 | `deferWithBackoff` | A required read failed; defer and retry with exponential backoff   |
 | `noop`             | The world matches the desired state                                |
 
-A run in `pr_opened` can still have its agent working (a run moves there as soon as its PR url is known). While the run is attached and its last activity is within the stall threshold, the decision is `noop` (`agent_still_running`): review, auto-merge, auto-resume and the `needs_attention` flag wait. A merged or closed PR is settled without waiting.
+A run in `pr_opened` can still have its agent working (a run moves there as soon as its PR url is known). While the run is attached and not stalled ([stall detection](#stall-detection-silence-and-quiet-work): its last output is within the threshold, or its processes are working through a silent command), the decision is `noop` (`agent_still_running`): review, auto-merge, auto-resume and the `needs_attention` flag wait. A merged or closed PR is settled without waiting.
 
 ### Standalone runs (`workflow_runs` table)
 
@@ -112,18 +112,49 @@ The run's row carries the attachment (`exec_state`, `exec_pid`, `consumed_bytes`
 
 The reconciler decides from `snapshot.execution` (the row's attachment; the open turn's for an agent, the active run's for a review). A lease in the future is **attached**; a row with no lease yet is attached while it was written in the last two lease periods (claiming a run and taking its lease are two statements).
 
-| Run is…                                      | Attachment                                        | Decision                                                                                                                                                                                            |
-| -------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `running` / `provisioning`                   | `exec_state` started or exited, lease expired     | **`reattach`**: enqueue the kind's attach job `attach__<run>__<expired lease ms>`; its handler claims by CAS (`claimAttachment`) and finishes the run from `consumed_bytes`, or exits when it loses |
-| `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`         |
-| `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                |
-| `running`                                    | attached                                          | Stall detection as before — **only while attached**; an unattached run is re-attached first                                                                                                         |
-| `pr_opened`                                  | attached, active within the stall threshold       | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent stops holding either                |
-| any active state, pod `error` / `terminated` | any                                               | The existing pod-death transition                                                                                                                                                                   |
+| Run is…                                      | Attachment                                        | Decision                                                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `running` / `provisioning`                   | `exec_state` started or exited, lease expired     | **`reattach`**: enqueue the kind's attach job `attach__<run>__<expired lease ms>`; its handler claims by CAS (`claimAttachment`) and finishes the run from `consumed_bytes`, or exits when it loses           |
+| `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`                   |
+| `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                          |
+| `running`                                    | attached                                          | [Stall detection](#stall-detection-silence-and-quiet-work) — **only while attached**; an unattached run is re-attached first                                                                                  |
+| `pr_opened`                                  | attached, not stalled                             | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent whose processes are idle stops holding either |
+| any active state, pod `error` / `terminated` | any                                               | The existing pod-death transition                                                                                                                                                                             |
 
 The executor applies `reattach` under the version CAS without writing anything (`updated_at = updated_at`), so a worker finishing the run at the same moment never loses its own CAS. The attach job's id dedupes every pass that saw the same expiry; jobs are removed when done, so the next expiry gets a new one.
 
 A worker's job lasts as long as its stream, so the run queues use `lockDuration` 60 s and `stalledInterval` 30 s; a stale BullMQ re-delivery is a no-op (the run is no longer queued, or its claim CAS loses). Cancelling a run (any kind) signals its process group from whichever instance took the request (`signalRun`: the pod and run directory from the database); a mid-run message to a task is appended to its agent's stdin by the route (`task-message-delivery.ts`); the reconciler's stall and pod-death failures stop a still-running agent the same way. A boot fails nothing: it re-enqueues `queued` work, repairs pod slot counts, sweeps expired attachments and kicks a resync.
+
+### Stall detection: silence and quiet work
+
+A running repo task or Job run is failed as stalled (`stall_detected`) when nothing shows it is getting anywhere. Two things count as progress, and neither a running pod nor an open stream is one of them:
+
+1. **Output.** Every agent event the worker parses moves `last_activity_at`. A run silent for less than its **stall threshold** is healthy.
+2. **Quiet work.** A harness prints nothing while it waits on a command: a commit hook that formats and typechecks the repository, a test suite, a build. So while the output is silent, the worker streaming the run reads the CPU time its process tree has used (`probeRun`: a short exec that sums `/proc/<pid>/stat` over the run's supervisor and every descendant, walked by parent pid because an agent runs its tool calls in sessions of their own). Two readings that show the tree used at least `OPTIO_STALL_PROBE_MIN_CPU_PERCENT` of one core in between move `last_progress_at`. A run silent past its threshold stays healthy while its processes were seen working within the last threshold.
+
+The second allowance is bounded: once a run has printed nothing for the **quiet-work limit** (`OPTIO_STALL_QUIET_WORK_LIMIT_MS`, 30 minutes), it is failed however busy its processes are, with an error that says so (`quiet_work_limit_reached`). A command that neither prints nor uses CPU (a `sleep`, a hung network call, a prompt waiting for input) is stuck as far as Optio can tell, and is failed at the threshold as before. If your repository's commands legitimately wait on something else for longer than that, raise its threshold.
+
+| Run state                                                      | Decision                                                            |
+| -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Printed within the threshold                                   | healthy                                                             |
+| Silent past the threshold, processes working, within the limit | healthy (quiet work)                                                |
+| Silent past the threshold, processes idle for a threshold      | `stall_detected`: `Agent stalled: no activity for Ns`               |
+| Silent past the quiet-work limit, processes still working      | `stall_detected`: `Agent stalled: no output for Ns. Its processes…` |
+
+The threshold is the run's own: its repo's `repos.stall_threshold_ms` when set (the registration in the task's workspace), else `OPTIO_STALL_THRESHOLD_MS`. Job runs have no repo and use the deployment's. The quiet-work limit never shortens a threshold: with a threshold at or above the limit, only output counts, and nothing is probed. `OPTIO_STALL_QUIET_WORK_LIMIT_MS=0` turns quiet work off everywhere.
+
+What keeps this from hiding a dead run:
+
+- **One attempt.** A reading names its supervisor (pid and start time); readings of different supervisors are never compared, and the worker writes `last_progress_at` only while its hold still has the run. A retry starts with it cleared, and work recorded at or before the last output is ignored, so a previous attempt's processes never vouch for the next one.
+- **Process loss.** A run whose supervisor is gone has no reading. The attach stream reports it lost, or the pod-death transition fires, exactly as without quiet work.
+- **Cancellation.** A cancel signals the run's process group whatever it is doing; the watch stops with the stream and records nothing afterwards.
+- **Readings are data.** A process name is cut out of its `stat` line, never interpreted, and a reading that does not parse as numbers is no reading.
+
+A run that prints steadily is never probed. The first reading after the output goes silent is a baseline, so work shows within three probe intervals (at most 30 s each, a fifth of the threshold when that is shorter).
+
+The same rule (`assessStall` in `@optio/shared`) drives the task's `stalled` flag in the UI (`activity_substate`, the cleanup worker) and whether a `pr_opened` task still holds its pod, by its own repo's threshold. A **command Job** (no agent) is the exception it always was: its output is the command's own, so it stays alive while its stream is open.
+
+The cleanup worker's older stale sweep (`OPTIO_STALE_TASK_MS`, 10 minutes without a row write, then `needs_attention`) is for runs nobody streams. It leaves a running task alone while a worker holds its attachment lease, and for as long again after a started run's lease ends (an API restart, until the attach sweep has it streamed again), so a repo threshold longer than ten minutes is honored. In return the reconciler decides an attached task's stall before anything about its PR: a PR that cannot be read, or that is not the task's, defers every other decision but never keeps a hung agent running.
 
 ### When Claude Code returns a result but stays open
 
@@ -149,17 +180,20 @@ The queue dedups by `${kind}__${id}`, so multiple producers do not amplify load.
 
 ## Configuration
 
-| Env var                           | Default           | Purpose                                                  |
-| --------------------------------- | ----------------- | -------------------------------------------------------- |
-| `OPTIO_RECONCILE_CONCURRENCY`     | `4`               | Parallel reconcile jobs                                  |
-| `OPTIO_RECONCILE_LOCK_MS`         | `30000`           | BullMQ job lock — hard kill for runaway jobs             |
-| `OPTIO_RECONCILE_RESYNC_INTERVAL` | `300000` (5 min)  | Full sweep cadence for non-terminal runs                 |
-| `OPTIO_STALL_THRESHOLD_MS`        | `900000` (15 min) | Heartbeat staleness threshold the decision function uses |
-| `OPTIO_MAX_AUTO_RESUMES`          | `10`              | Cap on `auto_resume_*` events between manual actions     |
-| `OPTIO_ATTACH_LEASE_MS`           | `60000`           | How long a run's attachment lasts without a renewal      |
-| `OPTIO_ATTACH_RENEW_MS`           | `20000`           | How often the attached instance renews it                |
-| `OPTIO_ATTACH_SWEEP_INTERVAL_MS`  | `30000`           | How often expired attachments get a reconcile pass       |
-| `OPTIO_DETACH_SETTLE_WAIT_MS`     | `20000`           | On shutdown, how long runs past their stream may settle  |
+| Env var                             | Default            | Purpose                                                                               |
+| ----------------------------------- | ------------------ | ------------------------------------------------------------------------------------- |
+| `OPTIO_RECONCILE_CONCURRENCY`       | `4`                | Parallel reconcile jobs                                                               |
+| `OPTIO_RECONCILE_LOCK_MS`           | `30000`            | BullMQ job lock — hard kill for runaway jobs                                          |
+| `OPTIO_RECONCILE_RESYNC_INTERVAL`   | `300000` (5 min)   | Full sweep cadence for non-terminal runs                                              |
+| `OPTIO_STALL_THRESHOLD_MS`          | `300000` (5 min)   | How long a run may be silent with nothing working; a repo's `stall_threshold_ms` wins |
+| `OPTIO_STALL_QUIET_WORK_LIMIT_MS`   | `1800000` (30 min) | How long working processes may keep a silent run alive; `0` counts output only        |
+| `OPTIO_STALL_PROBE_INTERVAL_MS`     | `30000`            | The longest gap between two readings of a silent run's processes                      |
+| `OPTIO_STALL_PROBE_MIN_CPU_PERCENT` | `5`                | The share of one core, between two readings, that counts as work                      |
+| `OPTIO_MAX_AUTO_RESUMES`            | `10`               | Cap on `auto_resume_*` events between manual actions                                  |
+| `OPTIO_ATTACH_LEASE_MS`             | `60000`            | How long a run's attachment lasts without a renewal                                   |
+| `OPTIO_ATTACH_RENEW_MS`             | `20000`            | How often the attached instance renews it                                             |
+| `OPTIO_ATTACH_SWEEP_INTERVAL_MS`    | `30000`            | How often expired attachments get a reconcile pass                                    |
+| `OPTIO_DETACH_SETTLE_WAIT_MS`       | `20000`            | On shutdown, how long runs past their stream may settle                               |
 
 ## Schema
 
@@ -175,22 +209,25 @@ All three are nullable / default zero, so no backfill was required.
 
 ## Code map
 
-| File                                                          | Role                                                  |
-| ------------------------------------------------------------- | ----------------------------------------------------- |
-| `packages/shared/src/reconcile/types.ts`                      | `RunKind`, `RunRef`, `WorldSnapshot`, `Action` unions |
-| `packages/shared/src/reconcile/reconcile-repo.ts`             | Pure decision logic for repo runs                     |
-| `packages/shared/src/reconcile/reconcile-standalone.ts`       | Pure decision logic for standalone runs               |
-| `packages/shared/src/reconcile/reconcile-pr-review.ts`        | Pure decision logic for external PR reviews           |
-| `packages/shared/src/reconcile/reconcile-persistent-agent.ts` | Pure decision logic for Persistent Agents             |
-| `apps/api/src/workers/reconcile-worker.ts`                    | BullMQ consumer + resync worker                       |
-| `apps/api/src/services/reconcile-snapshot.ts`                 | Builds the frozen world view                          |
-| `apps/api/src/services/reconcile-executor.ts`                 | CAS-gated mutations; delegates to `taskService`       |
-| `apps/api/src/services/reconcile-queue.ts`                    | Queue setup and dedup-aware enqueue helpers           |
-| `packages/shared/src/reconcile/attachment.ts`                 | The pure reading of a run's attachment                |
-| `apps/api/src/services/run-attachment.ts`                     | Hold, claim, stream, settle, detach; the attach job   |
-| `apps/api/src/services/run-output-digest.ts`                  | A run's result, read line by line as it streams       |
-| `apps/api/src/workers/attach-sweep-worker.ts`                 | Reconcile passes for expired attachments              |
-| `apps/api/src/db/migrations/1776686400_reconcile_columns.sql` | Schema columns for `tasks` + `workflow_runs`          |
+| File                                                          | Role                                                   |
+| ------------------------------------------------------------- | ------------------------------------------------------ |
+| `packages/shared/src/reconcile/types.ts`                      | `RunKind`, `RunRef`, `WorldSnapshot`, `Action` unions  |
+| `packages/shared/src/reconcile/reconcile-repo.ts`             | Pure decision logic for repo runs                      |
+| `packages/shared/src/reconcile/reconcile-standalone.ts`       | Pure decision logic for standalone runs                |
+| `packages/shared/src/reconcile/reconcile-pr-review.ts`        | Pure decision logic for external PR reviews            |
+| `packages/shared/src/reconcile/reconcile-persistent-agent.ts` | Pure decision logic for Persistent Agents              |
+| `apps/api/src/workers/reconcile-worker.ts`                    | BullMQ consumer + resync worker                        |
+| `apps/api/src/services/reconcile-snapshot.ts`                 | Builds the frozen world view                           |
+| `apps/api/src/services/reconcile-executor.ts`                 | CAS-gated mutations; delegates to `taskService`        |
+| `apps/api/src/services/reconcile-queue.ts`                    | Queue setup and dedup-aware enqueue helpers            |
+| `packages/shared/src/reconcile/attachment.ts`                 | The pure reading of a run's attachment                 |
+| `apps/api/src/services/run-attachment.ts`                     | Hold, claim, stream, settle, detach; the attach job    |
+| `apps/api/src/services/run-output-digest.ts`                  | A run's result, read line by line as it streams        |
+| `packages/shared/src/utils/is-stalled.ts`                     | `assessStall`: silence, quiet work, and the limit      |
+| `apps/api/src/services/run-progress.ts`                       | The worker's watch of a silent run's processes         |
+| `apps/api/src/services/stall-settings.ts`                     | Stall thresholds and probe settings, read in one place |
+| `apps/api/src/workers/attach-sweep-worker.ts`                 | Reconcile passes for expired attachments               |
+| `apps/api/src/db/migrations/1776686400_reconcile_columns.sql` | Schema columns for `tasks` + `workflow_runs`           |
 
 Decision logic is exhaustively tested in `packages/shared/src/reconcile/*.test.ts`. Because the decision functions are pure, every state machine edge case is covered without mocking I/O.
 

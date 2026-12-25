@@ -27,6 +27,10 @@
  *   [[mock:fail]]        → result with is_error=true → run fails
  *   [[mock:silent]]      → no events at all → no session id → `no_output`
  *   [[mock:sleep:MS]]    → wait MS before emitting the result (stall testing)
+ *   [[mock:busy:MS]]     → (run protocol only) work for MS without printing
+ *                          anything, as a command the agent waits on does:
+ *                          CPU time `probeRun` sees advancing — quiet work,
+ *                          where `sleep` is a stuck command
  *   [[mock:hang]]        → emit init, then never finish — reaped only by
  *                          close(), destroy(), or a kill-style utility exec
  *   [[mock:cost:X]]      → report X as total_cost_usd (default 0.0123)
@@ -96,7 +100,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PassThrough, Readable, Writable } from "node:stream";
 import type { ContainerSpec, ContainerHandle, ContainerStatus, ExecSession } from "@optio/shared";
@@ -108,6 +112,8 @@ import type {
   RunAttachment,
   RunExit,
   RunKillInput,
+  RunProbe,
+  RunProbeInput,
   RunStartInput,
   RunStartResult,
   RunStdinInput,
@@ -271,8 +277,9 @@ export class FakeContainerRuntime implements ContainerRuntime {
   // ── The run protocol, played by fake-agent.mjs ──────────────────────────
 
   private runDir(runId: string): string {
-    if (!SAFE_RUN_ID.test(runId)) throw new Error(`Invalid run id: ${JSON.stringify(runId)}`);
-    return join(this.dir, "runs", runId);
+    if (basename(runId) !== runId || !SAFE_RUN_ID.test(runId))
+      throw new Error(`Invalid run id: ${JSON.stringify(runId)}`);
+    return join(this.dir, "runs", basename(runId));
   }
 
   /**
@@ -322,7 +329,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
       return;
     }
     for (const runId of runs) {
-      const dir = join(this.dir, "runs", runId);
+      if (!SAFE_RUN_ID.test(runId)) continue;
+      const dir = this.runDir(runId);
       let owner: string;
       try {
         owner = readFileSync(join(dir, "container"), "utf8").trim();
@@ -570,6 +578,36 @@ export class FakeContainerRuntime implements ContainerRuntime {
     return this.signal(pid, input.signal);
   }
 
+  /**
+   * The fake agent's own account of the CPU time it has used (`cpu` in its
+   * run directory, which it rewrites several times a second): a real pod's
+   * probe reads /proc, which only Linux has. Null once the run is over.
+   */
+  async probeRun(_handle: ContainerHandle, input: RunProbeInput): Promise<RunProbe | null> {
+    const dir = this.runDir(input.runId);
+    if (existsSync(join(dir, RUN_FILES.exit))) return null;
+    const pid = this.runPid(dir);
+    if (pid === null) return null;
+    try {
+      const startTime = readFileSync(join(dir, RUN_FILES.pid), "utf8").trim().split(/\s+/)[1];
+      const [cpuMicros, atMs] = readFileSync(join(dir, "cpu"), "utf8")
+        .trim()
+        .split(" ")
+        .map(Number);
+      if (!startTime || !Number.isFinite(cpuMicros) || !Number.isFinite(atMs)) return null;
+      // Clock ticks of 10 ms, as Linux reports them.
+      return {
+        pid,
+        startTime,
+        cpuTicks: Math.floor(cpuMicros / 10_000),
+        ticksPerSecond: 100,
+        uptimeMs: atMs,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /** Test helper: the run directory the fake keeps for a run. */
   runDirectory(runId: string): string {
     return this.runDir(runId);
@@ -664,12 +702,17 @@ export class FakeContainerRuntime implements ContainerRuntime {
       if (plan.hang) {
         return; // stream stays open until close()
       }
-      if (plan.sleepMs > 0) {
-        await new Promise<void>((r) => {
-          sleepTimer = setTimeout(r, plan.sleepMs);
-          sleepTimer.unref?.();
-        });
-        if (closed) return;
+      if (plan.sleepMs > 0 && plan.sleepMs <= 600_000) {
+        // Keep each timer independent of the prompt, as in fake-agent.mjs.
+        // The deadline caps the whole wait and close() cancels the pending tick.
+        const until = Date.now() + plan.sleepMs;
+        while (Date.now() < until) {
+          await new Promise<void>((resolve) => {
+            sleepTimer = setTimeout(resolve, 50);
+            sleepTimer.unref?.();
+          });
+          if (closed) return;
+        }
       }
       for (const line of plan.lines) writeLine(line);
       finish(plan.exitCode);

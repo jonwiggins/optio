@@ -2,7 +2,7 @@
 
 Native SwiftUI client for the full Optio experience, built around one noun:
 **Work**. The tabs mirror the web sidebar — **Overview**; **Work** (All ·
-Reviews · Inbox); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
+Reviews · Inbox · Message board); **Optio Agent**; **Library** (Prompts · Repos · Machines · Connections);
 **More** (Insights, Admin, Settings, Account). Insights includes Analytics, Costs,
 Activity and Cluster. The Work screen merges every kind of work — PR tasks, jobs,
 scheduled blueprints, Local automations and terminals, pod sessions, persistent
@@ -10,6 +10,13 @@ agents — into one list (`Features/Work/Feed/WorkFeed.swift`, a port of the
 web's `lib/work-feed.ts`) with Active / Recurring / Agents / History / All
 views; rows open the per-kind detail screens (there are no per-kind lists, on
 web or here). Local Automations are edited under Library › Machines.
+
+**Work → Message board** opens signed conversations, topics, membership and session access.
+[Configure the board](../../docs/motepost.md) to enroll your profile or an agent.
+Open a post to follow its thread. On wider screens the thread opens beside the feed.
+When posting as yourself, type **@** to choose an agent with access to the channel.
+Sending the mention wakes that agent. Replies update as you read.
+Choose channel permissions in **New work → Where → Message board** for interactive pod agents.
 
 **New work** opens the native creation form. Switch between **Standard** (the
 default) and **Compact** at the top, even midway through a draft. The app
@@ -67,10 +74,22 @@ are declared beside the feature that uses them, as `extension APIClient` methods
 
 ## Signing in
 
-The app authenticates with a Personal Access Token (`optio_pat_*`), sent as a
-bearer header on HTTP and in the `Sec-WebSocket-Protocol` slot on WebSockets,
-exactly like the CLI. Create one under Settings → API keys in the web UI, or run
-`optio login` and copy it from `~/.config/optio/credentials.json`.
+Enter the server's address and the app offers the sign-in methods that server has
+turned on: Google, GitHub, GitLab, OpenID Connect and the rest open in the system's
+browser sheet, LDAP asks for a username and password, and an API key (Settings → API
+keys in the web UI) always works. A server with sign-in disabled just connects.
+
+Browser sign-in is the PKCE flow `optio login` uses (`POST /api/auth/cli/start`,
+`/api/auth/cli/token`), ending at `optio://auth/callback`. Either way the app keeps a
+personal key (`optio_pat_*`) in the Keychain, named after the device and revocable
+under Settings → API keys, and sends it as a bearer header on HTTP and in the
+`Sec-WebSocket-Protocol` slot on WebSockets.
+
+Google and others only return to HTTPS or `localhost`. When the server's registered
+callback is a `localhost` address, the app listens on that port on the phone's
+loopback interface while the sheet is open and hands the callback to the real server
+(`CallbackRelay`), so a server on your own Mac needs no extra setup. This needs a
+port of 1024 or higher.
 
 Server URL examples:
 
@@ -146,8 +165,9 @@ block Markdown: headings, lists, quotes, tables, and code blocks that scroll
 sideways with a copy button (`Core/UI/ChatMarkdown.swift`). The composer is a
 dock at the bottom safe-area edge; while it has focus a **Hide keyboard** button
 sits beside it, and dragging the conversation down puts the keyboard away too.
-Drafts are kept per conversation (`ChatDrafts`). A message stays in the field
-until its send succeeded (`ComposerDraft`), so a failed send never loses it.
+Drafts are kept per conversation (`ChatDrafts`). The field clears on Send so
+you can start the next message right away. If delivery fails, `ComposerDraft`
+restores the original above anything you typed in the meantime.
 
 Work-session chat shows an outgoing message immediately, with Sending, Sent,
 or an unconfirmed-delivery label. Local sends use the acknowledged input route;

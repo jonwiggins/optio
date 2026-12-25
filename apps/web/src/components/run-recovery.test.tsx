@@ -47,7 +47,7 @@ vi.mock("@/components/workflow-run-pipeline-timeline", () => ({
   WorkflowRunPipelineTimeline: () => null,
 }));
 vi.mock("@/components/pr-status-bar", () => ({ PrStatusBar: () => null }));
-vi.mock("@/components/local/embedded-session", () => ({ EmbeddedLocalSession: () => null }));
+
 vi.mock("@/components/resolved-work-avatar", () => ({ ResolvedWorkAvatar: () => null }));
 vi.mock("@/components/detail-header", () => ({ DetailHeader: () => null }));
 vi.mock("@/lib/api-client", () => ({

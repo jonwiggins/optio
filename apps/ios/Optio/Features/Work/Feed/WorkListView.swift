@@ -12,7 +12,8 @@ struct WorkListView: View {
     @State private var model: WorkFeedModel?
     @State private var view: WorkView = .active
     @State private var query = ""
-    @State private var focus: WorkStatus?
+    @State private var focus: WorkFocus?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNew = false
     /// Set when this list sits beside the panes of the wide workspace: a row
     /// opens in a pane instead of pushing a screen.
@@ -57,7 +58,10 @@ struct WorkListView: View {
     private func consumeView() {
         if let pending = router.pendingWorkView {
             router.pendingWorkView = nil
-            withAnimation(.snappy) { view = pending; focus = nil }
+            view = pending
+            focus = router.pendingWorkFocus
+            router.pendingWorkFocus = nil
+            query = ""
         }
         if router.pendingNewWork {
             router.pendingNewWork = false
@@ -68,7 +72,7 @@ struct WorkListView: View {
 
     @ViewBuilder
     private func content(_ model: WorkFeedModel) -> some View {
-        let visible = model.rows(in: view, query: query).filter { focus == nil || $0.status == focus }
+        let visible = model.rows(in: view, query: query).filter { focus?.includes($0) ?? true }
         let counts = model.counts
         List {
             Section {
@@ -79,16 +83,14 @@ struct WorkListView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Spacing.s), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: Spacing.s) {
                     focusTile("Needs you", count: counts.needsYou, status: .needsYou, tone: .accent)
                     focusTile("Running", count: counts.running, status: .running, tone: .working)
-                    focusTile("Ready", count: counts.waiting, status: .waiting, tone: .success)
+                    focusTile("Waiting", count: counts.waiting, status: .waiting, tone: .success)
                 }
-                .listRowInsets(EdgeInsets(top: Spacing.s, leading: 0, bottom: 0, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Spacing.xs, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
 
-            if let error = model.error {
-                ErrorRow(error: error, what: "work") { Task { await model.refresh() } }
-            }
+            WorkRefreshNotice(model: model)
 
             if model.loading, model.rows.isEmpty {
                 SkeletonRows()
@@ -129,8 +131,11 @@ struct WorkListView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Surface.page)
-        .animation(.snappy, value: view)
+        .animation(reduceMotion ? nil : .snappy, value: view)
+        .animation(reduceMotion ? nil : .snappy, value: focus)
+        .sensoryFeedback(.selection, trigger: focus)
         .refreshable { await model.refresh() }
+        .errorToast(Binding(get: { model.pinError }, set: { model.pinError = $0 }))
     }
 
     /// A row of the workspace's list: a tap shows it in the focused pane, and
@@ -139,46 +144,49 @@ struct WorkListView: View {
         let open = workspace.isOpen(row.destination)
         let focused = workspace.focused?.destination == row.destination
         let offersBeside = canSplit && !open && !workspace.panes.isEmpty
-        HStack(spacing: Spacing.xs) {
-            Button { onOpen(row.destination) } label: {
+        // Include the age and list insets in the same hit target as the title.
+        // Only the split control should intercept a tap on this row.
+        Button { onOpen(row.destination) } label: {
+            HStack(spacing: Spacing.xs) {
                 WorkRowCompactView(row: row, showsAge: false)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            // The age and the split button share one column of a fixed width,
-            // and the button is laid over it: the name has the same room, and
-            // the row the same height, whether or not a pane is open. (A row
-            // whose height changed as panes opened was drawn a line short.)
-            Group {
-                if let last = row.lastActivity?.isoDate {
-                    Text(WorkRowCompactView.age(since: last))
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.mutedText)
-                        .monospacedDigit()
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: 32, alignment: .trailing)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.top, 3)
-            .overlay(alignment: .bottomTrailing) {
-                if offersBeside {
-                    Button { onOpenBeside(row.destination) } label: {
-                        Image(systemName: "rectangle.split.2x1")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.secondaryText)
-                            .frame(width: 36, height: 26, alignment: .bottomTrailing)
-                            .contentShape(Rectangle())
+                // Keep the same space for the age even when a split is offered.
+                Group {
+                    if let last = row.lastActivity?.isoDate {
+                        Text(WorkRowCompactView.age(since: last))
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.mutedText)
+                            .monospacedDigit()
+                            .fixedSize()
+                            .accessibilityHidden(true)
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Open beside")
-                    .accessibilityIdentifier("work-row-open-beside")
                 }
+                .frame(width: 32, alignment: .trailing)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 3)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            if offersBeside {
+                Button { onOpenBeside(row.destination) } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.footnote)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .frame(width: 36, height: 26, alignment: .bottomTrailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open beside")
+                .accessibilityIdentifier("work-row-open-beside")
+                .padding(.trailing, Spacing.m)
+                .padding(.bottom, 6)
             }
         }
         .id(row.key)
-        .listRowInsets(EdgeInsets(top: 6, leading: Spacing.m, bottom: 6, trailing: Spacing.m))
+        .listRowInsets(EdgeInsets())
         .listRowBackground(
             ZStack(alignment: .leading) {
                 open ? AppTheme.accent.opacity(focused ? 0.12 : 0.06) : Surface.card
@@ -222,20 +230,28 @@ struct WorkListView: View {
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
     }
 
-    private func focusTile(_ label: String, count: Int, status: WorkStatus, tone: Tone) -> some View {
-        Button {
-            withAnimation(.snappy) {
-                let next: WorkStatus? = focus == status ? nil : status
-                view = .active
-                focus = next
-            }
+    private func focusTile(_ label: String, count: Int, status: WorkFocus, tone: Tone) -> some View {
+        let selected = focus == status
+        return Button {
+            view = .active
+            focus = selected ? nil : status
         } label: {
             focusLayout {
-                Text("\(count)").font(.statValue)
-                    .foregroundStyle(count > 0 ? tone.textStyle : AnyShapeStyle(AppTheme.secondaryText))
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                HStack(spacing: Spacing.xs) {
+                    Text("\(count)")
+                        .font(.system(.title2, design: .rounded).weight(.semibold).monospacedDigit())
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .snappy, value: count)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                        Image(systemName: selected ? "xmark.circle.fill" : status.symbol)
+                            .font(.footnote.weight(.medium))
+                            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    }
+                }
+                .foregroundStyle(selected ? AnyShapeStyle(AppTheme.accent) : count > 0 ? tone.textStyle : AnyShapeStyle(AppTheme.secondaryText))
                 Text(label)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondaryText)
@@ -244,14 +260,36 @@ struct WorkListView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.l)
-            .padding(.vertical, Spacing.m)
-            .background(focus == status ? AppTheme.accent.opacity(0.08) : Surface.card, in: Radius.metricShape)
-            .overlay { Radius.metricShape.strokeBorder(focus == status ? AppTheme.accent : Surface.border, lineWidth: 1) }
+            .padding(Spacing.m)
+            .background(selected ? AppTheme.accent.opacity(0.08) : Surface.card, in: Radius.metricShape)
+            .overlay { Radius.metricShape.strokeBorder(selected ? AppTheme.accent : Surface.border, lineWidth: 1) }
             .contentShape(Radius.metricShape)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(label): \(count)")
-        .accessibilityAddTraits(focus == status ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? "Clear filter" : "Filter active work")
+    }
+}
+
+/// Shared by the Work list, Overview and Machines. A partial feed is still
+/// usable, but its totals may include older data or omit some rows.
+struct WorkRefreshNotice: View {
+    let model: WorkFeedModel
+
+    @ViewBuilder var body: some View {
+        if let error = model.error {
+            if model.missing.isEmpty {
+                ErrorRow(error: error, what: "work") { Task { await model.refresh() } }
+            } else {
+                let cause = ErrorText.present(error)
+                ErrorNotice(.init(
+                    title: "Couldn’t refresh " + model.missing.formatted(),
+                    detail: cause?.retryable == true ? "Some work may be out of date." : cause?.sentence,
+                    symbol: cause?.symbol ?? "arrow.triangle.2.circlepath",
+                    retryable: cause?.retryable == true
+                )) { Task { await model.refresh() } }
+            }
+        }
     }
 }

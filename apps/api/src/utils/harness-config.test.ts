@@ -134,6 +134,36 @@ describe("renderers", () => {
     expect(carriesEnv({ docs: servers.docs })).toBe(false);
     expect(carriesEnv({ e: { command: "x", args: [], env: {} } })).toBe(false);
   });
+
+  it("says whether an http server carries headers", () => {
+    const http = { wiki: { type: "http", url: "https://wiki.example.com/mcp" } } as never;
+    expect(carriesEnv(http)).toBe(false);
+    const withHeaders = {
+      wiki: {
+        type: "http",
+        url: "https://wiki.example.com/mcp",
+        headers: { Authorization: "Bearer x" },
+      },
+    } as never;
+    expect(carriesEnv(withHeaders)).toBe(true);
+  });
+
+  it("leaves an http server out of stdio renderers", () => {
+    const mixed = {
+      docs: servers.docs,
+      wiki: { type: "http", url: "https://wiki.example.com/mcp" },
+    } as never;
+    const gemini = JSON.parse(geminiSettingsJson({}, mixed));
+    expect(Object.keys(gemini.mcpServers)).toEqual(["docs"]);
+    const opencode = JSON.parse(opencodeConfigJson(mixed));
+    expect(Object.keys(opencode.mcp)).toEqual(["docs"]);
+    const copilot = JSON.parse(copilotMcpConfigJson(mixed));
+    expect(Object.keys(copilot.mcpServers)).toEqual(["docs"]);
+    const cursor = JSON.parse(cursorMcpJson(mixed));
+    expect(Object.keys(cursor.mcpServers)).toEqual(["docs"]);
+    const pi = JSON.parse(piMcpJson(mixed));
+    expect(Object.keys(pi.mcpServers)).toEqual(["docs"]);
+  });
 });
 
 describe("launch lines", () => {

@@ -101,7 +101,9 @@ test("pod terminal panes have their own streams and only group in the current vi
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/sessions/${session.id}`);
     await expect(page).toHaveURL(new RegExp(`/work/${session.id}$`));
-    await page.getByTitle("Hide Terminal", { exact: true }).click();
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(page.locator('[data-session-pane="pod-main"]')).toBeHidden();
     await page.getByRole("button", { name: "Open terminal here", exact: true }).click();
     await expect(page).toHaveURL(/terminals=1$/);
     await expect(page.locator('[data-session-pane="pod-1"]')).toBeVisible();
@@ -111,6 +113,15 @@ test("pod terminal panes have their own streams and only group in the current vi
         .getByRole("button", { name: "Terminal 2", exact: true }),
     ).toBeVisible();
     await expect.poll(() => streams.some((url) => url.endsWith("/terminal?terminal=1"))).toBe(true);
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    const grouped = page.locator('[data-session-pane="pod-1"]');
+    await expect(grouped).toBeHidden();
+    await page
+      .locator(`[data-session-group="${session.id}"]`)
+      .getByRole("button", { name: "Terminal 2", exact: true })
+      .click();
+    await expect(grouped).toBeVisible();
+    await expect(grouped.locator(".xterm-helper-textarea")).toBeFocused();
     await page.screenshot({ path: "/tmp/optio-session-panes-pod.png" });
     const other = await context.newPage();
     await other.goto(`/sessions/${session.id}?terminals=2#chat`);
