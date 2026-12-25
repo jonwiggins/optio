@@ -87,6 +87,17 @@ describe("optio local sessions", () => {
     expect(out).toContain("optio local claim <session>");
   });
 
+  it("says once that open sessions couldn't be checked, not on every row", async () => {
+    const live = "could not verify that this session has closed";
+    get.mockResolvedValue({
+      ...page,
+      sessions: page.sessions.map((s) => ({ ...s, open: false, live, openUnknown: true })),
+    });
+    await createProgram().parseAsync("node optio local sessions".split(" "));
+    expect(out).toContain("Couldn't check which Claude Code and Codex sessions are open");
+    expect(out).not.toMatch(/can't resume yet|could not verify/);
+  });
+
   it("asks on past pages that are still empty, and says so when none came", async () => {
     const empty = { ...page, sessions: [], hiddenCount: null, missingCount: null };
     get

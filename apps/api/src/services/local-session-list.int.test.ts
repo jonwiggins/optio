@@ -102,6 +102,14 @@ beforeEach(() => relay.resetRelayForTests());
 afterEach(() => relay.resetRelayForTests());
 
 describe("listMachineSessions", () => {
+  it("passes on that a session couldn't be checked", async () => {
+    const host = await makeHost({
+      page: { sessions: [{ ...session(1), openUnknown: true }, session(2)] },
+    });
+    const { sessions } = await listMachineSessions(host, null, {});
+    expect(sessions.map((s) => s.openUnknown)).toEqual([true, undefined]);
+  });
+
   it("asks the daemon with the query and passes its page on", async () => {
     const host = await makeHost({
       page: {

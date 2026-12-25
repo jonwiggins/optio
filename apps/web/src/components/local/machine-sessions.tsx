@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { ArrowLeft, History, Laptop, Loader2, RefreshCw, SlidersHorizontal } from "lucide-react";
 import {
+  agentNames,
   parseSessionKey,
   type LocalClaimAgent,
   type LocalMachineSessionsResponse,
@@ -53,9 +54,8 @@ const count = (n: number) => (n === 1 ? "1 session" : `${n} sessions`);
 export function MachineSessionsView() {
   usePageTitle("Continue a session");
   const { canMutate, loaded } = useCurrentUser();
-  const { hosts, loading, replaceHost } = useLocalHosts();
+  const { hosts, loading, failed, refetch, replaceHost } = useLocalHosts();
   const params = useSearchParams();
-  const router = useRouter();
 
   const ordered = useMemo(() => {
     const rank = (h: any) => (sessionsBlockedReason(h) ? (claimBlockedReason(h) ? 2 : 1) : 0);
@@ -63,17 +63,24 @@ export function MachineSessionsView() {
       (a, b) => rank(a) - rank(b) || String(a.name).localeCompare(String(b.name)),
     );
   }, [hosts]);
-  const host = ordered.find((h) => h.id === params.get("host")) ?? ordered[0];
+  // The first machine shown stays: the order changes as machines come and go, the page doesn't.
+  const [hostId, setHostId] = useState(params.get("host"));
+  const host = ordered.find((h) => h.id === hostId) ?? ordered[0];
+  if (host && host.id !== hostId) setHostId(host.id);
   const usable = ordered.filter((h) => !claimBlockedReason(h) || !sessionsBlockedReason(h));
   const pickable = usable.some((h) => h.id !== host?.id);
+  // One that was usable keeps its list, search and refusals when it drops out for a while.
+  const [opened, setOpened] = useState<string | null>(null);
+  if (host && usable.includes(host) && opened !== host.id) setOpened(host.id);
 
   const setParams = (changes: Record<string, string | null>) => {
-    const next = new URLSearchParams(params.toString());
+    // From the address itself: `params` is a render behind a change just made.
+    const next = new URLSearchParams(window.location.search);
     for (const [key, value] of Object.entries(changes)) {
       if (value) next.set(key, value);
       else next.delete(key);
     }
-    router.replace(`/work?${next}`, { scroll: false });
+    window.history.replaceState(null, "", `/work?${next}`);
   };
 
   const picker = pickable && (
@@ -81,7 +88,10 @@ export function MachineSessionsView() {
       aria-label="Machine"
       className={inputClass({ className: "w-full bg-bg-card/60 sm:w-auto" })}
       value={host.id}
-      onChange={(e) => setParams({ host: e.target.value, folder: null })}
+      onChange={(e) => {
+        setHostId(e.target.value);
+        setParams({ host: e.target.value, folder: null });
+      }}
     >
       {ordered.map((h) => (
         <option key={h.id} value={h.id}>
@@ -108,6 +118,21 @@ export function MachineSessionsView() {
         />
       </Shell>
     );
+  if (!host && failed)
+    return (
+      <Shell>
+        <EmptyState
+          icon={Laptop}
+          title="Couldn’t load your machines"
+          description="Optio didn’t answer. It is asked again every few seconds."
+          action={
+            <Button variant="secondary" onClick={() => void refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      </Shell>
+    );
   if (!host)
     return (
       <Shell>
@@ -119,7 +144,7 @@ export function MachineSessionsView() {
         />
       </Shell>
     );
-  if (!usable.includes(host))
+  if (!usable.includes(host) && opened !== host.id)
     return (
       <Shell>
         {picker && <div className="mb-5 flex">{picker}</div>}
@@ -221,7 +246,7 @@ function MachineSessions({
     scripted: params.get("scripted"),
   }));
   const setFilter = (changes: Partial<typeof filters>) => {
-    setFilters({ ...filters, ...changes });
+    setFilters((prev) => ({ ...prev, ...changes }));
     setParams(changes);
   };
   const agent: LocalClaimAgent | "all" =
@@ -231,7 +256,10 @@ function MachineSessions({
 
   // A pasted key asks for that id alone, never with the text around it, and past every filter.
   const pasted = parseSessionKey(search);
-  const listable = !sessionsBlockedReason(host);
+  const online = host.state === "online";
+  // What an offline machine can do isn't known; what it could a moment ago is.
+  const [listable, setListable] = useState(!!host.listSessions);
+  if (online && listable !== !!host.listSessions) setListable(!!host.listSessions);
   const { page, stalled, loading, error, refetch, loadMore } = useMachineSessions(
     listable ? host.id : null,
     pasted
@@ -246,7 +274,26 @@ function MachineSessions({
   const { claiming, problem, claim } = useClaimSession(host, onHostChanged);
 
   const sessions = page?.sessions ?? [];
+  const unchecked = sessions.filter((s) => s.openUnknown && !s.work);
   const settled = !loading && typed.trim() === search;
+  const resumePasted = (share?: string) => pasted && void claim(pasted, share);
+
+  // Enter resumes a pasted session once the list is known not to have it.
+  const entered = useRef<string | null>(null);
+  const resumeEntered = () => {
+    if (!entered.current || !settled) return;
+    const text = entered.current;
+    entered.current = null;
+    if (text === search && !sessions.length && !claimBlockedReason(host)) resumePasted();
+  };
+  useEffect(resumeEntered);
+  const onEnter = () => {
+    const text = typed.trim();
+    if (!parseSessionKey(text)) return;
+    entered.current = text;
+    setSearch(text);
+    resumeEntered();
+  };
   const filtered = !!search || agent !== "all" || !!folder || scripted;
   const clear = () => {
     setTyped("");
@@ -260,7 +307,11 @@ function MachineSessions({
         {picker}
         <SearchField
           value={typed}
-          onChange={setTyped}
+          onChange={(value) => {
+            setTyped(value);
+            entered.current = null;
+          }}
+          onEnter={onEnter}
           label="Search sessions"
           placeholder={listable ? "Search, or paste a session id" : "Paste a session id"}
           className="w-full min-w-0 sm:max-w-md sm:flex-1"
@@ -344,8 +395,27 @@ function MachineSessions({
           description="Update its Optio CLI to see them here. Until then, paste a session id or resume command above."
         />
       )}
-      {!page && loading && <WorkListSkeleton />}
+      {!online && (
+        <p role="status" className="mb-4 text-sm text-text">
+          {host.name} is offline. Its sessions can be resumed when it is back.
+        </p>
+      )}
+      {!page && loading && !pasted && <WorkListSkeleton />}
 
+      {unchecked.length > 0 && !error && !pasted && (
+        <div
+          role="status"
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-bg-card/40 px-4 py-3 sm:px-5"
+        >
+          <p className="text-sm text-text">
+            {host.name} couldn&apos;t check which {agentNames(unchecked)} sessions are open, so they
+            can&apos;t be resumed yet.
+          </p>
+          <Button variant="secondary" size="sm" onClick={refetch}>
+            Retry
+          </Button>
+        </div>
+      )}
       {sessions.length > 0 && (
         <div className={cn("space-y-6 transition-opacity", loading && "opacity-60")}>
           {groupByDay(sessions).map(({ day, sessions }) => (
@@ -364,11 +434,9 @@ function MachineSessions({
                     busy={claiming !== null && claiming !== s.sessionId}
                     resuming={claiming === s.sessionId}
                     problem={problem?.sessionId === s.sessionId ? problem : null}
+                    recheck={!!pasted}
                     onResume={(share) =>
-                      void claim(
-                        { sessionId: s.sessionId, key: s.sessionId, agent: s.agent },
-                        share,
-                      )
+                      void claim({ sessionId: s.sessionId, agent: s.agent }, share)
                     }
                   />
                 ))}
@@ -378,14 +446,15 @@ function MachineSessions({
         </div>
       )}
 
-      {pasted && settled && sessions.length === 0 && (
+      {pasted && sessions.length === 0 && (
         <ClaimPasted
           key={pasted.sessionId}
           session={pasted}
           host={host}
+          list={!listable ? "none" : loading ? "loading" : error ? "failed" : "missing"}
           busy={claiming === pasted.sessionId}
           problem={problem?.sessionId === pasted.sessionId ? problem : null}
-          onClaim={(share) => void claim({ sessionId: pasted.sessionId, key: search }, share)}
+          onClaim={resumePasted}
         />
       )}
       {!pasted && page && settled && !error && sessions.length === 0 && !page.nextCursor && (

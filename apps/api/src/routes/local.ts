@@ -206,6 +206,12 @@ const MachineSessionsResponse = z
         lastActivityAt: z.string(),
         open: z.boolean().describe("A process on the machine has it open now"),
         live: z.string().optional().describe("Why it can't be resumed yet"),
+        openUnknown: z
+          .boolean()
+          .optional()
+          .describe(
+            "The machine couldn't check whether it is open; it can't be resumed until it can",
+          ),
         scripted: z.boolean().optional().describe("A scripted run (`claude -p`, `codex exec`)"),
         work: z
           .object({

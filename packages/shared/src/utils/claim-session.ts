@@ -46,3 +46,13 @@ function agentOf(text: string): { agent?: LocalClaimAgent } {
   }
   return {};
 }
+
+/** The agents of some sessions, named: "Codex", "Claude Code and Codex". */
+export function agentNames(sessions: Array<{ agent: LocalClaimAgent }>): string {
+  const names: Record<LocalClaimAgent, string> = { "claude-code": "Claude Code", codex: "Codex" };
+  const present = new Set(sessions.map((s) => s.agent));
+  return (["claude-code", "codex"] as const)
+    .filter((agent) => present.has(agent))
+    .map((agent) => names[agent])
+    .join(" and ");
+}

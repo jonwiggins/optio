@@ -27,13 +27,6 @@ export type ClaimProblem = { sessionId: string; text: string } & (
   { kind: "message" } | { kind: "outside"; cwd: string }
 );
 
-interface ClaimTarget {
-  sessionId: string;
-  /** What the machine is asked for: the id, or the pasted text holding it. */
-  key: string;
-  agent?: LocalClaimAgent;
-}
-
 /**
  * Continues a machine's session in Optio (`POST /api/local/hosts/:id/claim`):
  * its daemon finds it in the agent's own transcripts and Optio opens it as a
@@ -44,7 +37,7 @@ export function useClaimSession(host: any, onHostChanged: (host: any) => void) {
   const [claiming, setClaiming] = useState<string | null>(null);
   const [problem, setProblem] = useState<ClaimProblem | null>(null);
 
-  async function claim({ sessionId, key, agent }: ClaimTarget, share?: string) {
+  async function claim({ sessionId, agent }: ParsedSessionKey, share?: string) {
     if (claiming) return;
     setClaiming(sessionId);
     setProblem(null);
@@ -54,7 +47,7 @@ export function useClaimSession(host: any, onHostChanged: (host: any) => void) {
         onHostChanged(updated);
         toast.success(`Added ${share} to ${host.name}`);
       }
-      const { terminal, reused } = await api.claimLocalSession(host.id, { key, agent });
+      const { terminal, reused } = await api.claimLocalSession(host.id, { key: sessionId, agent });
       toast.success(reused ? "That session is already in Optio" : "Session resumed");
       router.push(`/work/${terminal.id}`);
     } catch (err: any) {
@@ -87,7 +80,12 @@ export function ClaimRefusal({
         <Button
           size="sm"
           variant="secondary"
-          onClick={() => onShare(problem.cwd)}
+          onClick={(e) => {
+            // This button goes away with the refusal: the focus moves to Resume.
+            const place = e.currentTarget.closest("li, section");
+            place?.querySelector<HTMLElement>("[data-resume]")?.focus();
+            onShare(problem.cwd);
+          }}
           className="max-w-full"
         >
           <FolderPlus />
@@ -103,13 +101,23 @@ const NAMED: Record<LocalClaimAgent, string> = {
   codex: "Codex session",
 };
 
+const LIST_NOTE: Record<"none" | "loading" | "failed" | "missing", (host: string) => string> = {
+  none: () => "",
+  loading: () => "Looking for it in the list. ",
+  failed: () => "The list couldn't be read. ",
+  missing: (host) => `It isn't in the list, which leaves out folders ${host} doesn't share. `,
+};
+
 /**
- * A pasted session that isn't in the list: the machine can still be asked for
- * it, which only happens on the button. Says nothing about whether it exists.
+ * A pasted session without a row: the machine can still be asked for it, which
+ * only happens on the button (or Enter). Says nothing about whether it exists.
+ * It is there while the list is read, and when it can't be: a claim doesn't
+ * depend on the list.
  */
 export function ClaimPasted({
   session,
   host,
+  list,
   busy,
   problem,
   onClaim,
@@ -117,6 +125,8 @@ export function ClaimPasted({
 }: {
   session: ParsedSessionKey;
   host: any;
+  /** Whether the list was asked for it, and how that went. */
+  list: "none" | "loading" | "failed" | "missing";
   busy: boolean;
   problem: ClaimProblem | null;
   onClaim: (share?: string) => void;
@@ -135,7 +145,7 @@ export function ClaimPasted({
         <p className="mt-1 text-xs leading-relaxed text-text-muted">
           {blocked
             ? `${host.name}: ${blocked}.`
-            : `It isn't in the list, which leaves out folders ${host.name} doesn't share. Resume asks ${host.name} to find it and continue it here.`}
+            : `${LIST_NOTE[list](host.name)}Resume asks ${host.name} to find it and continue it here.`}
         </p>
         {busy && <ClaimProgress text={`Looking for it on ${host.name}…`} />}
         {problem && <ClaimRefusal problem={problem} onShare={onClaim} />}
@@ -143,7 +153,7 @@ export function ClaimPasted({
       {!blocked && (
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {actions}
-          <Button size="sm" onClick={() => onClaim()} aria-disabled={busy}>
+          <Button size="sm" data-resume onClick={() => onClaim()} aria-disabled={busy}>
             {busy ? <Loader2 className="animate-spin" /> : <Play />}
             Resume
           </Button>

@@ -6148,6 +6148,8 @@ public struct LocalMachineSession: Codable, Hashable, Sendable {
     public let `open`: Bool
     /// Why it can't be resumed yet (it is open, or was just written to).
     public let live: String?
+    /// The machine couldn't check whether it is open, so it can't be resumed until it can.
+    public let openUnknown: Bool?
     /// A scripted run (`claude -p`, `codex exec`).
     public let scripted: Bool?
 
@@ -6160,6 +6162,7 @@ public struct LocalMachineSession: Codable, Hashable, Sendable {
         case lastActivityAt = "lastActivityAt"
         case `open` = "open"
         case live = "live"
+        case openUnknown = "openUnknown"
         case scripted = "scripted"
     }
 
@@ -6172,6 +6175,7 @@ public struct LocalMachineSession: Codable, Hashable, Sendable {
         lastActivityAt: String,
         `open`: Bool,
         live: String? = nil,
+        openUnknown: Bool? = nil,
         scripted: Bool? = nil
     ) {
         self.agent = agent
@@ -6182,6 +6186,7 @@ public struct LocalMachineSession: Codable, Hashable, Sendable {
         self.lastActivityAt = lastActivityAt
         self.`open` = `open`
         self.live = live
+        self.openUnknown = openUnknown
         self.scripted = scripted
     }
 }
@@ -6272,6 +6277,8 @@ public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
     public let `open`: Bool
     /// Why it can't be resumed yet (it is open, or was just written to).
     public let live: String?
+    /// The machine couldn't check whether it is open, so it can't be resumed until it can.
+    public let openUnknown: Bool?
     /// A scripted run (`claude -p`, `codex exec`).
     public let scripted: Bool?
     public let work: LocalMachineSessionWork?
@@ -6285,6 +6292,7 @@ public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
         case lastActivityAt = "lastActivityAt"
         case `open` = "open"
         case live = "live"
+        case openUnknown = "openUnknown"
         case scripted = "scripted"
         case work = "work"
     }
@@ -6298,6 +6306,7 @@ public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
         lastActivityAt: String,
         `open`: Bool,
         live: String? = nil,
+        openUnknown: Bool? = nil,
         scripted: Bool? = nil,
         work: LocalMachineSessionWork? = nil
     ) {
@@ -6309,6 +6318,7 @@ public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
         self.lastActivityAt = lastActivityAt
         self.`open` = `open`
         self.live = live
+        self.openUnknown = openUnknown
         self.scripted = scripted
         self.work = work
     }

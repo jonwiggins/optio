@@ -4,7 +4,8 @@ import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, Folder, GitBranch, Loader2, Play } from "lucide-react";
 import { shortDir, type LocalMachineSessionEntry } from "@optio/shared";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { sessionTime } from "@/lib/machine-session-groups";
+import { cn } from "@/lib/utils";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { ClaimProgress, ClaimRefusal, type ClaimProblem } from "./claim-session";
@@ -30,6 +31,7 @@ export function MachineSessionRow({
   busy = false,
   resuming = false,
   problem,
+  recheck = false,
   onResume,
   actions,
 }: {
@@ -42,6 +44,8 @@ export function MachineSessionRow({
   resuming?: boolean;
   /** Why the last try to resume this one was refused. */
   problem?: ClaimProblem | null;
+  /** Offer Resume though the machine couldn't check whether it is open: the claim checks again. */
+  recheck?: boolean;
   /** Resumes it, after sharing the folder `share` when given. */
   onResume: (share?: string) => void;
   /** More actions for the row, before Resume / Open. */
@@ -49,9 +53,11 @@ export function MachineSessionRow({
 }) {
   const [explained, setExplained] = useState(false);
   const title = machineSessionTitle(session);
-  const inUse = session.work
-    ? null
-    : (session.live ?? (session.open ? `This session is open on ${hostName}` : null));
+  // One that couldn't be checked has no action; the view says so once, for all of them.
+  const inUse =
+    session.work || session.openUnknown
+      ? null
+      : (session.live ?? (session.open ? `This session is open on ${hostName}` : null));
   const reasonId = `session-${session.sessionId}-reason`;
   return (
     <li
@@ -87,7 +93,7 @@ export function MachineSessionRow({
             dateTime={session.lastActivityAt}
             title={new Date(session.lastActivityAt).toLocaleString()}
           >
-            {formatRelativeTime(session.lastActivityAt)}
+            {sessionTime(session.lastActivityAt)}
           </time>
         </div>
         {inUse && explained && (
@@ -126,8 +132,9 @@ export function MachineSessionRow({
               className={cn("h-3.5 w-3.5 transition-transform", explained && "rotate-180")}
             />
           </button>
-        ) : (
+        ) : session.openUnknown && !recheck ? null : (
           <Button
+            data-resume
             size="sm"
             variant="secondary"
             onClick={() => onResume()}

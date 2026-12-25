@@ -785,6 +785,8 @@ export interface LocalMachineSession {
   open: boolean;
   /** Why it can't be resumed yet (it is open, or was just written to). */
   live?: string;
+  /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+  openUnknown?: boolean;
   /** A scripted run (`claude -p`, `codex exec`). */
   scripted?: boolean;
 }

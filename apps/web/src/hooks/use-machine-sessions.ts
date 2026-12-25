@@ -8,11 +8,22 @@ import { isInFolder } from "@/lib/machine-session-groups";
 /** A page can come back empty while the machine still has transcripts to check: ask on, this often. */
 const MAX_EMPTY_PAGES = 5;
 
+interface Answer {
+  /** The query it answers. */
+  key: string;
+  page: LocalMachineSessionsResponse | null;
+  /** The last ask ended with nothing new and the machine still reading. */
+  stalled: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
 /**
  * The Claude Code and Codex sessions on one machine
- * (`GET /api/local/hosts/:id/sessions`), page by page. A new query replaces
- * the list, and an answer to an older one is dropped. `folder` narrows what
- * came back, here: the machine isn't asked about it. Null `hostId` asks nothing.
+ * (`GET /api/local/hosts/:id/sessions`), page by page. A new query starts
+ * empty: rows, errors and late answers of the one before never stand in for
+ * it. `folder` narrows what came back, here: the machine isn't asked about
+ * it. Null `hostId` asks nothing.
  */
 export function useMachineSessions(
   hostId: string | null,
@@ -23,52 +34,49 @@ export function useMachineSessions(
     folder,
   }: LocalMachineSessionQuery & { /** A shared folder. */ folder?: string },
 ) {
-  const [page, setPage] = useState<LocalMachineSessionsResponse | null>(null);
-  /** The last ask ended with nothing new and the machine still reading. */
-  const [stalled, setStalled] = useState(false);
-  const [loading, setLoading] = useState(!!hostId);
-  const [error, setError] = useState<string | null>(null);
+  const key = JSON.stringify([hostId, search, agent, includeScripted, folder]);
+  const [answer, setAnswer] = useState<Answer | null>(null);
   const request = useRef<AbortController | null>(null);
 
   const load = useCallback(
     async (after: LocalMachineSessionsResponse | null) => {
       request.current?.abort();
-      if (!hostId) {
-        setPage(null);
-        setLoading(false);
-        return;
-      }
+      if (!hostId) return;
       const controller = new AbortController();
       request.current = controller;
-      setLoading(true);
-      setError(null);
+      const update = (changes: Partial<Answer>) =>
+        setAnswer((prev) => ({
+          ...(prev?.key === key ? prev : { key, page: null, stalled: false }),
+          loading: false,
+          error: null,
+          ...changes,
+        }));
+      update({ loading: true });
       try {
         let next = after;
         let added = 0;
         for (let i = 0; i < MAX_EMPTY_PAGES && !added; i++) {
-          const answer = await api.listMachineSessions(
+          const res = await api.listMachineSessions(
             hostId,
             { search, agent, includeScripted, cursor: next?.nextCursor ?? undefined },
             controller.signal,
           );
           if (controller.signal.aborted) return;
           const have = new Set(next?.sessions.map((s) => s.sessionId));
-          const fresh = answer.sessions.filter(
+          const fresh = res.sessions.filter(
             (s) => !have.has(s.sessionId) && (!folder || isInFolder(s.dir, folder)),
           );
           added = fresh.length;
-          next = { ...answer, sessions: [...(next?.sessions ?? []), ...fresh] };
-          if (!answer.nextCursor) break;
+          next = { ...res, sessions: [...(next?.sessions ?? []), ...fresh] };
+          if (!res.nextCursor) break;
         }
-        setPage(next);
-        setStalled(!added && !!next?.nextCursor);
+        update({ page: next, stalled: !added && !!next?.nextCursor });
       } catch (err) {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : String(err));
+        update({ error: err instanceof Error ? err.message : String(err) });
       }
-      setLoading(false);
     },
-    [hostId, search, agent, includeScripted, folder],
+    [key, hostId, search, agent, includeScripted, folder],
   );
 
   useEffect(() => {
@@ -76,12 +84,13 @@ export function useMachineSessions(
     return () => request.current?.abort();
   }, [load]);
 
+  const current = answer?.key === key ? answer : null;
   return {
-    page,
-    stalled,
-    loading,
-    error,
+    page: current?.page ?? null,
+    stalled: current?.stalled ?? false,
+    loading: current ? current.loading : !!hostId,
+    error: current?.error ?? null,
     refetch: () => void load(null),
-    loadMore: () => void load(page),
+    loadMore: () => void load(current?.page ?? null),
   };
 }
