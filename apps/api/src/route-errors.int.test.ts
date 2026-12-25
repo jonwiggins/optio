@@ -8,6 +8,8 @@ import type { FastifyInstance, InjectOptions } from "fastify";
 import { InvalidTransitionError, TaskState } from "@optio/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildServer } from "./server.js";
+import { insertWorkspace } from "./test-utils/integration/fixtures.js";
+import * as agentService from "./services/persistent-agent-service.js";
 import * as taskService from "./services/task-service.js";
 
 vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
@@ -111,6 +113,14 @@ describe.each(["development", "production"])("a failed request in %s", (env) => 
       error: "Not Found",
       statusCode: 404,
     });
+    // The body is read before the route is found missing.
+    const unknown = {
+      method: "POST",
+      url: "/api/nope",
+      headers: json,
+      payload: "{not json",
+    } as const;
+    expect(await send(unknown)).toMatchObject({ status: 400, body: { error: "Bad Request" } });
     expect((await send({ method: "GET", url: "/scim/v2/Users" })).body).toMatchObject({
       status: "401",
       detail: "A valid SCIM bearer token is required",
@@ -126,6 +136,19 @@ describe.each(["development", "production"])("a failed request in %s", (env) => 
       error: "Forbidden",
       message: "Not yours",
     });
+  });
+
+  it("answers a slug that is taken with a conflict", async () => {
+    const { id: workspaceId } = await insertWorkspace();
+    const agent = { name: "n", slug: "taken", initialPrompt: "hi", agentRuntime: "codex" };
+    const create = () => agentService.createPersistentAgent({ ...agent, workspaceId });
+    await create();
+    const taken = await create().catch((err: Error) => err);
+    vi.spyOn(agentService, "createPersistentAgent").mockRejectedValue(taken);
+    const payload = JSON.stringify(agent);
+    expect(
+      await send({ method: "POST", url: "/api/persistent-agents", headers: json, payload }),
+    ).toMatchObject({ status: 409, body: { error: 'Slug "taken" already exists' } });
   });
 
   it("answers a transition the task can't make with a conflict", async () => {

@@ -104,12 +104,12 @@ import { localDaemonWs } from "./ws/local-daemon.js";
 import { localTerminalStreamWs } from "./ws/local-terminal-stream.js";
 import authPlugin, { SESSION_COOKIE_NAME } from "./plugins/auth.js";
 import { httpMetricsPlugin } from "./plugins/http-metrics.js";
-import { serializeError } from "./utils/log-errors.js";
+import { errorLogging } from "./utils/log-errors.js";
 import { rateLimitExempt, trustProxySetting } from "./utils/trust-proxy.js";
 
 const loggerConfig = {
   level: process.env.LOG_LEVEL ?? "info",
-  serializers: { err: serializeError },
+  ...errorLogging,
   ...(process.env.NODE_ENV !== "production"
     ? { transport: { target: "pino-pretty", options: { colorize: true } } }
     : {}),

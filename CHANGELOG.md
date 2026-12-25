@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A profile picture that fails to load shows the placeholder icon instead of a broken image.
 - On iOS, sending clears the composer and preserves follow-up typing, including when delivery fails. Work keeps the last available rows during temporary outages and identifies sources that failed to refresh. Late sign-in responses no longer affect a different server.
 - A repo pod whose creator went away while it waited for the pod (an API restart or rollout mid-create) no longer keeps every run of the repo in `provisioning` forever, retrying "Timed out waiting for pod" every two minutes while the pod runs unused. Its pod record, still provisioning and never named after `OPTIO_STALE_PROVISIONING_MS` (10 min), is provisioned again under the same id: the StatefulSet and its running pod are found again and the record is marked ready. The record is not removed, so the pod's workspace is kept as before. If the cluster refuses that attempt before the pod is waited for (a 503 from the Kubernetes API, for example), the record is left as it was found and the next run of the repo tries again.
-- An API request that fails unexpectedly answers with a generic message. The answer could contain the failed database query and the values in it. Refused requests (4xx) read as before.
-- The API log records a failed database query by its error code and table, without the query or its values.
+- A failed database query is reported as "Database query failed" with its error code. Before, its text and values could be included in API and chat responses, in errors stored on runs and config syncs, and in the API log. An API request that fails unexpectedly answers with a generic message; answers that refuse a request for any other reason read as before.
+- Traces of background jobs record a failed job's error by category, as documented, instead of its message.
 
 ## [0.30.0] - 2026-12-20
 

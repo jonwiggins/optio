@@ -148,7 +148,7 @@ export function sanitizeUrl(url: string): string {
  * Record an exception on a span using only the classified error title and
  * category, never the raw error message (which may contain prompts or secrets).
  */
-function recordSafeException(span: Span, err: unknown): void {
+export function recordSafeException(span: Span, err: unknown): void {
   if (!(err instanceof Error)) {
     span.recordException({ name: "Error", message: "Unknown error" });
     return;
@@ -161,7 +161,7 @@ function recordSafeException(span: Span, err: unknown): void {
  * Get a safe error message using the error classifier.
  * Falls back to the error name if classification returns unknown.
  */
-function safeErrorMessage(err: Error): string {
+export function safeErrorMessage(err: Error): string {
   const classified = classifyError(err.message);
   if (classified.category !== "unknown") {
     return `[${classified.category}] ${classified.title}`;

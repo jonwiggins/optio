@@ -12,7 +12,12 @@
  */
 
 import { SpanStatusCode, context, trace } from "@opentelemetry/api";
-import { contextFromJobData, isSpansEnabled } from "./spans.js";
+import {
+  contextFromJobData,
+  isSpansEnabled,
+  recordSafeException,
+  safeErrorMessage,
+} from "./spans.js";
 import { recordWorkerJobDuration } from "./metrics.js";
 import { WORKER_NAME, WORKER_JOB_ID, WORKER_JOB_NAME, WORKER_ATTEMPTS } from "./attributes.js";
 import { recordingRunCredentials } from "../services/run-credentials.js";
@@ -64,12 +69,10 @@ export function instrumentWorkerProcessor<T extends JobLike>(
         span.setStatus({ code: SpanStatusCode.OK });
         recordWorkerJobDuration((Date.now() - startTime) / 1000, workerName, true);
       } catch (err) {
-        if (err instanceof Error) {
-          span.recordException({ name: err.name, message: err.message });
-        }
+        recordSafeException(span, err);
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: err instanceof Error ? err.message : "Unknown error",
+          message: err instanceof Error ? safeErrorMessage(err) : "Unknown error",
         });
         recordWorkerJobDuration((Date.now() - startTime) / 1000, workerName, false);
         throw err;
