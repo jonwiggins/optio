@@ -41,6 +41,7 @@ const page = (
   nextCursor: null,
   hiddenCount: 0,
   missingCount: 0,
+  unverifiedCount: 0,
   titlesHidden: false,
   ...over,
 });
@@ -124,12 +125,14 @@ describe("MachineSessionsList", () => {
         hiddenCount: 12,
         missingCount: 1,
         titlesHidden: true,
+        titlesCommand: "optio local grants work --execute --session-titles",
       }),
     );
     render(<MachineSessionsList host={laptop} />);
-    await screen.findByText("12 more sessions in folders this machine doesn't share.");
-    expect(screen.getByText("1 more session in folders that no longer exist.")).toBeTruthy();
+    await screen.findByText("12 more sessions in folders this machine doesn't share so far.");
+    expect(screen.getByText("1 more session in folders that no longer exist so far.")).toBeTruthy();
     expect(screen.getByText(/keeps session titles to itself/)).toBeTruthy();
+    expect(screen.getByText("optio local grants work --execute --session-titles")).toBeTruthy();
 
     // A page the machine had no time to fill is asked past.
     api.listMachineSessions
@@ -151,6 +154,32 @@ describe("MachineSessionsList", () => {
     await waitFor(() =>
       expect(api.listMachineSessions.mock.lastCall![1]).toMatchObject({ includeScripted: true }),
     );
+  });
+});
+
+describe("a machine that isn't done", () => {
+  it("says it is still checking after only empty pages, and goes on when asked", async () => {
+    api.listMachineSessions.mockResolvedValue(page([], { nextCursor: "c1" }));
+    render(<MachineSessionsList host={laptop} />);
+    await screen.findByText(/Still checking the transcripts on laptop/);
+    expect(api.listMachineSessions).toHaveBeenCalledTimes(5);
+    expect(screen.queryByRole("button", { name: "Show older sessions" })).toBeNull();
+    api.listMachineSessions.mockResolvedValue(page([session(1)]));
+    fireEvent.click(screen.getByRole("button", { name: "Keep checking" }));
+    await screen.findByText("Session 1");
+    expect(screen.queryByText(/Still checking/)).toBeNull();
+  });
+
+  it("says what isn't listed: damaged ones, and in plain words when the counts are kept", async () => {
+    api.listMachineSessions.mockResolvedValueOnce(page([session(1)], { unverifiedCount: 2 }));
+    const { unmount } = render(<MachineSessionsList host={laptop} />);
+    await screen.findByText(/2 more sessions can't be resumed: damaged or incomplete/);
+    unmount();
+    api.listMachineSessions.mockResolvedValueOnce(
+      page([session(1)], { hiddenCount: null, missingCount: null, unverifiedCount: null }),
+    );
+    render(<MachineSessionsList host={laptop} />);
+    await screen.findByText(/Sessions in folders this machine doesn't share.*aren't listed/);
   });
 });
 

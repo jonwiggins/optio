@@ -46,6 +46,7 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
       nextCursor: null,
       hiddenCount: 12,
       missingCount: 3,
+      unverifiedCount: 1,
       titlesHidden: false,
     }),
   });
@@ -57,6 +58,7 @@ test("sessions on a machine are listed, searched and resumed", async ({ page, re
     const list = machine.getByRole("list", { name: "Sessions on E2E laptop" });
     await expect(list.getByRole("listitem")).toHaveCount(3);
     await expect(machine.getByText(/12 more sessions in folders/)).toBeVisible();
+    await expect(machine.getByText(/1 more session can't be resumed/)).toBeVisible();
     // An open one says why it has to wait.
     const open = list.getByRole("listitem", { name: /slow search query/ });
     await expect(open.getByText("Open now")).toBeVisible();

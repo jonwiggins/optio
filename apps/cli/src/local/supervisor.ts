@@ -129,7 +129,7 @@ export async function runDaemon(opts: DaemonOptions): Promise<void> {
           execute: true,
           remoteDirs: opts.remoteDirs !== false,
           refreshClaude: false,
-          ...(opts.sessionTitles === false ? { sessionTitles: false } : {}),
+          sessionTitles: opts.sessionTitles !== false,
         },
         "first",
       );

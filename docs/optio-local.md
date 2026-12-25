@@ -284,22 +284,35 @@ daemon (`session-list`, `apps/cli/src/local/session-list.ts`) for one page. Like
 is for the machine's owner only. Nothing is stored in Optio.
 
 - **What leaves the machine.** Only sessions whose every recorded directory is inside a
-  shared folder. The rest are only counted: "N more sessions in folders this machine doesn't
-  share", and those whose folder is gone. Sessions that belong to another pairing are not
-  counted either.
+  shared folder. The others are only counted: those in folders this machine doesn't share,
+  those whose folder is gone, and those a claim would refuse because a line of the
+  transcript is damaged, cut off or another session's. Sessions that belong to another
+  pairing are not counted. When more than one pairing on the machine has `execute`, no
+  counts are sent at all (they would say something about the folders shared with the
+  other deployment), and the list says only that such sessions aren't listed.
+- **An unchecked session shows nowhere.** The cursor only ever names a returned session, and
+  a search compares only sessions already found to be shared, so a page that ran out of
+  time is the same whatever was searched for.
 - **Titles** are the agent CLIs' own records (Claude Code's custom, generated or summary
   title, Codex's thread name), never prompt text; without one the row reads "Codex in app".
-  They can say what someone was working on, so the machine decides: `optio local up
---no-session-titles` for one run, or `--no-session-titles` with `optio local pair` or
-  `grants` to keep them back for good (`--session-titles` turns them on again; `grants`
-  without either leaves the choice as it is). With titles off, a search doesn't match them.
+  They can say what someone was working on, so the machine decides. A new pairing with
+  `execute` sends them, which the approval prompt says; `--no-session-titles` with
+  `optio local pair` (or a first `optio local up`) opts out. A pairing from before this was
+  asked sends none until someone turns them on: the list and `optio local list` show the
+  command (`optio local grants <name> … --session-titles`, with the grants it has now).
+  `grants` without either flag leaves the choice as it is, and `optio local up
+--no-session-titles` keeps titles back for one run. With titles off, a search doesn't
+  match them. A provisioned workspace sends none.
 - **What is left out.** Codex subagent threads always; scripted runs (`claude -p`,
   `codex exec`) unless **Scripted runs** is on; symlinks and files the user doesn't own.
-- **Cost.** Every transcript is stat'ed; the first and last 64 KB of each of the newest 1,000
-  sessions are read once per change. A directory can be recorded anywhere in a transcript,
-  so one about to be listed is also searched through once, in 1 MB pieces, and after
-  that only where it grew. The daemon runs one listing at a time and stops searching after
-  5 seconds, so a page can be short, or empty, and still have a `nextCursor`.
+  Searching for a whole session id finds that one session, scripted or not.
+- **Cost.** Every transcript is stat'ed, and the first and last 64 KB of each read once per
+  change, up to 1,000 sessions per listing (scripted runs that are left out don't count);
+  the next page goes on from there, so nothing is cut off. A session that may be listed is
+  also read whole, line by line by the claim's own rules, once, and after that only where
+  it grew. A search reads every candidate, so the first one takes longer. The daemon runs
+  one listing at a time and stops after 5 seconds, so a page can be short, or empty, and
+  still have a `nextCursor`; the page then says it is still checking.
 
 ## Claude token refresh from your machine
 
@@ -876,7 +889,8 @@ automations, runLocations}}`; 409 while the host is connected
 - `GET /api/local/hosts/:id/sessions?search=&agent=&includeScripted=&cursor=&limit=` — the
   Claude Code and Codex sessions on the machine (see "The sessions on a machine") →
   `{sessions: [{agent, sessionId, dir, branch?, title?, lastActivityAt, open, live?, scripted?,
-work}], nextCursor, hiddenCount, missingCount, titlesHidden}`; `work` is `{id, title, state}`
+work}], nextCursor, hiddenCount, missingCount, unverifiedCount, titlesHidden, titlesCommand?}`
+  (the counts are null when the machine keeps them); `work` is `{id, title, state}`
   when Optio has the session; 409 `offline` / `unsupported`, 502 when the machine couldn't
   list, 504 when it didn't answer
 - `POST /api/local/terminals/:id/kill` — `{signal?}` (default SIGTERM); the session

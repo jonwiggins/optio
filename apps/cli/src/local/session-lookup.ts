@@ -213,6 +213,7 @@ export class SessionHistory {
   /** Throws on a line that isn't JSON; an answer means the session is refused. */
   scan(line: string): { error: string } | undefined {
     const { agent, sessionId } = this;
+    if (line.length > MAX_LINE) return UNVERIFIED;
     if (!line.trim()) return undefined;
     const data = JSON.parse(line);
     let dir: unknown;

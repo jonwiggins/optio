@@ -16,7 +16,7 @@ import type {
 import type { ApiClient } from "../api/client.js";
 import { CLI_VERSION } from "../version.js";
 import { claudeHookSettingsPath } from "../config/paths.js";
-import { audit, editPairing, setStatus } from "../config/pairings.js";
+import { audit, editPairing, setStatus, titlesCommand } from "../config/pairings.js";
 import { verifiedClient, challenge, verifyIdentity, IdentityError } from "./pairing.js";
 import type { Connection } from "./supervisor.js";
 import { dim, green, red, yellow } from "../output/colors.js";
@@ -85,7 +85,7 @@ export async function servePairing(opts: Connection): Promise<void> {
   const grants = () => ({
     ...pair.grants,
     remoteDirs: pair.grants.remoteDirs && opts.remoteDirs,
-    sessionTitles: pair.grants.sessionTitles !== false && opts.sessionTitles,
+    sessionTitles: pair.grants.sessionTitles === true && opts.sessionTitles,
   });
   const active = () => !shuttingDown && !pair.paused && opts.current()?.revision === pair.revision;
   const connected = (socket: WebSocket) =>
@@ -582,11 +582,28 @@ export async function servePairing(opts: Connection): Promise<void> {
         active: valid,
       });
       if (!valid()) return;
-      // Folders or titles withdrawn while it was reading: this page may say too much.
+      // Folders or titles withdrawn, or a session taken by another pairing, while it was
+      // reading: this page may say too much.
       const now = allowedDirs().map((d) => d.path);
-      if (titles !== grants().sessionTitles || dirs.some((d) => !now.includes(d)))
+      if (
+        titles !== grants().sessionTitles ||
+        dirs.some((d) => !now.includes(d)) ||
+        page.sessions.some((s) => !owners.available(owner, s.sessionId))
+      )
         throw new Error("Settings changed");
-      sendRaw({ type: "session-list-result", requestId, page });
+      sendRaw({
+        type: "session-list-result",
+        requestId,
+        page: {
+          ...page,
+          // With another deployment on this machine, how much runs elsewhere is about that one.
+          ...(opts.canInferRollout()
+            ? {}
+            : { hiddenCount: null, missingCount: null, unverifiedCount: null }),
+          // A provisioned workspace has no pairing of its own to change.
+          ...(titles || opts.provisioned ? {} : { titlesCommand: titlesCommand(pair) }),
+        },
+      });
     } catch {
       if (!valid()) return;
       sendRaw({

@@ -1204,6 +1204,7 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
       nextCursor: string | null;
       hiddenCount: number;
       missingCount: number;
+      unverifiedCount: number;
       titlesHidden: boolean;
       details?: string;
     };
@@ -1255,6 +1256,7 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
           nextCursor: `5:${SESSION}`,
           hiddenCount: 12,
           missingCount: 4,
+          unverifiedCount: 2,
           titlesHidden: false,
         },
       });
@@ -1274,6 +1276,7 @@ describe("optio local e2e: machine identity, resume, and backfill", () => {
       nextCursor: `5:${SESSION}`,
       hiddenCount: 12,
       missingCount: 4,
+      unverifiedCount: 2,
       titlesHidden: false,
     });
 

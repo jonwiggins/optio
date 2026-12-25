@@ -798,12 +798,20 @@ export interface LocalMachineSessionPage {
    * daemon stops after a few seconds of checking long transcripts.
    */
   nextCursor: string | null;
-  /** How many more ran in a folder the machine doesn't share with Optio. */
-  hiddenCount: number;
+  /**
+   * How many more ran in a folder the machine doesn't share with Optio, of
+   * those looked at so far. The three counts are null when the machine keeps
+   * them: another deployment is paired with it too, or one id was searched for.
+   */
+  hiddenCount: number | null;
   /** How many more ran in a folder that is gone from the machine. */
-  missingCount: number;
-  /** The machine is set not to send titles (`--no-session-titles`). */
+  missingCount: number | null;
+  /** How many more have a transcript a claim refuses: damaged, cut off, or not theirs. */
+  unverifiedCount: number | null;
+  /** The machine doesn't send titles. */
   titlesHidden: boolean;
+  /** The command that makes this machine send them. */
+  titlesCommand?: string;
 }
 
 /** A listed session that is already in Optio: the work to open instead of resuming it again. */
@@ -823,9 +831,11 @@ export interface LocalMachineSessionEntry extends LocalMachineSession {
 export interface LocalMachineSessionsResponse {
   sessions: LocalMachineSessionEntry[];
   nextCursor: string | null;
-  hiddenCount: number;
-  missingCount: number;
+  hiddenCount: number | null;
+  missingCount: number | null;
+  unverifiedCount: number | null;
   titlesHidden: boolean;
+  titlesCommand?: string;
 }
 
 /**

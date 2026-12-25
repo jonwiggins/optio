@@ -8,7 +8,7 @@ import {
   type LocalMachineSessionPage,
   type LocalMachineSessionQuery,
 } from "@optio/shared";
-import { codexHomeDir } from "./codex-sessions.js";
+import { codexHomeDir, findCodexRollout } from "./codex-sessions.js";
 import { codexSessionMeta, codexThreadIdFromPath } from "./codex-transcript.js";
 import {
   MAX_LINE,
@@ -32,12 +32,18 @@ import { claudeConfigDir } from "./transcript-backfill.js";
  * is the agent CLI's own record, never prompt text, and only when the
  * machine sends titles.
  *
+ * A session nobody has checked to be shared must not show from outside in
+ * any other way either. So every session is checked before it is compared
+ * with a search, the cursor names only a session that was returned, and a
+ * page that ran out of time says no more than that.
+ *
  * What it costs: discovery stats every transcript; the head and tail of each
  * are read once per change. A directory can be recorded anywhere in a
- * transcript, so one about to be listed is also searched through for the
- * directories it names (no parsing beyond those lines), once: appended bytes
- * are all that is read again. A listing stops searching after
- * `VERIFY_BUDGET_MS` and hands back a cursor for the rest.
+ * transcript and the claim refuses one with any line it can't read, so one
+ * that may be listed is also read whole, by the claim's own rules
+ * (`SessionHistory`), once: appended bytes are all that is read again. A
+ * listing stops after `VERIFY_BUDGET_MS`; the next one goes on from what
+ * this one learned.
  */
 
 /** How much of each end of a transcript is read for its title, folder and branch. */
@@ -46,9 +52,8 @@ const EDGE_BYTES = 64 * 1024;
 const FIRST_LINE_MAX = 4 * 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const INDEX_MAX = 4 * 1024 * 1024;
-/** The newest sessions considered; older ones can still be claimed by id. */
-const MAX_SESSIONS = 1000;
-const MAX_FILES = 5000;
+/** How many sessions' ends one listing reads (scripted runs left out don't count). */
+const READ_AHEAD = 1000;
 const PARALLEL = 16;
 const VERIFY_BUDGET_MS = 5000;
 const MAX_WAITING = 4;
@@ -59,6 +64,8 @@ const BRANCH_MAX = 120;
 const DIR_MAX = 1000;
 const SEARCH_MAX = 200;
 const CURSOR_RE = /^(\d{1,16}):([0-9a-f-]{36})$/;
+/** The cursor of a first page that returned nothing yet: before every session. */
+const START = `${Number.MAX_SAFE_INTEGER}:ffffffff-ffff-ffff-ffff-ffffffffffff`;
 
 export interface ListOptions extends LocalMachineSessionQuery {
   /** The daemon's allowlist. */
@@ -90,35 +97,38 @@ interface Found {
 
 /** What the two ends of a transcript say. */
 interface Edges {
-  /** A subagent's thread, or not this session's transcript. */
+  /** A Codex subagent's thread. */
   skip: boolean;
   scripted: boolean;
   title: string | null;
   branch: string | null;
-  cwd: string | null;
   dirs: Set<string>;
 }
 
-/** The search through a transcript for its directories, resumable at `offset`. */
+/** The reading of a whole transcript by the claim's rules, resumable at `offset`. */
 interface Scan {
   history: SessionHistory;
   offset: number;
   /** The bytes before `offset`: the file was only appended to while they match. */
   mark: Buffer;
-  /** The current directory as the file spells it. */
-  rawCwd: string | null;
   refused: boolean;
 }
 
 interface Entry extends Found {
   edges: Edges;
   scan: Scan | null;
+  /** What reading all of it said, for the file as it is now; null before that. */
+  checked: "ok" | "refused" | null;
 }
 
-type Place = "shared" | "hidden" | "missing" | "unknown";
+/** `unverified`: a claim would refuse it, for a line it can't read or another session's. */
+type Place = "shared" | "hidden" | "missing" | "unverified" | "unknown";
 
 /** Control characters, and the marks that reorder or hide text. */
 const UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+/** `text` for a terminal or a table: no control or direction characters. */
+export const printable = (text: string) => text.replace(UNSAFE_RE, " ");
 
 function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -181,7 +191,7 @@ async function jsonlFiles(dir: string): Promise<string[]> {
 
 /** Every session's transcript, newest first. */
 async function discover(opts: ListOptions): Promise<Found[]> {
-  const files: Array<Pick<Found, "agent" | "sessionId" | "path">> = [];
+  let files: Array<Pick<Found, "agent" | "sessionId" | "path">> = [];
   if (opts.agent !== "codex") {
     const seen = new Set<string>();
     for (const project of await subdirs(join(opts.claudeDir ?? claudeConfigDir(), "projects"))) {
@@ -203,6 +213,14 @@ async function discover(opts: ListOptions): Promise<Found[]> {
             if (sessionId && CLAIM_SESSION_ID_RE.test(sessionId))
               files.push({ agent: "codex", sessionId, path });
           }
+    // A thread can have several rollouts: the one a claim reads stands for it.
+    const seen = new Set<string>();
+    const twice = new Set<string>();
+    for (const { sessionId } of files) (seen.has(sessionId) ? twice : seen).add(sessionId);
+    for (const id of twice) {
+      const path = findCodexRollout(id, opts.codexHome ?? codexHomeDir());
+      files = files.filter((f) => f.agent !== "codex" || f.sessionId !== id || f.path === path);
+    }
   }
   const found = await inBatches(files, async (f): Promise<Found | null> => {
     const st = await lstat(f.path).catch(() => null);
@@ -230,16 +248,17 @@ function parse(line: string): Record<string, any> | null {
   }
 }
 
+const noEdges = (): Edges => ({
+  skip: false,
+  scripted: false,
+  title: null,
+  branch: null,
+  dirs: new Set(),
+});
+
 /** Reads the two ends of a transcript for what the list shows. */
 async function readEdges(found: Found): Promise<Edges> {
-  const edges: Edges = {
-    skip: false,
-    scripted: false,
-    title: null,
-    branch: null,
-    cwd: null,
-    dirs: new Set(),
-  };
+  const edges = noEdges();
   const { file, size } = await openOwn(found.path);
   try {
     let head = await readAt(file, 0, Math.min(size, EDGE_BYTES));
@@ -251,8 +270,8 @@ async function readEdges(found: Found): Promise<Edges> {
       `${head.toString("utf8")}${from > head.length ? "\n" : ""}${tail.toString("utf8")}`
         .split("\n")
         .filter((l) => l.trim());
-    if (found.agent === "codex") codexEdges(edges, found.sessionId, lines);
-    else claudeEdges(edges, found.sessionId, lines);
+    if (found.agent === "codex") codexEdges(edges, lines);
+    else claudeEdges(edges, lines);
   } finally {
     await file.close();
   }
@@ -260,12 +279,11 @@ async function readEdges(found: Found): Promise<Edges> {
 }
 
 function recordDir(edges: Edges, dir: unknown): void {
-  if (typeof dir !== "string") return;
-  edges.dirs.add(dir);
-  edges.cwd = dir;
+  // Any other makes a claim refuse the session, and could mean any folder.
+  if (typeof dir === "string" && dir.startsWith("/")) edges.dirs.add(dir);
 }
 
-function claudeEdges(edges: Edges, sessionId: string, lines: string[]): void {
+function claudeEdges(edges: Edges, lines: string[]): void {
   let custom: string | null = null;
   let generated: string | null = null;
   let summary: string | null = null;
@@ -274,10 +292,6 @@ function claudeEdges(edges: Edges, sessionId: string, lines: string[]): void {
   for (const line of lines) {
     const d = parse(line);
     if (!d) continue;
-    if (typeof d.sessionId === "string" && d.sessionId.toLowerCase() !== sessionId) {
-      edges.skip = true;
-      return;
-    }
     recordDir(edges, d.cwd);
     if (typeof d.gitBranch === "string") edges.branch = clean(d.gitBranch, BRANCH_MAX);
     if (typeof d.entrypoint === "string") {
@@ -294,19 +308,15 @@ function claudeEdges(edges: Edges, sessionId: string, lines: string[]): void {
   if (edges.branch === "HEAD") edges.branch = null; // detached
 }
 
-function codexEdges(edges: Edges, sessionId: string, lines: string[]): void {
+function codexEdges(edges: Edges, lines: string[]): void {
   const first = lines[0] ?? "";
   const meta = codexSessionMeta(first);
-  const payload = parse(first)?.payload;
-  if (
-    !meta ||
-    meta.id.toLowerCase() !== sessionId ||
-    meta.subagent ||
-    (payload?.source !== null && typeof payload?.source === "object")
-  ) {
+  if (!meta) return;
+  if (meta.subagent) {
     edges.skip = true;
     return;
   }
+  const payload = parse(first)?.payload;
   edges.scripted = payload.source === "exec";
   edges.branch = clean(payload.git?.branch, BRANCH_MAX);
   recordDir(edges, meta.cwd);
@@ -317,54 +327,10 @@ function codexEdges(edges: Edges, sessionId: string, lines: string[]): void {
   }
 }
 
-const VALUE_RE = /\s*:\s*"((?:[^"\\]|\\.)*)"/y;
-/** One byte per character, so searching costs no decoding; a line of interest is decoded. */
-const utf8 = (latin1: string) => Buffer.from(latin1, "latin1").toString("utf8");
-
 /**
- * Feeds `history` the lines of `text` (whole lines, latin1) that can change
- * what it knows: one naming a directory other than the current one, or
- * another session. The rest are not parsed.
- */
-function scanLines(scan: Scan, agent: LocalClaimAgent, sessionId: string, text: string): void {
-  const { history } = scan;
-  const other = agent === "codex" ? '"session_meta"' : '"sessionId"';
-  const feed = (at: number, raw: string | null): number => {
-    const start = text.lastIndexOf("\n", at) + 1;
-    const newline = text.indexOf("\n", at);
-    const end = newline < 0 ? text.length : newline;
-    const before = history.cwd;
-    if (history.scan(utf8(text.slice(start, end)))) scan.refused = true;
-    if (raw !== null && JSON.parse(`"${utf8(raw)}"`) === history.cwd) scan.rawCwd = raw;
-    else if (history.cwd !== before) scan.rawCwd = null;
-    return end;
-  };
-  let from = 0;
-  if (agent === "codex" && !history.verified) {
-    const first = text.search(/\S/);
-    if (first < 0) return;
-    from = feed(first, null);
-  }
-  let cwd = text.indexOf('"cwd"', from);
-  let id = text.indexOf(other, from);
-  while (!scan.refused && (cwd >= 0 || id >= 0)) {
-    const isCwd = id < 0 || (cwd >= 0 && cwd < id);
-    const at = isCwd ? cwd : id;
-    VALUE_RE.lastIndex = at + (isCwd ? 5 : other.length);
-    const raw = VALUE_RE.exec(text)?.[1] ?? null;
-    const known = isCwd
-      ? raw !== null && raw === scan.rawCwd
-      : agent === "claude-code" && history.verified && raw?.toLowerCase() === sessionId;
-    const next = known ? at + 1 : feed(at, isCwd ? raw : null);
-    if (cwd >= 0 && cwd < next) cwd = text.indexOf('"cwd"', next);
-    if (id >= 0 && id < next) id = text.indexOf(other, next);
-  }
-}
-
-/**
- * Searches the rest of a transcript for its directories. "later" when the
- * time ran out (what was read is kept); "refused" when a claim would find
- * it isn't a readable transcript of this session.
+ * Reads the rest of a transcript by the claim's rules. "later" when the time
+ * ran out (what was read is kept); "refused" when a claim would find it
+ * isn't a readable transcript of this session.
  */
 async function verify(entry: Entry, stop: () => boolean): Promise<"ok" | "refused" | "later"> {
   const { file, size, ino } = await openOwn(entry.path);
@@ -378,39 +344,41 @@ async function verify(entry: Entry, stop: () => boolean): Promise<"ok" | "refuse
       history: new SessionHistory(entry.agent, entry.sessionId),
       offset: 0,
       mark: Buffer.alloc(0),
-      rawCwd: null,
       refused: false,
     };
     entry.scan = scan;
+    const { history } = scan;
+    const refuses = (lines: Buffer): boolean => {
+      try {
+        return lines
+          .toString("utf8")
+          .split("\n")
+          .some((line) => history.scan(line));
+      } catch {
+        return true; // not JSON
+      }
+    };
     let carry: Buffer = Buffer.alloc(0);
     while (!scan.refused) {
       if (stop()) return "later";
       const chunk = await readAt(file, scan.offset + carry.length, CHUNK);
-      const data = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-      const end = data.lastIndexOf(10) + 1;
       if (!chunk.length) {
-        // A last line without its newline: read again once it is complete.
-        try {
-          scanLines(scan, entry.agent, entry.sessionId, data.toString("latin1"));
-        } catch {
-          return "refused";
-        }
+        // A last line without its newline: read again if the file grows.
+        if (refuses(carry)) return "refused";
         break;
       }
+      const data = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const end = data.lastIndexOf(10) + 1;
       if (end) {
         const lines = data.subarray(0, end);
-        try {
-          scanLines(scan, entry.agent, entry.sessionId, lines.toString("latin1"));
-        } catch {
-          scan.refused = true;
-        }
+        scan.refused = refuses(lines);
         scan.offset += end;
         scan.mark = Buffer.from(lines.subarray(-256));
       }
       carry = data.subarray(end);
-      if (carry.length > MAX_LINE) scan.refused = true;
+      if (carry.length > MAX_LINE && carry.toString("utf8").length > MAX_LINE) scan.refused = true;
     }
-    return scan.refused || !scan.history.verified ? "refused" : "ok";
+    return scan.refused || !history.verified ? "refused" : "ok";
   } finally {
     await file.close();
   }
@@ -463,9 +431,17 @@ export class SessionLister {
   private async run(opts: ListOptions): Promise<LocalMachineSessionPage> {
     const active = opts.active ?? (() => true);
     if (!active()) throw new Error("Cancelled");
-    const entries = (await this.load(opts)).filter(
-      (e) => (opts.includeScripted || !e.edges.scripted) && (opts.available?.(e.sessionId) ?? true),
-    );
+    const words = (opts.search ?? "")
+      .slice(0, SEARCH_MAX)
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    // Asked for by its id: that one alone, however old, scripted or not.
+    const id = words.length === 1 && CLAIM_SESSION_ID_RE.test(words[0]) ? words[0] : null;
+    const started = Date.now();
+    const budget = opts.verifyBudgetMs ?? VERIFY_BUDGET_MS;
+    const { entries, complete } = await this.load(opts, id, started + budget / 2);
+    if (!active()) throw new Error("Cancelled");
     const names =
       opts.titles && opts.agent !== "claude-code"
         ? await readThreadNames(join(opts.codexHome ?? codexHomeDir(), "session_index.jsonl"))
@@ -490,43 +466,56 @@ export class SessionLister {
       const places = [...e.edges.dirs, ...(e.scan?.history.directories ?? [])].map(spell);
       if (places.includes("hidden")) return "hidden";
       if (places.includes("missing")) return "missing";
-      return places.length ? "shared" : "unknown";
+      if (e.checked === "refused") return "unverified";
+      if (e.checked !== "ok") return "unknown";
+      // A path that can't be shown as it is isn't shown at all.
+      const dir = spell(e.scan!.history.cwd);
+      return dir.length > DIR_MAX || printable(dir) !== dir ? "unverified" : "shared";
     };
 
     const start = CURSOR_RE.exec(opts.cursor ?? "");
     const from: Position | null = start && { mtimeMs: Number(start[1]), sessionId: start[2] };
     const limit = Math.min(PAGE_MAX, Math.max(1, Math.floor(opts.limit ?? PAGE_DEFAULT)));
-    const words = (opts.search ?? "")
-      .slice(0, SEARCH_MAX)
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
     const matches = (e: Entry) => {
       if (!words.length) return true;
-      const cwd = e.scan?.history.cwd || e.edges.cwd;
-      const text = [titleOf(e), cwd, e.edges.branch, AGENT_WORDS[e.agent], e.sessionId]
+      const text = [
+        titleOf(e),
+        e.scan?.history.cwd,
+        e.edges.branch,
+        AGENT_WORDS[e.agent],
+        e.sessionId,
+      ]
         .join("\n")
         .toLowerCase();
       return words.every((w) => text.includes(w));
     };
 
-    const deadline = Date.now() + (opts.verifyBudgetMs ?? VERIFY_BUDGET_MS);
-    const stop = () => Date.now() > deadline || !active();
+    const stop = () => Date.now() > started + budget || !active();
     const page: Entry[] = [];
-    let nextCursor: string | null = null;
+    let more = !complete;
     for (const e of entries) {
-      if ((from && newestFirst(e, from) < 0) || !matches(e)) continue;
-      if (place(e) === "hidden" || place(e) === "missing") continue;
-      const result = page.length < limit ? await verify(e, stop).catch(() => "refused") : "later";
-      if (result === "later") {
-        nextCursor = `${e.mtimeMs}:${e.sessionId}`;
+      if (from && newestFirst(from, e) >= 0) continue;
+      if (place(e) === "unknown") {
+        const result = await verify(e, stop).catch(() => "refused" as const);
+        if (result === "later") {
+          more = true;
+          break;
+        }
+        e.checked = result;
+      }
+      // Only now: what a search does with a session must not depend on one that isn't shared.
+      if (place(e) !== "shared" || !matches(e)) continue;
+      if (page.length === limit) {
+        more = true;
         break;
       }
-      if (result === "ok" && place(e) === "shared") page.push(e);
+      page.push(e);
     }
     if (!active()) throw new Error("Cancelled");
 
-    const counts = { hidden: 0, missing: 0, shared: 0, unknown: 0 };
+    const last = page.at(-1);
+    const resume = last ? `${last.mtimeMs}:${last.sessionId}` : from ? opts.cursor! : START;
+    const counts = { hidden: 0, missing: 0, unverified: 0, shared: 0, unknown: 0 };
     for (const e of entries) counts[place(e)]++;
     const processes = memo(opts.listProcesses ?? listProcesses);
     const openers = memo(() =>
@@ -535,10 +524,8 @@ export class SessionLister {
       ),
     );
     const sessions = await Promise.all(
-      page.map(async (e): Promise<LocalMachineSession | null> => {
+      page.map(async (e): Promise<LocalMachineSession> => {
         const dir = spell(e.scan!.history.cwd);
-        // A path that can't be shown as it is isn't shown at all.
-        if (dir.length > DIR_MAX || dir.search(UNSAFE_RE) >= 0) return null;
         const live = await liveState(e.agent, e.sessionId, e.path, e.mtimeMs, {
           claudeDir: opts.claudeDir,
           now: opts.now,
@@ -565,39 +552,66 @@ export class SessionLister {
       }),
     );
     return {
-      sessions: sessions.filter((s) => s !== null),
-      nextCursor,
-      hiddenCount: counts.hidden,
-      missingCount: counts.missing,
+      sessions,
+      // An id was looked for and is here or isn't; to say "not checked yet" would say it exists.
+      nextCursor: more && !id ? resume : null,
+      // Nor do counts say anything about the one session asked for.
+      hiddenCount: id ? null : counts.hidden,
+      missingCount: id ? null : counts.missing,
+      unverifiedCount: id ? null : counts.unverified,
       titlesHidden: !opts.titles,
     };
   }
 
-  /** The newest sessions with what their ends say, reading only what changed. */
-  private async load(opts: ListOptions): Promise<Entry[]> {
-    const files = (await discover(opts)).slice(0, MAX_FILES);
-    const known = this.entries;
-    const next = new Map<string, Entry>();
-    // A listing of one agent keeps what is known of the other's.
-    if (opts.agent) for (const [path, e] of known) if (e.agent !== opts.agent) next.set(path, e);
-    const out: Entry[] = [];
-    for (let i = 0; i < files.length && out.length < MAX_SESSIONS; i += PARALLEL) {
-      const batch = await Promise.all(
-        files.slice(i, i + PARALLEL).map(async (f): Promise<Entry | null> => {
-          const e = known.get(f.path);
-          if (e && e.size === f.size && e.mtimeMs === f.mtimeMs && e.ino === f.ino) return e;
-          const edges = await readEdges(f).catch(() => null);
-          return edges && { ...f, edges, scan: e?.ino === f.ino ? e.scan : null };
+  /**
+   * The sessions to list or count, newest first, with what their ends say,
+   * reading only what changed; `complete` is false when there are more that
+   * weren't read this time.
+   */
+  private async load(
+    opts: ListOptions,
+    id: string | null,
+    deadline: number,
+  ): Promise<{ entries: Entry[]; complete: boolean }> {
+    const found = await discover(opts);
+    const paths = new Set(found.map((f) => f.path));
+    for (const [path, e] of this.entries)
+      if ((!opts.agent || e.agent === opts.agent) && !paths.has(path)) this.entries.delete(path);
+    const files = found.filter(
+      (f) => (!id || f.sessionId === id) && (opts.available?.(f.sessionId) ?? true),
+    );
+    const known = (f: Found) => {
+      const e = this.entries.get(f.path);
+      return e && e.size === f.size && e.mtimeMs === f.mtimeMs && e.ino === f.ino ? e : null;
+    };
+    const entries: Entry[] = [];
+    let read = 0;
+    for (let i = 0; i < files.length; i += PARALLEL) {
+      const batch = files.slice(i, i + PARALLEL);
+      const fresh = new Set(batch.filter((f) => !known(f)));
+      if (fresh.size && (read >= READ_AHEAD || Date.now() > deadline))
+        return { entries, complete: false };
+      const loaded = await Promise.all(
+        batch.map(async (f): Promise<Entry> => {
+          const cached = known(f);
+          if (cached) return cached;
+          const scan = this.entries.get(f.path)?.scan ?? null;
+          try {
+            return { ...f, edges: await readEdges(f), scan, checked: null };
+          } catch {
+            return { ...f, edges: noEdges(), scan: null, checked: "refused" };
+          }
         }),
       );
-      for (const e of batch) {
-        if (!e) continue;
-        next.set(e.path, e);
-        if (!e.edges.skip) out.push(e);
-      }
+      batch.forEach((f, n) => {
+        const e = loaded[n];
+        this.entries.set(e.path, e);
+        if (e.edges.skip || (e.edges.scripted && !opts.includeScripted && !id)) return;
+        if (fresh.has(f)) read++;
+        entries.push(e);
+      });
     }
-    this.entries = next;
-    return out;
+    return { entries, complete: true };
   }
 }
 

@@ -17,6 +17,8 @@ export function useMachineSessions(
   { search, agent, includeScripted }: LocalMachineSessionQuery,
 ) {
   const [page, setPage] = useState<LocalMachineSessionsResponse | null>(null);
+  /** The last ask ended with nothing new and the machine still reading. */
+  const [stalled, setStalled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -45,6 +47,7 @@ export function useMachineSessions(
           if (!answer.nextCursor) break;
         }
         setPage(next);
+        setStalled(!added && !!next?.nextCursor);
       } catch (err) {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -61,6 +64,7 @@ export function useMachineSessions(
 
   return {
     page,
+    stalled,
     loading,
     error,
     refetch: () => void load(null),

@@ -280,6 +280,7 @@ describe("Optio Local across API instances", () => {
         nextCursor: null,
         hiddenCount: 3,
         missingCount: 0,
+        unverifiedCount: 0,
         titlesHidden: false,
       },
     });

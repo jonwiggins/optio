@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **See the Claude Code and Codex sessions on your machine and resume one with a click.** "On this machine", on a machine's card and next to Claim a session on Work, lists them with search, including ones started outside Optio; `optio local sessions` does the same in the terminal. Only sessions that ran entirely in shared folders are listed, others are counted. Titles come from the agents themselves, never your prompts; `--no-session-titles` on `optio local up`, `pair` or `grants` keeps them on the machine. Machines need the updated CLI.
+- **See the Claude Code and Codex sessions on your machine and resume one with a click.** "On this machine", on a machine's card and next to Claim a session on Work, lists them with search, including ones started outside Optio; `optio local sessions` does the same in the terminal. Only sessions that ran entirely in shared folders are listed. Titles come from the agents themselves, never your prompts. New pairings send them unless you pass `--no-session-titles`; existing pairings don't until you run the command the list shows. Machines need the updated CLI.
 - On iOS, sign in with Google or any other provider the server has turned on, instead of copying an API key. A server that only knows itself as `localhost` works from a phone on the same network. API keys still work, and an older server asks for one.
 - Limit Google sign-in to named accounts, personal Gmail addresses included, in Settings → Access → Sign-in.
 - On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.

@@ -11,6 +11,8 @@ import {
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionLister, type ListOptions } from "../local/session-list.js";
 import { lookupSession } from "../local/session-lookup.js";
@@ -52,6 +54,18 @@ function machine() {
       isAlive: () => false,
       ...over,
     });
+  /** What the claim says of a session. */
+  const claim = (sessionId: string) =>
+    lookupSession({
+      sessionId,
+      allowedDirs: [repo],
+      claudeDir,
+      codexHome,
+      now: NOW,
+      listProcesses: async () => [],
+      openersOf: async () => [],
+      isAlive: () => false,
+    });
   let age = 0;
   const write = (path: string, records: unknown[]) => {
     mkdirSync(dirname(path), { recursive: true });
@@ -85,7 +99,7 @@ function machine() {
         ...dirs.slice(1).map((cwd) => ({ type: "turn_context", payload: { cwd } })),
       ],
     );
-  return { root, repo, outside, claudeDir, codexHome, list, claude, codex };
+  return { root, repo, outside, claudeDir, codexHome, list, claim, claude, codex };
 }
 
 const ids = (page: { sessions: Array<{ sessionId: string }> }) =>
@@ -150,6 +164,7 @@ describe("what is listed", () => {
       nextCursor: null,
       hiddenCount: 0,
       missingCount: 0,
+      unverifiedCount: 0,
       titlesHidden: false,
     });
     expect(JSON.stringify(page)).not.toContain("SECRET");
@@ -423,5 +438,187 @@ describe("cost", () => {
       ...Array(2).fill("rejected"),
     ]);
     expect(ids(await m.list())).toEqual([claudeId(1)]);
+  });
+});
+
+describe("the list and the claim agree", () => {
+  const line = (r: unknown) => `${JSON.stringify(r)}\n`;
+
+  it("offers exactly the sessions a claim takes, and counts the ones it refuses", async () => {
+    const m = machine();
+    const turn = (n: number) => line({ type: "user", sessionId: claudeId(n), cwd: m.repo });
+    const claude: Array<[string, (n: number) => string]> = [
+      ["whole", (n) => turn(n) + turn(n)],
+      ["windows line ends and blank lines", (n) => turn(n).replace("\n", "\r\n\n") + turn(n)],
+      ["no last newline", (n) => (turn(n) + turn(n)).trimEnd()],
+      ["cut-off line in the middle", (n) => turn(n) + turn(n).slice(0, 40) + "\n" + turn(n)],
+      ["half-written last line", (n) => turn(n) + '{"type":"assistant","mess'],
+      ["two records on one line", (n) => turn(n) + turn(n).trimEnd() + turn(n)],
+      ["nul bytes after a power loss", (n) => turn(n) + "\0".repeat(512)],
+      ["a line that is null", (n) => turn(n) + "null\n"],
+      ["another session's line", (n) => turn(n) + turn(999)],
+      ["a relative folder", (n) => turn(n) + line({ sessionId: claudeId(n), cwd: "repo" })],
+      ["no folder at all", (n) => line({ type: "summary", sessionId: claudeId(n) })],
+      ["empty", () => ""],
+    ];
+    const meta = (n: number, over = {}) =>
+      line({ type: "session_meta", payload: { id: codexId(n), cwd: m.repo, ...over } });
+    const codex: Array<[string, (n: number) => string]> = [
+      ["whole", (n) => meta(n) + line({ type: "event_msg", payload: {} })],
+      ["cut-off event line", (n) => meta(n) + '{"type":"event_msg","payl\n' + meta(n)],
+      ["no meta line", () => line({ type: "event_msg", payload: {} })],
+      ["another thread's meta later on", (n) => meta(n) + meta(999)],
+      ["started by another app", (n) => meta(n, { source: { custom: "desktop" } })],
+    ];
+    const names = new Map<string, string>();
+    claude.forEach(([name, text], i) => {
+      writeFileSync(m.claude(i + 1, []), text(i + 1));
+      names.set(claudeId(i + 1), `claude: ${name}`);
+    });
+    codex.forEach(([name, text], i) => {
+      writeFileSync(m.codex(i + 1, [m.repo]), text(i + 1));
+      names.set(codexId(i + 1), `codex: ${name}`);
+    });
+    const claimable: string[] = [];
+    for (const [id, name] of names) if (!(await m.claim(id)).error) claimable.push(name);
+    const page = await m.list();
+    expect(
+      ids(page)
+        .map((id) => names.get(id))
+        .sort(),
+    ).toEqual(claimable.sort());
+    expect(claimable).toEqual([
+      "claude: no last newline",
+      "claude: whole",
+      "claude: windows line ends and blank lines",
+      "codex: started by another app",
+      "codex: whole",
+    ]);
+    expect(page).toMatchObject({ unverifiedCount: 12, hiddenCount: 0, missingCount: 0 });
+  });
+
+  it("lists a session once its half-written last line is complete", async () => {
+    const m = machine();
+    const path = m.claude(1, [m.repo]);
+    const record = JSON.stringify({ sessionId: claudeId(1), note: "x" });
+    appendFileSync(path, record.slice(0, 20));
+    expect(await m.list()).toMatchObject({ sessions: [], unverifiedCount: 1 });
+    appendFileSync(path, record.slice(20) + "\n");
+    expect(ids(await m.list())).toEqual([claudeId(1)]);
+  });
+
+  it("shows a Codex thread with two rollouts once, the one a claim reads", async () => {
+    const m = machine();
+    const older = m.codex(1, [m.repo]);
+    const day = join(m.codexHome, "sessions/2025/12/07");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(
+      join(day, `rollout-2025-12-07T10-00-00-${codexId(1)}.jsonl`),
+      line({ type: "session_meta", payload: { id: codexId(1), cwd: join(m.repo, "web") } }),
+    );
+    expect(dirname(older)).not.toBe(day);
+    const { sessions } = await m.list();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].dir).toBe((await m.claim(codexId(1))).session?.dir);
+  });
+});
+
+describe("a session not known to be shared", () => {
+  /** Shows neither end's folder: only reading all of it finds the unshared one. */
+  const buried = (m: ReturnType<typeof machine>, n: number) =>
+    m.claude(
+      n,
+      [],
+      [
+        ...filler(n),
+        { sessionId: claudeId(n), cwd: m.outside },
+        ...filler(n),
+        { type: "ai-title", aiTitle: "Payroll", sessionId: claudeId(n) },
+      ],
+    );
+
+  it("isn't named by the cursor", async () => {
+    const m = machine();
+    m.claude(1, [m.repo]);
+    buried(m, 2);
+    m.claude(3, [m.repo]);
+    const first = await m.list({ limit: 1 });
+    expect(JSON.stringify(first)).not.toContain(claudeId(2));
+    expect(first.nextCursor).toContain(claudeId(1));
+    const rest = await m.list({ limit: 1, cursor: first.nextCursor! });
+    expect(ids(rest)).toEqual([claudeId(3)]);
+    expect(rest.nextCursor).toBeNull();
+  });
+
+  it("doesn't show in a page that ran out of time, whatever was searched for", async () => {
+    const answers = [];
+    for (const search of ["payroll", "nothing", undefined]) {
+      const m = machine();
+      buried(m, 2);
+      answers.push(await m.list({ search, verifyBudgetMs: -1 }));
+    }
+    expect(JSON.stringify(answers)).not.toContain(claudeId(2));
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[2]).toEqual(answers[0]);
+  });
+
+  it("doesn't show in a search, by its title or its id", async () => {
+    const m = machine();
+    buried(m, 2);
+    const search = (words: string) => m.list({ search: words });
+    expect(await search("payroll")).toEqual(await search("nothing"));
+    expect(await search(claudeId(2))).toEqual(await search(claudeId(9)));
+    // Nor when there was no time to look at it.
+    const hurried = machine();
+    buried(hurried, 2);
+    const byId = await hurried.list({ search: claudeId(2), verifyBudgetMs: -1 });
+    expect(byId).toEqual(await search(claudeId(9)));
+  });
+});
+
+describe("a machine with many sessions", () => {
+  it("isn't filled up by scripted runs, and finds an old one by its id", async () => {
+    const m = machine();
+    for (let i = 1; i <= 1100; i++) m.claude(i, [m.repo], [], "sdk-cli");
+    m.claude(2000, [m.repo]);
+    m.claude(2001, [m.outside]);
+    expect(await m.list()).toMatchObject({
+      sessions: [{ sessionId: claudeId(2000) }],
+      nextCursor: null,
+      hiddenCount: 1,
+    });
+    expect(ids(await m.list({ search: claudeId(2000) }))).toEqual([claudeId(2000)]);
+    expect(ids(await m.list({ search: claudeId(1100).toUpperCase() }))).toEqual([claudeId(1100)]);
+  });
+
+  it("goes on past what one listing reads, though a page returns nothing", async () => {
+    const m = machine();
+    for (let i = 1; i <= 2100; i++) m.claude(i, [m.outside]);
+    m.claude(3000, [m.repo]);
+    let page = await m.list();
+    expect(page).toMatchObject({ sessions: [] });
+    let asked = 1;
+    for (; page.nextCursor && !page.sessions.length && asked < 10; asked++)
+      page = await m.list({ cursor: page.nextCursor });
+    expect(ids(page)).toEqual([claudeId(3000)]);
+    expect(page).toMatchObject({ nextCursor: null, hiddenCount: 2100 });
+    expect(asked).toBe(3);
+  });
+
+  it("doesn't keep the transcripts it read in memory", async () => {
+    const m = machine();
+    for (let i = 1; i <= 40; i++) m.claude(i, [m.repo], [...filler(i), ...filler(i), ...filler(i)]);
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    // Large strings live outside the heap.
+    const used = () => {
+      gc();
+      const { heapUsed, external } = process.memoryUsage();
+      return heapUsed + external;
+    };
+    const before = used();
+    expect((await m.list({ limit: 50 })).sessions).toHaveLength(40);
+    // The transcripts are 38 MB together.
+    expect(used() - before).toBeLessThan(8 * 1024 * 1024);
   });
 });

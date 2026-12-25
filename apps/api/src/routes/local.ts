@@ -221,9 +221,27 @@ const MachineSessionsResponse = z
       .string()
       .nullable()
       .describe("The next page's `cursor`. A page may be short, or empty, and still have one"),
-    hiddenCount: z.number().int().describe("Sessions in folders the machine doesn't share"),
-    missingCount: z.number().int().describe("Sessions in folders that are gone from the machine"),
-    titlesHidden: z.boolean().describe("The machine is set not to send titles"),
+    hiddenCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe(
+        "Sessions in folders the machine doesn't share, of those looked at so far. The counts " +
+          "are null when the machine keeps them (it is paired with another deployment too, or " +
+          "one id was searched for)",
+      ),
+    missingCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe("Sessions in folders that are gone from the machine"),
+    unverifiedCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe("Sessions whose transcript a claim refuses (damaged or cut off)"),
+    titlesHidden: z.boolean().describe("The machine doesn't send titles"),
+    titlesCommand: z.string().optional().describe("The command that makes the machine send them"),
   })
   .describe("The Claude Code and Codex sessions on a machine, newest first");
 const ClaimErrorResponse = ErrorResponseSchema.extend({

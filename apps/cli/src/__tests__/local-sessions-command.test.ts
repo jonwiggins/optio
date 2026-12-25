@@ -18,7 +18,7 @@ const page: LocalMachineSessionsResponse = {
       agent: "claude-code",
       sessionId: "8672b843-21cc-417c-b448-d94edc82df70",
       dir: "/srv/app",
-      title: "Fix the login test",
+      title: "Fix the \u001b[2Jlogin\u202e test",
       lastActivityAt: "2026-12-01T00:00:00.000Z",
       open: true,
       work: null,
@@ -31,11 +31,22 @@ const page: LocalMachineSessionsResponse = {
       open: false,
       work: { id: "work-7", title: "Login", state: "exited" },
     },
+    {
+      agent: "codex",
+      sessionId: "019b0000-1111-7222-8333-666666666666",
+      dir: "/srv/\u009bapp",
+      lastActivityAt: "2026-12-01T00:00:00.000Z",
+      open: false,
+      live: "its transcript was written 20s ago",
+      work: null,
+    },
   ],
   nextCursor: "5:019b0000-1111-7222-8333-555555555555",
   hiddenCount: 12,
   missingCount: 3,
+  unverifiedCount: 2,
   titlesHidden: true,
+  titlesCommand: "optio local grants work --execute --session-titles",
 };
 
 describe("optio local sessions", () => {
@@ -63,12 +74,36 @@ describe("optio local sessions", () => {
       limit: "5",
       cursor: "9:x",
     });
-    expect(out).toMatch(/8672b843-21cc-417c-b448-d94edc82df70.*Fix the login test.*open now/);
+    expect(out).toMatch(/8672b843-21cc-417c-b448-d94edc82df70.*Fix the  \[2Jlogin  test.*open now/);
     expect(out).toMatch(/019b0000-1111-7222-8333-444444444444.*in Optio: work-7/);
+    expect(out).toMatch(/666666666666.*can't resume yet: its transcript was written 20s ago/);
+    expect(out).not.toMatch(/\u001b\[2J|[\u0080-\u009f\u202e]/);
+    expect(out).toContain("2 more can't be resumed: their transcripts are damaged or incomplete");
+    expect(out).toContain("optio local grants work --execute --session-titles");
     expect(out).toContain("12 more in folders this machine doesn't share");
     expect(out).toContain("3 more in folders that no longer exist");
     expect(out).toContain("Titles stay on this machine");
     expect(out).toContain(`--cursor ${page.nextCursor}`);
     expect(out).toContain("optio local claim <session>");
+  });
+
+  it("asks on past pages that are still empty, and says so when none came", async () => {
+    const empty = { ...page, sessions: [], hiddenCount: null, missingCount: null };
+    get
+      .mockResolvedValueOnce({ ...empty, nextCursor: "9:a" })
+      .mockResolvedValueOnce({ ...page, nextCursor: null });
+    await createProgram().parseAsync(["node", "optio", "local", "sessions"]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1][0]).toContain("cursor=9%3Aa");
+    expect(out).toContain("8672b843-21cc-417c-b448-d94edc82df70");
+
+    out = "";
+    get.mockResolvedValue(empty);
+    await createProgram().parseAsync(["node", "optio", "local", "sessions"]);
+    expect(out).toContain("Still checking this machine's transcripts");
+    expect(out).not.toContain("No sessions to show");
+    expect(out).toContain(
+      "Sessions in folders this machine doesn't share, or that can't be resumed",
+    );
   });
 });

@@ -90,11 +90,15 @@ export async function listMachineSessions(
     nextCursor: typeof page.nextCursor === "string" ? page.nextCursor : null,
     hiddenCount: count(page.hiddenCount),
     missingCount: count(page.missingCount),
+    unverifiedCount: count(page.unverifiedCount),
     titlesHidden,
+    ...(titlesHidden ? { titlesCommand: text(page.titlesCommand, 300) } : {}),
   };
 }
 
-const count = (n: unknown) => (Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0);
+/** Null when the machine keeps the count to itself. */
+const count = (n: unknown) =>
+  n === null ? null : Number.isSafeInteger(n) && (n as number) > 0 ? (n as number) : 0;
 const text = (v: unknown, max: number) =>
   typeof v === "string" && v ? v.slice(0, max) : undefined;
 

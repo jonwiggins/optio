@@ -7,6 +7,7 @@ import {
   loadPairings,
   pairingStatus,
   selectPairing,
+  titlesCommand,
   type Grants,
 } from "../../config/pairings.js";
 import {
@@ -26,7 +27,10 @@ function approval(command: Command) {
     .option("--remote-dirs", "Allow remote directory changes")
     .option("--refresh-claude", "Share Claude access tokens with this deployment")
     .option("--refresh-codex", "Share Codex ChatGPT access tokens with this deployment")
-    .option("--session-titles", "List this machine's sessions with their titles (the default)")
+    .option(
+      "--session-titles",
+      "List this machine's sessions with their titles (the default for a new pairing)",
+    )
     .option("--no-session-titles", "List this machine's sessions without their titles")
     .option("--approve", "Explicitly approve this selection without an interactive prompt");
 }
@@ -37,7 +41,7 @@ function grants(opts: Partial<Grants>): Grants {
     remoteDirs: !!opts.remoteDirs,
     refreshClaude: !!opts.refreshClaude,
     ...(opts.refreshCodex ? { refreshCodex: true } : {}),
-    ...(opts.sessionTitles === false ? { sessionTitles: false } : {}),
+    ...(opts.sessionTitles === undefined ? {} : { sessionTitles: opts.sessionTitles }),
   };
 }
 
@@ -45,7 +49,9 @@ export const pairCommand = approval(
   new Command("pair").description("Approve a deployment. Only selected grants are enabled."),
 ).action(async (name, opts, cmd) => {
   try {
-    const pair = await pairServer(name, cmd.optsWithGlobals(), grants(opts));
+    // Titles come with listing sessions, which the prompt says; never with less than `execute`.
+    const sessionTitles = opts.sessionTitles ?? (opts.execute ? true : undefined);
+    const pair = await pairServer(name, cmd.optsWithGlobals(), grants({ ...opts, sessionTitles }));
     if (isJsonMode()) outputJson(publicPairing(pair));
     else
       process.stdout.write(
@@ -65,7 +71,11 @@ export const listCommand = new Command("list")
       const target = cmd.optsWithGlobals();
       const list = loadPairings()
         .filter((p) => matchesTarget(p, target))
-        .map((p) => ({ ...publicPairing(p), ...pairingStatus(p) }));
+        .map((p) => ({
+          ...publicPairing(p),
+          ...pairingStatus(p),
+          titlesCommand: titlesCommand(p),
+        }));
       if (!list.length) checkTarget(undefined, target);
       if (isJsonMode()) outputJson(list);
       else if (!list.length)
@@ -85,8 +95,8 @@ export const listCommand = new Command("list")
                 "  Host " +
                 JSON.stringify(p.hostId ?? "pending"),
               "  Grants " + (allowed.join(", ") || "none"),
-              ...(p.grants.execute && p.grants.sessionTitles === false
-                ? ["  Session titles stay on this machine"]
+              ...(p.grants.execute && !p.grants.sessionTitles
+                ? ["  Session titles stay on this machine. To send them: " + p.titlesCommand]
                 : []),
               "",
             ].join("\n"),

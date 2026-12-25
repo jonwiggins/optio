@@ -6193,33 +6193,45 @@ public struct LocalMachineSessionPage: Codable, Hashable, Sendable {
     /// sessions than asked for, even none, and still have a next one: the
     /// daemon stops after a few seconds of checking long transcripts.
     public let nextCursor: String?
-    /// How many more ran in a folder the machine doesn't share with Optio.
-    public let hiddenCount: Double
+    /// How many more ran in a folder the machine doesn't share with Optio, of
+    /// those looked at so far. The three counts are null when the machine keeps
+    /// them: another deployment is paired with it too, or one id was searched for.
+    public let hiddenCount: Double?
     /// How many more ran in a folder that is gone from the machine.
-    public let missingCount: Double
-    /// The machine is set not to send titles (`--no-session-titles`).
+    public let missingCount: Double?
+    /// How many more have a transcript a claim refuses: damaged, cut off, or not theirs.
+    public let unverifiedCount: Double?
+    /// The machine doesn't send titles.
     public let titlesHidden: Bool
+    /// The command that makes this machine send them.
+    public let titlesCommand: String?
 
     private enum CodingKeys: String, CodingKey {
         case sessions = "sessions"
         case nextCursor = "nextCursor"
         case hiddenCount = "hiddenCount"
         case missingCount = "missingCount"
+        case unverifiedCount = "unverifiedCount"
         case titlesHidden = "titlesHidden"
+        case titlesCommand = "titlesCommand"
     }
 
     public init(
         sessions: [LocalMachineSession],
         nextCursor: String? = nil,
-        hiddenCount: Double,
-        missingCount: Double,
-        titlesHidden: Bool
+        hiddenCount: Double? = nil,
+        missingCount: Double? = nil,
+        unverifiedCount: Double? = nil,
+        titlesHidden: Bool,
+        titlesCommand: String? = nil
     ) {
         self.sessions = sessions
         self.nextCursor = nextCursor
         self.hiddenCount = hiddenCount
         self.missingCount = missingCount
+        self.unverifiedCount = unverifiedCount
         self.titlesHidden = titlesHidden
+        self.titlesCommand = titlesCommand
     }
 }
 
@@ -6306,30 +6318,38 @@ public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
 public struct LocalMachineSessionsResponse: Codable, Hashable, Sendable {
     public let sessions: [LocalMachineSessionEntry]
     public let nextCursor: String?
-    public let hiddenCount: Double
-    public let missingCount: Double
+    public let hiddenCount: Double?
+    public let missingCount: Double?
+    public let unverifiedCount: Double?
     public let titlesHidden: Bool
+    public let titlesCommand: String?
 
     private enum CodingKeys: String, CodingKey {
         case sessions = "sessions"
         case nextCursor = "nextCursor"
         case hiddenCount = "hiddenCount"
         case missingCount = "missingCount"
+        case unverifiedCount = "unverifiedCount"
         case titlesHidden = "titlesHidden"
+        case titlesCommand = "titlesCommand"
     }
 
     public init(
         sessions: [LocalMachineSessionEntry],
         nextCursor: String? = nil,
-        hiddenCount: Double,
-        missingCount: Double,
-        titlesHidden: Bool
+        hiddenCount: Double? = nil,
+        missingCount: Double? = nil,
+        unverifiedCount: Double? = nil,
+        titlesHidden: Bool,
+        titlesCommand: String? = nil
     ) {
         self.sessions = sessions
         self.nextCursor = nextCursor
         self.hiddenCount = hiddenCount
         self.missingCount = missingCount
+        self.unverifiedCount = unverifiedCount
         self.titlesHidden = titlesHidden
+        self.titlesCommand = titlesCommand
     }
 }
 

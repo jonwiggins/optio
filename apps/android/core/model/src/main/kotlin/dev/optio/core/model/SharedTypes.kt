@@ -2956,12 +2956,20 @@ data class LocalMachineSessionPage(
      * daemon stops after a few seconds of checking long transcripts.
      */
     val nextCursor: String? = null,
-    /** How many more ran in a folder the machine doesn't share with Optio. */
-    val hiddenCount: Double,
+    /**
+     * How many more ran in a folder the machine doesn't share with Optio, of
+     * those looked at so far. The three counts are null when the machine keeps
+     * them: another deployment is paired with it too, or one id was searched for.
+     */
+    val hiddenCount: Double? = null,
     /** How many more ran in a folder that is gone from the machine. */
-    val missingCount: Double,
-    /** The machine is set not to send titles (`--no-session-titles`). */
+    val missingCount: Double? = null,
+    /** How many more have a transcript a claim refuses: damaged, cut off, or not theirs. */
+    val unverifiedCount: Double? = null,
+    /** The machine doesn't send titles. */
     val titlesHidden: Boolean,
+    /** The command that makes this machine send them. */
+    val titlesCommand: String? = null,
 )
 
 /** A listed session that is already in Optio: the work to open instead of resuming it again. */
@@ -3003,9 +3011,11 @@ data class LocalMachineSessionEntry(
 data class LocalMachineSessionsResponse(
     val sessions: List<LocalMachineSessionEntry>,
     val nextCursor: String? = null,
-    val hiddenCount: Double,
-    val missingCount: Double,
+    val hiddenCount: Double? = null,
+    val missingCount: Double? = null,
+    val unverifiedCount: Double? = null,
     val titlesHidden: Boolean,
+    val titlesCommand: String? = null,
 )
 
 /**

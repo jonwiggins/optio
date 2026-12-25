@@ -4,7 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { History, Import, Loader2, RefreshCw } from "lucide-react";
-import type { LocalClaimAgent, LocalMachineSessionEntry } from "@optio/shared";
+import type {
+  LocalClaimAgent,
+  LocalMachineSessionEntry,
+  LocalMachineSessionsResponse,
+} from "@optio/shared";
 import { api } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { useLocalHosts } from "@/hooks/use-local-hosts";
@@ -29,6 +33,26 @@ export function sessionsBlockedReason(host: {
 
 const plural = (n: number) => (n === 1 ? "1 more session" : `${n} more sessions`);
 
+/** What the list leaves out, and why. */
+function notListed(page: LocalMachineSessionsResponse): string[] {
+  const { hiddenCount, missingCount, unverifiedCount, titlesHidden } = page;
+  // The machine may still be going through its transcripts.
+  const end = page.nextCursor ? " so far." : ".";
+  const notes: string[] = [];
+  if (hiddenCount === null)
+    notes.push(
+      "Sessions in folders this machine doesn't share, or that can't be resumed, aren't listed.",
+    );
+  if (hiddenCount) notes.push(`${plural(hiddenCount)} in folders this machine doesn't share${end}`);
+  if (missingCount) notes.push(`${plural(missingCount)} in folders that no longer exist${end}`);
+  if (unverifiedCount)
+    notes.push(
+      `${plural(unverifiedCount)} can't be resumed: damaged or incomplete transcripts${end}`,
+    );
+  if (titlesHidden) notes.push("This machine keeps session titles to itself.");
+  return notes;
+}
+
 /**
  * "On this machine": the Claude Code and Codex sessions a paired machine
  * has, including ones started outside Optio, as its daemon lists them.
@@ -42,7 +66,7 @@ export function MachineSessionsList({ host, onOpened }: { host: any; onOpened?: 
   const [scripted, setScripted] = useState(false);
   const [resuming, setResuming] = useState<string | null>(null);
   const [refused, setRefused] = useState<{ sessionId: string; text: string } | null>(null);
-  const { page, loading, error, refetch, loadMore } = useMachineSessions(host.id, {
+  const { page, stalled, loading, error, refetch, loadMore } = useMachineSessions(host.id, {
     search: search || undefined,
     agent: agent === "all" ? undefined : agent,
     includeScripted: scripted,
@@ -73,6 +97,7 @@ export function MachineSessionsList({ host, onOpened }: { host: any; onOpened?: 
     }
   }
 
+  const notes = page ? notListed(page) : [];
   const filtered = !!search || agent !== "all";
   return (
     <div className="rounded-lg border border-border/70 bg-bg">
@@ -148,23 +173,37 @@ export function MachineSessionsList({ host, onOpened }: { host: any; onOpened?: 
           ))}
         </ul>
       )}
+      {page && stalled && !error && (
+        <p
+          role="status"
+          className={cn(
+            "px-4 py-3 text-xs text-text-muted",
+            page.sessions.length > 0 && "border-t border-border/60",
+          )}
+        >
+          Still checking the transcripts on {host.name}.{" "}
+          {page.sessions.length ? "No older session to show yet." : "No session to show yet."}
+        </p>
+      )}
       {page?.nextCursor && (
         <div className="border-t border-border/60 px-4 py-2">
           <Button size="sm" variant="ghost" onClick={loadMore} disabled={loading}>
             {loading && <Loader2 className="animate-spin" />}
-            Show older sessions
+            {stalled ? "Keep checking" : "Show older sessions"}
           </Button>
         </div>
       )}
-      {page && (page.hiddenCount > 0 || page.missingCount > 0 || page.titlesHidden) && (
+      {notes.length > 0 && (
         <div className="space-y-0.5 border-t border-border/60 px-4 py-2 text-[11px] text-text-muted">
-          {page.hiddenCount > 0 && (
-            <p>{plural(page.hiddenCount)} in folders this machine doesn&apos;t share.</p>
+          {notes.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+          {page?.titlesHidden && page.titlesCommand && (
+            <p>
+              To send them, run{" "}
+              <code className="break-all font-mono text-text">{page.titlesCommand}</code> on it.
+            </p>
           )}
-          {page.missingCount > 0 && (
-            <p>{plural(page.missingCount)} in folders that no longer exist.</p>
-          )}
-          {page.titlesHidden && <p>This machine keeps session titles to itself.</p>}
         </div>
       )}
     </div>

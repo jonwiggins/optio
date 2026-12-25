@@ -3,11 +3,15 @@
  * against real Postgres: what the daemon answers is checked, and sessions
  * Optio already has are matched to their terminals.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { LocalMachineSession, LocalMachineSessionPage } from "@optio/shared";
+import { localRoutes } from "../routes/local.js";
 import { db } from "../db/client.js";
-import { localTerminals } from "../db/schema.js";
+import { localTerminals, users, workspaceMembers } from "../db/schema.js";
+import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
+import { insertWorkspace } from "../test-utils/integration/fixtures.js";
 import * as relay from "./local-relay.js";
 import { registerHost } from "./local-host-service.js";
 import {
@@ -32,10 +36,13 @@ const session = (n: number, over: Partial<LocalMachineSession> = {}): LocalMachi
 async function makeHost(
   answer: { page?: Partial<LocalMachineSessionPage>; error?: string },
   capabilities = { listSessions: true },
-) {
-  const host = await registerHost({
+  owner: { userId: string | null; workspaceId: string | null } = {
     userId: null,
     workspaceId: null,
+  },
+) {
+  const host = await registerHost({
+    ...owner,
     hostname: `it-list-${Math.random().toString(36).slice(2, 8)}`,
     platform: "darwin",
     dirs: [{ path: DIR }],
@@ -43,7 +50,7 @@ async function makeHost(
   const sent: Array<Record<string, any>> = [];
   relay.registerDaemon(
     host.id,
-    null,
+    owner.userId,
     {
       readyState: 1,
       close() {},
@@ -61,6 +68,7 @@ async function makeHost(
               nextCursor: null,
               hiddenCount: 0,
               missingCount: 0,
+              unverifiedCount: 0,
               titlesHidden: false,
               ...answer.page,
             },
@@ -96,7 +104,13 @@ afterEach(() => relay.resetRelayForTests());
 describe("listMachineSessions", () => {
   it("asks the daemon with the query and passes its page on", async () => {
     const host = await makeHost({
-      page: { sessions: [session(1)], nextCursor: `5:${id(2)}`, hiddenCount: 7, missingCount: 2 },
+      page: {
+        sessions: [session(1)],
+        nextCursor: `5:${id(2)}`,
+        hiddenCount: 7,
+        missingCount: 2,
+        unverifiedCount: 1,
+      },
     });
     const page = await listMachineSessions(host, null, { search: "login", limit: 10 });
     expect(host.sent[0]).toMatchObject({
@@ -108,7 +122,19 @@ describe("listMachineSessions", () => {
       nextCursor: `5:${id(2)}`,
       hiddenCount: 7,
       missingCount: 2,
+      unverifiedCount: 1,
       titlesHidden: false,
+    });
+  });
+
+  it("passes on that the counts were kept, and how to turn titles on", async () => {
+    const titlesCommand = "optio local grants work --execute --session-titles";
+    const kept = { hiddenCount: null, missingCount: null, unverifiedCount: null };
+    const host = await makeHost({ page: { ...kept, titlesHidden: true, titlesCommand } });
+    expect(await listMachineSessions(host, null, {})).toMatchObject({
+      ...kept,
+      titlesHidden: true,
+      titlesCommand,
     });
   });
 
@@ -188,5 +214,47 @@ describe("listMachineSessions", () => {
       status: 409,
       details: "offline",
     });
+  });
+});
+
+describe("GET /api/local/hosts/:id/sessions", () => {
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it("answers the machine's owner alone; nobody else reaches the daemon", async () => {
+    vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
+    const workspaceId = (await insertWorkspace()).id;
+    const person = async (role: "admin" | "member" | "viewer") => {
+      const [row] = await db
+        .insert(users)
+        .values({
+          provider: "github",
+          externalId: randomUUID(),
+          email: `${randomUUID()}@list.example.test`,
+          displayName: "List test",
+        })
+        .returning();
+      await db.insert(workspaceMembers).values({ workspaceId, userId: row.id, role });
+      return { id: row.id, role };
+    };
+    const owner = await person("member");
+    const host = await makeHost({ page: { sessions: [session(1)] } }, undefined, {
+      userId: owner.id,
+      workspaceId,
+    });
+    const status = async (who: { id: string; role: "admin" | "member" | "viewer" }) => {
+      const app = await buildRouteTestApp(localRoutes, {
+        user: { id: who.id, workspaceId, workspaceRole: who.role },
+      });
+      const res = await app.inject({ url: `/api/local/hosts/${host.id}/sessions` });
+      await app.close();
+      return res.statusCode;
+    };
+    expect(await status(await person("admin"))).toBe(404);
+    expect(await status(await person("member"))).toBe(404);
+    expect(await status(await person("viewer"))).toBe(403);
+    expect(await status({ ...owner, role: "viewer" })).toBe(403);
+    expect(host.sent).toEqual([]);
+    expect(await status(owner)).toBe(200);
+    expect(host.sent).toHaveLength(1);
   });
 });
