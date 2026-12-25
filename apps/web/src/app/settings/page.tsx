@@ -1615,7 +1615,7 @@ function OptioAgentSettings() {
         </Field>
       </div>
 
-      <div className="pt-4 border-t border-border space-y-3">
+      <div data-testid="team-limits" className="pt-4 border-t border-border space-y-3">
         <div>
           <h4 className="text-xs font-medium text-text">Agent teams</h4>
           <p className="mt-1 text-xs text-text-muted">

@@ -1,9 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { AgentTeam, AgentTeamMember, TeamPlan } from "@optio/shared";
 import { API } from "./stack-ports";
 
 const SHOTS = process.env.OPTIO_TEAM_SHOTS;
-const shot = async (page: Page, name: string) => {
+const shot = async (page: Page, name: string, part: Page | Locator = page) => {
   if (!SHOTS) return;
   for (const theme of ["dark", "light"]) {
     await page.evaluate((t) => {
@@ -11,7 +11,7 @@ const shot = async (page: Page, name: string) => {
       document.documentElement.classList.add(t);
     }, theme);
     await page.waitForTimeout(400);
-    await page.screenshot({ path: `${SHOTS}/${name}-${theme}.png` });
+    await part.screenshot({ path: `${SHOTS}/${name}-${theme}.png` });
   }
 };
 
@@ -248,8 +248,7 @@ test("an admin changes the team limits in Settings", async ({ page, request }) =
   await expect(members).toHaveValue("10");
   await members.fill("4");
   await members.blur();
-  await members.scrollIntoViewIfNeeded();
-  await shot(page, "settings");
+  await shot(page, "settings", page.getByTestId("team-limits"));
   await page.getByRole("button", { name: "Save Settings" }).last().click();
   await expect(page.getByText("Optio agent settings saved")).toBeVisible();
   const { settings } = await (await request.get(`${API}/api/optio/settings`)).json();
