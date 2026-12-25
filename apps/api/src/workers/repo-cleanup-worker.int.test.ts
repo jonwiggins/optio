@@ -25,9 +25,7 @@ vi.mock("../services/container-service.js", () => ({
     exec: async (_target: unknown, command: string[]) => {
       const script = command[command.length - 1];
       fakePods.execScripts.push(script);
-      const output = script.startsWith("ls /workspace/tasks/")
-        ? fakePods.worktreeIds.join("\n")
-        : "";
+      const output = script.includes("ls /workspace/tasks/") ? fakePods.worktreeIds.join("\n") : "";
       return {
         stdout: (async function* () {
           if (output) yield Buffer.from(output);

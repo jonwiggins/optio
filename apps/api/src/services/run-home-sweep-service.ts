@@ -6,10 +6,13 @@
  * sweep catches what a worker that died never got to, and the directories
  * of runs that never used the protocol (the exec path, which has nothing to
  * drain). A run home carries the run's setup files, some sensitive, so no
- * finished run's directory outlives the sweep's cycle.
+ * finished run's directory outlives the sweep's cycle — unless its supervisor
+ * is still alive: a task can turn terminal (its PR closed or merged) while its
+ * agent still runs, and the agent's stdin is closed through this directory.
  */
 import { and, inArray, isNotNull, sql } from "drizzle-orm";
 import { shellQuote } from "@optio/shared";
+import { RUN_ALIVE_HELPER } from "@optio/container-runtime";
 import { db } from "../db/client.js";
 import {
   agentPods,
@@ -167,6 +170,17 @@ export function removable(run: FinishedRun, outputBytes: number, now = Date.now(
   return run.finishedAt !== null && now - run.finishedAt.getTime() > UNDRAINED_GRACE_MS;
 }
 
+/** Removes each run's home unless its supervisor is alive, printing the ids it removed. */
+export function removeRunHomesScript(runIds: string[]): string {
+  return [
+    ...RUN_ALIVE_HELPER,
+    ...runIds.map((id) => {
+      const dir = shellQuote(`${RUN_HOMES_DIR}/${id}`);
+      return `optio_run_pid ${dir} >/dev/null || { rm -rf ${dir} && echo ${shellQuote(id)}; }`;
+    }),
+  ].join("\n");
+}
+
 /**
  * Sweeps every ready pod once. Returns how many run homes were removed.
  * Unknown directories (no run row at all) are left alone.
@@ -196,17 +210,26 @@ export async function sweepFinishedRunHomes(): Promise<number> {
       return run !== undefined && removable(run, e.outputBytes);
     });
     if (gone.length === 0) continue;
-    const script = gone
-      .map((e) => `rm -rf ${shellQuote(`${RUN_HOMES_DIR}/${e.runId}`)}`)
-      .join("\n");
+    const runIds = gone.map((e) => e.runId);
     try {
-      const session = await rt.exec(handle, ["bash", "-c", script], { tty: false });
-      await collect(session.stdout);
-      removed += gone.length;
-      logger.info(
-        { pod: pod.podName, runIds: gone.map((e) => e.runId) },
-        "Run-home sweep: removed finished runs' directories",
-      );
+      const session = await rt.exec(handle, ["bash", "-c", removeRunHomesScript(runIds)], {
+        tty: false,
+      });
+      const removedIds = (await collect(session.stdout)).split("\n").filter(Boolean);
+      removed += removedIds.length;
+      if (removedIds.length > 0) {
+        logger.info(
+          { pod: pod.podName, runIds: removedIds },
+          "Run-home sweep: removed finished runs' directories",
+        );
+      }
+      const live = runIds.filter((id) => !removedIds.includes(id));
+      if (live.length > 0) {
+        logger.warn(
+          { pod: pod.podName, runIds: live },
+          "Run-home sweep: kept finished runs whose agent is still running",
+        );
+      }
     } catch (err) {
       logger.warn({ err, pod: pod.podName }, "Run-home sweep: could not remove run homes");
     }
