@@ -78,6 +78,14 @@ function captureUpdate(returning: unknown[] = [{ id: "t-1" }]) {
 }
 
 describe("validateTriggerConfig — the same rules for every target", () => {
+  it("takes oncePerTicket only as a boolean", () => {
+    expect(validateTriggerConfig("pylon", { oncePerTicket: false })).toBeNull();
+    expect(validateTriggerConfig("manual", { oncePerTicket: true })).toBeNull();
+    expect(validateTriggerConfig("pylon", { oncePerTicket: "no" })).toBe(
+      "oncePerTicket must be true or false",
+    );
+  });
+
   it("accepts a complete config of each type", () => {
     expect(validateTriggerConfig("manual", {})).toBeNull();
     expect(validateTriggerConfig("schedule", { cronExpression: "0 9 * * *" })).toBeNull();

@@ -253,6 +253,7 @@ export async function instantiateTask(
     params?: Record<string, unknown> | null;
     /** The ticket / PR / issue the firing was about, so the task links back to it. */
     ticket?: { source: string; externalId: string; url?: string } | null;
+    triggerTicket?: string | null;
   },
 ) {
   const config = await getTaskConfig(taskConfigId);
@@ -331,6 +332,7 @@ export async function instantiateTask(
       ? { ticketSource: opts.ticket.source, ticketExternalId: opts.ticket.externalId }
       : {}),
     workId: config.id,
+    triggerTicket: opts?.triggerTicket ?? null,
     metadata: {
       taskConfigId: config.id,
       taskConfigName: config.name,
