@@ -479,6 +479,10 @@ async function loadPodStatus(podId: string | null): Promise<PodStatus | null> {
 function mapPodPhase(state: string): PodStatus["phase"] {
   switch (state) {
     case "provisioning":
+    // A released pod comes back when its task runs again: a resumed
+    // task is provisioning before its pick has restored the pod, and must
+    // not read it as dead.
+    case "released":
       return "pending";
     case "ready":
       return "ready";

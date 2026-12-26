@@ -243,8 +243,42 @@ export async function pickPod(
     return opts.restore.recreate(pod);
   };
 
+  // A released pod (releaseRepoPods) is needed again: its StatefulSet is made
+  // again under this row. The restored StatefulSet brings back a replica for
+  // every row it has, so its other released rows go back to provisioning, for
+  // the health sweep to mark ready when their pods run. When the StatefulSet
+  // exists after all (made again by someone else), the row waits for its pod
+  // like any pod coming back. A cluster that can't be asked leaves it released.
+  const restoreReleased = async (pod: AgentPod): Promise<AgentPod> => {
+    if (opts.restore && (await opts.restore.workloadGone(pod))) {
+      logger.info(
+        { podId: pod.id, pool, poolKey, statefulSetName: pod.statefulSetName },
+        "Released pod needed again; creating its StatefulSet under the same row",
+      );
+      const restored = await opts.restore.recreate(pod);
+      await db
+        .update(agentPods)
+        .set({ state: "provisioning", errorMessage: null, updatedAt: new Date() })
+        .where(
+          and(eq(agentPods.statefulSetName, pod.statefulSetName!), eq(agentPods.state, "released")),
+        );
+      return restored;
+    }
+    await markPodProvisioning(pod.id);
+    throw new Error("Pod is recovering; its persistent workspace is retained");
+  };
+
   if (opts.preferredPodId) {
     const preferred = await getPod(opts.preferredPodId);
+    // The run's own pod first: its worktree and session are on its claims.
+    if (
+      preferred?.state === "released" &&
+      preferred.pool === pool &&
+      preferred.poolKey === poolKey &&
+      preferred.isolationKey === opts.isolationKey
+    ) {
+      return (await take(await restoreReleased(preferred))) ?? pickAgain();
+    }
     if (
       preferred?.state === "ready" &&
       preferred.pool === pool &&
@@ -287,6 +321,8 @@ export async function pickPod(
         throw new Error("Pod is recovering; its persistent workspace is retained");
       }
       await deletePod(pod.id);
+    } else if (pod.state === "released") {
+      return (await take(await restoreReleased(pod))) ?? pickAgain();
     } else if (pod.state === "provisioning") {
       const restored = await restoreIfGone(pod);
       if (restored) return (await take(restored)) ?? pickAgain();
@@ -518,22 +554,30 @@ export async function releaseSlot(podId: string): Promise<AgentPod | null> {
   return row ?? null;
 }
 
-function idleCandidate(pool: PodPool, cutoff: Date) {
-  // With OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
-  // task's preserved worktree stops holding its pod once the task has not
-  // been touched for that long (off by default: it holds it indefinitely).
+/**
+ * With OPTIO_PRESERVED_WORKTREE_RETENTION_MS set, a cancelled or failed
+ * task's preserved worktree stops holding its pod once the task has not been
+ * touched for that long (off by default: it holds it indefinitely). An
+ * `AND NOT (...)` over the tasks row `t`, or nothing while off.
+ */
+function preservedWorktreeExpiredSql() {
   const retentionMs = preservedWorktreeRetentionMs();
-  const expired =
-    retentionMs > 0
-      ? sql`AND NOT (t.state IN ('cancelled', 'failed')
-            AND t.updated_at < ${new Date(Date.now() - retentionMs).toISOString()}::timestamptz)`
-      : sql``;
+  return retentionMs > 0
+    ? sql`AND NOT (t.state IN ('cancelled', 'failed')
+          AND t.updated_at < ${new Date(Date.now() - retentionMs).toISOString()}::timestamptz)`
+    : sql``;
+}
+
+function idleCandidate(pool: PodPool, cutoff: Date) {
+  const expired = preservedWorktreeExpiredSql();
   return and(
     eq(agentPods.pool, pool),
     eq(agentPods.activeCount, 0),
     or(
       and(eq(agentPods.state, "ready"), lt(agentPods.updatedAt, cutoff)),
       pool === "repo" ? eq(agentPods.state, "terminating") : undefined,
+      // A released pod (releaseRepoPods) goes for good once nothing waits on it.
+      pool === "repo" ? eq(agentPods.state, "released") : undefined,
     ),
     // Keep uncertain work reachable, including ephemeral Job/bare-pod files.
     // A preserved worktree holds its pod only while the task can still
@@ -613,6 +657,130 @@ export async function retireIdleRepoPods(
     if (rows.length !== ids.length) return false;
     if (!(await destroy())) return false;
     await tx.delete(agentPods).where(retiring);
+    return true;
+  });
+}
+
+const WAITING_TASK_STATES = ["pr_opened", "needs_attention"] as const;
+
+/**
+ * A repo StatefulSet pod that runs nothing and only keeps worktrees for tasks
+ * that wait (WAITING_TASK_STATES): at least one such task's preserved
+ * worktree is on it, and nothing else holds it — no task that is running or
+ * about to (it would pick this pod), none that needs recovery, no preserved
+ * worktree of another task the idle reaper would keep it for, no PR review
+ * in flight and no interactive session. A pod without a waiting task is the
+ * idle reaper's (idleCandidate), not this.
+ *
+ * `ready` ones untouched since `cutoff` are started on; with no cutoff (the
+ * release switched off) none are.
+ *
+ * A StatefulSet whose every row is `terminating` is a release (or a whole-set
+ * retirement) a previous sweep could not finish: the cluster was still
+ * deleting it. It is finished whatever its tasks do by now and whatever the
+ * setting, or it would stay fenced, and every pick for the repo refused, for
+ * good — a waiting task resumed meanwhile is queued, which the idle reaper's
+ * test and the one above both refuse. Releasing it is always safe: the rows
+ * and claims stay, the next pick restores the pod, and the idle reaper takes
+ * released rows nothing holds.
+ */
+function waitingCandidate(cutoff: Date | null) {
+  const expired = preservedWorktreeExpiredSql();
+  const waiting = sql.raw(WAITING_TASK_STATES.map((s) => `'${s}'`).join(", "));
+  const onPod = sql`(t.last_pod_id = ${agentPods.id} OR t.pod_id = ${agentPods.id})`;
+  const onlyWaiting = and(
+    eq(agentPods.state, "ready"),
+    eq(agentPods.activeCount, 0),
+    sql`EXISTS (SELECT 1 FROM tasks t WHERE ${onPod}
+          AND t.worktree_state = 'preserved' AND t.state IN (${waiting}))`,
+    sql`NOT EXISTS (SELECT 1 FROM tasks t WHERE ${onPod}
+          AND (t.recovery_required = true
+            OR t.state IN ('pending', 'waiting_on_deps', 'queued', 'provisioning', 'running')
+            OR (t.worktree_state = 'preserved'
+              AND t.state NOT IN (${waiting}, 'completed') ${expired})))`,
+    sql`NOT EXISTS (SELECT 1 FROM pr_review_runs r
+          WHERE r.pod_id = ${agentPods.id}
+          AND r.state IN ('running', 'provisioning'))`,
+    sql`NOT EXISTS (SELECT 1 FROM interactive_sessions s
+          WHERE s.pod_id = ${agentPods.id} AND s.state = 'active')`,
+  );
+  const wholeSetFenced = and(
+    eq(agentPods.state, "terminating"),
+    sql`NOT EXISTS (SELECT 1 FROM agent_pods o
+          WHERE o.statefulset_name = ${agentPods.statefulSetName}
+          AND o.state <> 'terminating')`,
+  );
+  return and(
+    eq(agentPods.pool, "repo"),
+    eq(agentPods.managedBy, "statefulset"),
+    or(cutoff ? and(lt(agentPods.updatedAt, cutoff), onlyWaiting) : undefined, wholeSetFenced),
+  );
+}
+
+/**
+ * Repo pods whose tasks only wait (waitingCandidate), to be released with
+ * `releaseRepoPods`; with no cutoff only the releases a previous sweep left
+ * half done.
+ */
+export async function waitingPods(cutoff: Date | null): Promise<AgentPod[]> {
+  return db.select().from(agentPods).where(waitingCandidate(cutoff));
+}
+
+/**
+ * Release a StatefulSet's pods while their tasks wait: `destroy`
+ * deletes the StatefulSet, and the rows stay, as `released`, so the next pick
+ * makes the pod again under the same row and the tasks' worktrees and agent
+ * sessions are found on the same volume claims. Only the whole StatefulSet:
+ * every row it has must be a candidate.
+ *
+ * Claimed like `retireIdleRepoPods`: under the StatefulSet's advisory lock the
+ * rows are checked and marked `terminating` first, so a run picking the pod
+ * meanwhile is refused (it retries) instead of starting on a pod being
+ * deleted, and a crash or a cluster error leaves them fenced for the next
+ * sweep to finish.
+ */
+export async function releaseRepoPods(
+  pods: AgentPod[],
+  cutoff: Date | null,
+  destroy: () => Promise<boolean>,
+): Promise<boolean> {
+  const ids = pods.map((p) => p.id);
+  const name = pods[0]?.statefulSetName;
+  if (!name) return false;
+  const claimed = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${name}))`);
+    const members = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(eq(agentPods.statefulSetName, name));
+    if (members.some((p) => !ids.includes(p.id))) return false;
+    const candidates = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(and(inArray(agentPods.id, ids), waitingCandidate(cutoff)))
+      .for("update", { skipLocked: true });
+    if (candidates.length !== ids.length) return false;
+    await tx
+      .update(agentPods)
+      .set({ state: "terminating", updatedAt: new Date() })
+      .where(and(inArray(agentPods.id, ids), eq(agentPods.state, "ready")));
+    return true;
+  });
+  if (!claimed) return false;
+
+  return db.transaction(async (tx) => {
+    const fenced = and(inArray(agentPods.id, ids), eq(agentPods.state, "terminating"));
+    const rows = await tx
+      .select({ id: agentPods.id })
+      .from(agentPods)
+      .where(fenced)
+      .for("update", { skipLocked: true });
+    if (rows.length !== ids.length) return false;
+    if (!(await destroy())) return false;
+    await tx
+      .update(agentPods)
+      .set({ state: "released", activeCount: 0, updatedAt: new Date() })
+      .where(fenced);
     return true;
   });
 }
