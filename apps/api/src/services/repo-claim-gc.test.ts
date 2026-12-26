@@ -37,8 +37,8 @@ vi.mock("drizzle-orm", () => ({
   inArray: vi.fn(),
 }));
 
-const mockExecFile = vi.hoisted(
-  () => vi.fn<(cmd: string, args: string[]) => Promise<{ stdout: string }>>(),
+const mockExecFile = vi.hoisted(() =>
+  vi.fn<(cmd: string, args: string[]) => Promise<{ stdout: string }>>(),
 );
 
 vi.mock("node:child_process", () => ({
@@ -54,11 +54,8 @@ vi.mock("node:util", () => ({
     (fn: (cmd: string, args: string[], cb: (err: unknown, ...out: string[]) => void) => void) =>
     (...args: unknown[]) =>
       new Promise((resolve, reject) => {
-        fn(
-          args[0] as string,
-          args[1] as string[],
-          (err: unknown, ...out: string[]) =>
-            err ? reject(err) : resolve({ stdout: out[0] ?? "", stderr: out[1] ?? "" }),
+        fn(args[0] as string, args[1] as string[], (err: unknown, ...out: string[]) =>
+          err ? reject(err) : resolve({ stdout: out[0] ?? "", stderr: out[1] ?? "" }),
         );
       }),
 }));
@@ -82,15 +79,17 @@ const mockDbSelect = (results: {
   bySts?: Array<{ sts: string | null }>;
   preserved?: Array<{ url: string | null }>;
 }) => {
-  (db.select as ReturnType<typeof vi.fn>).mockImplementation((columns: Record<string, unknown>) => ({
-    from: () => ({
-      where: () => {
-        if ("key" in columns) return Promise.resolve(results.byKey ?? []);
-        if ("sts" in columns) return Promise.resolve(results.bySts ?? []);
-        return Promise.resolve(results.preserved ?? []);
-      },
+  (db.select as ReturnType<typeof vi.fn>).mockImplementation(
+    (columns: Record<string, unknown>) => ({
+      from: () => ({
+        where: () => {
+          if ("key" in columns) return Promise.resolve(results.byKey ?? []);
+          if ("sts" in columns) return Promise.resolve(results.bySts ?? []);
+          return Promise.resolve(results.preserved ?? []);
+        },
+      }),
     }),
-  }));
+  );
 };
 
 describe("cleanupStaleRepoClaims", () => {
@@ -128,10 +127,10 @@ describe("cleanupStaleRepoClaims", () => {
     mockDbSelect({});
 
     await expect(cleanupStaleRepoClaims()).resolves.toBe(1);
-    const del = mockExecFile.mock.calls.find(([, args]) => (args as string[])[0] === "delete");
+    const del = mockExecFile.mock.calls.find(([, args]) => args[0] === "delete");
     expect(del).toBeDefined();
-    expect(del![1] as string[]).toContain("optio-home-aaaaaaaaaaaaaaaaaaaaaaaa");
-    expect(del![1] as string[]).toContain("--ignore-not-found");
+    expect(del![1]).toContain("optio-home-aaaaaaaaaaaaaaaaaaaaaaaa");
+    expect(del![1]).toContain("--ignore-not-found");
   });
 
   it("keeps a claim whose isolation key still has a pod row", async () => {
@@ -144,9 +143,7 @@ describe("cleanupStaleRepoClaims", () => {
     mockDbSelect({ byKey: [{ key: "k1" }] });
 
     await expect(cleanupStaleRepoClaims()).resolves.toBe(0);
-    expect(mockExecFile.mock.calls.some(([, args]) => (args as string[])[0] === "delete")).toBe(
-      false,
-    );
+    expect(mockExecFile.mock.calls.some(([, args]) => args[0] === "delete")).toBe(false);
   });
 
   it("keeps a claim younger than the retention window", async () => {
@@ -226,7 +223,7 @@ describe("cache PVC attribution labels", () => {
 
     const bash = mockExecFile.mock.calls.find(([cmd]) => cmd === "bash");
     expect(bash).toBeDefined();
-    const manifest = (bash![1] as string[]).join(" ");
+    const manifest = bash![1].join(" ");
     expect(manifest).toContain(`optio.isolation: ${key}`);
     expect(manifest).toContain("optio.repo-url: github.com_acme_widget");
   });
@@ -246,7 +243,7 @@ describe("cache PVC attribution labels", () => {
 
     const bash = mockExecFile.mock.calls.find(([cmd]) => cmd === "bash");
     expect(bash).toBeDefined();
-    const manifest = (bash![1] as string[]).join(" ");
+    const manifest = bash![1].join(" ");
     expect(manifest).not.toContain("optio.isolation");
     expect(manifest).toContain("optio.type: cache-pvc");
   });

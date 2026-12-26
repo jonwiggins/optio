@@ -477,10 +477,7 @@ export async function cleanupHomePvcsForRepo(repoUrl: string): Promise<void> {
  * an hour) does not have its claim deleted under a run that is about to
  * reuse it.
  */
-const REPO_CLAIM_RETENTION_MS = parseIntEnv(
-  "OPTIO_REPO_CLAIM_RETENTION_MS",
-  72 * 60 * 60 * 1000,
-);
+const REPO_CLAIM_RETENTION_MS = parseIntEnv("OPTIO_REPO_CLAIM_RETENTION_MS", 72 * 60 * 60 * 1000);
 
 /** Same rule the pod labels use: a DNS-safe label value of the repo URL. */
 function repoClaimLabel(repoUrl: string): string {
