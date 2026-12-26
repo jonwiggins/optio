@@ -5,7 +5,8 @@
  */
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { PR_INHERITED_METADATA_KEY, isPrInherited } from "@optio/shared";
 
 // No git platform in this tier: lookups fall back to the URL alone.
 vi.mock("./git-token-service.js", () => ({
@@ -82,6 +83,54 @@ describe("task_prs", () => {
     const rows = await db.select().from(taskPrs).where(eq(taskPrs.taskId, task.id));
     expect(rows).toHaveLength(3);
     expect(rows.find((r) => r.number === 1)?.state).toBe("merged");
+  });
+
+  it("adopting a first primary clears an inherited marker and keeps other metadata", async () => {
+    const task = await insertTask({
+      repoUrl: REPO,
+      state: "running",
+      metadata: { [PR_INHERITED_METADATA_KEY]: true, keep: "yes" },
+    });
+    const result = await adoptTaskPrs(task.id, [confirmed(6)]);
+    expect(result.primaryUrl).toBe(`${REPO}/pull/6`);
+    const stored = await reload(task.id);
+    expect(stored.prUrl).toBe(`${REPO}/pull/6`);
+    expect(stored.prNumber).toBe(6);
+    expect(isPrInherited(stored.metadata)).toBe(false);
+    expect(stored.metadata).toMatchObject({ keep: "yes" });
+  });
+
+  it("adopting a first primary preserves metadata written while it waits for the row lock", async () => {
+    const task = await insertTask({
+      repoUrl: REPO,
+      state: "running",
+      metadata: { [PR_INHERITED_METADATA_KEY]: true },
+    });
+    let adoption!: Promise<unknown>;
+    await db.transaction(async (tx) => {
+      const [marker] = await tx.execute(sql`
+        UPDATE tasks
+        SET metadata = COALESCE(metadata, '{}'::jsonb) || '{"keep":true}'::jsonb
+        WHERE id = ${task.id}
+        RETURNING pg_backend_pid() AS pid`);
+      adoption = adoptTaskPrs(task.id, [confirmed(7)]);
+      await vi.waitFor(
+        async () => {
+          const blocked = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND ${marker.pid}::int = ANY(pg_blocking_pids(pid))`);
+          expect(blocked).toHaveLength(1);
+        },
+        { timeout: 5000 },
+      );
+    });
+    await adoption;
+
+    const stored = await reload(task.id);
+    expect(stored.prUrl).toBe(`${REPO}/pull/7`);
+    expect(isPrInherited(stored.metadata)).toBe(false);
+    expect(stored.metadata).toMatchObject({ keep: true });
   });
 
   it("a cancelled task adopts nothing", async () => {

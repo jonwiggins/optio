@@ -69,6 +69,8 @@ export interface RepoRunSpec {
 export interface RepoRunStatus {
   state: TaskState;
   prUrl: string | null;
+  /** prUrl belongs to an earlier run: don't promote on it before a new detection. */
+  prInherited?: boolean;
   prNumber: number | null;
   prState: "open" | "merged" | "closed" | null;
   prChecksStatus: "pending" | "passing" | "failing" | "none" | "conflicts" | null;

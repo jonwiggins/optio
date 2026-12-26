@@ -199,7 +199,9 @@ export async function messageRoutes(rawApp: FastifyInstance) {
       } else {
         // Stopped + resumable: transition to queued and enqueue a resume run
         // with the user's message as the new prompt. The agent picks up from
-        // the stored session id (if any) so context is preserved.
+        // the stored session id (if any) so context is preserved. The queued
+        // transition keeps the existing primary but marks it inherited, so
+        // reconcile won't promote on the old PR while the agent works.
         await taskService.transitionTask(
           id,
           TaskState.QUEUED,
