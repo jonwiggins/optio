@@ -246,15 +246,17 @@ export async function pickPod(
   if (opts.preferredPodId) {
     const preferred = await getPod(opts.preferredPodId);
     if (
-      preferred?.state === "ready" &&
+      preferred &&
       preferred.pool === pool &&
       preferred.poolKey === poolKey &&
       preferred.isolationKey === opts.isolationKey &&
-      preferred.activeCount < opts.maxAgentsPerPod &&
-      (await isRunning(preferred))
+      preferred.activeCount < opts.maxAgentsPerPod
     ) {
-      const taken = await take(preferred);
-      if (taken) return taken;
+      const healed = preferred.state === "error" ? await healErrorRow(preferred) : preferred;
+      if (healed?.state === "ready" && (await isRunning(healed))) {
+        const taken = await take(healed);
+        if (taken) return taken;
+      }
     }
   }
 
@@ -301,6 +303,8 @@ export async function pickPod(
       );
       await deletePod(pod.id);
     } else if (pod.state === "error") {
+      const healed = await healErrorRow(pod);
+      if (healed) return (await take(healed)) ?? pickAgain();
       if (pod.managedBy === "statefulset") {
         const restored = await restoreIfGone(pod);
         if (restored) return (await take(restored)) ?? pickAgain();
@@ -367,14 +371,83 @@ export async function pickPod(
   return (await take(created)) ?? pickAgain();
 }
 
+/** A named StatefulSet repo pod is the only error row this pool may revive. */
+function namedStatefulSetRepoPod(
+  pod: AgentPod,
+): pod is AgentPod & { podName: string; statefulSetName: string } {
+  return (
+    pod.pool === "repo" &&
+    pod.managedBy === "statefulset" &&
+    typeof pod.podName === "string" &&
+    typeof pod.statefulSetName === "string"
+  );
+}
+
+/**
+ * Revive a stale error row only while the workload it observed is still the
+ * one named by the row. A status read can be slow: the health sweep may have
+ * moved the row to `provisioning` (404) or retirement/deletion may have
+ * claimed it meanwhile. The update is therefore conditional on the error
+ * state, the observed pod identity and the row version (`updatedAt`, which
+ * also changes when a same-name recreation fails back to `error`), and a lost
+ * race re-reads the row instead of overwriting the newer owner's state. Bare
+ * pods (whose creator or
+ * the cleanup worker commits to destroying them) and the other pools keep
+ * their own recovery lifecycle.
+ */
+async function healErrorRow(pod: AgentPod): Promise<AgentPod | null> {
+  if (pod.state !== "error" || !namedStatefulSetRepoPod(pod)) return null;
+  if (!(await isRunning(pod))) return null;
+  const [row] = await db
+    .update(agentPods)
+    .set({ state: "ready", errorMessage: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(agentPods.id, pod.id),
+        eq(agentPods.state, "error"),
+        eq(agentPods.pool, "repo"),
+        eq(agentPods.managedBy, "statefulset"),
+        eq(agentPods.podName, pod.podName),
+        eq(agentPods.statefulSetName, pod.statefulSetName),
+        pod.podId ? eq(agentPods.podId, pod.podId) : isNull(agentPods.podId),
+        // DB-default timestamps carry microseconds; the row we read has millisecond Date precision.
+        sql`date_trunc('milliseconds', ${agentPods.updatedAt}) = ${pod.updatedAt.toISOString()}::timestamptz`,
+      ),
+    )
+    .returning();
+  if (row) return row;
+
+  // Someone else moved the row while the status was in flight. Only hand out
+  // a row another healer made ready for this same pod; leave every other
+  // state (provisioning, terminating, replacement pod, gone) to its owner.
+  const latest = await getPod(pod.id);
+  if (
+    latest?.state === "ready" &&
+    namedStatefulSetRepoPod(latest) &&
+    latest.podName === pod.podName &&
+    latest.podId === pod.podId
+  ) {
+    return latest;
+  }
+  return null;
+}
+
 /** Block until a provisioning pod is ready (or failed, or gone). */
 async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<AgentPod> {
   const deadline = Date.now() + timeoutMs;
+  let healed = false;
   while (Date.now() < deadline) {
     const pod = await getPod(podId);
     if (!pod) throw new Error(`Pod record ${podId} disappeared`);
     if (pod.state === "ready" && pod.podName) return pod;
-    if (pod.state === "error") throw new Error(`Pod failed: ${pod.errorMessage}`);
+    if (pod.state === "error") {
+      if (!healed) {
+        healed = true;
+        const healedPod = await healErrorRow(pod);
+        if (healedPod) return healedPod;
+      }
+      throw new Error(`Pod failed: ${pod.errorMessage}`);
+    }
     await new Promise((r) => setTimeout(r, 2000));
   }
   throw new Error(`Timed out waiting for pod ${podId}`);

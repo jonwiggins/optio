@@ -363,7 +363,9 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
     });
 
     const phase = pod.status?.phase ?? "Unknown";
-    const containerStatus = pod.status?.containerStatuses?.[0];
+    const containerStatus =
+      pod.status?.containerStatuses?.find((c) => c.name === CONTAINER_NAME) ??
+      pod.status?.containerStatuses?.[0];
     const state = containerStatus?.state;
 
     let mappedState: ContainerStatus["state"];
@@ -383,6 +385,15 @@ export class KubernetesContainerRuntime implements ContainerRuntime {
       default:
         mappedState = "unknown";
         break;
+    }
+    if (phase === "Running" && containerStatus) {
+      if (state?.running) {
+        mappedState = "running";
+      } else if (state?.terminated) {
+        mappedState = state.terminated.exitCode === 0 ? "succeeded" : "failed";
+      } else {
+        mappedState = "pending";
+      }
     }
 
     let exitCode: number | undefined;
