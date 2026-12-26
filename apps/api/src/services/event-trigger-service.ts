@@ -84,6 +84,7 @@ import { listEnabledTriggersOfType, type TriggerRow } from "./trigger-service.js
 import { definitionKindOf, getDefinition } from "./work-definition-service.js";
 import { fireTrigger, type TriggerFireResult, type TriggerFiring } from "./trigger-dispatch.js";
 import { maskSecrets } from "./git-platform/gitlab-ci-logs.js";
+import { UnfinishedTicketRunError } from "./ticket-run-dedup.js";
 
 type Obj = Record<string, unknown>;
 
@@ -3198,6 +3199,13 @@ export async function fireEventTriggers<S extends EventTriggerType>(
       const fired = await fireTrigger(trigger, rest);
       if (fired) results.push({ ...fired, triggerId: trigger.id, matched });
     } catch (err) {
+      if (err instanceof UnfinishedTicketRunError) {
+        logger.info(
+          { source, triggerId: trigger.id, ticket: err.triggerTicket, taskId: err.taskId },
+          "Event trigger skipped: an unfinished run already handles the ticket",
+        );
+        continue;
+      }
       logger.warn(
         { err, source, triggerId: trigger.id, targetType: trigger.targetType },
         "Event trigger failed to start its target",

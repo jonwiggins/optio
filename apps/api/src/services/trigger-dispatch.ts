@@ -19,6 +19,7 @@ import { logger } from "../logger.js";
 import * as workflowService from "./workflow-service.js";
 import * as taskConfigService from "./task-config-service.js";
 import { definitionKindOf, getDefinition, type WorkDefinition } from "./work-definition-service.js";
+import { oncePerTicket, triggerTicketKey, UnfinishedTicketRunError } from "./ticket-run-dedup.js";
 import {
   listEnabledTriggersOfType,
   markTriggerFired,
@@ -143,9 +144,12 @@ async function startDefinition(
       return { kind: "workflow_run", id: run.id };
     }
     case "repo-blueprint": {
+      const triggerTicket =
+        firing.ticket && (await oncePerTicket(triggerId)) ? triggerTicketKey(firing.ticket) : null;
       const task = await taskConfigService.instantiateTask(definition.id, {
         ...(runId ? { id: runId } : {}),
         triggerId,
+        triggerTicket,
         params: firing.params,
         // A ticket link closes the issue when the task completes — right for
         // a ticket trigger, wrong for a PR / issue *event* the task only
@@ -261,6 +265,13 @@ export async function fireTicketTriggers(
       );
       if (fired) results.push({ ...fired, triggerId: trigger.id });
     } catch (err) {
+      if (err instanceof UnfinishedTicketRunError) {
+        logger.info(
+          { triggerId: trigger.id, ticket: err.triggerTicket, taskId: err.taskId },
+          "Ticket trigger skipped: an unfinished run already handles the ticket",
+        );
+        continue;
+      }
       logger.error(
         { err, triggerId: trigger.id, targetType: trigger.targetType, ticket: ticket.externalId },
         "Failed to fire ticket trigger",

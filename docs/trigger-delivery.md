@@ -31,6 +31,18 @@ the original identity. Deleted or disabled triggers/targets are skipped. Ownersh
 trigger occurrences deduplicate by trigger plus ticket source and external ID.
 The trigger's `last_fired_at` now records actual dispatch, not schedule advancement.
 
+A scheduled Task runs once per ticket at a time. When a firing carries a ticket
+(a Linear, Jira, GitHub, Sentry or ticket event) and the Task already has an
+unfinished run for that ticket, nothing starts: the occurrence is `skipped`, with
+the run that holds the ticket in its result. The run records the ticket in
+`tasks.trigger_ticket` (`linear:ENG-123`), and a unique index over unfinished runs
+keeps two near-simultaneous events from both starting one. A completed, failed or
+cancelled run doesn't block a new one, so assigning the issue again for follow-up
+work starts a run. Retrying a finished run still starts it; if a newer run holds
+the ticket by then, the retried one gives the ticket up. Set `oncePerTicket: false` in the trigger's config to start a
+run on every firing. Self-secret endpoints answer a skipped delivery with
+`202 { skipped: true, reason }`.
+
 Generic and per-trigger self-secret webhook endpoints still return the existing
 run/task/terminal response on immediate success. If dispatch fails after durable
 acceptance, they return `202 { queued: true, deliveryId }`. To make sender retries

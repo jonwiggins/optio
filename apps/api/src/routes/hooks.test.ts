@@ -400,6 +400,7 @@ describe("POST /api/hooks/:webhookPath", () => {
     expect(mockGetDefinition).toHaveBeenCalledWith("tc-1", "repo-blueprint");
     expect(mockInstantiateTask).toHaveBeenCalledWith("tc-1", {
       triggerId: "trig-tc-1",
+      triggerTicket: null,
       params: { severity: "high" },
       ticket: undefined,
     });

@@ -184,6 +184,7 @@ function runColumns() {
     errorMessage: text("error_message"),
     ticketSource: text("ticket_source"),
     ticketExternalId: text("ticket_external_id"),
+    triggerTicket: text("trigger_ticket"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>(),
     retryCount: integer("retry_count").notNull().default(0),
     recoveryRequired: boolean("recovery_required").notNull().default(false),
@@ -293,6 +294,11 @@ export const workRuns = pgTable(
     index("tasks_work_id_idx")
       .on(table.workId)
       .where(sql`${table.workId} IS NOT NULL`),
+    uniqueIndex("tasks_work_trigger_ticket_unfinished")
+      .on(table.workId, table.triggerTicket)
+      .where(
+        sql`${table.triggerTicket} IS NOT NULL AND ${table.workId} IS NOT NULL AND ${table.state} NOT IN ('completed', 'failed', 'cancelled')`,
+      ),
   ],
 );
 
