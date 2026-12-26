@@ -353,6 +353,8 @@ metadata:
   labels:
     managed-by: optio
     optio.type: home-pvc
+    optio.isolation: ${isolationKey}
+    optio.repo-url: ${repoUrl.replace(/[^a-zA-Z0-9-_.]/g, "_").slice(0, 63)}
 spec:
   accessModes: [ReadWriteOnce]
   resources:

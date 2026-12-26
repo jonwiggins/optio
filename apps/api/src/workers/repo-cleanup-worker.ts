@@ -17,6 +17,7 @@ import {
   reconcileActiveRunCounts,
 } from "../services/workflow-pool-service.js";
 import { cleanupIdlePersistentAgentPods } from "../services/persistent-agent-pool-service.js";
+import { cleanupStaleRepoClaims } from "../services/shared-directory-service.js";
 import {
   cleanupZombieWorkflowRuns,
   cleanupOrphanedRepoTasks,
@@ -512,6 +513,19 @@ export async function sweepPods(): Promise<void> {
   const cleaned = await cleanupIdleRepoPods();
   if (cleaned > 0) {
     logger.info({ cleaned }, "Cleaned up idle repo pods");
+  }
+
+  // Volume claims of isolation keys that stopped having a pod (#1055): the
+  // idle cleanup keeps a repo pod's claims for the next run, but a key that
+  // changed never comes back under the same name. Runs after the idle pods
+  // exist, so a key still being used is never a candidate.
+  try {
+    const staleClaims = await cleanupStaleRepoClaims();
+    if (staleClaims > 0) {
+      logger.info({ staleClaims }, "Cleaned up stale repo pod volume claims");
+    }
+  } catch (err) {
+    logger.warn({ err }, "Failed to clean up stale repo pod volume claims");
   }
 
   // Clean up idle workflow pods, after repairing their counts the same way

@@ -1,10 +1,10 @@
 import { isolatedPodResource } from "./pod-isolation.js";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { repoSharedDirectories, repos } from "../db/schema.js";
+import { repoSharedDirectories, repos, agentPods, tasks } from "../db/schema.js";
 import { listPods } from "./agent-pod-pool.js";
 import { logger } from "../logger.js";
-import { MAX_CACHE_SIZE_PER_DIR_GI, MAX_CACHE_SIZE_TOTAL_GI } from "@optio/shared";
+import { MAX_CACHE_SIZE_PER_DIR_GI, MAX_CACHE_SIZE_TOTAL_GI, parseIntEnv } from "@optio/shared";
 
 export type SharedDirectory = typeof repoSharedDirectories.$inferSelect;
 
@@ -242,6 +242,12 @@ export async function ensureCachePvcForPod(
     } catch {
       // PVC doesn't exist, create it
       const storageClassLine = storageClass ? `\n  storageClassName: ${storageClass}` : "";
+      // The isolation and repo labels are what the stale-claim sweep
+      // (`cleanupStaleRepoClaims`) attributes a claim with. A legacy claim
+      // (created without them) stays out of its reach.
+      const isolationLabelLine = isolationKey
+        ? `\n    optio.isolation: ${isolationKey}\n    optio.repo-url: ${repoUrl.replace(/[^a-zA-Z0-9-_.]/g, "_").slice(0, 63)}`
+        : "";
       const pvcManifest = `apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -249,7 +255,7 @@ metadata:
   namespace: ${namespace}
   labels:
     managed-by: optio
-    optio.type: cache-pvc
+    optio.type: cache-pvc${isolationLabelLine}
 spec:
   accessModes: [ReadWriteOnce]${storageClassLine}
   resources:
@@ -458,5 +464,158 @@ export async function cleanupHomePvcsForRepo(repoUrl: string): Promise<void> {
     }
   } catch (err) {
     logger.warn({ err, repoUrl }, "Failed to cleanup home PVCs");
+  }
+}
+
+/**
+ * How long a claim whose isolation key has had no pod is kept before the
+ * sweep deletes it (#1055). A key stops matching when its credentials rotate,
+ * a Work's settings or secrets change, or the pod was cleaned up and nothing
+ * came back: the claim can never be found by name again, and on a cluster
+ * with a PVC quota its storage is what stops the next repo pod from starting.
+ * The default is a few days, so a short-lived key (a token rotated twice in
+ * an hour) does not have its claim deleted under a run that is about to
+ * reuse it.
+ */
+const REPO_CLAIM_RETENTION_MS = parseIntEnv(
+  "OPTIO_REPO_CLAIM_RETENTION_MS",
+  72 * 60 * 60 * 1000,
+);
+
+/** Same rule the pod labels use: a DNS-safe label value of the repo URL. */
+function repoClaimLabel(repoUrl: string): string {
+  return repoUrl.replace(/[^a-zA-Z0-9-_.]/g, "_").slice(0, 63);
+}
+
+/**
+ * The StatefulSet name inside a claim name made from a volumeClaimTemplate:
+ * `<template>-<stsName>-<ordinal>`, with stsName `optio-repo-<digest>` and a
+ * 24-hex-digit digest (isolatedPodResource). Bare-pod home and cache claims
+ * (`optio-home-…` / `optio-cache-…`) do not match, and their staleness is
+ * decided by the isolation label alone.
+ */
+const REPO_STS_CLAIM_NAME = /^(?:home|workspace|agent-data)-(optio-repo-[0-9a-f]{24})-\d+$/;
+
+/**
+ * Delete repo pod volume claims whose isolation key has had no pod for
+ * `OPTIO_CLAIM_RETENTION_MS` (#1055). The idle pod cleanup deletes a repo
+ * pod's rows on purpose and keeps its claims "so the next run finds them by
+ * name" — but a key that changed (rotated token, edited Work) never comes
+ * back under the same name, so its claims are storage nothing will ever use.
+ *
+ * A claim is only deleted when ALL of these hold:
+ * - it carries the `optio.isolation` and `optio.repo-url` labels (claims made
+ *   before they existed cannot be attributed to a key, and are left alone);
+ * - its creation is older than the retention window;
+ * - no `agent_pods` row holds the claim's isolation key (any state — a row is
+ *   the proof the key can still be selected again), and, for claims made from
+ *   a StatefulSet's template, no row holds the claim's StatefulSet name (the
+ *   set's controller would remake the claim under a live set);
+ * - the repo has no task with a preserved worktree. The checkout of a
+ *   preserved task lives on one of the repo's claims, and its pod's row may
+ *   already be gone — which claim it was cannot be proven, so none of the
+ *   repo's claims is deleted while it is preserved.
+ *
+ * Never throws: the sweep is a backstop, and a failing cluster query must not
+ * take the cleanup worker down. Returns the number of claims deleted.
+ */
+export async function cleanupStaleRepoClaims(now = new Date()): Promise<number> {
+  if (process.env.OPTIO_RUNTIME !== "kubernetes") return 0;
+  const namespace = process.env.OPTIO_NAMESPACE ?? "optio";
+
+  try {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+
+    const { stdout } = await execFileAsync("kubectl", [
+      "get",
+      "pvc",
+      "-n",
+      namespace,
+      "-o",
+      "json",
+      "-l",
+      "managed-by=optio",
+    ]);
+    const items = ((JSON.parse(stdout) as { items?: unknown }).items ?? []) as Array<{
+      metadata: { name: string; creationTimestamp?: string; labels?: Record<string, string> };
+    }>;
+
+    const cutoff = now.getTime() - REPO_CLAIM_RETENTION_MS;
+    const candidates = items.filter((item) => {
+      const labels = item.metadata.labels ?? {};
+      const created = item.metadata.creationTimestamp
+        ? Date.parse(item.metadata.creationTimestamp)
+        : Number.NaN;
+      return (
+        labels["optio.isolation"] != null &&
+        labels["optio.repo-url"] != null &&
+        Number.isFinite(created) &&
+        created <= cutoff
+      );
+    });
+    if (candidates.length === 0) return 0;
+
+    const keys = [...new Set(candidates.map((c) => c.metadata.labels!["optio.isolation"]))];
+    const podsByKey = await db
+      .select({ key: agentPods.isolationKey })
+      .from(agentPods)
+      .where(inArray(agentPods.isolationKey, keys));
+    const liveKeys = new Set(podsByKey.map((row) => row.key));
+
+    const stsNames = [
+      ...new Set(
+        candidates
+          .map((c) => c.metadata.name.match(REPO_STS_CLAIM_NAME)?.[1])
+          .filter((n): n is string => n != null),
+      ),
+    ];
+    const podsBySts =
+      stsNames.length === 0
+        ? []
+        : await db
+            .select({ sts: agentPods.statefulSetName })
+            .from(agentPods)
+            .where(inArray(agentPods.statefulSetName, stsNames));
+    const liveSts = new Set(podsBySts.map((row) => row.sts));
+
+    const preserved = await db
+      .select({ url: tasks.repoUrl })
+      .from(tasks)
+      .where(eq(tasks.worktreeState, "preserved"));
+    const preservedRepos = new Set(
+      preserved.map((row) => (row.url ? repoClaimLabel(row.url) : "")),
+    );
+
+    const stale = candidates.filter((c) => {
+      const labels = c.metadata.labels!;
+      if (liveKeys.has(labels["optio.isolation"])) return false;
+      const sts = c.metadata.name.match(REPO_STS_CLAIM_NAME)?.[1];
+      if (sts && liveSts.has(sts)) return false;
+      if (preservedRepos.has(labels["optio.repo-url"])) return false;
+      return true;
+    });
+    if (stale.length === 0) return 0;
+
+    await execFileAsync("kubectl", [
+      "delete",
+      "pvc",
+      ...stale.map((c) => c.metadata.name),
+      "-n",
+      namespace,
+      "--ignore-not-found",
+    ]);
+    logger.info(
+      {
+        claims: stale.map((c) => c.metadata.name),
+        retentionMs: REPO_CLAIM_RETENTION_MS,
+      },
+      "Deleted stale repo pod volume claims",
+    );
+    return stale.length;
+  } catch (err) {
+    logger.warn({ err }, "Failed to clean up stale repo pod volume claims");
+    return 0;
   }
 }

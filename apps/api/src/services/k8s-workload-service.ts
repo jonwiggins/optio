@@ -279,6 +279,12 @@ export class K8sWorkloadManager {
         homePvcSize,
         homePvcStorageClass,
         layout,
+        // The claims inherit the pod's attribution so the stale-claim sweep
+        // (`cleanupStaleRepoClaims`) can tell which key stopped having a pod.
+        {
+          "optio.isolation": spec.labels?.["optio.isolation"],
+          "optio.repo-url": spec.labels?.["optio.repo-url"],
+        },
       ),
       ...(opts.deleteVolumesWithPods
         ? { persistentVolumeClaimRetentionPolicy: { whenDeleted: "Delete", whenScaled: "Delete" } }
@@ -884,6 +890,7 @@ export class K8sWorkloadManager {
     sizeGi?: string,
     storageClass?: string,
     layout: AgentVolumeLayout = "separate",
+    claimLabels: Record<string, string | undefined> = {},
   ): V1PersistentVolumeClaim[] {
     const pvc = new V1PersistentVolumeClaim();
     pvc.metadata = new V1ObjectMeta();
@@ -891,6 +898,7 @@ export class K8sWorkloadManager {
     pvc.metadata.labels = {
       "managed-by": "optio",
       "optio.type": "home-pvc",
+      ...Object.fromEntries(Object.entries(claimLabels).filter(([, v]) => v != null)),
     };
 
     const pvcSpec = new V1PersistentVolumeClaimSpec();

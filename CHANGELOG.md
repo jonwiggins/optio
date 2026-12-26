@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Garbage collection for repo pod volume claims. A repo pod's home, workspace and cache claims now carry the pod's isolation key and repo URL as labels, and the cleanup worker deletes labeled claims whose isolation key has had no pod for three days (`OPTIO_REPO_CLAIM_RETENTION_MS`), so a rotated token or an edited Work stops leaving storage behind that nothing can find by name again. Claims without the labels (made before this change), keys that still have a pod, StatefulSet claims whose set still has a pod, and repos with a preserved worktree are left alone.
 - On iOS, sign in with Google or any other provider the server has turned on, instead of copying an API key. A server that only knows itself as `localhost` works from a phone on the same network. API keys still work, and an older server asks for one.
 - Limit Google sign-in to named accounts, personal Gmail addresses included, in Settings → Access → Sign-in.
 - On iOS, dismiss a pending Codex question and reopen it with your draft intact. Chat highlights goals and skills. Overview counters open the matching Work filters, with clearer selection and reduced motion support.
