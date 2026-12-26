@@ -113,6 +113,9 @@ vi.mock("./k8s-workload-service.js", async (importOriginal) => {
     coreApi: {
       deleteNamespacedService: async () => ({}),
       readNamespacedService: async () => ({}),
+      readNamespacedPersistentVolumeClaim: async () => {
+        throw status(404, "persistentvolumeclaims not found");
+      },
       // The controller starts every replica the StatefulSet asks for.
       readNamespacedPodStatus: async ({ name }: { name: string }) => {
         const set = name.replace(/-\d+$/, "");
