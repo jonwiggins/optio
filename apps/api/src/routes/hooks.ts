@@ -10,6 +10,7 @@ import {
   DeliveryPendingError,
   deliveryKey,
 } from "../services/trigger-delivery.js";
+import { UnfinishedTicketRunError } from "../services/ticket-run-dedup.js";
 import {
   firingFor,
   normalizeAlertmanagerEvent,
@@ -60,6 +61,11 @@ const SelfSecretAcceptedResponseSchema = WebhookAcceptedResponseSchema.extend({
     .boolean()
     .optional()
     .describe("false when the delivery's event kind isn't one the trigger listens for"),
+  skipped: z
+    .boolean()
+    .optional()
+    .describe("true when the Work already has an unfinished run for the event's ticket"),
+  reason: z.string().optional().describe("Why nothing started, when skipped"),
 }).describe("Delivery accepted; what it started, if it matched");
 
 const selfSecretParamsSchema = z
@@ -378,6 +384,8 @@ export async function hookRoutes(rawApp: FastifyInstance) {
         } catch (err) {
           if (err instanceof DeliveryPendingError)
             return reply.status(202).send({ queued: true, deliveryId: err.deliveryId });
+          if (err instanceof UnfinishedTicketRunError)
+            return reply.status(202).send({ skipped: true, reason: err.message });
           throw err;
         }
         if (!fired) {

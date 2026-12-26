@@ -126,6 +126,9 @@ export function validateTriggerConfig(
       ? ticketSourceRefusal(config.source)
       : null);
   if (unavailable) return unavailable;
+  if (config?.oncePerTicket !== undefined && typeof config.oncePerTicket !== "boolean") {
+    return "oncePerTicket must be true or false";
+  }
   if (type === "schedule" && typeof config?.cronExpression !== "string") {
     return "Schedule triggers require config.cronExpression";
   }
