@@ -5,7 +5,8 @@ import { getRedisClient } from "./event-bus.js";
 type Session = Pick<
   typeof interactiveSessions.$inferSelect,
   "agentRuntime" | "repoUrl" | "assistant" | "state"
->;
+> &
+  Partial<Pick<typeof interactiveSessions.$inferSelect, "movedFrom">>;
 
 /** Opt in on the API deployment. Never run Ask, a Job or a Task in a user-controlled PTY. */
 export function agentTerminalEnabled(session: Session) {
@@ -14,6 +15,8 @@ export function agentTerminalEnabled(session: Session) {
     session.state === "active" &&
     !!session.repoUrl &&
     !session.assistant &&
+    // Resumes the CLI's own conversation, which only the chat does so far.
+    !session.movedFrom &&
     (session.agentRuntime === "claude-code" || session.agentRuntime === "codex")
   );
 }

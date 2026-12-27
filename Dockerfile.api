@@ -82,11 +82,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install tsx globally for TypeScript execution at runtime
-# (workspace packages export .ts source, so the API runs via tsx)
-# npm is only needed to install the launcher; keep its separate dependency tree
-# out of the production image (agent package installs happen in agent pods).
-RUN npm install -g tsx && npm uninstall -g npm && rm -rf /root/.npm
+# The launcher comes from the frozen API production dependencies.
+RUN npm uninstall -g npm && rm -rf /root/.npm
 
 # ---- Runtime stage ----
 FROM ${API_TOOLCHAIN_IMAGE:-api-toolchain}
@@ -112,4 +109,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 USER node
 
 WORKDIR /app/apps/api
+# Keep tsx available to kubectl exec (including backup and restore).
+ENV PATH="/app/apps/api/node_modules/.bin:${PATH}"
 CMD ["tsx", "src/index.ts"]

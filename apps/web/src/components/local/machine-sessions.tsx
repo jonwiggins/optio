@@ -24,7 +24,8 @@ import { inputClass } from "@/components/ui/input";
 import { SearchField } from "@/components/ui/search-field";
 import { Segmented } from "@/components/ui/segmented";
 import { ClaimPasted, claimBlockedReason, useClaimSession } from "./claim-session";
-import { MachineSessionRow } from "./machine-session-row";
+import { MachineSessionRow, machineSessionTitle } from "./machine-session-row";
+import { MoveToPodButton } from "./move-to-pod";
 
 /** Where a machine's sessions are listed. */
 export const machineSessionsHref = (hostId?: string) =>
@@ -438,6 +439,21 @@ function MachineSessions({
                     onResume={(share) =>
                       void claim({ sessionId: s.sessionId, agent: s.agent }, share)
                     }
+                    actions={
+                      host.exportSessions &&
+                      !s.open &&
+                      (!s.openUnknown || !!pasted) && (
+                        <MoveToPodButton
+                          size="sm"
+                          variant="ghost"
+                          hostId={host.id}
+                          sessionId={s.sessionId}
+                          agent={s.agent}
+                          name={machineSessionTitle(s)}
+                          disabled={claiming !== null}
+                        />
+                      )
+                    }
                   />
                 ))}
               </ul>
@@ -455,6 +471,18 @@ function MachineSessions({
           busy={claiming === pasted.sessionId}
           problem={problem?.sessionId === pasted.sessionId ? problem : null}
           onClaim={resumePasted}
+          actions={
+            host.exportSessions && (
+              <MoveToPodButton
+                size="sm"
+                variant="ghost"
+                hostId={host.id}
+                sessionId={pasted.sessionId}
+                agent={pasted.agent}
+                disabled={claiming !== null}
+              />
+            )
+          }
         />
       )}
       {!pasted && page && settled && !error && sessions.length === 0 && !page.nextCursor && (

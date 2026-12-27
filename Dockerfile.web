@@ -61,7 +61,7 @@ ARG OPTIO_OFFLINE_FONTS=0
 WORKDIR /app/apps/web
 RUN if [ "$OPTIO_OFFLINE_FONTS" = 1 ]; then \
       OPTIO_OFFLINE_FONTS=1 TURBO_TELEMETRY_DISABLED=1 pnpm exec next build; \
-    else npx next build; fi
+    else pnpm exec next build; fi
 
 # ---- Runtime stage ----
 FROM ${NODE_SLIM_IMAGE}

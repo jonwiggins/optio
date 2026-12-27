@@ -96,6 +96,8 @@ export interface HostCapabilities {
   claimSessions: boolean;
   /** It lists the sessions on the machine (`session-list`). */
   listSessions: boolean;
+  /** It hands over a session's transcript (`session-export`). */
+  exportSessions: boolean;
 }
 
 const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
@@ -109,6 +111,7 @@ const CAPABILITY_KEYS: Array<keyof HostCapabilities> = [
   "answersQueries",
   "claimSessions",
   "listSessions",
+  "exportSessions",
 ];
 
 function toCapabilities(
@@ -660,7 +663,8 @@ export type DaemonReply = Extract<
       | "limits-refresh-result"
       | "transcript-backfill"
       | "session-lookup-result"
-      | "session-list-result";
+      | "session-list-result"
+      | "session-export-result";
   }
 >;
 
@@ -675,6 +679,7 @@ const RELAYED_REQUEST_TYPES = new Set([
   "transcript-request",
   "session-lookup",
   "session-list",
+  "session-export",
 ]);
 
 let forwardedReplyHandler: ((hostId: string, msg: DaemonReply) => Promise<void> | void) | null =

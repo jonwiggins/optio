@@ -22,6 +22,7 @@ import { loadPairings, selectPairing, SessionOwners, pairingStatus } from "../co
 import { saveConfig } from "../config/config-store.js";
 import { saveLocalConfig, loadLocalConfig } from "../config/local-store.js";
 import { runDaemon } from "../local/supervisor.js";
+import { SessionExporter } from "../local/session-export.js";
 import { machineSessions } from "../local/session-list.js";
 import { addAllowedDir } from "../local/dir-allowlist.js";
 import { freshCodexCredentials, hasCodexCredentials } from "../local/codex-credentials.js";
@@ -780,6 +781,40 @@ it("says who can use a shared Codex login on a deployment with no sign-in", asyn
     expect(await text(null)).toMatch(/anyone who can reach its API .* your ChatGPT login/);
   } finally {
     stderr.mockRestore();
+  }
+});
+
+it("hands no session over without the execute grant", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  await pairServer("a", a.opts, refresh);
+  await pairServer("b", b.opts, execute);
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  try {
+    await vi.waitFor(() => expect([a.hellos().length, b.hellos().length]).toEqual([1, 1]));
+    expect(a.hellos()[0].exportSessions).toBe(false);
+    expect(b.hellos()[0].exportSessions).toBe(true);
+    const answer = vi.spyOn(SessionExporter.prototype, "answer");
+    const request = { type: "session-export", sessionId: "c1545b8e-d116-4761-8921-38509a508395" };
+    for (const op of ["inspect", "open", "read", "history"])
+      a.send({ ...request, requestId: op, op, exportId: "e", offset: 0 });
+    for (const requestId of ["inspect", "open", "read", "history"])
+      await vi.waitFor(() =>
+        expect(a.messages).toContainEqual({
+          type: "session-export-result",
+          requestId,
+          error: "Local execution is disabled for this deployment",
+          code: "not_found",
+        }),
+      );
+    expect(answer).not.toHaveBeenCalled();
+    b.send({ ...request, requestId: "allowed", op: "inspect" });
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    answer.mockRestore();
+  } finally {
+    controller.abort();
+    await running;
   }
 });
 

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 /**
@@ -13,6 +14,13 @@ export default defineConfig({
     include: ["src/**/*.int.test.ts"],
     globalSetup: ["./src/test-utils/integration/global-setup.ts"],
     setupFiles: ["./src/test-utils/integration/setup.ts"],
+    // Never the developer's own cluster: code that asks for the default
+    // kubeconfig gets one that leads nowhere.
+    env: {
+      KUBECONFIG: fileURLToPath(
+        new URL("./src/test-utils/integration/no-cluster.kubeconfig.yaml", import.meta.url),
+      ),
+    },
     // Forks give each test file its own process, so the module-level
     // singletons (db pool, redis url) bind to that file's private database.
     pool: "forks",

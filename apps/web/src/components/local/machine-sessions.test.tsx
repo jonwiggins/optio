@@ -289,6 +289,23 @@ describe("the list", () => {
     expect(within(recent).getByRole("button", { name: /Can.t resume yet/ })).toBeTruthy();
   });
 
+  it("offers the move to a pod where a session can be moved, from a CLI that can", async () => {
+    api.listMachineSessions.mockResolvedValue(
+      page([
+        session(1),
+        session(2, { open: true, live: "Claude Code (pid 1) has this session open" }),
+        session(3, { live: "could not verify that this session has closed", openUnknown: true }),
+      ]),
+    );
+    await mount([{ ...laptop, exportSessions: true }]);
+    await screen.findByRole("button", { name: "Move Session 1 to a pod" });
+    expect(screen.getAllByRole("button", { name: /to a pod/ })).toHaveLength(1);
+    cleanup();
+    await mount();
+    await screen.findByRole("button", { name: "Resume Session 1" });
+    expect(screen.queryByRole("button", { name: /to a pod/ })).toBeNull();
+  });
+
   it("says once that the machine couldn't check, with a retry and no Resume", async () => {
     const live = "could not verify that this session has closed";
     const unknown = { agent: "codex", live, openUnknown: true } as const;
