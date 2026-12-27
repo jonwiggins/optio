@@ -217,13 +217,13 @@ there. Only a review by the account Optio posted with counts, and on GitLab an a
 counts only when GitLab has the approval itself. Otherwise the review stays a draft
 with a notice that it couldn't be confirmed.
 
-Optio doesn't post that draft again by itself, and an agent can't submit it, changed
-or not. The repo's automatic posting can post a different one: when a new automatic
+With one exception, below, Optio doesn't post that draft again by itself. An agent
+can't submit it, changed or not. The repo's automatic posting can post a different one: when a new automatic
 review run has changed the draft, that review is posted, whether or not the earlier
 one arrived.
 
-It also tries once more by itself in one case: GitHub, GitLab or CodeCommit answered
-the automatic post with a server error (5xx). At least a minute later Optio looks for
+The exception: GitHub, GitLab or CodeCommit answered the automatic post with a server
+error (5xx). At least a minute later Optio looks for
 the review again, and posts it if a complete look finds nothing. If that gets no clear
 answer either, it waits for you. After a timeout or a lost answer it doesn't try again.
 
