@@ -159,6 +159,22 @@ describe("pickPod", () => {
     await expect(podPool.waitForProvisioning(coming, 1_000)).rejects.toBeInstanceOf(
       podPool.OtherPodNotReadyError,
     );
+    // Nobody is creating these two: one the health sweep left to its
+    // StatefulSet, one whose creator died making it again.
+    for (const left of [
+      { errorMessage: "Pod not found, may be restarting" },
+      { updatedAt: new Date(Date.now() - 2 * podPool.STALE_PROVISIONING_MS) },
+    ]) {
+      const lost = await pod(nextKey(), {
+        state: "provisioning",
+        podName: "refused-0",
+        managedBy: "statefulset",
+        ...left,
+      });
+      const err = await podPool.waitForProvisioning(lost, 1_000).catch((e: unknown) => e);
+      expect(err).toMatchObject({ message: expect.stringContaining("refused-0") });
+      expect(err).not.toBeInstanceOf(podPool.OtherPodNotReadyError);
+    }
   });
 
   it("waitForProvisioning returns the pod its live creator finishes, and null for an abandoned one", async () => {

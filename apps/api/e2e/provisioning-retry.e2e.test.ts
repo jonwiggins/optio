@@ -4,7 +4,8 @@
  * start and then the wait, the same after an API restart, a start from the
  * resync alone when the queue lost the retry's job, the cap, and a person's
  * Retry, which starts at once and has every retry again. A run held for
- * another reason, or waiting for another run's pod, is not in that wait.
+ * another reason, or waiting for another run's pod, is not in that wait; one
+ * whose API instance went away, or whose pod nobody is making, is.
  */
 import { Queue } from "bullmq";
 import postgres from "postgres";
@@ -16,6 +17,8 @@ const REPO = "https://github.com/e2e-org/no-quota";
 const NO_PODS = { OPTIO_FAKE_CREATE_ERROR: "HTTP-Code: 403 pods is forbidden: exceeded quota" };
 const sql = postgres(process.env.DATABASE_URL!, { max: 2, onnotice: () => {} });
 const reconcile = new Queue("reconcile", getBullMQOptions());
+/** A dead instance's runs are found in seconds, not a minute. */
+const FAST_SWEEP = { OPTIO_ATTACH_LEASE_MS: "3000", OPTIO_ATTACH_SWEEP_INTERVAL_MS: "1000" };
 let server: ApiServerHandle;
 
 const send = (method: string, path: string, body: unknown = {}) =>
@@ -37,6 +40,12 @@ const settle = () => new Promise((r) => setTimeout(r, 5_000));
 
 async function restart(env: Record<string, string>) {
   await server?.stop();
+  if (server) {
+    // Nobody waits for a pod the test before left half made, nor for the
+    // health sweep of an instance it killed.
+    await sql`DELETE FROM agent_pods`;
+    await sql`DELETE FROM leases`;
+  }
   server = await startApiServer({ env });
 }
 
@@ -58,6 +67,21 @@ const startsReach = (id: string, starts: number, state: string) =>
     },
     { label: `${starts} starts, then ${state}` },
   );
+
+const startsReachAny = (id: string, starts: number) =>
+  waitFor(async () => {
+    const now = await read(id);
+    return now.starts >= starts ? now : null;
+  });
+
+/** Makes the database refuse the writes to a run that `when` names. */
+const refuseWrites = (when: string) =>
+  sql.unsafe(`
+    CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'could not extend file' USING ERRCODE = '53100'; END $$;
+    CREATE TRIGGER refuse BEFORE UPDATE ON tasks FOR EACH ROW WHEN (${when})
+      EXECUTE FUNCTION refuse();`);
+const allowWrites = () => sql`DROP TRIGGER refuse ON tasks`;
 
 const waitIsOver = (id: string) => sql`
   UPDATE tasks SET provisioning_retry_at = now(), reconcile_backoff_until = now() WHERE id = ${id}`;
@@ -124,6 +148,11 @@ const kinds = [
     ended: "completed",
   },
 ];
+
+/** The runs of the tests before stay out of the way. */
+const othersWait = () => sql`
+  UPDATE tasks SET provisioning_retry_at = now() + interval '1 hour',
+    reconcile_backoff_until = now() + interval '1 hour' WHERE state = 'queued'`;
 
 it.each(kinds)(
   "waits between the retries of a $kind run, and stops after five",
@@ -241,10 +270,7 @@ it.each(kinds)(
 
 it.each(kinds)("spends no retry of a $kind run on another run's pod", async ({ startTwo }) => {
   await restart({ ...NO_PODS, OPTIO_FAKE_CREATE_DELAY_MS: "6000" });
-  // The runs of the tests before stay out of the way.
-  await sql`
-    UPDATE tasks SET provisioning_retry_at = now() + interval '1 hour',
-      reconcile_backoff_until = now() + interval '1 hour' WHERE state = 'queued'`;
+  await othersWait();
   const ids = await startTwo();
   // One makes the pod and the other waits for it. When that fails, the
   // other makes one itself, and only then has a failed start of its own.
@@ -274,3 +300,150 @@ it.each(kinds)("fails a $kind run at once when waiting can't help", async ({ sta
   await settle();
   expect(await read(id)).toMatchObject({ starts: 1, state: "failed", retries: 0 });
 });
+
+it.each(kinds)(
+  "starts a $kind run again at once when its API goes away, then with waits, and not forever",
+  async ({ kind, start }) => {
+    const slow = { OPTIO_FAKE_CREATE_DELAY_MS: "60000" };
+    await restart(slow);
+    const id = await start();
+    const state = (await startsReachAny(id, 1)).state;
+    const crash = async () => {
+      await server.kill("SIGKILL");
+      server = await startApiServer({ env: slow });
+      // As the attach sweep finds it, without the wait for the lease and the sweep.
+      await sql`UPDATE tasks SET attach_lease_until = now() - interval '1 second' WHERE id = ${id}`;
+      await reconcile.add("reconcile", { ref: { kind, id }, reason: "test" });
+    };
+
+    // One restart costs a healthy run nothing.
+    await crash();
+    expect(await startsReach(id, 2, state)).toMatchObject({ retries: 1, wait: null });
+
+    await crash();
+    const waiting = await startsReach(id, 2, "queued");
+    expect(waiting.retries).toBe(2);
+    expect(waiting.wait).toBeGreaterThan(15);
+    await settle();
+    expect((await read(id)).starts).toBe(2);
+
+    // Its last retry, interrupted too.
+    await sql`UPDATE tasks SET provisioning_retries = 5 WHERE id = ${id}`;
+    await waitIsOver(id);
+    await startsReach(id, 3, state);
+    await crash();
+    await startsReach(id, 3, "failed");
+    await settle();
+    expect(await read(id)).toMatchObject({ starts: 3, state: "failed" });
+  },
+  240_000,
+);
+
+it.each(kinds)("counts a failed start of a $kind run it couldn't write down", async ({ start }) => {
+  await restart({ ...NO_PODS, ...FAST_SWEEP });
+  await refuseWrites("NEW.provisioning_error LIKE '%quota%'");
+  try {
+    const id = await start();
+    const { wait } = await waitFor(
+      async () => {
+        const now = await read(id);
+        return now.retries === 2 && now.state === "queued" ? now : null;
+      },
+      { timeoutMs: 90_000 },
+    );
+    expect(wait).toBeGreaterThan(15);
+    await settle();
+    expect(await read(id)).toMatchObject({ starts: 2, retries: 2, state: "queued" });
+  } finally {
+    await allowWrites();
+  }
+});
+
+it("leaves a task's new attempt alone when the one before a Redo fails", async () => {
+  await othersWait();
+  await restart({ ...NO_PODS, OPTIO_FAKE_CREATE_DELAY_MS: "8000" });
+  const id = await task();
+  await startsReach(id, 1, "provisioning");
+  await new Promise((r) => setTimeout(r, 4_000));
+  await post(`/api/tasks/${id}/force-redo`);
+  await startsReach(id, 2, "provisioning");
+  // The first attempt's pod has failed by now. The second was waiting for
+  // it, so it makes one itself, with no retry spent: that one's failure counts.
+  expect(await startsReach(id, 3, "provisioning")).toMatchObject({ starts: 3, retries: 0 });
+  expect(await startsReach(id, 3, "queued")).toMatchObject({ starts: 3, retries: 1 });
+});
+
+it("shows neither a run's secrets nor its prompt as the reason, nor goes by the prompt", async () => {
+  await restart({
+    OPTIO_LOG_REDACT_SECRETS: "true",
+    OPTIO_FAKE_CREATE_ERROR: "refused for key e2e-dummy-ANTHROPIC_API_KEY",
+  });
+  for (const { start, read: show } of kinds) {
+    const id = await start();
+    const reason = await waitFor(async () => {
+      const { pendingReason } = await show(id);
+      return pendingReason?.startsWith("Couldn't start") && pendingReason;
+    });
+    expect(reason).toContain("refused for key [redacted:ANTHROPIC_API_KEY]");
+    const [{ told }] = await sql`
+      SELECT count(*)::int AS told FROM task_events WHERE message LIKE '%e2e-dummy%'`;
+    expect(told).toBe(0);
+  }
+
+  // A write that fails, of a prompt that reads like a failure not worth a retry.
+  await refuseWrites("NEW.kind = 'standalone' AND NEW.prompt LIKE 'PRIVATE%'");
+  try {
+    const promptTemplate = "PRIVATE: fix Secret not found: FOO";
+    const job = { name: "private", promptTemplate, agentRuntime: "claude-code", maxRetries: 0 };
+    const id = await jobRun((await post("/api/jobs", job)).workflow.id);
+    // Failed for good, had its prompt been read as the cause.
+    expect(await startsReach(id, 1, "queued")).toMatchObject({ retries: 1 });
+    const { run } = await get(`/api/workflow-runs/${id}`);
+    expect(run.pendingReason).toContain("Couldn't start: Database query failed (53100).");
+  } finally {
+    await allowWrites();
+  }
+});
+
+it("stops waiting for a pod its controller never makes", async () => {
+  await othersWait();
+  await restart({ OPTIO_PROVISIONING_WAIT_MS: "4000" });
+  await othersWait();
+  await startsReach(await task(), 1, "needs_attention");
+  // What a quota's refusal of a StatefulSet's pod leaves: a row with the pod's
+  // name, which every health sweep puts back to `provisioning`.
+  await sql`
+    UPDATE agent_pods SET managed_by = 'statefulset', pod_name = 'refused-0', pod_id = 'refused-0',
+      state = 'error', active_count = 0`;
+  const swept = async () =>
+    (await sql`SELECT 1 FROM agent_pods WHERE state = 'provisioning' AND error_message <> ''`)[0];
+  await waitFor(swept, { label: "the health sweep" });
+  const id = await task();
+  expect(await startsReach(id, 1, "queued")).toMatchObject({ retries: 1 });
+  await settle();
+  const waiting = await read(id);
+  expect(waiting).toMatchObject({ starts: 1, retries: 1, state: "queued" });
+  expect(waiting.wait).toBeGreaterThan(15);
+  for (let starts = 2; starts <= 6; starts++) {
+    await waitIsOver(id);
+    await reconcile.add("reconcile", { ref: { kind: "repo", id }, reason: "test" });
+    await startsReach(id, starts, starts === 6 ? "failed" : "queued");
+  }
+}, 180_000);
+
+it.each(kinds)(
+  "spends no retry of a $kind run on a shared pod that is slow to come up",
+  async ({ startTwo, ended }) => {
+    await othersWait();
+    await restart({ OPTIO_PROVISIONING_WAIT_MS: "1000", OPTIO_FAKE_CREATE_DELAY_MS: "25000" });
+    await othersWait();
+    const ids = await startTwo();
+    // More waits in vain than there are retries.
+    await waitFor(async () => (await Promise.all(ids.map(read))).some((r) => r.starts > 6), {
+      label: "the other run picked again and again",
+    });
+    for (const run of await Promise.all(ids.map(read))) expect(run.retries).toBe(0);
+    await Promise.all(ids.map((id) => startsReach(id, 1, ended)));
+  },
+  120_000,
+);

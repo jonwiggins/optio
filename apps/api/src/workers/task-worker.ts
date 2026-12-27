@@ -33,7 +33,6 @@ import {
   parseIntEnv,
   PrToolCallTracker,
   shellQuote,
-  describeError,
   stripNul,
   effectiveAutoMerge,
 } from "@optio/shared";
@@ -49,7 +48,7 @@ import { checkExistingPr, type ExistingPr } from "../services/pr-detection-servi
 import { detectTaskPrs } from "../services/task-pr-service.js";
 import { db } from "../db/client.js";
 import { tasks, workRuns } from "../db/schema.js";
-import { eq, sql, and } from "drizzle-orm";
+import { eq, sql, and, isNull } from "drizzle-orm";
 import * as taskService from "../services/task-service.js";
 import { PROMPT_PRUNED_MESSAGE, isPromptPruned } from "../services/pruned-run.js";
 import * as repoPool from "../services/repo-pool-service.js";
@@ -61,6 +60,7 @@ import {
   retrieveSecretWithFallback,
 } from "../services/secret-service.js";
 import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { describeStartFailure } from "../services/start-failure.js";
 import { getPromptTemplate } from "../services/prompt-template-service.js";
 import { podProviderRuntime, resolveProviderForWork } from "../services/model-provider-service.js";
 import * as podPool from "../services/agent-pod-pool.js";
@@ -83,6 +83,7 @@ import {
   type AttachmentHold,
   type AttachedPod,
   type RunEnd,
+  renewAttachment,
 } from "../services/run-attachment.js";
 import { RunOutputDigest } from "../services/run-output-digest.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
@@ -178,6 +179,7 @@ export function startTaskWorker() {
       // This job's hold on the run, from the claim on (run-attachment.ts);
       // the finally lets go of it through `endRunJob`.
       let hold: AttachmentHold | null = null;
+      let claimedHere = false;
       // The pod slot the run holds from the moment its pod is picked (taken
       // with the pick, so runs picking at once never share one free slot);
       // given back when the run ends here. A run this job detached from keeps it for the
@@ -391,6 +393,7 @@ export function startTaskWorker() {
           });
           return;
         }
+        claimedHere = true;
         log.info("Provisioning");
         hold = await beginHold(taskRef(taskId));
 
@@ -795,6 +798,13 @@ export function startTaskWorker() {
           }
         }
 
+        // Its secrets, masked in its output, and in what is said should it not
+        // start, wherever that is stored or shown.
+        await registerRunSecrets(
+          task.id,
+          runSecretValues(allEnv, [resolvedSecrets, picked.env, connectionEnv]),
+        );
+
         // The pod's own env (repo-init.sh): no run's secrets — the pod is shared.
         const podEnv = await repoPool.repoPodEnv(allEnv, task.repoUrl, taskWorkspaceId);
 
@@ -835,6 +845,10 @@ export function startTaskWorker() {
         repoPodId = pod.id;
         slotHeld = true;
         log.info({ podName: pod.podName, instanceIndex: pod.instanceIndex }, "Repo pod ready");
+        if (!(await renewAttachment(hold))) {
+          log.info("The task moved on while its pod came up (a force-redo); leaving it");
+          return;
+        }
 
         await taskService.updateTaskContainer(taskId, pod.podName ?? pod.podId ?? pod.id);
 
@@ -924,11 +938,6 @@ export function startTaskWorker() {
         const runStartedAt = new Date();
         log.info("Starting agent in worktree");
         startAttempted = true;
-        // Its secrets, masked in its output wherever it is stored or shown.
-        await registerRunSecrets(
-          task.id,
-          runSecretValues(allEnv, [resolvedSecrets, picked.env, connectionEnv]),
-        );
         const started = await repoPool.startTaskInRepoPod(pod, task.id, agentCommand, allEnv, {
           worktreeSetup: trustedWorktreeSetup(repoConfig, isReviewTask),
           resetWorktree: shouldResetWorktree,
@@ -991,8 +1000,16 @@ export function startTaskWorker() {
         try {
           // Only try to fail the task if it's still in a state we own.
           // A force-redo may have reset the task to queued while we were running.
+          // Nor is an attempt of another job's: the task may have been redone
+          // and started again meanwhile, or this job never claimed it.
           const currentTask = await taskService.getTask(taskId);
-          if (currentTask && ["provisioning", "running"].includes(currentTask.state)) {
+          const mine = hold ? eq(tasks.attachedBy, hold.token) : isNull(tasks.attachedBy);
+          if (
+            claimedHere &&
+            currentTask &&
+            currentTask.attachedBy === (hold?.token ?? null) &&
+            ["provisioning", "running"].includes(currentTask.state)
+          ) {
             await repoPool.updateWorktreeState(taskId, "dirty").catch(() => {});
             // If the task is still provisioning (pod never started), check if
             // the error is recoverable and we haven't exceeded the retry cap.
@@ -1006,9 +1023,11 @@ export function startTaskWorker() {
                   taskId,
                   TaskState.QUEUED,
                   "pod_not_ready",
-                  err.message,
+                  await describeStartFailure(err, taskId),
                   undefined,
                   again.fields,
+                  undefined,
+                  mine,
                 );
                 await taskQueue.add("process-task", job.data, {
                   jobId: `${taskId}-podwait-${Date.now()}`,
@@ -1019,7 +1038,7 @@ export function startTaskWorker() {
               }
 
               const { provisioningRetries } = currentTask;
-              const errStr = describeError(err);
+              const errStr = await describeStartFailure(err, taskId);
               const classified = classifyError(errStr);
               const isUnrecoverable = !classified.retryable;
               const retriesExhausted = provisioningRetries >= MAX_PROVISIONING_RETRIES;
@@ -1032,12 +1051,15 @@ export function startTaskWorker() {
                   { err: errStr, provisioningRetries, classified: classified.title },
                   reason,
                 );
-                await taskService.updateTaskResult(taskId, undefined, errStr);
                 await taskService.transitionTask(
                   taskId,
                   TaskState.FAILED,
                   "provisioning_permanent_failure",
                   errStr,
+                  undefined,
+                  { errorMessage: errStr },
+                  undefined,
+                  mine,
                 );
                 return;
               }
@@ -1049,7 +1071,6 @@ export function startTaskWorker() {
                 { err: errStr, provisioningRetries: retry.fields.provisioningRetries },
                 "Pod provisioning failed, re-queuing task",
               );
-              await taskService.updateTaskResult(taskId, undefined, errStr);
               await taskService.transitionTask(
                 taskId,
                 TaskState.QUEUED,
@@ -1057,6 +1078,8 @@ export function startTaskWorker() {
                 errStr,
                 undefined,
                 retry.fields,
+                undefined,
+                mine,
               );
               await taskQueue.add("process-task", job.data, {
                 jobId: `${taskId}-provretry-${Date.now()}`,
@@ -1065,12 +1088,16 @@ export function startTaskWorker() {
               });
               return;
             }
-            await taskService.updateTaskResult(taskId, undefined, describeError(err));
+            const message = await describeStartFailure(err, taskId);
             await taskService.transitionTask(
               taskId,
               TaskState.FAILED,
               "worker_error",
-              describeError(err),
+              message,
+              undefined,
+              { errorMessage: message },
+              undefined,
+              mine,
             );
           } else {
             log.info(

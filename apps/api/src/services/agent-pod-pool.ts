@@ -35,6 +35,8 @@ export const STALE_PROVISIONING_MS = parseIntEnv("OPTIO_STALE_PROVISIONING_MS", 
 const WORKLOAD_CREATE_GRACE_MS = 30_000;
 /** How many times a scale-up retries after losing an instance-index race. */
 const CREATE_RACE_RETRIES = 3;
+/** How long a run waits at a time for a pod another is bringing up. */
+const PROVISIONING_WAIT_MS = parseIntEnv("OPTIO_PROVISIONING_WAIT_MS", 120_000);
 
 /** Whether a pod row is a bare pod's provisioning that its creator abandoned (STALE_PROVISIONING_MS). */
 export function provisioningAbandoned(
@@ -93,21 +95,35 @@ async function abandonAgain(pod: AgentPod): Promise<void> {
 }
 
 /**
- * Another job's pod didn't become ready for a job that waited for it: it
- * still is coming up, or its creator failed. Nothing the waiting run tried
- * went wrong, so it may simply pick again.
+ * Another job's pod didn't become ready for a job that waited for it: its
+ * creator is still at it, or failed. Nothing the waiting run tried went
+ * wrong, so it may simply pick again; it ends with the creator, whose own
+ * failures are counted. Not thrown when nobody is creating the pod
+ * (`beingCreated`): that wait has no end of its own.
  */
 export class OtherPodNotReadyError extends Error {}
+
+/**
+ * Whether some job may still be bringing a `provisioning` pod up. A creator
+ * starts with no error on the row and is done with it, or dead, by
+ * STALE_PROVISIONING_MS. An error on it is the health sweep's: a StatefulSet's
+ * pod that crashed or was never created (a quota refused it), left to its
+ * controller, and marked again by every sweep for as long as it is missing.
+ */
+function beingCreated(pod: AgentPod): boolean {
+  return !pod.errorMessage && Date.now() - pod.updatedAt.getTime() < STALE_PROVISIONING_MS;
+}
 
 /**
  * Waits for another job's pod to finish provisioning — at most until the
  * row would count as abandoned (and never longer than `timeoutMs`). Null
  * when it timed out and the row is abandoned by now: the caller removes it
- * and makes a pod of its own. Otherwise `OtherPodNotReadyError`.
+ * and makes a pod of its own. Otherwise `OtherPodNotReadyError`, or a plain
+ * error when nobody is creating the pod: a failed start like any other.
  */
 export async function waitForProvisioning(
   pod: AgentPod,
-  timeoutMs = 120_000,
+  timeoutMs = PROVISIONING_WAIT_MS,
 ): Promise<AgentPod | null> {
   const untilAbandoned = STALE_PROVISIONING_MS - (Date.now() - pod.createdAt.getTime()) + 1_000;
   const wait =
@@ -231,11 +247,11 @@ export async function pickPod(
         throw err;
       }
     }
-    const beingCreated =
+    const justInserted =
       pod.state === "provisioning" &&
       !pod.podName &&
       Date.now() - pod.createdAt.getTime() < WORKLOAD_CREATE_GRACE_MS;
-    if (beingCreated) return null;
+    if (justInserted) return null;
     try {
       if (!(await opts.restore.workloadGone(pod))) return null;
     } catch (err) {
@@ -375,7 +391,7 @@ export async function pickPod(
 }
 
 /** Block until a provisioning pod is ready (or failed, or gone). */
-async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<AgentPod> {
+async function waitForPodReady(podId: string, timeoutMs: number): Promise<AgentPod> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const pod = await getPod(podId);
@@ -384,6 +400,9 @@ async function waitForPodReady(podId: string, timeoutMs = 120_000): Promise<Agen
     if (pod.state === "error") throw new OtherPodNotReadyError(`Pod failed: ${pod.errorMessage}`);
     await new Promise((r) => setTimeout(r, 2000));
   }
+  const pod = await getPod(podId);
+  if (pod?.state === "provisioning" && !beingCreated(pod))
+    throw new Error(`Timed out waiting for pod ${pod.podName ?? podId}: it is not running`);
   throw new OtherPodNotReadyError(`Timed out waiting for pod ${podId}`);
 }
 

@@ -11,8 +11,13 @@
  *
  * The count starts over once an agent has started (`recordRunStarted`) or
  * when a person retries; waiting for capacity, or for another run's pod,
- * doesn't touch it.
+ * doesn't touch it. An API instance that goes away while it sets a run up
+ * counts too, or a crash loop would start the run without end; but the first
+ * such time in a row waits for nothing, so a restart or a deploy adds no wait.
  */
+import { isNull, lte, or } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
+
 const MINUTE = 60_000;
 /** The wait before each retry: about 18 minutes in all, to outlast a cluster's restart. */
 const WAITS_MS = [30_000, MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE];
@@ -20,7 +25,21 @@ export const MAX_PROVISIONING_RETRIES = WAITS_MS.length;
 
 /** What the run's row says about its retry, and how long until it is due. */
 export function nextProvisioningRetry(row: { provisioningRetries: number }, cause: string) {
-  const wait = WAITS_MS[Math.min(row.provisioningRetries, WAITS_MS.length - 1)];
+  return retryIn(row, WAITS_MS[Math.min(row.provisioningRetries, WAITS_MS.length - 1)], cause);
+}
+
+/**
+ * The same for a run whose API instance went away while setting it up (or
+ * couldn't write down that the start had failed). Null once the retries are spent.
+ */
+export function nextAfterInterruption(row: { provisioningRetries: number }, cause: string) {
+  const { provisioningRetries } = row;
+  if (provisioningRetries >= MAX_PROVISIONING_RETRIES) return null;
+  if (provisioningRetries > 0) return retryIn(row, WAITS_MS[provisioningRetries - 1], cause);
+  return { delayMs: 0, fields: { ...PROVISIONING_WAIT_OVER, provisioningRetries: 1 } };
+}
+
+function retryIn(row: { provisioningRetries: number }, wait: number, cause: string) {
   const delayMs = wait + Math.floor(Math.random() * 5000);
   const due = new Date(Date.now() + delayMs);
   return {
@@ -50,6 +69,11 @@ export function requeueSoon() {
 /** How long a run still waits for its retry; 0 when it may start. */
 export function provisioningWaitMs(row: { provisioningRetryAt: Date | null }): number {
   return Math.max(0, (row.provisioningRetryAt?.getTime() ?? 0) - Date.now());
+}
+
+/** The same in a claim's WHERE: another job may have put the run back to wait since it was read. */
+export function provisioningWaitIsOver(retryAt: AnyPgColumn) {
+  return or(isNull(retryAt), lte(retryAt, new Date()));
 }
 
 /**

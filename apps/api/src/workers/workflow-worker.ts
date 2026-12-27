@@ -10,7 +10,6 @@ import {
   canTransitionWorkflowRun,
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
-  describeError,
   classifyError,
   stripNul,
 } from "@optio/shared";
@@ -62,6 +61,7 @@ import { stallThresholdMs } from "../services/stall-settings.js";
 import { WORKFLOW_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 import { resolvePodSecrets } from "../services/secret-service.js";
 import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { describeStartFailure } from "../services/start-failure.js";
 import { attributeRunCredentials } from "../services/run-credentials.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import {
@@ -380,6 +380,10 @@ export function startWorkflowWorker() {
           connectionEnv,
         );
 
+        // Its secrets, masked in its output, and in what is said should it not
+        // start, wherever that is stored or shown.
+        await registerRunSecrets(workflowRunId, runSecretValues(env, [picked.env, connectionEnv]));
+
         // ── Provision pod (shared across runs within the workflow) ────
         const envSpec = workflow.environmentSpec as Record<string, string> | null;
         const pod = await workflowPool.getOrCreateWorkflowPod(workflow.id, {
@@ -426,8 +430,6 @@ export function startWorkflowWorker() {
         // once the supervisor runs; any API instance can attach to the
         // run's output from here on, and this one does so right away.
         executionAttempted = true;
-        // Its secrets, masked in its output wherever it is stored or shown.
-        await registerRunSecrets(workflowRunId, runSecretValues(env, [picked.env, connectionEnv]));
         const started = await workflowPool.startRunInPod(pod, workflowRunId, agentCommand, env, {
           slotReserved: true,
           // For claude-code, the prompt arrives via stdin (stream-json mode).
@@ -484,8 +486,11 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            const message = describeError(err);
-            if (fromState === WorkflowRunState.RUNNING && !executionAttempted) {
+            // This job failed before it claimed the run, which another runs.
+            if (fromState === WorkflowRunState.RUNNING && !attemptStartedAt) throw err;
+
+            const message = await describeStartFailure(err, workflowRunId);
+            if (fromState === WorkflowRunState.RUNNING && attemptStartedAt && !executionAttempted) {
               // Another run's pod isn't up yet, or its creator failed: this
               // run picks again, and spends no retry. Otherwise it is tried
               // again after a wait, unless waiting can't help: an unusable
@@ -504,7 +509,7 @@ export function startWorkflowWorker() {
                 // reconciler may have failed it meanwhile, and that stands.
                 const queued = await workflowService.requeueUnstartedRun(
                   workflowRunId,
-                  attemptStartedAt,
+                  { startedAt: attemptStartedAt },
                   again.fields,
                 );
                 if (!queued) throw err;
