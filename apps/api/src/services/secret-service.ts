@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { eq, and, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
@@ -236,7 +237,7 @@ export function decrypt(blob: EncryptedBlob, aad?: Buffer, secretName?: string):
         throw new Error(
           `Failed to decrypt stored secret${label} — the encryption key (OPTIO_ENCRYPTION_KEY) ` +
             `has likely changed since it was saved. Re-enter the credential, or restore the ` +
-            `original encryption key. (${err instanceof Error ? err.message : String(err)})`,
+            `original encryption key. (${errorMessage(err)})`,
         );
       }
     default:

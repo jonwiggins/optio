@@ -132,7 +132,7 @@ describe("LDAP bind password stays with its server", () => {
       clientSecret: STORED_PASSWORD,
     });
     expect(res.statusCode).toBe(400);
-    expect(res.body).toMatch(/OPTIO_IDP_ALLOW_INSECURE_TLS/);
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 });
 

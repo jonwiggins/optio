@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { workActor, workChangeError } from "../services/work-ownership.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -138,7 +139,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -204,7 +205,7 @@ export async function workflowTriggerRoutes(rawApp: FastifyInstance) {
         reply.send({ trigger: triggerService.publicTrigger(trigger) });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

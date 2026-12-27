@@ -9,6 +9,7 @@
  * runs (optionally appending each request to `OPTIO_FCM_FAKE_OUTBOX` as JSONL,
  * so an out-of-process test can read what the server sent).
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { appendFileSync } from "node:fs";
 import type { FcmMessage } from "./fcm-payloads.js";
 import { GoogleAccessTokenProvider, type GoogleServiceAccount } from "./fcm-auth.js";
@@ -146,7 +147,7 @@ export class FcmHttpTransport implements FcmTransport {
       try {
         accessToken = await this.tokens.get();
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errorMessage(err);
         return { ok: false, status: 0, reason: `auth:${message}`, serverSide: true };
       }
       let res: Response;
@@ -161,7 +162,7 @@ export class FcmHttpTransport implements FcmTransport {
           signal: AbortSignal.timeout(this.opts.requestTimeoutMs ?? 10_000),
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errorMessage(err);
         return { ok: false, status: 0, reason: `transport:${message}` };
       }
       if (res.ok) {
