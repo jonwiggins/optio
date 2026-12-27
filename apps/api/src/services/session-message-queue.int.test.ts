@@ -19,10 +19,10 @@ describe("Durable session message queue", () => {
       initialPrompt: "  inspect tests  ",
     };
     const s = await createSession(opts);
-    const start = () => enqueueSessionMessage(s.id, s.id, "inspect tests");
+    const start = () => enqueueSessionMessage(s.id, s.id, "inspect tests", { origin: "person" });
     await Promise.all([start(), start()]);
     expect(await queuedSessionMessages(s.id)).toEqual([
-      { requestId: s.id, content: "inspect tests" },
+      { requestId: s.id, content: "inspect tests", origin: "person" },
     ]);
     const turn = await claimQueuedSessionTurn(s.id);
     expect(turn?.requestId).toBe(s.id);
@@ -31,10 +31,10 @@ describe("Durable session message queue", () => {
     expect(await queuedSessionMessages(s.id)).toEqual([]);
 
     const other = await createSession(opts);
-    await enqueueSessionMessage(other.id, randomUUID(), "Do something else");
-    await expect(enqueueSessionMessage(other.id, other.id, "inspect tests")).rejects.toThrow(
-      "no longer available",
-    );
+    await enqueueSessionMessage(other.id, randomUUID(), "Do something else", { origin: "person" });
+    await expect(
+      enqueueSessionMessage(other.id, other.id, "inspect tests", { origin: "person" }),
+    ).rejects.toThrow("no longer available");
     expect(await queuedSessionMessages(other.id)).toHaveLength(1);
   });
 
@@ -43,13 +43,13 @@ describe("Durable session message queue", () => {
     const first = randomUUID(),
       second = randomUUID(),
       third = randomUUID();
-    await enqueueSessionMessage(s.id, first, "First");
-    await enqueueSessionMessage(s.id, second, "Second");
-    await enqueueSessionMessage(s.id, third, "Third");
-    await enqueueSessionMessage(s.id, second, "Second");
-    await expect(enqueueSessionMessage(s.id, second, "Changed")).rejects.toThrow(
-      "different prompt",
-    );
+    await enqueueSessionMessage(s.id, first, "First", { origin: "person" });
+    await enqueueSessionMessage(s.id, second, "Second", { origin: "person" });
+    await enqueueSessionMessage(s.id, third, "Third", { origin: "person" });
+    await enqueueSessionMessage(s.id, second, "Second", { origin: "person" });
+    await expect(
+      enqueueSessionMessage(s.id, second, "Changed", { origin: "person" }),
+    ).rejects.toThrow("different prompt");
     expect((await queuedSessionMessages(s.id)).map((m) => m.content)).toEqual([
       "First",
       "Second",
@@ -70,19 +70,22 @@ describe("Durable session message queue", () => {
     const next = await claimQueuedSessionTurn(s.id);
     expect(next?.requestId).toBe(second);
     await finishSessionTurn(next!.id, true);
-    await enqueueSessionMessage(s.id, first, "First");
+    await enqueueSessionMessage(s.id, first, "First", { origin: "person" });
     expect(await queuedSessionMessages(s.id)).toEqual([]);
     expect(await claimQueuedSessionTurn(s.id)).toBeNull();
   });
   it("bounds the queue and never starts or accepts work in an ended session", async () => {
     const s = await session();
-    for (let n = 0; n < 20; n++) await enqueueSessionMessage(s.id, randomUUID(), String(n));
-    await expect(enqueueSessionMessage(s.id, randomUUID(), "Overflow")).rejects.toThrow(
-      "queue is full",
-    );
+    for (let n = 0; n < 20; n++)
+      await enqueueSessionMessage(s.id, randomUUID(), String(n), { origin: "person" });
+    await expect(
+      enqueueSessionMessage(s.id, randomUUID(), "Overflow", { origin: "person" }),
+    ).rejects.toThrow("queue is full");
     await endSession(s.id);
     expect(await queuedSessionMessages(s.id)).toEqual([]);
     expect(await claimQueuedSessionTurn(s.id)).toBeNull();
-    await expect(enqueueSessionMessage(s.id, randomUUID(), "Ended")).rejects.toThrow("not active");
+    await expect(
+      enqueueSessionMessage(s.id, randomUUID(), "Ended", { origin: "person" }),
+    ).rejects.toThrow("not active");
   });
 });

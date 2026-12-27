@@ -44,6 +44,7 @@ import { EmptyState } from "@/components/empty-state";
 import { Panel, PanelEmpty } from "@/components/ui/panel";
 import { Segmented } from "@/components/ui/segmented";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { TeamSwitchedOffNotice } from "@/components/agent-team";
 import { ManagedBanner } from "@/components/ui/managed-banner";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { ManagedBy } from "@optio/shared";
@@ -372,6 +373,7 @@ export default function WorkflowDetailPage({ params }: { params: Promise<{ id: s
           </>
         }
       />
+      <TeamSwitchedOffNotice id={workflow.id} enabled={workflow.enabled} />
       {workflow.managedBy && (
         <ManagedBanner
           managedBy={workflow.managedBy}

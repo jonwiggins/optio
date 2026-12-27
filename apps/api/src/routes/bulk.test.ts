@@ -6,6 +6,10 @@ import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
 const mockTransitionTask = vi.fn();
 
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  cancelAsPerson: (_ids: string[], cancel: () => unknown) => cancel(),
+}));
 vi.mock("../services/task-service.js", () => ({
   transitionTask: (...args: unknown[]) => mockTransitionTask(...args),
 }));

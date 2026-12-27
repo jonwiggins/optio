@@ -3,6 +3,7 @@ import { getDefaultWorkspaceId } from "./repo-service.js";
 import { readPrReviews } from "./pr-review-state.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
+import { repoMaySubmit } from "./pr-review-submit.js";
 import {
   tasks,
   workflowRuns,
@@ -793,7 +794,10 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
 
   // Auto-submit is encoded in repos.externalReviewMode === 'on_pr_post'.
   const repoRowFull = await db.select().from(repos).where(eq(repos.repoUrl, row.repoUrl)).limit(1);
-  const autoSubmitOnReady = repoRowFull[0]?.externalReviewMode === "on_pr_post";
+  const autoSubmitOnReady =
+    repoRowFull[0]?.externalReviewMode === "on_pr_post" &&
+    // Not while it is being posted, nor a draft that may have been posted already.
+    repoMaySubmit(row);
   const specWithAuto: PrReviewRunSpec = {
     ...run.spec,
     autoSubmitOnReady,

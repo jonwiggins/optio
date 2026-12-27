@@ -1,5 +1,6 @@
 import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { cancelAsPerson, editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as workflowService from "../services/workflow-service.js";
@@ -502,11 +503,13 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       if (!plan.ok) return reply.status(plan.status).send({ error: plan.error });
       const { ownerUserId, podSecrets } = plan;
       try {
-        const workflow = await workflowService.updateWorkflow(id, {
-          ...patchFields,
-          ...(ownerUserId !== existing.ownerUserId ? { ownerUserId } : {}),
-          ...(podSecrets !== undefined ? { podSecrets } : {}),
-        });
+        const workflow = await editAsPerson(id, input.enabled === true, () =>
+          workflowService.updateWorkflow(id, {
+            ...patchFields,
+            ...(ownerUserId !== existing.ownerUserId ? { ownerUserId } : {}),
+            ...(podSecrets !== undefined ? { podSecrets } : {}),
+          }),
+        );
         if (!workflow) return reply.status(404).send({ error: "Workflow not found" });
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -643,7 +646,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
         // createWorkflowRun enqueues on workflowRunQueue internally
-        const run = await workflowService.createWorkflowRun(id, req.body);
+        const run = await runAsPerson([id], () => workflowService.createWorkflowRun(id, req.body));
 
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -738,7 +741,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const changeErr = await runChangeError(existing.workflowId, req, "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
-        const run = await workflowService.retryWorkflowRun(id);
+        const run = await runAsPerson([id], () => workflowService.retryWorkflowRun(id));
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -782,7 +785,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const changeErr = await runChangeError(existing.workflowId, req, "delete");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
-        const run = await workflowService.cancelWorkflowRun(id);
+        const run = await cancelAsPerson([id], () => workflowService.cancelWorkflowRun(id));
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,

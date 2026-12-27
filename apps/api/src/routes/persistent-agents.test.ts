@@ -18,6 +18,10 @@ const mockGetPersistentAgentTurn = vi.fn();
 const mockListTurnLogs = vi.fn();
 const mockGetRepo = vi.fn();
 
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/repo-service.js", () => ({
   getRepo: (...args: unknown[]) => mockGetRepo(...args),
 }));

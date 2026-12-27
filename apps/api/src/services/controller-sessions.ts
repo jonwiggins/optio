@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { interactiveSessions, localTerminals } from "../db/schema.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
+import { requireReach } from "./agent-team-reach.js";
 import { ControllerError, requireManage, tenant } from "./controller-access.js";
 import {
   listSessionChatEvents,
@@ -135,6 +136,7 @@ export async function sendControllerSessionMessage(
 ) {
   requireManage(p);
   const target = await resolveSession(p, id);
+  await requireReach(p, [id]);
   if (id === p.run?.sessionId) throw new ControllerError(409, "Cannot message your own session");
   if (!body.trim() || body.length > 20000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(body))
     throw new ControllerError(
@@ -156,7 +158,7 @@ export async function sendControllerSessionMessage(
   if (target.row.state !== "active") throw new ControllerError(409, "Session is not active");
   if (target.row.agentRuntime) {
     try {
-      await enqueueSessionMessage(id, requestId, body);
+      await enqueueSessionMessage(id, requestId, body, { origin: "agent" });
     } catch (err) {
       if (
         err instanceof Error &&
@@ -208,6 +210,7 @@ export async function controlControllerSession(
 ) {
   requireManage(p);
   const target = await resolveSession(p, id);
+  await requireReach(p, [id]);
   if (id === p.run?.sessionId) throw new ControllerError(409, "Cannot control your own session");
   if (action === "resume") {
     // The UI's "Resume chat": a fresh interactive terminal that picks the
@@ -226,12 +229,25 @@ export async function controlControllerSession(
         "Only a finished session can be resumed. Message it with send_session_message while it runs.",
       );
     const { resumeTerminal } = await import("./local-terminal-service.js");
-    let resumed: Awaited<ReturnType<typeof resumeTerminal>>;
-    try {
-      resumed = await resumeTerminal(target.row);
-    } catch (err) {
-      throw new ControllerError(409, errorMessage(err, "Unable to resume"));
-    }
+    const { startMembers } = await import("./agent-teams.js");
+    const [started] = await startMembers(p, [
+      {
+        kind: "local-terminal",
+        name: target.row.title || "Resumed session",
+        goal: "Continue the conversation",
+        runtime: String((target.row.spec as { agent?: string }).agent ?? "") || null,
+        lifetime: "kept",
+        again: id,
+        create: async () => {
+          const made = await resumeTerminal(target.row).catch((err) => {
+            throw new ControllerError(409, errorMessage(err, "Unable to resume"));
+          });
+          return { id: made.terminal.id, result: made };
+        },
+      },
+    ]);
+    if (!started.ok) throw started.error;
+    const resumed = started.result as Awaited<ReturnType<typeof resumeTerminal>>;
     return {
       id,
       action,

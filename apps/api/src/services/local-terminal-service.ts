@@ -1,6 +1,7 @@
 import { writeTerminalContent } from "./local-terminal-content.js";
 import { storeSubagent } from "./local-subagent-service.js";
 import { runBudgetHold, usageBudgetHold } from "./usage-budget-service.js";
+import { admitRun, teamHold } from "./agent-teams.js";
 /**
  * Optio Local terminals: DB state machine + spawn orchestration over the
  * daemon relay. See docs/optio-local.md.
@@ -368,6 +369,11 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
     ticketUrl: input.ticket?.url,
   };
 
+  // A conversation picked up again isn't its automation firing.
+  const admit = await admitRun({
+    id,
+    workId: input.resumedFromTerminalId ? null : input.blueprintId,
+  });
   // Only the short read + insert share the lock, never a daemon request.
   // All API instances and both Claim and Resume take it before reserving
   // this conversation. The pending row is visible before we send a spawn.
@@ -418,10 +424,14 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
             .limit(1);
           if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
         }
+        await admit?.(tx);
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
-    : (await db.insert(localTerminals).values(values).returning())[0];
+    : await db.transaction(async (tx) => {
+        await admit?.(tx);
+        return (await tx.insert(localTerminals).values(values).returning())[0];
+      });
   if (row.id !== id) return row;
 
   if (input.hold) {
@@ -430,6 +440,10 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
   }
   return (await trySpawn(row)) ?? row;
 }
+
+/** The automation that started it, unless a conversation was picked up again. */
+const automationOf = (row: LocalTerminalRow) =>
+  row.resumedFromTerminalId ? null : row.blueprintId;
 
 /**
  * Send the spawn to the daemon; parks in pending/host_offline when unreachable.
@@ -451,11 +465,11 @@ async function trySpawn(
     ? await runBudgetHold("task", row.taskId)
     : row.workflowRunId
       ? await runBudgetHold("job", row.workflowRunId)
-      : await usageBudgetHold({
+      : ((await usageBudgetHold({
           workspaceId: row.workspaceId,
           ownerUserId: row.userId,
           workId: row.blueprintId ?? row.id,
-        });
+        })) ?? (await teamHold([row.id, automationOf(row)])));
   if (budgetHold)
     return transitionTerminal(row.id, ["pending"], {
       state: "error",

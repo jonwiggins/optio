@@ -30,6 +30,7 @@ import { logger } from "../logger.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
+  /** Chosen by the caller when something already refers to it (agent-teams.ts). */
   id?: string;
   movedFrom?: SessionMovedFrom;
   repoUrl?: string;

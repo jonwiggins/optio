@@ -307,6 +307,7 @@ export function TaskWorkspace({
 
   return (
     <RunWorkspace
+      workId={id}
       testId="task-workspace"
       local={isLocalTask}
       icon={

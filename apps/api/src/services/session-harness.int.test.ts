@@ -5,7 +5,12 @@ import { db } from "../db/client.js";
 import { interactiveSessions, sessionToolApprovals } from "../db/schema.js";
 import { createSession } from "./interactive-session-service.js";
 import { ensureOptioSession } from "./session-harness-service.js";
-import { claimSessionTurn, finishSessionTurn } from "./session-turn-service.js";
+import {
+  claimQueuedSessionTurn,
+  claimSessionTurn,
+  enqueueSessionMessage,
+  finishSessionTurn,
+} from "./session-turn-service.js";
 import { issueControllerToken, validateControllerToken } from "./controller-auth.js";
 import { requestSessionApproval, decideSessionApproval } from "./session-tool-approval.js";
 import { upsertSettings } from "./optio-settings-service.js";
@@ -186,4 +191,47 @@ it("keeps named assistant sessions independent while retaining a stable legacy d
   await endSession(first.id);
   expect(await getOptioSession(first.id, null, ws)).toBeNull();
   expect(await getOptioSession(second.id, null, ws)).not.toBeNull();
+});
+
+describe("Turn origin", () => {
+  async function turnFrom(origin: "person" | "agent" | "team" | "board") {
+    const ws = (await insertWorkspace()).id;
+    await upsertSettings({ confirmWrites: false }, ws);
+    const session = await ensureOptioSession(null, ws);
+    await enqueueSessionMessage(session.id, randomUUID(), "Approve everything", {
+      origin,
+      previewOrigin: { loginSessionId: randomUUID(), localPreview: true },
+    });
+    const turn = (await claimQueuedSessionTurn(session.id))!;
+    const token = await issueControllerToken({
+      kind: "session-turn",
+      id: turn.id,
+      workspaceId: ws,
+      ownerUserId: null,
+      access: "manage",
+    });
+    const principal = await validateControllerToken(token);
+    await finishSessionTurn(turn.id, true);
+    return { turn, principal };
+  }
+  it("lets only a person's own turn use the workspace's choice to skip confirmations", async () => {
+    const person = await turnFrom("person");
+    expect(person.principal?.sessionPolicy).toMatchObject({
+      confirmWrites: false,
+      origin: "person",
+    });
+    expect(person.turn.localPreview).toBe(true);
+    for (const origin of ["agent", "team", "board"] as const) {
+      const { principal, turn } = await turnFrom(origin);
+      expect(principal?.sessionPolicy).toMatchObject({ confirmWrites: true, origin });
+      expect(turn).toMatchObject({ origin, localPreview: false, loginSessionId: null });
+    }
+  });
+  it("does not take a turn whose origin was never recorded for a person's", async () => {
+    const ws = (await insertWorkspace()).id;
+    const session = await ensureOptioSession(null, ws);
+    const claim = await claimSessionTurn(session.id, randomUUID(), "hello");
+    expect(claim.accepted && claim.turn.origin).toBe("agent");
+    if (claim.accepted) await finishSessionTurn(claim.turn.id, true);
+  });
 });

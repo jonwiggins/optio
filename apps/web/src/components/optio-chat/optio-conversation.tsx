@@ -20,6 +20,7 @@ import {
   ArrowUpRight,
   AlertCircle,
   Anchor,
+  MessagesSquare,
 } from "lucide-react";
 import { useOptioChatStore, type OptioConversationStore } from "@/hooks/use-optio-chat";
 import { useOptioConnection } from "@/hooks/use-optio-connection";
@@ -28,6 +29,7 @@ import { InstanceUpdateCard } from "@/components/instance-update-card";
 import { ActionCard } from "./action-card.js";
 import { api } from "@/lib/api-client";
 import { QueuedMessages } from "@/components/queued-messages";
+import { TeamButton } from "@/components/agent-team";
 import { ChatMarkdown } from "./chat-markdown.js";
 
 const SUGGESTIONS = [
@@ -49,6 +51,12 @@ const SUGGESTIONS = [
     prompt: "Look at my work and summarize what needs my attention.",
   },
 ];
+
+const RELAYED = {
+  board: { label: "Message board", note: "Not from you. Written on the message board." },
+  agent: { label: "Agent message", note: "Not from you. Sent by another agent." },
+  team: { label: "Team report", note: "Not from you. Reported by your agent team." },
+};
 
 export function OptioConversation({
   conversation,
@@ -353,7 +361,20 @@ export function OptioConversation({
           <div className="space-y-5" role="log" aria-label="Conversation">
             {messages.map((msg) => (
               <div key={msg.id} className={cn("min-w-0", msg.role === "user" && "ml-6")}>
-                {msg.role === "user" ? (
+                {msg.relayedFrom ? (
+                  <section
+                    aria-label={RELAYED[msg.relayedFrom].label}
+                    className="rounded-xl border border-dashed border-border bg-bg-subtle/50 px-3.5 py-3"
+                  >
+                    <p className="mb-2 flex items-center gap-2 text-xs font-medium text-text-muted">
+                      <MessagesSquare aria-hidden className="h-3.5 w-3.5" />
+                      {RELAYED[msg.relayedFrom].note}
+                    </p>
+                    <p className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-relaxed text-text">
+                      {msg.content}
+                    </p>
+                  </section>
+                ) : msg.role === "user" ? (
                   <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-border/60 bg-bg-card px-3.5 py-3 text-sm leading-relaxed text-text">
                     {msg.content}
                   </div>
@@ -537,6 +558,7 @@ export function OptioConversation({
             {statusLabel === "Ready" && agentRuntime ? runtimeLabel(agentRuntime) : statusLabel}
           </span>
         </div>
+        <TeamButton id={sessionId} active={isOpen} className="border-0 bg-transparent px-2 py-2" />
         <button
           className={cn(iconButton, "hidden lg:block", docked && "bg-primary/10 text-primary")}
           title={docked ? "Float assistant" : "Dock assistant beside the page"}
