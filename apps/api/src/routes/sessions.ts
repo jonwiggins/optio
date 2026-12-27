@@ -6,6 +6,9 @@ import {
   subagentSchema,
 } from "../schemas/subagent.js";
 import { LocalTranscriptEntrySchema } from "../schemas/local.js";
+import { deleteSessionText, TextNotDeletable } from "../services/session-text-service.js";
+import { workflowPodsLeft } from "../services/workflow-pool-service.js";
+import { isAuthDisabled } from "../services/oauth/index.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -83,6 +86,10 @@ const SessionDetailResponseSchema = z
     session: InteractiveSessionSchema,
     modelConfig: SessionModelConfigSchema.nullable(),
     agentTerminal: z.boolean().optional(),
+    podTextLeft: z
+      .boolean()
+      .optional()
+      .describe("Its chat text was deleted, but the pod that also has it could not be"),
   })
   .describe("Session + repo model configuration");
 
@@ -272,6 +279,9 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
         session,
         modelConfig,
         ...(agentTerminalEnabled(session) ? { agentTerminal: true } : {}),
+        ...(session.movedFrom?.textDeletedAt && (await workflowPodsLeft(id))
+          ? { podTextLeft: true }
+          : {}),
       });
     },
   );
@@ -483,6 +493,59 @@ export async function sessionRoutes(rawApp: FastifyInstance) {
       const { limit } = req.query;
       const events = await sessionService.listSessionChatEvents(id, { limit });
       reply.send({ events });
+    },
+  );
+
+  app.delete(
+    "/api/sessions/:id/chat",
+    {
+      schema: {
+        operationId: "deleteSessionChatText",
+        summary: "Delete the chat text of an ended session moved from a machine",
+        description:
+          "For the session's owner, signed in: not with an API key, so not for an agent " +
+          "either. Deletes the stored messages, prompts, approvals and links for good, then " +
+          "the session's pod with its copy of the conversation. The session, its usage and " +
+          "cost, and the original on the machine stay. 409 until the session has ended and " +
+          "stopped. `podTextLeft` when the pod couldn't be deleted: call it again to retry.",
+        tags: ["Sessions"],
+        params: IdParamsSchema,
+        response: {
+          200: z.object({ session: InteractiveSessionSchema, podTextLeft: z.boolean() }),
+          403: ErrorResponseSchema,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params;
+      const session = await sessionService.getSession(id);
+      if (
+        !session ||
+        !(await canJoinSession("pod", session, req.user)) ||
+        (!isAuthDisabled() && (!req.user || session.userId !== req.user.id))
+      )
+        return reply.status(404).send({ error: "Session not found" });
+      if (req.authenticatedByApiKey)
+        return reply
+          .status(403)
+          .send({ error: "Sign in to Optio to delete chat text. An API key can't." });
+      try {
+        const { podTextLeft } = await deleteSessionText(id);
+        logAction({
+          workspaceId: req.user?.workspaceId ?? null,
+          userId: req.user?.id,
+          action: "session.delete_chat_text",
+          params: { sessionId: id },
+          result: { id, podTextLeft },
+          success: true,
+        }).catch(() => {});
+        return reply.send({ session: (await sessionService.getSession(id))!, podTextLeft });
+      } catch (err) {
+        if (!(err instanceof TextNotDeletable)) throw err;
+        return reply.status(409).send({ error: errorMessage(err) });
+      }
     },
   );
 

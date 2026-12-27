@@ -1524,7 +1524,9 @@ export const api = {
   },
 
   getSession: (id: string) =>
-    request<{ session: any; agentTerminal?: boolean }>(`/api/sessions/${id}`),
+    request<{ session: any; agentTerminal?: boolean; podTextLeft?: boolean }>(
+      `/api/sessions/${id}`,
+    ),
 
   createSession: (data: { repoUrl: string; title?: string }) =>
     request<{ session: any }>("/api/sessions", {
@@ -1547,6 +1549,12 @@ export const api = {
     const query = qs.toString();
     return request<{ events: any[] }>(`/api/sessions/${sessionId}/chat${query ? `?${query}` : ""}`);
   },
+
+  /** Its owner deletes what was said in an ended session moved from a machine. */
+  deleteSessionChatText: (id: string) =>
+    request<{ session: any; podTextLeft: boolean }>(`/api/sessions/${id}/chat`, {
+      method: "DELETE",
+    }),
 
   getSessionPrs: (sessionId: string) => request<{ prs: any[] }>(`/api/sessions/${sessionId}/prs`),
 

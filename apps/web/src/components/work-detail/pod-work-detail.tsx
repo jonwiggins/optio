@@ -63,6 +63,7 @@ const SessionTerminal = dynamic(
 );
 import { SessionRecoveryStatus } from "@/components/session-recovery-status";
 import { SessionSkeleton } from "@/components/skeleton";
+import { ChatTextDeleted, DeleteChatTextButton } from "./delete-chat-text";
 import { MotePostStatus } from "./motepost-status";
 import { SessionShareButton } from "@/components/session-share-button";
 import { SessionChat } from "@/components/session-chat";
@@ -77,6 +78,7 @@ export function PodWorkDetail({ id }: { id: string }) {
   const searchParams = useSearchParams();
   const terminalPanes = parsePodTerminals(searchParams);
   const [agentTerminal, setAgentTerminal] = useState(false);
+  const [podTextLeft, setPodTextLeft] = useState(false);
   const [view, setView] = useState<SessionView>("transcript");
   const agentPane = useRef<HTMLDivElement>(null);
   const changeView = (next: SessionView) => {
@@ -108,6 +110,7 @@ export function PodWorkDetail({ id }: { id: string }) {
       ]);
       setSession(sessionRes.session);
       setAgentTerminal(sessionRes.agentTerminal === true);
+      setPodTextLeft(sessionRes.podTextLeft === true);
       if ((sessionRes as any).modelConfig) {
         setModelConfig((sessionRes as any).modelConfig);
         // The session's model, unless one is already picked.
@@ -178,6 +181,13 @@ export function PodWorkDetail({ id }: { id: string }) {
     setEnding(false);
   };
 
+  const handleTextDeleted = (result: { session: any; podTextLeft: boolean }) => {
+    setSession(result.session);
+    setPodTextLeft(result.podTextLeft);
+    // Read from what was said.
+    setMentionedLinks([]);
+  };
+
   const handleCostUpdate = useCallback((cost: number) => {
     setLiveCost(cost);
   }, []);
@@ -223,6 +233,7 @@ export function PodWorkDetail({ id }: { id: string }) {
     onLinks: handleLinks,
     onSendToAgent: handleTerminalSelection,
   };
+  const textDeletedAt: string | undefined = session.movedFrom?.textDeletedAt;
   const isActive = session.state === "active";
   const interactive = isActive && agentTerminal && repoAgent && canChat;
   const repoName = session.repoUrl?.replace("https://github.com/", "") ?? "Unknown";
@@ -520,13 +531,19 @@ export function PodWorkDetail({ id }: { id: string }) {
           )
         ) : (
           <div className="h-full flex flex-col">
-            <div
-              role="status"
-              className="shrink-0 border-b border-border px-4 py-2 text-xs text-text-muted"
-            >
-              Session ended
-              {session.endedAt &&
-                ` · Duration: ${formatDuration(session.createdAt, session.endedAt)}`}
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs text-text-muted">
+              <p role="status" className="min-w-0 flex-1">
+                Session ended
+                {session.endedAt &&
+                  ` · Duration: ${formatDuration(session.createdAt, session.endedAt)}`}
+              </p>
+              {session.movedFrom && !textDeletedAt && owner && canMutate && (
+                <DeleteChatTextButton
+                  sessionId={id}
+                  hostName={session.movedFrom.hostName}
+                  onDeleted={handleTextDeleted}
+                />
+              )}
             </div>
             {session.movedFrom?.state === "failed" && (
               <p
@@ -538,7 +555,17 @@ export function PodWorkDetail({ id }: { id: string }) {
               </p>
             )}
             <div className="flex-1 min-h-0">
-              <SessionChat {...chatProps} readOnly />
+              {textDeletedAt ? (
+                <ChatTextDeleted
+                  sessionId={id}
+                  at={textDeletedAt}
+                  hostName={session.movedFrom.hostName}
+                  podTextLeft={podTextLeft}
+                  onDeleted={owner && canMutate ? handleTextDeleted : undefined}
+                />
+              ) : (
+                <SessionChat {...chatProps} readOnly />
+              )}
             </div>
           </div>
         )}

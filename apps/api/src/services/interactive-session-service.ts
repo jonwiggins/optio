@@ -27,6 +27,7 @@ import {
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
+import { TEXT_DELETED, lockSessionText, textDeleted } from "./session-text-lock.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
@@ -336,11 +337,11 @@ export async function addSessionLinks(sessionId: string, incoming: WorkLink[]) {
   if (!incoming.length) return;
   await db.transaction(async (tx) => {
     const [session] = await tx
-      .select({ links: interactiveSessions.links })
+      .select({ links: interactiveSessions.links, textDeleted: textDeleted() })
       .from(interactiveSessions)
       .where(eq(interactiveSessions.id, sessionId))
       .for("update");
-    if (!session) return;
+    if (!session || session.textDeleted) return;
     const links = mergePodWorkLinks(session.links, incoming);
     if (JSON.stringify(links) === JSON.stringify(session.links)) return;
     await tx
@@ -450,17 +451,20 @@ export interface AppendSessionChatEventInput {
  * retention cap so a long-running session doesn't grow unboundedly.
  */
 export async function appendSessionChatEvent(input: AppendSessionChatEventInput) {
-  const [event] = await db
-    .insert(sessionChatEvents)
-    .values({
-      sessionId: input.sessionId,
-      stream: input.stream ?? "stdout",
-      content: stripNul(input.content),
-      logType: input.logType ?? null,
-      metadata: input.metadata ? sanitizeJson(input.metadata) : null,
-      timestamp: input.timestamp ?? new Date(),
-    })
-    .returning();
+  const [event] = await db.transaction(async (tx) => {
+    if (await lockSessionText(tx, input.sessionId)) throw new Error(TEXT_DELETED);
+    return tx
+      .insert(sessionChatEvents)
+      .values({
+        sessionId: input.sessionId,
+        stream: input.stream ?? "stdout",
+        content: stripNul(input.content),
+        logType: input.logType ?? null,
+        metadata: input.metadata ? sanitizeJson(input.metadata) : null,
+        timestamp: input.timestamp ?? new Date(),
+      })
+      .returning();
+  });
 
   // Remember references independently of chat retention and browser connections.
   const text = `${input.content}\n${JSON.stringify(input.metadata ?? {})}`;

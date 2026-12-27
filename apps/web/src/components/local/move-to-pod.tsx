@@ -82,7 +82,7 @@ function signsInWith(move: LocalSessionMovePreview, agent: string): string {
 export function whatIsCopied(move: LocalSessionMovePreview): string[] {
   const agent = move.agent === "codex" ? "Codex" : "Claude Code";
   return [
-    "The conversation is copied to the pod. The text of up to 1,000 recent messages is also kept in Optio's database, even after the pod is gone. Only token formats Optio recognizes are masked there: any other secret in the chat stays readable.",
+    "The conversation is copied to the pod. The text of up to 1,000 recent messages is also kept in Optio's database, even after the pod is gone. Only token formats Optio recognizes are masked there: any other secret in the chat stays readable. You can delete this text once the pod session has ended.",
     signsInWith(move, agent),
     "Code isn't copied. The agent waits for your next message.",
   ];

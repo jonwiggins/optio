@@ -281,6 +281,8 @@ export class FakeContainerRuntime implements ContainerRuntime {
     this.sessionClosers.delete(handle.id);
     this.containers.delete(handle.id);
     this.killRunsOf(handle.id, "KILL");
+    if (/^[\w.-]+$/.test(handle.id) && !/^\.+$/.test(handle.id))
+      rmSync(join(this.dir, "homes", handle.id), { recursive: true, force: true });
     if (this.persistent) rmSync(this.containerFile(handle.id), { force: true });
   }
 

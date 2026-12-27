@@ -46,6 +46,7 @@ import { logger } from "../logger.js";
 import { errorMessage } from "../utils/log-errors.js";
 import { ControllerError, TeamRefusal } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
+import { lockSessionText, textDeleted } from "./session-text-lock.js";
 import { startedByPerson } from "./turn-origin.js";
 import { childStates, endChild, runEnded, type ChildState } from "./agent-team-children.js";
 import {
@@ -473,6 +474,22 @@ async function lockedTeam(tx: Tx, teamId: string): Promise<Team> {
   const [team] = await tx.select().from(agentTeams).where(eq(agentTeams.id, teamId)).for("update");
   return team;
 }
+/**
+ * Whether the person deleted the chat text of the conversation at the top
+ * (session-text-service.ts). The team keeps no text from then on, not even of
+ * a member that is started again. Ask with the team's row locked: deleting
+ * takes that lock too.
+ */
+async function keepsNoText(tx: Tx, team: Pick<Team, "rootKind" | "rootId">): Promise<boolean> {
+  if (team.rootKind !== "session") return false;
+  const [root] = await tx
+    .select({ deleted: textDeleted() })
+    .from(interactiveSessions)
+    .where(eq(interactiveSessions.id, team.rootId));
+  return !!root?.deleted;
+}
+const TEAM_TEXT_DELETED =
+  "The conversation at the top of this team has ended and its text was deleted, so nothing new can start in it.";
 const reload = async (tx: Tx, id: string): Promise<Member> =>
   (await tx.select().from(agentTeamMembers).where(eq(agentTeamMembers.id, id)))[0];
 
@@ -689,13 +706,13 @@ async function lockTeam(
   renew = true,
 ): Promise<Team> {
   if (caller.member) {
-    const [team] = await tx
-      .select()
-      .from(agentTeams)
-      .where(eq(agentTeams.id, caller.member.teamId))
-      .for("update");
+    const team = await lockedTeam(tx, caller.member.teamId);
+    if (await keepsNoText(tx, team)) throw new ControllerError(409, TEAM_TEXT_DELETED);
     return team;
   }
+  // Before the team's row, the order deleting takes them in.
+  if (caller.kind === "session" && (await lockSessionText(tx, caller.id)))
+    throw new ControllerError(409, TEAM_TEXT_DELETED);
   const open = async () => {
     const [team] = await tx
       .insert(agentTeams)
@@ -1298,13 +1315,12 @@ export async function reportFrom(
       .select()
       .from(agentTeamMembers)
       .where(eq(agentTeamMembers.id, memberId));
-    if (found)
-      await tx.select().from(agentTeams).where(eq(agentTeams.id, found.teamId)).for("update");
+    const team = found && (await lockedTeam(tx, found.teamId));
     const [member] = await tx
       .select()
       .from(agentTeamMembers)
       .where(eq(agentTeamMembers.id, memberId));
-    if (!member || member.endedAt || member.endReason === "done")
+    if (!member || member.endedAt || member.endReason === "done" || (await keepsNoText(tx, team)))
       throw new ControllerError(
         409,
         "Your part in this team has ended, so there is nobody to report to.",
@@ -1364,7 +1380,7 @@ async function finalize(
       .from(agentTeamMembers)
       .where(eq(agentTeamMembers.id, memberId));
     if (!found) return false;
-    await tx.select().from(agentTeams).where(eq(agentTeams.id, found.teamId)).for("update");
+    const silent = await keepsNoText(tx, await lockedTeam(tx, found.teamId));
     const [member] = await tx
       .update(agentTeamMembers)
       .set({
@@ -1374,12 +1390,12 @@ async function finalize(
         // What was a person's all along is theirs again, however it ends.
         approvedAt: sql`CASE WHEN ${agentTeamMembers.takenOn} THEN now()
           WHEN ${status === "released"} THEN ${agentTeamMembers.approvedAt} END`,
-        ...(text ? { result: clip(text) } : {}),
+        ...(text && !silent ? { result: clip(text) } : {}),
       })
       .where(and(eq(agentTeamMembers.id, memberId), openMember))
       .returning();
     if (!member) return false;
-    if (status !== "released" && opts.report !== false)
+    if (status !== "released" && opts.report !== false && !silent)
       await insertReport(
         tx,
         member,
@@ -1455,6 +1471,7 @@ async function settleMember(m: Member, s: ChildState): Promise<void> {
     await finalize(m.id, s.ended, outcome(m, s), { wakes: m.lifetime !== "kept" });
   } else if ((s.blockedOn ?? null) !== m.lastNotice) {
     await db.transaction(async (tx) => {
+      if (await keepsNoText(tx, await lockedTeam(tx, m.teamId))) return;
       const [noted] = await tx
         .update(agentTeamMembers)
         .set({ lastNotice: s.blockedOn ?? null })

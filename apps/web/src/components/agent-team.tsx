@@ -329,9 +329,11 @@ function TeamView({
               )}
             </div>
             <div className="mt-2 space-y-2 pl-[1.125rem]">
-              <p className="line-clamp-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-text-muted">
-                {m.goal}
-              </p>
+              {m.goal && (
+                <p className="line-clamp-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-text-muted">
+                  {m.goal}
+                </p>
+              )}
               {m.result && (
                 <details className="text-xs">
                   <summary className="cursor-pointer text-text">

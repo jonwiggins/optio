@@ -479,6 +479,14 @@ describe("interactive-session-service", () => {
   });
 
   describe("appendSessionChatEvent", () => {
+    beforeEach(() => {
+      // The session's lock, then the insert each case sets up.
+      const none = { from: () => ({ where: () => ({ for: async () => [] }) }) };
+      (db.transaction as any) = vi.fn((run: (tx: unknown) => unknown) =>
+        run({ select: () => none, insert: (table: unknown) => (db.insert as any)(table) }),
+      );
+    });
+
     it("inserts an event with stream/content/logType/metadata", async () => {
       const insertReturning = vi.fn().mockResolvedValue([
         {

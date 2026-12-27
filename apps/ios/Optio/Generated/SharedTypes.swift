@@ -6760,6 +6760,8 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
     public let commit: String?
     /// The agent has been told where it is now.
     public let continued: Bool?
+    /// When its owner deleted Optio's copies of what was said in it.
+    public let textDeletedAt: String?
 
     private enum CodingKeys: String, CodingKey {
         case hostId = "hostId"
@@ -6778,6 +6780,7 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         case unpushedCommits = "unpushedCommits"
         case commit = "commit"
         case continued = "continued"
+        case textDeletedAt = "textDeletedAt"
     }
 
     public init(
@@ -6796,7 +6799,8 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         dirty: Bool? = nil,
         unpushedCommits: Double? = nil,
         commit: String? = nil,
-        continued: Bool? = nil
+        continued: Bool? = nil,
+        textDeletedAt: String? = nil
     ) {
         self.hostId = hostId
         self.hostName = hostName
@@ -6814,6 +6818,7 @@ public struct SessionMovedFrom: Codable, Hashable, Sendable {
         self.unpushedCommits = unpushedCommits
         self.commit = commit
         self.continued = continued
+        self.textDeletedAt = textDeletedAt
     }
 }
 

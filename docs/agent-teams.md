@@ -193,6 +193,11 @@ never counts as your instruction, and the teammate stays within the team's limit
   always asks too. Once you approved it, its runs lead teams of their own after it
   leaves. Without your approval it is switched off at its time limit.
 
+If the conversation at the top was moved from a machine and its owner
+[deletes its chat text](optio-local.md#delete-the-chat-text), the team's goals,
+results and reports are deleted with it, once every member has ended. What the
+members were given and did stays with their own work.
+
 ## Reports
 
 When a member finishes, fails, expires or asks something, the conversation gets a
