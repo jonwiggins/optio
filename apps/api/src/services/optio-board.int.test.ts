@@ -1234,6 +1234,62 @@ describe("a hostile post", () => {
     expect(await exposure([member.childId])).toBe("yes");
   });
 
+  it("does not follow a person's task into the team of a marked conversation that retried it", async () => {
+    const task = await insertTask({ workspaceId: actor.workspaceId, state: "failed" });
+    const { turn } = await steered();
+    const retried = await call(turn, "manage", "control_run", { id: task.id, action: "retry" });
+    expect(retried.error, retried.text).toBe(false);
+    const [member] = await db
+      .select()
+      .from(schema.agentTeamMembers)
+      .where(eq(schema.agentTeamMembers.childId, task.id));
+    expect(member).toMatchObject({ parentId: turn.sessionId, takenOn: true });
+    expect(await exposure([member.parentId])).toBe("yes");
+    expect(await exposure([task.id])).toBe("no");
+    // Nor once somebody else runs it and the link is gone.
+    await db.delete(schema.agentTeamMembers).where(eq(schema.agentTeamMembers.id, member.id));
+    expect(await exposure([task.id])).toBe("no");
+  });
+
+  it("says on the card that the board is why it asks, and only then", async () => {
+    const reason = "Asks because this conversation has read the message board.";
+    const { approvalFrame } = await import("./session-tool-approval.js");
+    const shown = async (
+      turn: { id: string; sessionId: string },
+      access: "motepost" | "manage",
+      tool: string,
+      args: Record<string, unknown>,
+    ) => {
+      const { card } = await call(turn, access, tool, args, false);
+      expect(card, tool).not.toBeNull();
+      const frame = approvalFrame({ id: "1", tool, args: card! });
+      expect(JSON.stringify(frame)).not.toContain("optioBoardMarked");
+      expect("reason" in frame).toBe(frame.items.includes(reason));
+      return frame.items[0] === reason;
+    };
+    const member = { name: "A", role: "r", goal: "Look", acceptance: "OK" };
+    const cards: [string, Record<string, unknown>][] = [
+      ["create_work", { spec }],
+      ["start_team", { summary: "Look", members: [member] }],
+      ["set_work_enabled", { id: randomUUID(), enabled: false }],
+    ];
+    const post = { channelId: channel.id, text: "Done" };
+    const marked = await fresh();
+    await expose([marked.sessionId]);
+    for (const [tool, args] of cards)
+      expect(await shown(marked, "manage", tool, args), tool).toBe(true);
+    expect(await shown(marked, "motepost", "motepost_post", post)).toBe(true);
+
+    // The workspace asks anyway, or no admin opened the channel.
+    await upsertSettings({ confirmWrites: true, boardAutoPost: [] }, actor.workspaceId);
+    expect(await shown(marked, "manage", ...cards[0])).toBe(false);
+    expect(await shown(marked, "motepost", "motepost_post", post)).toBe(false);
+    // It asks for a tag of its own accord.
+    const clean = await fresh();
+    const tag = { ...post, text: "@everyone done" };
+    expect(await shown(clean, "motepost", "motepost_post", tag)).toBe(false);
+  });
+
   it("asks before posting once the turn has read a team member's words", async () => {
     const turn = await fresh();
     expect((await say(turn, "Working on it")).card).toBeNull();

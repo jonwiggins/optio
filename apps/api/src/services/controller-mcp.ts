@@ -1,5 +1,6 @@
 import {
   boardConfigured,
+  conversationExposed,
   expose,
   exposure,
   returnedBoardText,
@@ -11,6 +12,7 @@ import {
   boardAgentCards,
   othersWoken,
   mayPostWithoutAsking,
+  openForPosting,
   postAsOptio,
   untrustedBoard,
 } from "./optio-board.js";
@@ -38,6 +40,7 @@ import { WorkError } from "./work-write-service.js";
 import { logAction } from "./optio-action-service.js";
 import {
   APPROVAL_NOTE,
+  BOARD_MARKED,
   requestSessionApproval,
   sessionFrame,
   SessionApprovalError,
@@ -240,36 +243,45 @@ export function createControllerMcp(
                 approval.always?.(parsed) ||
                 ask;
           if (write && principal.run?.sessionId && mustAsk) {
+            // Said where the workspace would otherwise let it go ahead.
+            const boardMarked = destination
+              ? !!optioBoard &&
+                (await openForPosting(principal.actor, destination.id)) &&
+                (await conversationExposed(principal.run.sessionId))
+              : principal.sessionPolicy?.boardMarked;
             approvalId = await requestSessionApproval(
               principal.run.sessionId,
               principal.run.id,
               name,
-              destination
-                ? {
-                    ...parsed,
-                    agent: principal.motePost?.address,
-                    group: destination.group,
-                    board: destination.board,
-                    channel: destination.channel,
-                    ...(optioBoard
-                      ? {
-                          notifies: await notified(String(parsed.text)),
-                          othersNotified:
-                            (
-                              await othersWoken(
-                                principal.actor,
-                                optioBoard,
-                                destination,
-                                String(parsed.text),
-                                parsed.replyTo,
-                              )
-                            ).join(", ") || undefined,
-                        }
-                      : {}),
-                  }
-                : approval.show
-                  ? await approval.show(parsed)
-                  : { ...parsed, ...(note ? { [APPROVAL_NOTE]: note } : {}) },
+              {
+                ...(destination
+                  ? {
+                      ...parsed,
+                      agent: principal.motePost?.address,
+                      group: destination.group,
+                      board: destination.board,
+                      channel: destination.channel,
+                      ...(optioBoard
+                        ? {
+                            notifies: await notified(String(parsed.text)),
+                            othersNotified:
+                              (
+                                await othersWoken(
+                                  principal.actor,
+                                  optioBoard,
+                                  destination,
+                                  String(parsed.text),
+                                  parsed.replyTo,
+                                )
+                              ).join(", ") || undefined,
+                          }
+                        : {}),
+                    }
+                  : approval.show
+                    ? await approval.show(parsed)
+                    : { ...parsed, ...(note ? { [APPROVAL_NOTE]: note } : {}) }),
+                ...(boardMarked ? { [BOARD_MARKED]: true } : {}),
+              },
             );
           }
           if (write && authorize && !(await authorize(undefined, destination?.id)))

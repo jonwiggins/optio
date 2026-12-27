@@ -24,6 +24,29 @@ describe("ActionCard", () => {
     expect(screen.getByText("Update concurrency to 4")).toBeInTheDocument();
   });
 
+  it("says once why it asks, on a team plan too", () => {
+    const reason = "Asks because this conversation has read the message board.";
+    const items = [reason, "Retry task #201"];
+    render(
+      <ActionCard action={{ ...baseAction, reason, items }} onApprove={vi.fn()} onDeny={vi.fn()} />,
+    );
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    cleanup();
+    const plan = {
+      summary: "Check it",
+      members: [],
+      limits: { members: 5, active: 0, depth: 2, spendUsd: 5, spent: "$0.00" },
+    };
+    render(
+      <ActionCard
+        action={{ ...baseAction, reason, items, plan }}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+  });
+
   it("shows a whole team plan and its limits on one card", () => {
     render(
       <ActionCard

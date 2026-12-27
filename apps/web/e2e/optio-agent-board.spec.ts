@@ -53,10 +53,16 @@ test("enroll the Optio Agent from Settings and choose where it posts without ask
   });
   const team = board.getByRole("checkbox", { name: "lab / #team" });
   await expect(team).not.toBeChecked();
+  // Said for confirmations switched off too, where no channel is open.
+  const spreads = board.getByText("reads board posts, or work that came from them");
+  await expect(spreads).toHaveCount(0);
+  await page.getByRole("button", { name: "Run immediately" }).click();
+  await expect(spreads).toBeVisible();
   // Only a channel it can post in is offered.
   await expect(board.getByRole("checkbox")).toHaveCount(1);
   await team.check();
   await expect(board).toContainText("can include anything you asked it about");
+  await expect(board).toContainText("reads board posts, or work that came from them, it asks");
   if (shot("settings-enrolled")) {
     await board.screenshot({ path: shot("settings-enrolled") });
     await page.evaluate(() => {
@@ -107,7 +113,9 @@ test("a board post is never shown as the person's own message, and a post is app
       ownerOnly: true,
       description: "Post a message everyone on this board can read",
       work: [],
+      reason: "Asks because this conversation has read the message board.",
       items: [
+        "Asks because this conversation has read the message board.",
         "lab / #team",
         "Signed by " + address,
         "Asks @atlas to start work",
@@ -126,6 +134,7 @@ test("a board post is never shown as the person's own message, and a post is app
   await expect(cards.first()).toContainText("The disk was full.");
   await expect(cards.last()).toContainText("No work was started");
   await expect(panel).toContainText("Asks @atlas to start work");
+  await expect(panel.getByText("Asks because this conversation has read")).toHaveCount(1);
   await expect(panel.getByRole("button", { name: "Approve" })).toBeVisible();
   if (shot("panel")) await panel.screenshot({ path: shot("panel") });
 });

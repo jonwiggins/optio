@@ -140,6 +140,7 @@ export function useOptioConnection(
               id: frame.actionId,
               description: frame.description,
               items: frame.items,
+              reason: frame.reason,
               decision: null,
               work: frame.work,
               plan: frame.plan,

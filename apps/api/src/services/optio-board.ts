@@ -204,6 +204,14 @@ export async function othersWoken(
   return [...woken];
 }
 
+/** Has an admin opened this channel for posting without asking? */
+export async function openForPosting(actor: BoardActor, channelId: string): Promise<boolean> {
+  const key = await boardChannelKey(actor, channelId);
+  if (!key) return false;
+  const { getSettings } = await import("./optio-settings-service.js");
+  return (await getSettings(actor.workspaceId)).boardAutoPost.includes(key);
+}
+
 /**
  * May this exact post go out without an approval card? Only in a channel an
  * admin opened for it, in a turn the person started, in a conversation that
@@ -220,10 +228,7 @@ export async function mayPostWithoutAsking(input: {
 }): Promise<boolean> {
   const { actor, access, turnId, channelId, text, replyTo } = input;
   const channel = access.channels.find((c) => c.id === channelId && c.enrolled && c.canPost);
-  const key = channel && (await boardChannelKey(actor, channelId));
-  if (!channel || !key) return false;
-  const { getSettings } = await import("./optio-settings-service.js");
-  if (!(await getSettings(actor.workspaceId)).boardAutoPost.includes(key)) return false;
+  if (!channel || !(await openForPosting(actor, channelId))) return false;
 
   const [turn] = await db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, turnId));
   if (!startedByPerson(turn?.origin) || (await conversationExposed(turn.sessionId))) return false;

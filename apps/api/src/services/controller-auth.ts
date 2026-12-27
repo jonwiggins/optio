@@ -36,6 +36,8 @@ export interface ControllerPrincipal {
    * and for a conversation that has read the message board (board-exposure.ts). */
   sessionPolicy?: {
     confirmWrites: boolean;
+    /** The workspace lets it write without asking; board text it has read is why it asks. */
+    boardMarked?: boolean;
     enabledTools: string[];
     instancePreview?: boolean;
     origin: TurnOrigin;
@@ -202,12 +204,14 @@ async function liveControllerPrincipal(
     const { getSettings } = await import("./optio-settings-service.js");
     if (session.assistant && startedByPerson(turn.origin)) previewOrigin = turn;
     const policy = session.assistant ? await getSettings(workspace) : null;
+    const boardMarked = assistant && (await conversationExposed(session.id));
     sessionPolicy = {
       confirmWrites:
         writesNeedApproval(policy?.confirmWrites ?? true, turn.origin) ||
         // It has read what a team member wrote, which may be what it acts on.
         !!turn.readMemberTextAt ||
-        (assistant && (await conversationExposed(session.id))),
+        boardMarked,
+      boardMarked: boardMarked && policy?.confirmWrites === false,
       origin: turn.origin,
       enabledTools: policy?.enabledTools ?? [],
     };

@@ -1619,7 +1619,11 @@ function OptioAgentSettings() {
         </Field>
       </div>
 
-      <OptioBoardSettings autoPost={boardAutoPost} onAutoPostChange={setBoardAutoPost} />
+      <OptioBoardSettings
+        confirmWrites={confirmWrites}
+        autoPost={boardAutoPost}
+        onAutoPostChange={setBoardAutoPost}
+      />
       <div data-testid="team-limits" className="pt-4 border-t border-border space-y-3">
         <div>
           <h4 className="text-xs font-medium text-text">Agent teams</h4>

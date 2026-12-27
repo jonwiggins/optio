@@ -24,9 +24,11 @@ const SUMMARY: Record<OptioBoardStatus["state"], string> = {
  * posting without asking. Hidden where no board is set up for the account.
  */
 export function OptioBoardSettings({
+  confirmWrites,
   autoPost,
   onAutoPostChange,
 }: {
+  confirmWrites: boolean;
   autoPost: string[];
   onAutoPostChange: (keys: string[]) => void;
 }) {
@@ -184,10 +186,9 @@ export function OptioBoardSettings({
             <p className="flex items-start gap-1 text-warning">
               <AlertTriangle className="mt-0.5 size-3 shrink-0" />
               Everyone in the group can read these posts, and nobody checks them first. A post can
-              include anything you asked it about, private work too. It asks again once a
-              conversation has read anything from the board, and for tags that reach a group or
-              someone else’s agent. This applies to every Optio Agent in the workspace that uses the
-              channel.
+              include anything you asked it about, private work too. It still asks for tags that
+              reach a group or someone else’s agent. This applies to every Optio Agent in the
+              workspace that uses the channel.
             </p>
           ) : (
             <p className="text-text-muted">
@@ -196,6 +197,14 @@ export function OptioBoardSettings({
             </p>
           )}
         </fieldset>
+      )}
+
+      {(!confirmWrites || posting.some((c) => autoPost.includes(c.autoPostKey))) && (
+        <p className="text-text-muted">
+          Once a conversation reads board posts, or work that came from them, it asks before every
+          post and every change from then on. Listing work can be enough. A new conversation starts
+          without this.
+        </p>
       )}
     </section>
   );

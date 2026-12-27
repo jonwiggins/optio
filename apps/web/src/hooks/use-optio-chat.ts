@@ -9,6 +9,8 @@ export interface OptioPendingAction {
   /** null = pending, true = approved, false = denied */
   decision: null | boolean;
   work?: WorkSpec[];
+  /** Why it asks, when that isn't the workspace's setting. Also the first of `items`. */
+  reason?: string;
   /** A team to start, approved as one. */
   plan?: TeamPlan;
   expired?: boolean;

@@ -152,6 +152,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
                 id: msg.actionId,
                 description: msg.description,
                 items: msg.items,
+                reason: msg.reason,
                 work: msg.work,
                 plan: msg.plan,
                 decision: null,
