@@ -45,7 +45,15 @@ import {
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
 import { db } from "../db/client.js";
-import { localTerminalTranscripts, tasks, workDefinitions, workflowRuns } from "../db/schema.js";
+import type { Tx } from "../db/transact.js";
+import {
+  localTerminals,
+  localTerminalTranscripts,
+  tasks,
+  workDefinitions,
+  workflowRuns,
+  workRuns,
+} from "../db/schema.js";
 import { logger } from "../logger.js";
 import { canAccessHost, getHost, isDirAllowed, type LocalHostRow } from "./local-host-service.js";
 import type {
@@ -206,24 +214,37 @@ async function liveTerminal(id: string | null | undefined): Promise<LocalTermina
   return row && isLiveTerminalState(row.state) ? row : null;
 }
 
-/** How long a dispatcher that lost the claim waits for the winner's terminal row. */
-const CLAIM_WAIT_ATTEMPTS = 20;
-const CLAIM_WAIT_MS = 25;
+class ClaimLostError extends Error {}
 
 /**
- * The terminal the dispatcher that won the claim is creating. It stamps the
- * id on the run first and inserts the row right after, so a loser reading in
- * between gives the row a moment to land instead of reporting no terminal.
+ * Makes the terminal the run's, in the transaction that inserts it. Two jobs
+ * are queued for every submitted run (its own and the reconciler's), so this
+ * looks again under the run's row lock: the run may have moved on since its
+ * dispatcher read it, or have a live terminal by now. Whoever comes second
+ * makes none, and one agent starts.
  */
-async function claimedTerminal(id: string | null | undefined): Promise<LocalTerminalRow | null> {
-  if (!id) return null;
-  for (let attempt = 0; ; attempt++) {
-    const row = await getTerminal(id);
-    if (row) return isLiveTerminalState(row.state) ? row : null;
-    if (attempt >= CLAIM_WAIT_ATTEMPTS) return null;
-    await new Promise((resolve) => setTimeout(resolve, CLAIM_WAIT_MS));
-  }
-}
+const claimRun =
+  (run: { id: string; state: string; localTerminalId: string | null }, terminalId: string) =>
+  async (tx: Tx): Promise<void> => {
+    const [now] = await tx
+      .select({ state: workRuns.state, localTerminalId: workRuns.localTerminalId })
+      .from(workRuns)
+      .where(eq(workRuns.id, run.id))
+      .for("update");
+    if (now?.state !== run.state || now.localTerminalId !== run.localTerminalId)
+      throw new ClaimLostError();
+    if (now.localTerminalId) {
+      const [current] = await tx
+        .select({ state: localTerminals.state })
+        .from(localTerminals)
+        .where(eq(localTerminals.id, now.localTerminalId));
+      if (current && isLiveTerminalState(current.state)) throw new ClaimLostError();
+    }
+    await tx
+      .update(workRuns)
+      .set({ localTerminalId: terminalId, updatedAt: new Date() })
+      .where(eq(workRuns.id, run.id));
+  };
 
 /**
  * Spawn (or re-attach to) the local terminal that executes a queued Job run.
@@ -231,8 +252,8 @@ async function claimedTerminal(id: string | null | undefined): Promise<LocalTerm
  * a run whose current terminal is still alive is left alone, so the
  * reconciler's periodic re-enqueue can't fork a second agent.
  *
- * The future terminal id is stamped on the run under CAS *before* the
- * terminal exists, so two concurrent dispatches can't both spawn. The run
+ * The terminal id is stamped on the run in the transaction that makes the
+ * terminal (`claimRun`), so two concurrent dispatches can't both spawn. The run
  * stays `queued` while the terminal is parked (host offline); it moves to
  * `running` as soon as the daemon starts the process (see syncLinkedRun).
  */
@@ -277,27 +298,11 @@ export async function dispatchLocalWorkflowRun(
   }
 
   const terminalId = randomUUID();
-  const claimed = await db
-    .update(workflowRuns)
-    .set({ localTerminalId: terminalId, updatedAt: new Date() })
-    .where(
-      and(
-        eq(workflowRuns.id, run.id),
-        run.localTerminalId
-          ? eq(workflowRuns.localTerminalId, run.localTerminalId)
-          : isNull(workflowRuns.localTerminalId),
-      ),
-    )
-    .returning({ id: workflowRuns.id });
-  if (claimed.length === 0) {
-    log.info("local dispatch lost the claim race — another dispatcher owns this run");
-    const [fresh] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, run.id));
-    return claimedTerminal(fresh?.localTerminalId);
-  }
 
   try {
     const terminal = await createTerminal({
       id: terminalId,
+      onInsert: claimRun(run, terminalId),
       host: resolved.host,
       userId: resolved.host.userId,
       workspaceId: workflow.workspaceId ?? resolved.host.workspaceId,
@@ -324,6 +329,11 @@ export async function dispatchLocalWorkflowRun(
     log.info({ terminalId: terminal.id, hostId: resolved.host.id }, "local job run dispatched");
     return terminal;
   } catch (err) {
+    if (err instanceof ClaimLostError) {
+      log.info("local dispatch lost the claim race — another dispatcher owns this run");
+      const [fresh] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, run.id));
+      return liveTerminal(fresh?.localTerminalId);
+    }
     const message = errorMessage(err);
     log.warn({ err }, "local job run spawn failed");
     await failLocalWorkflowRun(run, workflow, message);
@@ -412,23 +422,6 @@ export async function dispatchLocalTask(
   }
 
   const terminalId = randomUUID();
-  const claimed = await db
-    .update(tasks)
-    .set({ localTerminalId: terminalId, updatedAt: new Date() })
-    .where(
-      and(
-        eq(tasks.id, task.id),
-        task.localTerminalId
-          ? eq(tasks.localTerminalId, task.localTerminalId)
-          : isNull(tasks.localTerminalId),
-      ),
-    )
-    .returning({ id: tasks.id });
-  if (claimed.length === 0) {
-    log.info("local dispatch lost the claim race — another dispatcher owns this task");
-    const fresh = await taskService.getTask(task.id);
-    return claimedTerminal(fresh?.localTerminalId);
-  }
 
   const resumeSessionId =
     opts.resumeSessionId && (resolved.agent === "claude-code" || resolved.agent === "codex")
@@ -450,6 +443,7 @@ export async function dispatchLocalTask(
   try {
     const terminal = await createTerminal({
       id: terminalId,
+      onInsert: claimRun(task, terminalId),
       host: resolved.host,
       userId: resolved.host.userId,
       workspaceId: task.workspaceId ?? resolved.host.workspaceId,
@@ -471,6 +465,10 @@ export async function dispatchLocalTask(
     log.info({ terminalId: terminal.id, hostId: resolved.host.id }, "local task dispatched");
     return terminal;
   } catch (err) {
+    if (err instanceof ClaimLostError) {
+      log.info("local dispatch lost the claim race — another dispatcher owns this task");
+      return liveTerminal((await taskService.getTask(task.id))?.localTerminalId);
+    }
     const message = errorMessage(err);
     log.warn({ err }, "local task spawn failed");
     await failLocalTask(task, message);
@@ -674,7 +672,8 @@ function killedOutcome(terminal: LocalTerminalRow): "finished" | "stopped" | nul
 /**
  * Called after every terminal update. Maps the terminal's state onto the
  * Job run / Repo Task it executes. Safe to call repeatedly; a terminal that
- * is no longer the run's current attempt (a retry replaced it) is ignored.
+ * is no longer the run's current attempt (a retry replaced it, a redo
+ * unlinked it) is ignored.
  */
 export async function syncLinkedRun(terminal: LocalTerminalRow): Promise<void> {
   if (terminal.workflowRunId) await syncWorkflowRun(terminal);
@@ -694,7 +693,7 @@ async function syncWorkflowRun(terminal: LocalTerminalRow): Promise<void> {
   const runId = terminal.workflowRunId!;
   const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
   if (!run) return;
-  if (run.localTerminalId && run.localTerminalId !== terminal.id) return;
+  if (run.localTerminalId !== terminal.id) return;
   const usage = usagePatch(terminal, workflowRuns);
   const state = run.state as WorkflowRunState;
 
@@ -847,7 +846,7 @@ export async function onTaskTranscript(
   if (ids.length === 0) return;
   const task = await taskService.getTask(terminal.taskId);
   if (!task || task.prUrl) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
   const prUrl = await detectLocalTaskPrs(task, terminal, ids);
   if (!prUrl || task.state !== TaskState.RUNNING) return;
   await taskService.tryTransitionTask(
@@ -861,7 +860,7 @@ export async function onTaskTranscript(
 async function syncTask(terminal: LocalTerminalRow): Promise<void> {
   const task = await taskService.getTask(terminal.taskId!);
   if (!task) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
 
   // The agent's own session id doubles as the task's resume handle.
   if (terminal.agentSessionId && task.sessionId !== terminal.agentSessionId) {
@@ -872,8 +871,10 @@ async function syncTask(terminal: LocalTerminalRow): Promise<void> {
     await db.update(tasks).set(usage).where(eq(tasks.id, task.id));
   }
 
+  // Only while the terminal is still the task's: a redo may unlink it meanwhile.
+  const linked = eq(tasks.localTerminalId, terminal.id);
   const step = async (to: TaskState, trigger: string, message?: string): Promise<boolean> =>
-    (await taskService.tryTransitionTask(task.id, to, trigger, message)) != null;
+    (await taskService.tryTransitionTask(task.id, to, trigger, message, undefined, linked)) != null;
   // Reach RUNNING from wherever the task is (the state machine has no
   // shortcut from queued to running / pr_opened).
   const climbToRunning = async (from: TaskState): Promise<boolean> => {

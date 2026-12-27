@@ -6,17 +6,17 @@
  * state through local-run-service.syncLinkedRun.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { TaskState, WorkflowRunState } from "@optio/shared";
 import { db } from "../db/client.js";
-import { tasks, workflowRuns } from "../db/schema.js";
+import { localTerminals, tasks, workflowRuns, workRuns } from "../db/schema.js";
 // No git platform in this tier: a created PR is adopted on its call's word.
 vi.mock("./git-token-service.js", () => ({
   getGitPlatformForRepo: vi.fn().mockRejectedValue(new Error("no token in tests")),
 }));
 
 import * as relay from "./local-relay.js";
-import { registerHost } from "./local-host-service.js";
+import { deleteHost, mergeHosts, registerHost } from "./local-host-service.js";
 import {
   flushParkedTerminals,
   getTerminal,
@@ -28,6 +28,7 @@ import {
   handleTranscript,
   handleUsage,
   killTerminal,
+  startTerminal,
 } from "./local-terminal-service.js";
 import {
   cancelWorkflowRun,
@@ -220,7 +221,11 @@ describe("local job runs", () => {
     const run = await createWorkflowRun(workflow.id);
     const t = (await dispatchLocalWorkflowRun(run, workflow, "hi"))!;
     await handleStarted(host.id, t.id);
+    const seen = await getWorkflowRun(run.id);
     await handleExit(host.id, t.id, 2);
+    // A dispatcher that looked before it ended doesn't start another agent.
+    expect(await dispatchLocalWorkflowRun(seen, workflow, "hi")).toBeNull();
+    expect(daemon.spawns()).toHaveLength(1);
     const failed = await getWorkflowRun(run.id);
     expect(failed.state).toBe(WorkflowRunState.FAILED);
     expect(failed.errorMessage).toContain("exited with code 2");
@@ -546,5 +551,249 @@ describe("workflow_runs ↔ local_terminals bookkeeping", () => {
     await handleLinks(host.id, t1.id, []);
     expect((await getWorkflowRun(run.id)).state).toBe(WorkflowRunState.RUNNING);
     expect((await getWorkflowRun(run.id)).localTerminalId).toBe(t2.id);
+  });
+});
+
+/** Waits until `n` statements of this test's database wait for a lock. */
+const waiting = (n: number) =>
+  vi.waitFor(
+    async () => {
+      const [row] = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+        FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+      expect(row.n).toBe(n);
+    },
+    { timeout: 10_000, interval: 5 },
+  );
+
+describe("two dispatchers of one run", () => {
+  // Every submit queues two jobs for it: its own, and the reconciler's.
+  const kinds = {
+    async task(hostId: string) {
+      const task = await makeLocalTask(hostId);
+      return {
+        dispatch: async () => dispatchLocalTask(await taskService.getTask(task.id)),
+        read: () => taskService.getTask(task.id),
+      };
+    },
+    async job(hostId: string) {
+      const workflow = await makeLocalJob(hostId);
+      const { id } = await createWorkflowRun(workflow.id);
+      return {
+        dispatch: async () => dispatchLocalWorkflowRun(await getWorkflowRun(id), workflow, "hi"),
+        read: () => getWorkflowRun(id),
+      };
+    },
+  };
+
+  it.each(["task", "job"] as const)(
+    "start one agent when the second comes while the first is making its terminal (%s)",
+    async (kind) => {
+      const { host, daemon } = await makeHost();
+      const run = await kinds[kind](host.id);
+      const going = await db.transaction(async (tx) => {
+        // Terminals can be read, not made, until both are past their first look.
+        await tx.execute(sql`LOCK TABLE local_terminals IN SHARE MODE`);
+        const first = run.dispatch();
+        await waiting(1);
+        // Nobody is told of a terminal that doesn't exist yet.
+        expect((await run.read()).localTerminalId).toBeNull();
+        const second = run.dispatch();
+        await waiting(2);
+        return [first, second];
+      });
+      const [a, b] = await Promise.all(going);
+
+      expect(daemon.spawns()).toHaveLength(1);
+      const { localTerminalId } = await run.read();
+      expect([a?.id, b?.id]).toEqual([localTerminalId, localTerminalId]);
+      const terminalId = String(daemon.spawns()[0].terminalId);
+      expect(terminalId).toBe(localTerminalId);
+      await handleStarted(host.id, terminalId);
+      expect((await run.read()).state).toBe("running");
+    },
+  );
+});
+
+describe("a person stops the run while it is being dispatched", () => {
+  /** Runs `act` while a dispatch is inserting the task's terminal, its row locked. */
+  async function duringDispatch<T>(taskId: string, act: () => Promise<T>) {
+    const task = await taskService.getTask(taskId);
+    const [dispatched, acted] = await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE local_terminals IN SHARE MODE`);
+      const first = dispatchLocalTask(task);
+      await waiting(1);
+      const second = act();
+      await waiting(2);
+      return [first, second] as const;
+    });
+    return { terminal: (await dispatched)!, result: await acted };
+  }
+
+  /** The terminal never started, or its daemon was told to stop it after the spawn. */
+  const stopped = (daemon: FakeDaemonSocket, terminalId: string) =>
+    vi.waitFor(async () => {
+      const last = daemon
+        .messages()
+        .filter((m) => m.terminalId === terminalId)
+        .at(-1);
+      if (last) expect(last.type).toBe("kill");
+      else expect((await getTerminal(terminalId))!.state).toBe("error");
+    });
+
+  it("a cancel stops the terminal linked after it read the task", async () => {
+    const { host, daemon } = await makeHost();
+    const task = await makeLocalTask(host.id);
+    const { terminal } = await duringDispatch(task.id, () =>
+      taskService.transitionTask(task.id, TaskState.CANCELLED, "user_cancel"),
+    );
+    await stopped(daemon, terminal.id);
+    expect((await taskService.getTask(task.id)).state).toBe(TaskState.CANCELLED);
+  });
+
+  it("a redo stops the terminal it unlinked, which no longer moves the task", async () => {
+    const { host, daemon } = await makeHost();
+    const task = await makeLocalTask(host.id);
+    const { terminal: old } = await duringDispatch(task.id, () =>
+      taskService.forceRedoTask(task.id),
+    );
+    await stopped(daemon, old.id);
+    await handleExit(host.id, old.id, 143);
+    const redone = await taskService.getTask(task.id);
+    expect(redone).toMatchObject({ state: "queued", localTerminalId: null });
+
+    const next = (await dispatchLocalTask(redone))!;
+    expect(next.id).not.toBe(old.id);
+    await handleStarted(host.id, next.id);
+    expect(await taskService.getTask(task.id)).toMatchObject({
+      state: "running",
+      localTerminalId: next.id,
+    });
+  });
+
+  it("the agent a redo stopped doesn't end the task it left", async () => {
+    const { host, daemon } = await makeHost();
+    const task = await makeLocalTask(host.id);
+    const old = (await dispatchLocalTask(task))!;
+    await handleStarted(host.id, old.id);
+    await handleSession(host.id, old.id, "claude-sess-old");
+    await taskService.forceRedoTask(task.id);
+    await stopped(daemon, old.id);
+    await handleExit(host.id, old.id, 143);
+    expect((await getTerminal(old.id))!.state).toBe("exited");
+    expect(await taskService.getTask(task.id)).toMatchObject({
+      state: "queued",
+      localTerminalId: null,
+      sessionId: null,
+    });
+  });
+
+  it("a terminal unlinked while it reports its start doesn't move the task", async () => {
+    const { host } = await makeHost(false);
+    const task = await makeLocalTask(host.id);
+    await dispatchLocalTask(task);
+    relay.registerDaemon(host.id, null, new FakeDaemonSocket());
+    const both = await db.transaction(async (tx) => {
+      await tx.select().from(workRuns).where(eq(workRuns.id, task.id)).for("update");
+      const redone = taskService.forceRedoTask(task.id);
+      await waiting(1);
+      // Reads the task still linked, then waits behind the redo to move it.
+      const flushed = flushParkedTerminals(host.id);
+      await waiting(2);
+      return [redone, flushed];
+    });
+    await Promise.all(both);
+    expect(await taskService.getTask(task.id)).toMatchObject({
+      state: "queued",
+      localTerminalId: null,
+    });
+  });
+
+  it("a cancelled run doesn't start when its machine comes back", async () => {
+    const { host } = await makeHost(false);
+    const task = await makeLocalTask(host.id);
+    const parked = (await dispatchLocalTask(task))!;
+    await killTerminal(parked);
+    // Whoever read it before the cancel tries to start it after.
+    expect((await startTerminal(parked)).state).toBe("error");
+
+    const daemon = new FakeDaemonSocket();
+    relay.registerDaemon(host.id, null, daemon);
+    await flushParkedTerminals(host.id);
+    expect(daemon.spawns()).toHaveLength(0);
+  });
+
+  it("a kill that saw the terminal waiting stops it once it has started", async () => {
+    const { host } = await makeHost(false);
+    const parked = (await dispatchLocalTask(await makeLocalTask(host.id)))!;
+    const daemon = new FakeDaemonSocket();
+    relay.registerDaemon(host.id, null, daemon);
+    await flushParkedTerminals(host.id);
+    await killTerminal(parked);
+    expect(daemon.messages().map((m) => m.type)).toEqual(["spawn", "kill"]);
+  });
+
+  it("a kill that came before the spawn went out follows it", async () => {
+    const { host } = await makeHost(false);
+    const task = await makeLocalTask(host.id);
+    const parked = (await dispatchLocalTask(task))!;
+    const daemon = new FakeDaemonSocket();
+    relay.registerDaemon(host.id, null, daemon);
+    const flushed = await db.transaction(async (tx) => {
+      // Claimed, and held up in moving the task along: nothing sent yet.
+      await tx.select().from(workRuns).where(eq(workRuns.id, task.id)).for("update");
+      const flushing = flushParkedTerminals(host.id);
+      await waiting(1);
+      expect(daemon.sent).toEqual([]);
+      await db
+        .update(localTerminals)
+        .set({ attentionReason: "killed" })
+        .where(eq(localTerminals.id, parked.id));
+      return [flushing];
+    });
+    await flushed[0];
+    expect(daemon.messages().map((m) => m.type)).toEqual(["spawn", "kill"]);
+  });
+});
+
+describe("a machine unpaired or merged while a run is dispatched to it", () => {
+  it.each(["unpaired", "merged"] as const)("%s: neither fails on the other", async (how) => {
+    const { host, daemon } = await makeHost();
+    const { host: other } = await makeHost();
+    const task = await makeLocalTask(host.id);
+    const [removing, dispatching] = await db.transaction(async (tx) => {
+      // Holds the dispatch at the run's row, the machine's removal behind it.
+      await tx.select().from(workRuns).where(eq(workRuns.id, task.id)).for("update");
+      const dispatching = dispatchLocalTask(task);
+      await waiting(1);
+      const removing = how === "unpaired" ? deleteHost(host.id) : mergeHosts(host.id, other.id);
+      await waiting(2);
+      return [removing, dispatching] as const;
+    });
+    await expect(removing).resolves.toBeTruthy();
+    await dispatching;
+    expect((await taskService.getTask(task.id)).errorMessage).toBeNull();
+    expect(daemon.spawns().length).toBeLessThanOrEqual(1);
+  });
+
+  it.each(["unpaired", "merged"] as const)("%s first: the run says so", async (how) => {
+    const { host, daemon } = await makeHost();
+    const { host: other } = await makeHost();
+    const task = await makeLocalTask(host.id);
+    const [removing, dispatching] = await db.transaction(async (tx) => {
+      // The removal has the machine and waits for the run; the dispatch comes after it.
+      await tx.select().from(workRuns).where(eq(workRuns.id, task.id)).for("update");
+      const removing = how === "unpaired" ? deleteHost(host.id) : mergeHosts(host.id, other.id);
+      await waiting(1);
+      const dispatching = dispatchLocalTask(task);
+      await waiting(2);
+      return [removing, dispatching] as const;
+    });
+    await expect(removing).resolves.toBeTruthy();
+    expect(await dispatching).toBeNull();
+    expect(daemon.spawns()).toHaveLength(0);
+    expect(await taskService.getTask(task.id)).toMatchObject({
+      state: "failed",
+      errorMessage: expect.stringContaining("no longer paired"),
+    });
   });
 });

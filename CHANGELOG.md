@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Task or Job on your own machine could start two agents in the same directory when the server was busy, and a Task could then stay in "provisioning". One agent starts now.
+- Cancelling or redoing a Task on your own machine just as it started could leave its agent running, and a cancelled run could start when an offline machine came back. The agent now stops, and unpairing a machine at that moment no longer fails with a database error.
 - A PR review is posted once when two people, or a person and an agent, submit it together. If GitHub, GitLab or CodeCommit doesn't answer, Optio gives up after a while, looks for the review on the pull request and otherwise asks a person to check, instead of posting it again. Automatic posting tries once more, a minute or more after a server error (5xx), if the review isn't there.
 - Resumed agent runs no longer count earlier turns' cost again. After `--resume`, recent Claude Code reports the cost of the whole conversation, and Optio added that total each time: for Tasks that resumed their agent, PR reviews that continued an earlier run, and older pod chats. Three $0.45 turns were recorded as $2.70 instead of $1.35. A run stopped midway is now counted with the next one that resumes it. Spend already recorded stays as it was.
 - An emoji cut in half by a length limit no longer makes a write fail.

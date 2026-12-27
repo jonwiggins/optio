@@ -807,8 +807,12 @@ async function announceTransition(written: WrittenTransition) {
   // server-side failure (dependency cascade, reconciler) must stop that
   // process too. No-op when the terminal already exited — which is how a
   // local task normally reaches failed in the first place.
-  if ((toState === TaskState.CANCELLED || toState === TaskState.FAILED) && task.localTerminalId) {
-    const terminalId = task.localTerminalId;
+  // The row as updated: a dispatch can have linked one since it was read.
+  if (
+    (toState === TaskState.CANCELLED || toState === TaskState.FAILED) &&
+    updatedTask.localTerminalId
+  ) {
+    const terminalId = updatedTask.localTerminalId;
     import("./local-run-service.js")
       .then(({ killLinkedTerminal }) => killLinkedTerminal(terminalId, `task_${toState}`))
       .catch((err) => logger.warn({ err, taskId: id }, "Failed to kill local terminal for task"));
@@ -880,9 +884,19 @@ export async function tryTransitionTask(
   trigger: string,
   message?: string,
   userId?: string,
+  onlyIf?: SQL,
 ) {
   try {
-    return await transitionTask(id, toState, trigger, message, userId);
+    return await transitionTask(
+      id,
+      toState,
+      trigger,
+      message,
+      userId,
+      undefined,
+      undefined,
+      onlyIf,
+    );
   } catch (err) {
     if (err instanceof StateRaceError || err instanceof InvalidTransitionError) {
       return null;
@@ -992,24 +1006,23 @@ export async function forceRedoTask(id: string) {
   // Redo runs the prompt again: one the run retention removed would run nothing.
   if (isPromptPruned(task)) throw new RunPrunedError(task.state as TaskState);
 
-  // A local task's previous attempt may still be running in its terminal.
-  if (task.localTerminalId) {
-    const terminalId = task.localTerminalId;
-    import("./local-run-service.js")
-      .then(({ killLinkedTerminal }) => killLinkedTerminal(terminalId, "force_redo"))
-      .catch((err) => logger.warn({ err, taskId: id }, "Failed to kill local terminal for redo"));
-  }
-
   // Clear all execution data and reset to queued — a new attempt, its last
   // one's logs gone with it, in one transaction (a log batch of the last
   // attempt either commits before and is deleted, or finds its hold gone
   // and rolls back). The last attempt's agent stops once this commits.
   const fromState = task.state as TaskState;
+  let unlinked: string | null = null;
   const { previous } = await db.transaction(async (tx) => {
     const reset = await runLogService.resetRunAttempt(
       tx,
       { kind: "work-run", id },
       async (fresh) => {
+        // The reset holds the row: this is the terminal the update unlinks.
+        const [linked] = await tx
+          .select({ terminalId: tasks.localTerminalId })
+          .from(tasks)
+          .where(eq(tasks.id, id));
+        unlinked = linked?.terminalId ?? null;
         const redone = await tx
           .update(tasks)
           .set({
@@ -1055,6 +1068,13 @@ export async function forceRedoTask(id: string) {
     return reset;
   });
   runLogService.stopPreviousAttempt(previous);
+  // A local task's previous attempt may still be running in its terminal.
+  if (unlinked) {
+    const terminalId = unlinked;
+    import("./local-run-service.js")
+      .then(({ killLinkedTerminal }) => killLinkedTerminal(terminalId, "force_redo"))
+      .catch((err) => logger.warn({ err, taskId: id }, "Failed to kill local terminal for redo"));
+  }
 
   await publishEvent({
     type: "task:state_changed",
