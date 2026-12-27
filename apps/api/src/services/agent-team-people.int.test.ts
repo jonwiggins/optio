@@ -885,7 +885,7 @@ describe("a review that was there before an agent asked for another", () => {
       .returning();
     const read = async () =>
       (await db.select().from(prReviews).where(eq(prReviews.id, review.id)))[0];
-    return { ...w, repo, review, read, call: await connect(w.agentP) };
+    return { ...w, w, repo, review, read, call: await connect(w.agentP) };
   }
 
   it("goes on being reviewed by the repo, and can't be scheduled or changed", async () => {
@@ -919,6 +919,57 @@ describe("a review that was there before an agent asked for another", () => {
       });
       expect("run" in swept && (await runBudgetHold("review", swept.run!.id)), how).toBeNull();
     }
+  });
+
+  it("is sent as the person left it, or tells them it was sent, when an agent submits meanwhile", async () => {
+    const { repo, call, agent, w } = await reviewed();
+    const prUrl = `${repo.repoUrl}/pull/7`;
+    const act = await person(w);
+    const sent: string[] = [];
+    vi.spyOn(gitTokens, "getGitPlatformForRepo").mockResolvedValue({
+      ...platform,
+      platform: {
+        ...platform.platform,
+        submitReview: async (_ri: unknown, _n: number, review: { body: string }) => {
+          await new Promise((r) => setTimeout(r, 15));
+          sent.push(review.body);
+          return { url: "https://example.test/review" };
+        },
+      },
+    } as never);
+    const tally = { refused: 0, sent: 0 };
+    expect((await call("create_review", { prUrl })).error).toBeNull();
+    const [m] = await membersOf(agent.id);
+    const id = m.runId!;
+    for (let round = 0; round < 27; round++) {
+      sent.length = 0;
+      await db
+        .update(prReviews)
+        .set({ state: "ready", summary: "Agent's" })
+        .where(eq(prReviews.id, id));
+      await db
+        .update(agentTeamMembers)
+        .set({ personEditedAt: null })
+        .where(eq(agentTeamMembers.runId, id));
+      const [submitted, edited] = await Promise.all([
+        call("control_review", { id, action: "submit" }),
+        new Promise((r) => setTimeout(r, (round % 9) * 4)).then(() =>
+          act("PATCH", `/api/pr-reviews/${id}`, { summary: "The person's" }),
+        ),
+      ]);
+      const [now] = await db.select().from(prReviews).where(eq(prReviews.id, id));
+      const at = `round ${round}: ${submitted.error}`;
+      if (edited.status === 200) {
+        expect(submitted.error, at).toMatch(/person/);
+        expect([now.summary, now.state, sent], at).toEqual(["The person's", "ready", []]);
+        tally.refused++;
+      } else {
+        expect([now.state, sent], at).toEqual(["submitted", ["Agent's"]]);
+        tally.sent++;
+      }
+    }
+    expect(tally.refused).toBeGreaterThan(2);
+    expect(tally.sent).toBeGreaterThan(2);
   });
 
   it("is asked for as before with a person's API key", async () => {

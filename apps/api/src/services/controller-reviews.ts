@@ -9,7 +9,7 @@ import {
 import { reviewControllerGrant, type ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireReviewWorkspace, tenant } from "./controller-access.js";
 import { getControllerWork, pausing } from "./controller-service.js";
-import { isAPersons, startMembers } from "./agent-teams.js";
+import { isAPersons, startMembers, unlessTouched } from "./agent-teams.js";
 import { runAsPerson } from "./agent-team-person.js";
 import { actsAlone, mayChange, mayEnd, mayRun } from "./agent-team-reach.js";
 import { db } from "../db/client.js";
@@ -151,7 +151,11 @@ export async function controlControllerReview(
   if (action === "submit") {
     if (!["ready", "stale"].includes(row.state))
       throw new ControllerError(409, `Cannot submit review in ${row.state} state`);
-    const result = await reviews.submitReview(id, p.actor.userId ?? undefined);
+    const result = await reviews.submitReview(
+      id,
+      p.actor.userId ?? undefined,
+      (await actsAlone(p)) ? unlessTouched(id) : undefined,
+    );
     return { id, state: result.review.state, reviewUrl: result.reviewUrl };
   }
   if (action === "cancel") await reviews.setControlIntent(id, action);
