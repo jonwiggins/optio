@@ -113,7 +113,7 @@ function startLoopback(
         const code = url.searchParams.get("code");
         const state = url.searchParams.get("state");
 
-        res.writeHead(200, { "Content-Type": "text/html" });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(SUCCESS_HTML);
         srv.close();
 
