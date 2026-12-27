@@ -49,8 +49,8 @@ export class StateRaceError extends Error {
   }
 }
 
-/** Caller-supplied task metadata without the system's own keys. */
-function withoutSystemKeys(
+/** Caller-supplied task metadata without the system's own keys: the run retention's and the worker's (resume-data.ts). */
+function withoutRetentionMarker(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
   if (!metadata) return metadata;
@@ -94,9 +94,8 @@ export async function createTask(
       ticketSource: input.ticketSource,
       ticketExternalId: input.ticketExternalId,
       // `retention` is the run retention's own marker (services/pruned-run.ts):
-      // never taken from a caller, who could otherwise lock their own task;
-      // `resume` is the worker's (services/resume-data.ts).
-      metadata: withoutSystemKeys(input.metadata),
+      // never taken from a caller, who could otherwise lock their own task.
+      metadata: withoutRetentionMarker(input.metadata),
       maxRetries: input.maxRetries ?? 3,
       priority: input.priority ?? 100,
       createdBy: input.createdBy ?? undefined,
