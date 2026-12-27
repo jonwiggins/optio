@@ -191,8 +191,9 @@ export async function recordRunStarted(hold: AttachmentHold, agent: RunAgent): P
       consumedBytes: 0,
       attachLeaseUntil: leaseUntil(),
       ...(hold.ref.kind === "work-run" ? { provisioningRetries: 0 } : {}),
-      // A new attempt: no attach job has failed it yet.
-      [book.key]: sql`COALESCE(${book.column}, '{}'::jsonb) - 'attachFailures'`,
+      // A new attempt: no attach job has failed it yet, and its agent has
+      // the message it was resumed with (resume-data.ts).
+      [book.key]: sql`COALESCE(${book.column}, '{}'::jsonb) - 'attachFailures' - 'resume'`,
     } as Record<string, unknown>)
     .where(and(eq(t.id, hold.ref.id), eq(t.attachedBy, hold.token)))
     .returning({ id: t.id });

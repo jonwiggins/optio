@@ -2,7 +2,7 @@ import { actorOf, canChange } from "../services/ownership.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
 import { TaskState } from "@optio/shared";
@@ -94,7 +94,7 @@ export async function bulkRoutes(rawApp: FastifyInstance) {
         operationId: "bulkCancelActiveTasks",
         summary: "Cancel every active task in the workspace",
         description:
-          "Transition every running or queued task to the `cancelled` state. " +
+          "Transition every running, starting or queued task to the `cancelled` state. " +
           "Tasks that can't transition are skipped. Requires `member` role.",
         tags: ["Tasks"],
         response: {
@@ -104,7 +104,7 @@ export async function bulkRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const workspaceId = req.user?.workspaceId;
-      const runningConds = [eq(tasks.state, "running")];
+      const runningConds = [inArray(tasks.state, ["running", "provisioning"])];
       const queuedConds = [eq(tasks.state, "queued")];
       if (workspaceId) {
         runningConds.push(eq(tasks.workspaceId, workspaceId));

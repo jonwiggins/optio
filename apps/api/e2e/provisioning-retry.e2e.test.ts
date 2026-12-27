@@ -447,3 +447,82 @@ it.each(kinds)(
   },
   120_000,
 );
+
+const podIs = (state: string) =>
+  waitFor(async () => (await sql`SELECT 1 FROM agent_pods WHERE state::text = ${state}`)[0], {
+    label: `a pod that is ${state}`,
+  });
+
+/** A cancel while a run's pod comes up: the run ends there, whether the pod comes or not. */
+it.each(
+  kinds.flatMap((k) => [
+    { ...k, pod: "comes up", env: {} },
+    { ...k, pod: "fails", env: NO_PODS },
+  ]),
+)(
+  "cancels a $kind run whose pod is being made, then $pod",
+  async ({ start, cancel, cancelled, env }) => {
+    await othersWait();
+    await restart({ ...env, OPTIO_FAKE_CREATE_DELAY_MS: "6000" });
+    await othersWait();
+    const id = await start();
+    await startsReachAny(id, 1);
+    await podIs("provisioning");
+    await cancel(id);
+    expect(await read(id)).toMatchObject({ starts: 1, state: cancelled });
+
+    await podIs(env === NO_PODS ? "error" : "ready");
+    await settle();
+    expect(await read(id)).toMatchObject({ starts: 1, state: cancelled, retries: 0 });
+    if (env !== NO_PODS)
+      expect((await sql`SELECT active_count FROM agent_pods`)[0].active_count).toBe(0);
+    // No agent was ever started for it.
+    const [run] = await sql`SELECT exec_state, exec_pid FROM tasks WHERE id = ${id}`;
+    expect(run).toEqual({ exec_state: null, exec_pid: null });
+  },
+  60_000,
+);
+
+it("cancels a task whose pod is being made with every other active one", async () => {
+  await restart({ OPTIO_FAKE_CREATE_DELAY_MS: "6000" });
+  const id = await task();
+  await startsReach(id, 1, "provisioning");
+  const { cancelled, total } = await post("/api/tasks/bulk/cancel-active");
+  expect(cancelled).toBe(total);
+  expect((await read(id)).state).toBe("cancelled");
+});
+
+it("gives a resumed task its message once, however often its pod fails to start", async () => {
+  const cost = async (id: string) =>
+    Number((await sql`SELECT cost_usd FROM tasks WHERE id = ${id}`)[0].cost_usd);
+  const wake = (id: string) =>
+    reconcile.add("reconcile", { ref: { kind: "repo", id }, reason: "test" });
+  await othersWait();
+  await restart({});
+  await othersWait();
+  const id = await task();
+  await startsReach(id, 1, "needs_attention");
+  expect(await cost(id)).toBeCloseTo(0.0123);
+
+  // The agent that gets the message costs 0.5, one that doesn't 0.0123.
+  await restart(NO_PODS);
+  await post(`/api/tasks/${id}/resume`, { prompt: "[[mock:cost:0.5]] Address the review" });
+  await startsReach(id, 2, "queued");
+  // Whoever starts it again: the reconciler, or a person who asks for it now.
+  await waitIsOver(id);
+  await wake(id);
+  await startsReach(id, 3, "queued");
+  await post(`/api/tasks/${id}/run-now`);
+  await startsReach(id, 4, "queued");
+  await restart({});
+  await othersWait();
+  await waitIsOver(id);
+  await wake(id);
+  await startsReach(id, 5, "needs_attention");
+  expect(await cost(id)).toBeCloseTo(0.5123);
+
+  // It has had its message: the next start is without it.
+  await post(`/api/tasks/${id}/retry`);
+  await startsReach(id, 6, "needs_attention");
+  expect(await cost(id)).toBeCloseTo(0.5246);
+}, 120_000);

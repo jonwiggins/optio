@@ -1,5 +1,6 @@
 import { errorMessage } from "../utils/log-errors.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
+import { withoutResumeData } from "./resume-data.js";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
 import {
@@ -48,12 +49,12 @@ export class StateRaceError extends Error {
   }
 }
 
-/** Caller-supplied task metadata without the run retention's `retention` key. */
-function withoutRetentionMarker(
+/** Caller-supplied task metadata without the system's own keys. */
+function withoutSystemKeys(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  if (!metadata || !Object.hasOwn(metadata, "retention")) return metadata;
-  const { retention: _retention, ...rest } = metadata;
+  if (!metadata) return metadata;
+  const { retention: _retention, resume: _resume, ...rest } = metadata;
   return rest;
 }
 
@@ -93,8 +94,9 @@ export async function createTask(
       ticketSource: input.ticketSource,
       ticketExternalId: input.ticketExternalId,
       // `retention` is the run retention's own marker (services/pruned-run.ts):
-      // never taken from a caller, who could otherwise lock their own task.
-      metadata: withoutRetentionMarker(input.metadata),
+      // never taken from a caller, who could otherwise lock their own task;
+      // `resume` is the worker's (services/resume-data.ts).
+      metadata: withoutSystemKeys(input.metadata),
       maxRetries: input.maxRetries ?? 3,
       priority: input.priority ?? 100,
       createdBy: input.createdBy ?? undefined,
@@ -1016,6 +1018,7 @@ export async function forceRedoTask(id: string) {
             errorMessage: null,
             startedAt: null,
             completedAt: null,
+            metadata: withoutResumeData,
             ...FRESH_PROVISIONING,
             ...fresh,
             updatedAt: new Date(),

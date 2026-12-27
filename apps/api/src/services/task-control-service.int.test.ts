@@ -24,6 +24,15 @@ it("starts a waiting task with the job that waits, which may carry a resume's pr
   expect((await jobsNow(task.id)).map((j) => j.data)).toEqual([data]);
 });
 
+it("keeps a resume's message when Run now takes the place of its job, and drops it on Redo", async () => {
+  const task = await insertTask({ state: "queued", metadata: { keep: 1 } });
+  await taskQueue.add("process-task", { taskId: task.id, resumePrompt: "Fix CI" });
+  const metadata = (await controlTask(task.id, "run-now"))?.metadata;
+  expect(metadata).toEqual({ keep: 1, resume: { resumePrompt: "Fix CI" } });
+  expect((await jobsNow(task.id)).map((j) => j.data)).toEqual([{ taskId: task.id }]);
+  expect((await controlTask(task.id, "redo"))?.metadata).toEqual({ keep: 1 });
+});
+
 it("starts a waiting task whose job the queue lost", async () => {
   const task = await waiting();
   await controlTask(task.id, "retry");

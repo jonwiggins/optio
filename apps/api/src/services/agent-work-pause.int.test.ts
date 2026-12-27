@@ -300,6 +300,7 @@ describe("pausing agent work", () => {
       for (const ws of [admin.ws.id, other.id]) {
         const queued = await insertTask({ workspaceId: ws, state: "queued" });
         const running = await insertTask({ workspaceId: ws, state: "running" });
+        const starting = await insertTask({ workspaceId: ws, state: "provisioning" });
         const done = await insertTask({ workspaceId: ws, state: "completed" });
         const wf = await insertWorkflow({ workspaceId: ws });
         const run = await insertWorkflowRun(wf.id, { state: "running" });
@@ -307,7 +308,7 @@ describe("pausing agent work", () => {
         const idleAgent = await insertAgent(ws, "idle");
         const review = await insertReviewRun(ws, "queued");
         const session = await insertSessionWithChatEvents(0, { workspaceId: ws });
-        rows.push({ queued, running, done, run, agent, idleAgent, review, session });
+        rows.push({ queued, running, starting, done, run, agent, idleAgent, review, session });
       }
 
       const res = await app.inject({
@@ -322,7 +323,7 @@ describe("pausing agent work", () => {
         stopped: true,
         reason: "An agent is misbehaving",
       });
-      expect(body.cancelled.tasks).toBeGreaterThanOrEqual(4);
+      expect(body.cancelled.tasks).toBeGreaterThanOrEqual(6);
       expect(body.cancelled.jobRuns).toBeGreaterThanOrEqual(2);
       expect(body.cancelled.reviews).toBeGreaterThanOrEqual(2);
       expect(body.cancelled.agents).toBeGreaterThanOrEqual(2);
@@ -333,6 +334,7 @@ describe("pausing agent work", () => {
           (await db.select({ s: tasks.state }).from(tasks).where(eq(tasks.id, id)))[0].s;
         expect(await state(r.queued.id)).toBe("cancelled");
         expect(await state(r.running.id)).toBe("cancelled");
+        expect(await state(r.starting.id)).toBe("cancelled");
         expect(await state(r.done.id)).toBe("completed");
         const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, r.run.id));
         expect(run.state).toBe("failed");
