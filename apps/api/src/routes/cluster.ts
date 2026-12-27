@@ -1,3 +1,4 @@
+import { errorText } from "../utils/log-errors.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -361,7 +362,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
           },
         });
       } catch (err) {
-        reply.status(500).send({ error: String(err) });
+        reply.status(500).send({ error: errorText(err) });
       }
     },
   );
@@ -412,7 +413,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
         );
         reply.send({ pods: podStatuses });
       } catch (err) {
-        reply.status(500).send({ error: String(err) });
+        reply.status(500).send({ error: errorText(err) });
       }
     },
   );
@@ -585,7 +586,7 @@ export async function clusterRoutes(rawApp: FastifyInstance) {
         const info = await getVersionInfo();
         reply.send(info);
       } catch (err) {
-        reply.status(500).send({ error: String(err) });
+        reply.status(500).send({ error: errorText(err) });
       }
     },
   );

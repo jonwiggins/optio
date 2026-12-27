@@ -50,12 +50,17 @@ it("listens on every interface, not only loopback: the metrics Service reaches t
   await initTelemetry();
   const addresses = localAddresses();
   for (const address of addresses) {
-    await vi.waitFor(async () => {
-      const response = await fetch(`http://${address}:${port}/metrics`);
-      expect(response.status, address).toBe(200);
-    });
+    // A connection to one of this machine's own non-loopback addresses can take
+    // seconds on a Mac (0.4 to 20 s measured), so allow more than waitFor's 1 s.
+    await vi.waitFor(
+      async () => {
+        const response = await fetch(`http://${address}:${port}/metrics`);
+        expect(response.status, address).toBe(200);
+      },
+      { timeout: 45_000 },
+    );
   }
-});
+}, 120_000);
 
 it("binds the unspecified address, whatever interfaces this machine has", async () => {
   const port = await freePort();

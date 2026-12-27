@@ -2,6 +2,7 @@
  * Housekeeping also removes expired dead letters. Starting the worker enables
  * durable queueing instead of immediate delivery in this process.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { Queue, Worker } from "bullmq";
 import { parseIntEnv } from "@optio/shared";
 import { logger } from "../logger.js";
@@ -44,7 +45,7 @@ export function startNotifyWorker(): NotifyWorkers {
     { ...bullmqOpts, concurrency: 5 },
   );
   delivery.on("failed", (job, err) => {
-    logger.debug({ id: job?.data?.id, err: err.message }, "notify: delivery to be retried");
+    logger.debug({ id: job?.data?.id, err: errorMessage(err) }, "notify: delivery to be retried");
   });
 
   const housekeepingQueue = new Queue(NOTIFY_HOUSEKEEPING_QUEUE, { ...bullmqOpts });

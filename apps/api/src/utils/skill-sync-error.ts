@@ -1,3 +1,4 @@
+import { errorMessage } from "./log-errors.js";
 /** Git failures can echo credentials from the command's source URL. */
 export function redactSkillSource(text: string): string {
   return text
@@ -9,11 +10,7 @@ export function formatSkillSyncError(error: unknown, stage: string, sourceUrl: s
   const err = error as { stderr?: unknown; killed?: boolean; code?: unknown } | null;
   // Prefer stderr to Node's message, which includes the whole command and URL.
   let detail =
-    typeof err?.stderr === "string" && err.stderr.trim()
-      ? err.stderr.trim()
-      : error instanceof Error
-        ? error.message
-        : String(error);
+    typeof err?.stderr === "string" && err.stderr.trim() ? err.stderr.trim() : errorMessage(error);
   // Also remove individual credential values if git prints them separately.
   try {
     const url = new URL(sourceUrl);

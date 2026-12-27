@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { groupAuthority, replaceProviderGroups } from "./identity-groups.js";
 import type { SignInAccessSettings } from "@optio/shared";
 import { envConfig } from "./sign-in-env.js";
@@ -378,7 +379,7 @@ export async function saveSignInConfig(
     try {
       await resolveSamlIdp(settings as SamlSettings, { fresh: true });
     } catch (err) {
-      throw new SignInConfigError(err instanceof Error ? err.message : String(err));
+      throw new SignInConfigError(errorMessage(err));
     }
   }
 
@@ -1211,7 +1212,7 @@ export async function testSignInProvider(
     try {
       return { ok: true, saml: await describeSamlIdp(parsed.data) };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, error: errorMessage(err) };
     }
   }
   if (provider !== "oidc" && provider !== "gitea")

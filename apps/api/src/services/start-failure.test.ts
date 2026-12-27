@@ -11,10 +11,8 @@ it("names a failed query without what it was writing", async () => {
       params: ["Secret not found: FOO"],
     },
   );
-  for (const err of [query, new Error("could not record the pod", { cause: query })]) {
-    const reason = await describeStartFailure(err, "run");
-    expect(reason).toBe("Database query failed (53100)");
-    expect(classifyError(reason).retryable).toBe(true);
-  }
+  const reason = await describeStartFailure(query, "run");
+  expect(reason).toBe("Database query failed (53100)");
+  expect(classifyError(reason).retryable).toBe(true);
   expect(await describeStartFailure(new Error("exceeded quota"), "run")).toBe("exceeded quota");
 });

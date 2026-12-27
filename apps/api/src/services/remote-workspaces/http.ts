@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { remoteWorkspacesEnabled } from "../remote-workspace-policy.js";
 /**
  * The HTTP calls the providers' REST clients make: through the outbound
@@ -73,7 +74,7 @@ export function providerHttp(
         tls,
       });
     } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
+      const why = errorMessage(err);
       throw new RemoteWorkspaceError(`Couldn't reach ${provider} at ${hostOf(url)}: ${why}`, 502);
     }
   };

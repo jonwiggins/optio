@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -113,7 +114,7 @@ function describeIssueSourceError(
       message: `${label} returned 404 — the repo may be private to a different account, renamed, or deleted.`,
     };
   }
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = errorMessage(err);
   // Upstream bodies are multi-line JSON; keep the first line so it fits a banner.
   const firstLine = raw.split(/\r?\n/)[0].trim();
   return { status, message: firstLine || `${label} request failed` };

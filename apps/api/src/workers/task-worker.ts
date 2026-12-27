@@ -1,3 +1,4 @@
+import { errorText } from "../utils/log-errors.js";
 import { observeSubagents } from "../utils/subagent-observer.js";
 import { workTraceability } from "../services/work-traceability.js";
 import { piCommand } from "../utils/pi-command.js";
@@ -985,7 +986,7 @@ export function startTaskWorker() {
       } catch (err) {
         // State race errors mean another worker claimed the task — not a real failure
         if (err instanceof taskService.StateRaceError) {
-          log.info({ err: String(err) }, "Lost state race, skipping");
+          log.info({ err: errorText(err) }, "Lost state race, skipping");
           return;
         }
         // Once its agent streams, an error is this instance's trouble, not
@@ -1018,12 +1019,13 @@ export function startTaskWorker() {
               // task picks again, and spends no retry.
               if (err instanceof podPool.OtherPodNotReadyError) {
                 const again = requeueSoon();
-                log.info({ reason: err.message }, "Another run's pod isn't ready, picking again");
+                const reason = await describeStartFailure(err, taskId);
+                log.info({ reason }, "Another run's pod isn't ready, picking again");
                 await taskService.transitionTask(
                   taskId,
                   TaskState.QUEUED,
                   "pod_not_ready",
-                  await describeStartFailure(err, taskId),
+                  reason,
                   undefined,
                   again.fields,
                   undefined,
@@ -1707,7 +1709,7 @@ async function attachTask(job: { id?: string; data: unknown }): Promise<void> {
     });
   } catch (err) {
     if (err instanceof taskService.StateRaceError) {
-      log.info({ err: String(err) }, "Lost state race while attached, skipping");
+      log.info({ err: errorText(err) }, "Lost state race while attached, skipping");
       return;
     }
     log.error({ err }, "Attach failed; the run stays for the next attach");

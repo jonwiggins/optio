@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { auditEvent } from "./audit.js";
 import { and, eq } from "drizzle-orm";
 import {
@@ -176,7 +177,7 @@ export async function mergeControllerPr(
     record("pr.merge", true);
     return merged;
   } catch (err) {
-    record("pr.merge", false, err instanceof Error ? err.message : String(err));
+    record("pr.merge", false, errorMessage(err));
     throw err;
   }
 }

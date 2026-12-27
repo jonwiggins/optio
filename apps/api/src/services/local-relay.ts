@@ -41,6 +41,7 @@
  * Without `enableLocalCluster()` (in-process tests) this is the
  * single-instance relay: no leases, no bus.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -1014,8 +1015,7 @@ function handleHostIn(conn: DaemonConn, m: BusMessage): void {
       }
       void task(hostId, args).then(
         (result) => localBus.reply(m, {}, Buffer.from(JSON.stringify(result ?? null), "utf-8")),
-        (err: unknown) =>
-          localBus.reply(m, { err: err instanceof Error ? err.message : String(err) }),
+        (err: unknown) => localBus.reply(m, { err: errorMessage(err) }),
       );
       return;
     }

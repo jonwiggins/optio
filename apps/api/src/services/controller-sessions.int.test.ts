@@ -1,7 +1,7 @@
 import { ALL_CONTROLLER_TOOL_NAMES } from "@optio/shared";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { db } from "../db/client.js";
@@ -45,6 +45,7 @@ import {
 } from "./controller-auth.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
 import { sendToHost } from "./local-relay.js";
+import * as localTerminalService from "./local-terminal-service.js";
 
 vi.hoisted(() => {
   process.env.OPTIO_RUNTIME = "fake";
@@ -566,6 +567,12 @@ describe("Controller session pagination and controls", () => {
       await expect(
         controlControllerSession({ ...s.p, access: "read" }, terminal.id, "resume"),
       ).rejects.toMatchObject({ status: 403 });
+      // A failed query is named, never quoted.
+      const failed = await db.execute(sql`select ${"a-value\u0000"}::text`).catch((e: Error) => e);
+      vi.spyOn(localTerminalService, "resumeTerminal").mockRejectedValueOnce(failed);
+      await expect(controlControllerSession(s.p, terminal.id, "resume")).rejects.toThrow(
+        /^Database query failed \(22021\)$/,
+      );
       const first = await controlControllerSession(s.p, terminal.id, "resume");
       expect(first).toMatchObject({ accepted: true, reused: false });
       const resumedId = (first as { resumedId: string }).resumedId;
