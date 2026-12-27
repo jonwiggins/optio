@@ -138,7 +138,12 @@ import { activityFlusher } from "../services/activity-flush.js";
 import { watchRunQuietWork } from "../services/run-progress.js";
 import { stallLimits } from "../services/stall-settings.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
-import { clearResumeData, resumeDataOf, storeResumeData } from "../services/resume-data.js";
+import {
+  clearResumeData,
+  queuedStart,
+  readResumeData,
+  storeResumeData,
+} from "../services/resume-data.js";
 
 const bullmqOpts = getBullMQOptions();
 
@@ -187,6 +192,7 @@ export function startTaskWorker() {
       try {
         // Verify task is in queued state before proceeding
         // (BullMQ may retry stale jobs from a previous failed attempt)
+        const start = await queuedStart(taskId);
         const currentTask = await taskService.getTask(taskId);
         if (!currentTask || currentTask.state !== "queued") {
           log.info({ state: currentTask?.state }, "Skipping — task is not in queued state");
@@ -210,7 +216,7 @@ export function startTaskWorker() {
 
         // From here on the row has what a resume brought, for whichever job
         // starts the task; this one queues it again without.
-        jobData = await storeResumeData({ ...job.data, taskId });
+        jobData = await storeResumeData({ ...job.data, taskId }, start);
 
         // Another job for a task whose provisioning just failed: it waits too.
         const waitMs = provisioningWaitMs(currentTask);
@@ -285,8 +291,7 @@ export function startTaskWorker() {
         // resumePrompt / resumeSessionId the pod path uses.
         if (currentTask.runTarget === "local") {
           const { dispatchLocalTask } = await import("../services/local-run-service.js");
-          const { metadata } = (await taskService.getTask(taskId)) ?? currentTask;
-          const terminal = await dispatchLocalTask(currentTask, resumeDataOf({ metadata }));
+          const terminal = await dispatchLocalTask(currentTask, await readResumeData(taskId));
           if (terminal) await clearResumeData(taskId);
           log.info(
             { terminalId: terminal?.id ?? null, terminalState: terminal?.state ?? null },
@@ -403,7 +408,7 @@ export function startTaskWorker() {
         const task = await taskService.getTask(taskId);
         if (!task) throw new Error(`Task not found: ${taskId}`);
         const { resumeSessionId, resumePrompt, restartFromBranch, reuseWorktree } =
-          resumeDataOf(task);
+          await readResumeData(taskId);
 
         // Recovery, retry and redo may enqueue just the task ID. A review
         // must never fall through to the repo's coding or planning prompt.
@@ -868,6 +873,8 @@ export function startTaskWorker() {
               "Existing PR found — skipping agent, transitioning to pr_opened",
             );
             await taskService.updateTaskPr(taskId, existingPr.url);
+            // No agent starts: a message must not turn up with a later one.
+            await clearResumeData(taskId);
             await repoPool.updateWorktreeState(taskId, "preserved");
             await taskService.transitionTask(taskId, TaskState.RUNNING, "worktree_created");
             await taskService.transitionTask(

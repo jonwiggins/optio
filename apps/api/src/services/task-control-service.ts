@@ -3,7 +3,7 @@ import { TaskState } from "@optio/shared";
 import { and, eq, gt } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { FRESH_PROVISIONING } from "./provisioning-retry.js";
-import { storeResumeData } from "./resume-data.js";
+import { queuedStart, storeResumeData } from "./resume-data.js";
 import { tasks } from "../db/schema.js";
 import { RunPrunedError, isPromptPruned } from "./pruned-run.js";
 import * as taskService from "./task-service.js";
@@ -45,11 +45,12 @@ export async function controlTask(
   if (action === "run-now" && task.state !== "queued")
     throw new TaskControlError("Task is not in queued state");
   if (action === "redo" || action === "run-now") {
+    const start = await queuedStart(id);
     const pending = await taskQueue.getJobs(["waiting", "delayed", "prioritized"]);
     for (const job of pending) {
       if (job.data?.taskId !== id) continue;
       // A resume no worker has seen yet: its message goes on the row (resume-data.ts).
-      if (action === "run-now") await storeResumeData(job.data);
+      if (action === "run-now") await storeResumeData(job.data, start);
       await job.remove().catch(() => {});
     }
   }

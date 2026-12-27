@@ -57,12 +57,10 @@ function creator(poolKey: string, pool: podPool.PodPool = "standalone") {
         poolKey,
         instanceIndex,
       });
-      const ready = await podPool.markPodReady(row.id, {
-        podName: `new-${poolKey}-${instanceIndex}`,
-        podId: null,
-      });
-      running.add(ready.podName!);
-      return ready;
+      // Up before its row says so, or another caller could take it for a dead one.
+      const podName = `new-${poolKey}-${instanceIndex}`;
+      running.add(podName);
+      return podPool.markPodReady(row.id, { podName, podId: null });
     },
   };
 }

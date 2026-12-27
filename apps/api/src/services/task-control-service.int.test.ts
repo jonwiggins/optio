@@ -3,6 +3,7 @@ import { afterAll, expect, it } from "vitest";
 import { insertTask } from "../test-utils/integration/fixtures.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { nextProvisioningRetry } from "./provisioning-retry.js";
+import { readResumeData } from "./resume-data.js";
 import { controlTask, TaskControlError } from "./task-control-service.js";
 
 afterAll(() => taskQueue.close());
@@ -27,10 +28,11 @@ it("starts a waiting task with the job that waits, which may carry a resume's pr
 it("keeps a resume's message when Run now takes the place of its job, and drops it on Redo", async () => {
   const task = await insertTask({ state: "queued", metadata: { keep: 1 } });
   await taskQueue.add("process-task", { taskId: task.id, resumePrompt: "Fix CI" });
-  const metadata = (await controlTask(task.id, "run-now"))?.metadata;
-  expect(metadata).toEqual({ keep: 1, resume: { resumePrompt: "Fix CI" } });
+  await controlTask(task.id, "run-now");
+  expect(await readResumeData(task.id)).toEqual({ resumePrompt: "Fix CI" });
   expect((await jobsNow(task.id)).map((j) => j.data)).toEqual([{ taskId: task.id }]);
   expect((await controlTask(task.id, "redo"))?.metadata).toEqual({ keep: 1 });
+  expect(await readResumeData(task.id)).toEqual({});
 });
 
 it("starts a waiting task whose job the queue lost", async () => {

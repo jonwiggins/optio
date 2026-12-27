@@ -508,6 +508,21 @@ it("gives a resumed task its message once, however often its pod fails to start"
   await restart(NO_PODS);
   await post(`/api/tasks/${id}/resume`, { prompt: "[[mock:cost:0.5]] Address the review" });
   await startsReach(id, 2, "queued");
+  // It waits with the task, and nobody is shown it.
+  const [{ waits }] = await sql`
+    SELECT metadata->'resume'->>'resumePrompt' AS waits FROM tasks WHERE id = ${id}`;
+  expect(waits).toContain("Address the review");
+  for (const path of [
+    `/api/tasks/${id}`,
+    "/api/tasks",
+    "/api/tasks?type=all",
+    "/api/tasks/search",
+    `/api/work/${id}`,
+  ]) {
+    const shown = JSON.stringify(await get(path));
+    expect(shown, path).toContain(id);
+    expect(shown, path).not.toContain("Address the review");
+  }
   // Whoever starts it again: the reconciler, or a person who asks for it now.
   await waitIsOver(id);
   await wake(id);
@@ -526,3 +541,24 @@ it("gives a resumed task its message once, however often its pod fails to start"
   await startsReach(id, 6, "needs_attention");
   expect(await cost(id)).toBeCloseTo(0.5246);
 }, 120_000);
+
+it("doesn't keep a message for later when the task turns out to have its PR", async () => {
+  await othersWait();
+  await restart({});
+  await othersWait();
+  const id = await task();
+  await startsReach(id, 1, "needs_attention");
+  await sql`UPDATE tasks SET session_id = NULL WHERE id = ${id}`;
+  // GitHub, asked for the open PRs of the task's branch, has one.
+  const pr = { html_url: "https://github.com/e2e-org/no-quota/pull/7", number: 7, state: "open" };
+  const github = `const real = fetch; globalThis.fetch = (url, init) =>
+    String(url?.url ?? url).includes("/e2e-org/no-quota/pulls?")
+      ? Promise.resolve(Response.json([${JSON.stringify({ ...pr, head: {}, base: {}, user: {} })}]))
+      : real(url, init);`;
+  await restart({ NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(github)}` });
+  await othersWait();
+  await post(`/api/tasks/${id}/resume`, { prompt: "Address the review" });
+  await startsReach(id, 2, "pr_opened");
+  const [{ waits }] = await sql`SELECT metadata->'resume' AS waits FROM tasks WHERE id = ${id}`;
+  expect(waits).toBeNull();
+}, 60_000);
