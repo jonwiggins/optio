@@ -1,5 +1,6 @@
 /** Real queue, worker and pod pool. Stop at the execution boundary, before
  * any harness, provider or cluster interaction. */
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -39,6 +40,8 @@ const fake = vi.hoisted(() => ({
   key: "",
   running: true,
   created: 0,
+  /** What the CLI prints before it exits; null: it never starts. */
+  play: null as { output: unknown[]; code: number } | null,
 }));
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
@@ -49,7 +52,22 @@ vi.mock("./container-service.js", () => ({
     status: async () => ({ state: fake.running ? "running" : "failed" }),
     startRun: async (handle: { name: string }, spec: { script: string; runId: string }) => {
       fake.launches.push({ pod: handle.name, script: spec.script, runId: spec.runId });
+      if (fake.play) return { pid: 1, output: "" };
       throw new Error("Stopped before execution");
+    },
+    attachRun: async () => {
+      const { output, code } = fake.play!;
+      const lines = output.map((e) => JSON.stringify(e) + "\n").join("");
+      return {
+        output: Readable.from([Buffer.from(lines)]),
+        exit: Promise.resolve({ kind: "exited", code }),
+        close() {},
+      };
+    },
+    deliverStdin: async () => {},
+    killRun: async () => false,
+    exec: async () => {
+      throw new Error("No shell");
     },
     destroy: async () => {},
   }),
@@ -70,6 +88,7 @@ beforeEach(async () => {
   fake.key = randomUUID();
   fake.running = true;
   fake.created = 0;
+  fake.play = null;
 });
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
@@ -196,6 +215,30 @@ it.each([
   expect(fake.launches[1].script).toContain("--resume '" + sessionId + "'");
   expect((await getPrReview(review.id))?.state).toBe("ready");
   expect((await getPod(root.podId!))?.activeCount).toBe(0);
+});
+
+it("counts a stopped chat's cost with the next one, from what the review recorded", async () => {
+  const { root, sessionId, queue } = await draft();
+  await db
+    .update(prReviewRuns)
+    .set({ conversationUsage: { sessionId, costUsd: 0.9 } })
+    .where(eq(prReviewRuns.id, root.id));
+  const cli = (before: number, total?: number) => ({
+    output: [
+      { type: "optio.prior-usage", totalCostUSD: before },
+      { type: "system", subtype: "init", session_id: sessionId, model: "m" },
+      ...(total
+        ? [{ type: "result", subtype: "success", result: "ok", total_cost_usd: total }]
+        : []),
+    ],
+    code: total ? 0 : 143,
+  });
+  fake.play = cli(0.9);
+  expect((await dispatch(await queue())).costUsd).toBeNull();
+  fake.play = cli(1.35, 1.8);
+  expect((await dispatch(await queue())).costUsd).toBe("0.9");
+  fake.play = cli(1.8, 2.25);
+  expect((await dispatch(await queue())).costUsd).toBe("0.45");
 });
 
 it.each(["repo", "run"] as const)(

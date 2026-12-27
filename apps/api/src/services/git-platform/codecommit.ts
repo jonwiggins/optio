@@ -1,4 +1,4 @@
-import { ListBranchesCommand } from "@aws-sdk/client-codecommit";
+import { GetBranchCommand, ListBranchesCommand } from "@aws-sdk/client-codecommit";
 import type { Branch } from "@optio/shared";
 import { defaultBranchFirst, filterBranches } from "./pr-search.js";
 import {
@@ -422,6 +422,18 @@ export class CodeCommitPlatform implements GitPlatform {
   }
 
   // ── Internal helpers ──────────────────────────────────────────────────────
+
+  async hasBranch(ri: RepoIdentifier, branch: string): Promise<boolean> {
+    try {
+      await this.withRegion(ri).send(
+        new GetBranchCommand({ repositoryName: ri.repo, branchName: branch }),
+      );
+      return true;
+    } catch (err) {
+      if (err instanceof Error && err.name === "BranchDoesNotExistException") return false;
+      throw err;
+    }
+  }
 
   async listBranches(
     ri: RepoIdentifier,

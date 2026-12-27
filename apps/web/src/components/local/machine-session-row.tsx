@@ -13,7 +13,7 @@ import { ClaimProgress, ClaimRefusal, type ClaimProblem } from "./claim-session"
 const AGENT_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
 
 /** The agent's own title for the session, else the agent and folder (never prompt text). */
-function machineSessionTitle(session: LocalMachineSessionEntry): string {
+export function machineSessionTitle(session: LocalMachineSessionEntry): string {
   if (session.title) return session.title;
   const folder = session.dir.split("/").filter(Boolean).at(-1) ?? session.dir;
   return `${AGENT_NAME[session.agent] ?? session.agent} in ${folder}`;

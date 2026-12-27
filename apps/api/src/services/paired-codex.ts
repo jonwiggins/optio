@@ -89,12 +89,19 @@ relay.onOwnerTask(task, async (hostId, { workspaceId, userId, nonce }) => {
   };
 });
 
-export async function pairedCodexLogin(owner: Owner, work: PairedWork): Promise<string | null> {
+/**
+ * The machine whose Codex sign-in a run without a key borrows, or null for
+ * none. Throws when it can't be decided which, or may not be borrowed.
+ */
+export async function pairedCodexHost(
+  owner: Owner,
+  work: PairedWork,
+): Promise<LocalHostRow | null> {
   if (!owner.userId && !isAuthDisabled()) return null;
-  const candidates = [];
+  const candidates: LocalHostRow[] = [];
   for (const host of await listHosts(owner.userId)) {
     if (matches(host, owner) && (await relay.hostCapabilities(host.id))?.codexCredentials)
-      candidates.push(host.id);
+      candidates.push(host);
   }
   if (!candidates.length) return null;
   if (candidates.length !== 1)
@@ -140,7 +147,12 @@ export async function pairedCodexLogin(owner: Owner, work: PairedWork): Promise<
     )
     .limit(1);
   if (key) throw new Error("Configured Codex credentials require a working OpenAI API key.");
-  const hostId = candidates[0];
+  return candidates[0];
+}
+
+export async function pairedCodexLogin(owner: Owner, work: PairedWork): Promise<string | null> {
+  const hostId = (await pairedCodexHost(owner, work))?.id;
+  if (!hostId) return null;
   const nonce = randomUUID();
   try {
     const reply = await relay.runOnOwner(hostId, task, { ...owner, nonce }, 50_000);

@@ -208,6 +208,7 @@ export interface GitPlatform {
   // Repo reads
   getRepoMetadata(ri: RepoIdentifier): Promise<RepoMetadata>;
   listRepoContents(ri: RepoIdentifier, path?: string): Promise<RepoContent[]>;
+  hasBranch(ri: RepoIdentifier, branch: string): Promise<boolean>;
   listBranches(ri: RepoIdentifier, opts?: { search?: string; perPage?: number }): Promise<Branch[]>;
   browseRepositories?(
     query: string,

@@ -28,6 +28,8 @@ type ScreenOpts = {
   answersQueries?: boolean;
   /** What the daemon answers to `session-list`, by the query it was asked. */
   sessions?: (query: Frame) => Frame;
+  /** What the daemon answers to `session-export`, step by step. */
+  exports?: (request: Frame) => Frame;
 };
 
 export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOpts = {}) {
@@ -52,6 +54,8 @@ export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOp
         requestId: msg.requestId,
         page: opts.sessions?.(msg.query),
       });
+    if (msg.type === "session-export")
+      send({ type: "session-export-result", requestId: msg.requestId, ...opts.exports?.(msg) });
     if (msg.type === "session-lookup") {
       const found = opts
         .sessions?.({ includeScripted: true })
@@ -91,6 +95,7 @@ export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOp
     dirs,
     terminals: [],
     ...(opts.answersQueries ? { answersQueries: true } : {}),
+    ...(opts.exports ? { exportSessions: true } : {}),
     ...(opts.sessions ? { listSessions: true, claimSessions: true } : {}),
   });
   /** Live output from the terminal, as a program would print it. */

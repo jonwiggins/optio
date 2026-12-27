@@ -728,6 +728,19 @@ export class GitHubPlatform implements GitPlatform {
       type: item.type === "dir" ? "dir" : "file",
     }));
   }
+  async hasBranch(ri: RepoIdentifier, branch: string): Promise<boolean> {
+    try {
+      // A renamed branch redirects, which fetchJson refuses: not this one.
+      await this.fetchJson(this.url(ri, `/git/ref/heads/${encodeRefPath(branch)}`), {
+        headers: this.headers(),
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
   async listBranches(
     ri: RepoIdentifier,
     opts?: { search?: string; perPage?: number },
@@ -780,6 +793,9 @@ export class GitHubPlatform implements GitPlatform {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/** A branch name in a URL path: its slashes stay. */
+const encodeRefPath = (ref: string) => ref.split("/").map(encodeURIComponent).join("/");
 
 function mapPr(data: any): PullRequest {
   return {

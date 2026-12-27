@@ -31,6 +31,7 @@ import {
   Terminal,
   Loader2,
   FolderGit2,
+  Laptop,
   StopCircle,
   ExternalLink,
   CheckCircle2,
@@ -44,6 +45,7 @@ import { PrIcon } from "@/components/brand-icon";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/ui/input";
+import { MoveToPodButton } from "@/components/local/move-to-pod";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import dynamic from "next/dynamic";
@@ -131,19 +133,25 @@ export function PodWorkDetail({ id }: { id: string }) {
 
   // Poll for PR updates while session is active
   const sessionState = session?.state;
+  const moveState = sessionState === "active" ? session.movedFrom?.state : undefined;
+  const copying = moveState === "copying";
   useEffect(() => {
     if (sessionState !== "active") return;
-    const interval = setInterval(() => {
-      Promise.all([api.getSession(id), api.getSessionPrs(id).catch(() => ({ prs: [] }))])
-        .then(([sessionRes, prsRes]) => {
-          setSession(sessionRes.session);
-          setAgentTerminal(sessionRes.agentTerminal === true);
-          setPrs(prsRes.prs);
-        })
-        .catch(() => {});
-    }, 30000);
+    const interval = setInterval(
+      () => {
+        Promise.all([api.getSession(id), api.getSessionPrs(id).catch(() => ({ prs: [] }))])
+          .then(([sessionRes, prsRes]) => {
+            setSession(sessionRes.session);
+            setAgentTerminal(sessionRes.agentTerminal === true);
+            setPrs(prsRes.prs);
+          })
+          .catch(() => {});
+      },
+      // A turn that finds the conversation gone from the pod says so here too.
+      copying ? 2000 : moveState === "ready" ? 10_000 : 30_000,
+    );
     return () => clearInterval(interval);
-  }, [sessionState, id]);
+  }, [sessionState, copying, moveState, id]);
 
   const handleLinks = useCallback((incoming: WorkLink[]) => {
     setMentionedLinks((previous) => {
@@ -267,6 +275,17 @@ export function PodWorkDetail({ id }: { id: string }) {
             {repoName}
           </span>
         ),
+        session.movedFrom && (
+          <span
+            key="moved"
+            className="inline-flex items-center gap-1"
+            title={`From ${session.movedFrom.dir}${session.movedFrom.continued ? `. This conversation and the one on ${session.movedFrom.hostName} no longer match.` : ""}`}
+          >
+            <Laptop className="w-3 h-3" />
+            Moved from {session.movedFrom.hostName}
+            {session.movedFrom.continued && ", now separate"}
+          </span>
+        ),
         <>
           <Clock className="w-3 h-3" />
           Started {formatRelativeTime(session.createdAt)}
@@ -371,9 +390,37 @@ export function PodWorkDetail({ id }: { id: string }) {
         </Dialog>
       )}
 
+      {moveState === "lost" && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-3 text-sm"
+        >
+          <p className="min-w-0 flex-1 basis-64 text-error">{session.movedFrom.error}</p>
+          {owner && canMutate && (
+            <MoveToPodButton
+              hostId={session.movedFrom.hostId}
+              sessionId={session.movedFrom.sessionId}
+              agent={session.movedFrom.agent}
+              label="Copy again"
+              size="sm"
+              variant="secondary"
+              onMoved={() => void fetchSession()}
+            />
+          )}
+        </div>
+      )}
+
       {/* Main content — split pane for active sessions */}
       <div className="flex-1 min-h-0">
-        {isActive ? (
+        {copying ? (
+          <p
+            role="status"
+            className="flex h-full items-center justify-center gap-2 p-6 text-sm text-text-muted"
+          >
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            Starting a pod and copying the conversation from {session.movedFrom.hostName}…
+          </p>
+        ) : isActive ? (
           session.agentRuntime && !repoAgent ? (
             <SessionChat {...chatProps} readOnly={!canChat} onCostUpdate={handleCostUpdate} />
           ) : (
@@ -480,6 +527,15 @@ export function PodWorkDetail({ id }: { id: string }) {
               {session.endedAt &&
                 ` · Duration: ${formatDuration(session.createdAt, session.endedAt)}`}
             </div>
+            {session.movedFrom?.state === "failed" && (
+              <p
+                role="alert"
+                className="shrink-0 border-b border-border px-4 py-3 text-sm text-error"
+              >
+                The session couldn&apos;t be moved: {session.movedFrom.error} It is unchanged on{" "}
+                {session.movedFrom.hostName}.
+              </p>
+            )}
             <div className="flex-1 min-h-0">
               <SessionChat {...chatProps} readOnly />
             </div>
