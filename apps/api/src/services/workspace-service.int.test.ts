@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { authProviderConfigs, users, workspaceMembers, workspaces } from "../db/schema.js";
 import { getRedisClient } from "./event-bus.js";
@@ -55,6 +55,20 @@ describe("ensureUserHasWorkspace", () => {
     await db.delete(authProviderConfigs);
     await db.update(users).set({ deploymentAdmin: false });
     await getRedisClient().del("optio:sign_in_bootstrap_claim");
+    // These tests exercise workspace creation, so occupy the founding
+    // workspace: on a fresh install it is memberless (#874) and the first
+    // sign-in now joins it instead of creating a second workspace beside it.
+    const [founding] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+      .limit(1);
+    if (founding) {
+      const holder = await insertUser("FoundingHolder");
+      await db
+        .insert(workspaceMembers)
+        .values({ workspaceId: founding.id, userId: holder.id, role: "admin" });
+    }
   });
   afterEach(() => {
     if (savedAdmins === undefined) delete process.env.OPTIO_DEPLOYMENT_ADMINS;
@@ -156,5 +170,37 @@ describe("ensureUserHasWorkspace", () => {
 
   it("returns null for an unknown user", async () => {
     expect(await ensureUserHasWorkspace("00000000-0000-0000-0000-000000000000")).toBeNull();
+  });
+
+  it("adopts the memberless founding workspace instead of creating a second one (#874)", async () => {
+    // Fresh-install state: the oldest workspace has no members, as migration
+    // 0022 leaves it (it adds "all existing users", and there were none).
+    const [founding] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
+      .limit(1);
+    await db.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, founding.id));
+    const user = await insertUser("Founder");
+
+    const ws = await ensureUserHasWorkspace(user.id);
+
+    expect(ws).toBe(founding.id);
+    expect((await membershipsOf(user.id)).map((m) => m.workspaceId)).toEqual([founding.id]);
+    expect((await membershipsOf(user.id))[0]).toMatchObject({ role: "admin" });
+    expect(await defaultOf(user.id)).toBe(founding.id);
+    expect(await workspacesCreatedBy(user.id)).toHaveLength(0);
+  });
+
+  it("creates its own workspace when the founding one already has members", async () => {
+    const user = await insertUser("Second");
+
+    const ws = await ensureUserHasWorkspace(user.id);
+
+    // The beforeEach gives the founding workspace a member, so the user
+    // gets a workspace of their own rather than joining it.
+    expect(ws).not.toBeNull();
+    expect((await workspacesCreatedBy(user.id)).map((w) => w.id)).toEqual([ws]);
+    expect((await membershipsOf(user.id)).map((m) => m.workspaceId)).toEqual([ws]);
   });
 });
