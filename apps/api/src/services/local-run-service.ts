@@ -672,7 +672,8 @@ function killedOutcome(terminal: LocalTerminalRow): "finished" | "stopped" | nul
 /**
  * Called after every terminal update. Maps the terminal's state onto the
  * Job run / Repo Task it executes. Safe to call repeatedly; a terminal that
- * is no longer the run's current attempt (a retry replaced it) is ignored.
+ * is no longer the run's current attempt (a retry replaced it, a redo
+ * unlinked it) is ignored.
  */
 export async function syncLinkedRun(terminal: LocalTerminalRow): Promise<void> {
   if (terminal.workflowRunId) await syncWorkflowRun(terminal);
@@ -692,7 +693,7 @@ async function syncWorkflowRun(terminal: LocalTerminalRow): Promise<void> {
   const runId = terminal.workflowRunId!;
   const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, runId));
   if (!run) return;
-  if (run.localTerminalId && run.localTerminalId !== terminal.id) return;
+  if (run.localTerminalId !== terminal.id) return;
   const usage = usagePatch(terminal, workflowRuns);
   const state = run.state as WorkflowRunState;
 
@@ -845,7 +846,7 @@ export async function onTaskTranscript(
   if (ids.length === 0) return;
   const task = await taskService.getTask(terminal.taskId);
   if (!task || task.prUrl) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
   const prUrl = await detectLocalTaskPrs(task, terminal, ids);
   if (!prUrl || task.state !== TaskState.RUNNING) return;
   await taskService.tryTransitionTask(
@@ -859,7 +860,7 @@ export async function onTaskTranscript(
 async function syncTask(terminal: LocalTerminalRow): Promise<void> {
   const task = await taskService.getTask(terminal.taskId!);
   if (!task) return;
-  if (task.localTerminalId && task.localTerminalId !== terminal.id) return;
+  if (task.localTerminalId !== terminal.id) return;
 
   // The agent's own session id doubles as the task's resume handle.
   if (terminal.agentSessionId && task.sessionId !== terminal.agentSessionId) {
@@ -870,8 +871,10 @@ async function syncTask(terminal: LocalTerminalRow): Promise<void> {
     await db.update(tasks).set(usage).where(eq(tasks.id, task.id));
   }
 
+  // Only while the terminal is still the task's: a redo may unlink it meanwhile.
+  const linked = eq(tasks.localTerminalId, terminal.id);
   const step = async (to: TaskState, trigger: string, message?: string): Promise<boolean> =>
-    (await taskService.tryTransitionTask(task.id, to, trigger, message)) != null;
+    (await taskService.tryTransitionTask(task.id, to, trigger, message, undefined, linked)) != null;
   // Reach RUNNING from wherever the task is (the state machine has no
   // shortcut from queued to running / pr_opened).
   const climbToRunning = async (from: TaskState): Promise<boolean> => {

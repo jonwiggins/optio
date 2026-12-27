@@ -372,6 +372,19 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
     ticketUrl: input.ticket?.url,
   };
 
+  // Held before the run's row: unpairing the machine locks it first, then the
+  // runs that name it, so the other order could deadlock with it.
+  const holdHost = async (tx: Tx) => {
+    const [host] = await tx
+      .select({ id: localHosts.id })
+      .from(localHosts)
+      .where(eq(localHosts.id, input.host.id))
+      .for("key share");
+    if (!host)
+      throw new Error(
+        "The machine this runs on is no longer paired. Check where it runs and try again.",
+      );
+  };
   // A conversation picked up again isn't its automation firing.
   const admit = await admitRun({
     id,
@@ -427,12 +440,14 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
             .limit(1);
           if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
         }
+        await holdHost(tx);
         await input.onInsert?.(tx);
         await admit?.(tx);
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
     : await db.transaction(async (tx) => {
+        await holdHost(tx);
         await input.onInsert?.(tx);
         await admit?.(tx);
         return (await tx.insert(localTerminals).values(values).returning())[0];
@@ -482,7 +497,11 @@ async function trySpawn(
       endedAt: new Date(),
     });
   if (!(await relay.isHostOnline(row.hostId))) {
-    return updateTerminal(row.id, { state: "pending", pendingReason: "host_offline" });
+    // Only one still waiting: it may have been cancelled since it was read.
+    return (
+      (await transitionTerminal(row.id, ["pending"], { pendingReason: "host_offline" })) ??
+      getTerminal(row.id)
+    );
   }
   const spawnSpec = row.spec as unknown as LocalTerminalSpec;
   if (
@@ -528,13 +547,22 @@ async function trySpawn(
   // Unacknowledged is not "not sent": the daemon may be starting it. The
   // row stays `launching` and the spawn is never sent again; `started`
   // settles it, or the stuck-launching sweep fails it after its threshold.
-  if (delivery !== "offline") return claimed;
+  if (delivery !== "offline") {
+    // Killed since it was claimed: that kill can have reached the daemon
+    // before the spawn did, so it is sent again after it.
+    const now = await getTerminal(row.id);
+    if (now?.attentionReason === KILLED_REASON)
+      await relay.sendToHost(row.hostId, { type: "kill", terminalId: row.id });
+    return claimed;
+  }
   // Certainly not delivered (the daemon dropped between the liveness check
   // and the send): un-claim, so the next hello starts it.
-  return transitionTerminal(row.id, ["launching"], {
-    state: "pending",
-    pendingReason: "host_offline",
-  });
+  return transitionTerminal(
+    row.id,
+    ["launching"],
+    { state: "pending", pendingReason: "host_offline" },
+    { notKilled: true },
+  );
 }
 
 /**
@@ -686,11 +714,15 @@ export const KILLED_REASON = "killed";
 
 export async function killTerminal(row: LocalTerminalRow, signal?: string): Promise<void> {
   if (row.state === "pending") {
-    await updateTerminal(row.id, {
+    const cancelled = await transitionTerminal(row.id, ["pending"], {
       state: "error",
       errorMessage: "Cancelled before start",
       endedAt: new Date(),
     });
+    if (cancelled) return;
+    // It started since the row was read: stop what runs.
+    const now = await getTerminal(row.id);
+    if (now && !isDeadState(now.state)) await killTerminal(now, signal);
     return;
   }
   if (row.state !== "running" && row.state !== "launching") {

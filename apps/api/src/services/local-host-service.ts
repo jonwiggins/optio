@@ -203,6 +203,12 @@ export interface HostMergeResult {
 export async function mergeHosts(sourceId: string, targetId: string): Promise<HostMergeResult> {
   if (sourceId === targetId) throw new Error("Can't merge a machine into itself");
   const result = await db.transaction(async (tx) => {
+    // The machine before its runs, the order a dispatch takes them in.
+    await tx
+      .select({ id: localHosts.id })
+      .from(localHosts)
+      .where(eq(localHosts.id, sourceId))
+      .for("update");
     const terminals = await tx
       .update(localTerminals)
       .set({ hostId: targetId })
