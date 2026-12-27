@@ -1,5 +1,5 @@
 import { errorMessage } from "../utils/log-errors.js";
-import { controlTask } from "../services/task-control-service.js";
+import { TaskControlError, controlTask } from "../services/task-control-service.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -954,9 +954,11 @@ export async function taskRoutes(rawApp: FastifyInstance) {
         operationId: "retryTask",
         summary: "Retry a task",
         description:
-          "Re-queue a task. If the task already has a PR, the retry reuses " +
+          "Re-queue a task, or start one now that is queued and waits to be " +
+          "tried again. If the task already has a PR, the retry reuses " +
           "the existing branch via `restartFromBranch`. Requires `member` role. " +
-          "409 when the run retention already removed the task's prompt.",
+          "409 when the task is queued anyway, or the run retention already " +
+          "removed its prompt.",
         tags: ["Tasks"],
         params: IdParamsSchema,
         response: {
@@ -980,7 +982,13 @@ export async function taskRoutes(rawApp: FastifyInstance) {
       if (changeErr) return reply.status(403).send({ error: changeErr });
       // Past the run retention its prompt is gone: running it again would run nothing.
       if (isPromptPruned(existing)) return reply.status(409).send({ error: PROMPT_PRUNED_MESSAGE });
-      const task = await controlTask(id, "retry", { userId: req.user?.id, task: existing });
+      let task;
+      try {
+        task = await controlTask(id, "retry", { userId: req.user?.id, task: existing });
+      } catch (err) {
+        if (!(err instanceof TaskControlError)) throw err;
+        return reply.status(409).send({ error: errorMessage(err) });
+      }
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,

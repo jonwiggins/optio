@@ -115,7 +115,7 @@ The reconciler decides from `snapshot.execution` (the row's attachment; the open
 | Run is…                                      | Attachment                                        | Decision                                                                                                                                                                                                      |
 | -------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `running` / `provisioning`                   | `exec_state` started or exited, lease expired     | **`reattach`**: enqueue the kind's attach job `attach__<run>__<expired lease ms>`; its handler claims by CAS (`claimAttachment`) and finishes the run from `consumed_bytes`, or exits when it loses           |
-| `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task or review run back to `queued`, a Job run through `failed` to `queued` without spending a retry, a turn halted and its agent back to `idle`                   |
+| `provisioning` (a Job run: `running`)        | never started, lease expired, held by an instance | **`requeueRun`**: the kind's own retry — a task, Job run or review run back to `queued` (a task's or Job run's counted as a failed start, see [Schema](#schema)), a turn halted and its agent back to `idle`  |
 | `running`                                    | never started, never held                         | A run from before the protocol: a task needs attention, a Job run or agent fails as uncertain (what boot used to do)                                                                                          |
 | `running`                                    | attached                                          | [Stall detection](#stall-detection-silence-and-quiet-work) — **only while attached**; an unattached run is re-attached first                                                                                  |
 | `pr_opened`                                  | attached, not stalled                             | PR follow-through waits (`agent_still_running`), and the run still counts towards its repo pod's `active_count`. The lease renews on a timer, so a silent agent whose processes are idle stops holding either |
@@ -197,15 +197,28 @@ The queue dedups by `${kind}__${id}`, so multiple producers do not amplify load.
 
 ## Schema
 
-The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each carry the same three reconcile columns (`tasks` and `workflow_runs` got them via migration `1776686400_reconcile_columns.sql`; `persistent_agents` includes them in its own migration):
+The `tasks`, `workflow_runs`, `pr_reviews`, and `persistent_agents` tables each carry the same three reconcile columns, and `tasks` and `workflow_runs` three `provisioning_*` ones more (`tasks` and `workflow_runs` got them via migration `1776686400_reconcile_columns.sql`; `persistent_agents` includes them in its own migration):
 
 | Column                    | Type          | Purpose                                                     |
 | ------------------------- | ------------- | ----------------------------------------------------------- |
 | `control_intent`          | `text`        | Operator-set intent: `cancel`, `retry`, `resume`, `restart` |
 | `reconcile_backoff_until` | `timestamptz` | Defer further reconciliation until this time                |
 | `reconcile_attempts`      | `integer`     | Backoff exponent counter                                    |
+| `provisioning_retries`    | `integer`     | Failed starts in a row, before the agent started            |
+| `provisioning_retry_at`   | `timestamptz` | When a run that couldn't start is tried again               |
+| `provisioning_error`      | `text`        | Why it couldn't start                                       |
 
-All three are nullable / default zero, so no backfill was required.
+A task or Job run that can't be provisioned (its pod, its secrets, the write that records them) goes back to `queued` with the three `provisioning_*` columns and `reconcile_backoff_until` set in the same write: every job that could start it, the worker's own or the reconciler's, waits until `provisioning_retry_at`. The waits grow, 30 seconds, 1, 2, 5 and 10 minutes; after the fifth retry, about 18 minutes in all, the run fails (`services/provisioning-retry.ts`). A failure that a retry can't fix, such as an image that isn't on the node, isn't retried this way. If the queue loses the delayed job, the resync starts the run once the wait is over. A claim checks the wait in its own write, and a worker records a failed start only for the attempt it claimed.
+
+A run whose API instance went away while setting it up counts as a failed start too, and so does one whose failure couldn't be written down (both are `requeueRun`). The first in a row is started again at once, so a restart or a deploy adds no wait; each one after that waits, first 30 seconds, then longer.
+
+Waiting for a pod that another run is creating isn't a failed start, however long it takes: that run's own failures are counted. It is one when nobody is creating the pod, for instance a StatefulSet's pod that a quota refuses, which its controller alone could still bring up.
+
+- While it waits, the run's `pendingReason` says why and when it tries again; its error message stays empty, and no failure is reported (`workflow_run.failed`, email) until the last try. Once the wait is over it says nothing of the kind, whatever holds it then: capacity, a usage budget, the agent-work pause. Those set `reconcile_backoff_until` too, which is why the wait has a column of its own.
+- A person's Retry (or Run now, for a task) starts it now, with every retry again.
+- The count starts over when an agent starts or a person retries. Waiting for capacity leaves it alone, and so does waiting for a pod another run is starting: if that pod isn't up in time or fails, the run goes back to `queued` and picks again at once, without spending a retry.
+
+All are nullable / default zero, so no backfill was required.
 
 ## Code map
 

@@ -6272,6 +6272,8 @@ data class WorkflowRun(
     val outputTokens: Double? = null,
     val modelUsed: String? = null,
     val errorMessage: String? = null,
+    /** Why a queued run waits to be tried again, and when; null otherwise. */
+    val pendingReason: String? = null,
     val sessionId: String? = null,
     val podName: String? = null,
     /** Local runs: the `local_terminals` row executing this run. */

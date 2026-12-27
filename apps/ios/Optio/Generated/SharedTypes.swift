@@ -13275,6 +13275,8 @@ public struct WorkflowRun: Codable, Hashable, Sendable {
     public let outputTokens: Double?
     public let modelUsed: String?
     public let errorMessage: String?
+    /// Why a queued run waits to be tried again, and when; null otherwise.
+    public let pendingReason: String?
     public let sessionId: String?
     public let podName: String?
     /// Local runs: the `local_terminals` row executing this run.
@@ -13298,6 +13300,7 @@ public struct WorkflowRun: Codable, Hashable, Sendable {
         case outputTokens = "outputTokens"
         case modelUsed = "modelUsed"
         case errorMessage = "errorMessage"
+        case pendingReason = "pendingReason"
         case sessionId = "sessionId"
         case podName = "podName"
         case localTerminalId = "localTerminalId"
@@ -13321,6 +13324,7 @@ public struct WorkflowRun: Codable, Hashable, Sendable {
         outputTokens: Double? = nil,
         modelUsed: String? = nil,
         errorMessage: String? = nil,
+        pendingReason: String? = nil,
         sessionId: String? = nil,
         podName: String? = nil,
         localTerminalId: String? = nil,
@@ -13342,6 +13346,7 @@ public struct WorkflowRun: Codable, Hashable, Sendable {
         self.outputTokens = outputTokens
         self.modelUsed = modelUsed
         self.errorMessage = errorMessage
+        self.pendingReason = pendingReason
         self.sessionId = sessionId
         self.podName = podName
         self.localTerminalId = localTerminalId
