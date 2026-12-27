@@ -21,18 +21,18 @@ import { runBudgetHold, admissionHoldMessage } from "../services/usage-budget-se
  *   - buildAgentCommand exported from task-worker.ts
  */
 import { Queue, Worker } from "bullmq";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import {
   parseIntEnv,
   parseRepoUrl,
   PrReviewRunState,
   PrReviewState,
   type PresetImageId,
-  describeError,
   PR_REVIEW_OUTPUT_PATH,
   sanitizeJson,
   stripNul,
 } from "@optio/shared";
+import { describeError } from "../utils/log-errors.js";
 import { getAdapter, OPENCODE_PROVIDER_KEYS, PI_PROVIDER_KEYS } from "@optio/agent-adapters";
 import { db } from "../db/client.js";
 import { prReviews, prReviewRuns, secrets } from "../db/schema.js";
@@ -834,7 +834,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
   const parseEvent = getEventParser(agentType);
 
   // Derivations: rebuilt from byte 0 on every attach, never persisted.
-  const digest = new RunOutputDigest(agentType);
+  const digest = new RunOutputDigest(agentType, await recordedConversation(run));
   let pendingActivityAt: Date | null = null;
   let lastActivityFlushAt = 0;
   const ACTIVITY_FLUSH_INTERVAL_MS = 5_000;
@@ -853,7 +853,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     async onSession(sessionId) {
       await db
         .update(prReviewRuns)
-        .set({ sessionId, updatedAt: new Date() })
+        .set({ sessionId, ...digest.conversation(), updatedAt: new Date() })
         .where(eq(prReviewRuns.id, runId));
     },
     onEntries(entries) {
@@ -936,6 +936,7 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
     resultSummary: typeof result.summary === "string" ? stripNul(result.summary) : result.summary,
     errorMessage: result.error ? stripNul(result.error) : null,
     ...addUsage(prReviewRuns, result),
+    ...digest.conversation(),
   });
   if (settled === "taken" || settled === "reset") return endOfLoss(settled);
 
@@ -986,6 +987,19 @@ async function finishReviewRun(input: FinishReviewRunInput): Promise<RunEnd> {
   await removeRunDirectory(runtime, pod.handle, runDir, log);
   await closeAttachment(hold);
   return "finished";
+}
+
+/** The running total last kept for the conversation, by whichever of the review's runs. */
+async function recordedConversation(run: { prReviewId: string }) {
+  const [last] = await db
+    .select({ usage: prReviewRuns.conversationUsage })
+    .from(prReviewRuns)
+    .where(
+      and(eq(prReviewRuns.prReviewId, run.prReviewId), isNotNull(prReviewRuns.conversationUsage)),
+    )
+    .orderBy(desc(prReviewRuns.createdAt))
+    .limit(1);
+  return last?.usage;
 }
 
 async function reviewIsCancelled(prReviewId: string): Promise<boolean> {

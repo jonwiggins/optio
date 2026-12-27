@@ -31,6 +31,7 @@ const NOT_LINKS = new Set([
 
 /** Tables that name work twice, both times the same piece: a row about it, not a step to another. */
 const SAME_WORK: Record<string, string> = {
+  agent_team_reports: "team_id member_id batch_id",
   optio_board_deliveries: "session_id batch_id",
   optio_board_posts: "session_id turn_id",
   persistent_agent_messages: "agent_id turn_id",

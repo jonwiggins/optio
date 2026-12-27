@@ -7,6 +7,10 @@ const mockResolveAnyTaskById = vi.fn();
 const mockListUnifiedRuns = vi.fn();
 const mockGetUnifiedRun = vi.fn();
 
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/unified-task-service.js", () => ({
   resolveAnyTaskById: (...args: unknown[]) => mockResolveAnyTaskById(...args),
   listUnifiedTasks: vi.fn().mockResolvedValue([]),

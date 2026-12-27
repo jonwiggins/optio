@@ -1,7 +1,9 @@
+import { noteConversation } from "./board-exposure.js";
 import { newWorkId } from "../db/work-id.js";
 import { writeTerminalContent } from "./local-terminal-content.js";
 import { storeSubagent } from "./local-subagent-service.js";
 import { runBudgetHold, usageBudgetHold } from "./usage-budget-service.js";
+import { admitRun, teamHold } from "./agent-teams.js";
 /**
  * Optio Local terminals: DB state machine + spawn orchestration over the
  * daemon relay. See docs/optio-local.md.
@@ -28,7 +30,7 @@ import {
   codexQuestions,
   collectWorkLinks,
   dedupeWorkLinks,
-  stripNul,
+  clipText,
   type WorkLink,
   type LocalTranscriptEntry,
   type LocalTranscriptKind,
@@ -369,6 +371,11 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
     ticketUrl: input.ticket?.url,
   };
 
+  // A conversation picked up again isn't its automation firing.
+  const admit = await admitRun({
+    id,
+    workId: input.resumedFromTerminalId ? null : input.blueprintId,
+  });
   // Only the short read + insert share the lock, never a daemon request.
   // All API instances and both Claim and Resume take it before reserving
   // this conversation. The pending row is visible before we send a spawn.
@@ -419,10 +426,14 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
             .limit(1);
           if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
         }
+        await admit?.(tx);
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
-    : (await db.insert(localTerminals).values(values).returning())[0];
+    : await db.transaction(async (tx) => {
+        await admit?.(tx);
+        return (await tx.insert(localTerminals).values(values).returning())[0];
+      });
   if (row.id !== id) return row;
 
   if (input.hold) {
@@ -431,6 +442,10 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
   }
   return (await trySpawn(row)) ?? row;
 }
+
+/** The automation that started it, unless a conversation was picked up again. */
+const automationOf = (row: LocalTerminalRow) =>
+  row.resumedFromTerminalId ? null : row.blueprintId;
 
 /**
  * Send the spawn to the daemon; parks in pending/host_offline when unreachable.
@@ -452,11 +467,11 @@ async function trySpawn(
     ? await runBudgetHold("task", row.taskId)
     : row.workflowRunId
       ? await runBudgetHold("job", row.workflowRunId)
-      : await usageBudgetHold({
+      : ((await usageBudgetHold({
           workspaceId: row.workspaceId,
           ownerUserId: row.userId,
           workId: row.blueprintId ?? row.id,
-        });
+        })) ?? (await teamHold([row.id, automationOf(row)])));
   if (budgetHold)
     return transitionTerminal(row.id, ["pending"], {
       state: "error",
@@ -906,6 +921,8 @@ export async function deleteTerminal(row: LocalTerminalRow): Promise<void> {
   if (row.state === "running" || row.state === "launching") {
     throw new Error("Kill the terminal before deleting it");
   }
+  // A later terminal, or a pod session, may go on with its conversation.
+  await noteConversation(row.id, row.agentSessionId);
   await db.delete(localTerminals).where(eq(localTerminals.id, row.id));
   await publishLocalChanged({
     terminalId: row.id,
@@ -1087,6 +1104,7 @@ export async function handleSession(
   if (typeof agentSessionId !== "string" || !/^[\w.-]{1,128}$/.test(agentSessionId)) return;
   const row = await getTerminal(terminalId);
   if (!row || row.hostId !== hostId || row.agentSessionId === agentSessionId) return;
+  if (row.agentSessionId) await noteConversation(row.id, row.agentSessionId, agentSessionId);
   const updated = await updateTerminal(terminalId, { agentSessionId });
   if (updated) await notifyChanged(updated);
 }
@@ -1117,7 +1135,7 @@ export async function resumeTerminal(
   }
   const host = await getHost(row.hostId);
   if (!host) throw new Error("Host not found");
-  const id = randomUUID();
+  const id = newWorkId();
   // A claim without an explicit choice inherits the latest mode at reservation.
   const permissionMode = claim || spec.claimSession ? claim?.permissionMode : spec.permissionMode;
   const terminal = await createTerminal({
@@ -1319,15 +1337,11 @@ export function sanitizeTranscriptEntries(input: unknown): LocalTranscriptEntry[
       source: TRANSCRIPT_SOURCES.has(e.source as LocalTranscriptSource)
         ? (e.source as LocalTranscriptSource)
         : null,
-      // A NUL in the text would fail the whole batch's insert (Postgres text
-      // cannot hold one): it reads as U+FFFD instead.
-      text: stripNul(e.text.slice(0, LOCAL_TRANSCRIPT_TEXT_MAX)),
-      detail:
-        typeof e.detail === "string"
-          ? stripNul(e.detail.slice(0, LOCAL_TRANSCRIPT_DETAIL_MAX))
-          : null,
-      toolName: typeof e.toolName === "string" ? e.toolName.slice(0, 100) : null,
-      toolUseId: typeof e.toolUseId === "string" ? e.toolUseId.slice(0, 200) : null,
+      // One character Postgres refuses would fail the whole batch's insert.
+      text: clipText(e.text, LOCAL_TRANSCRIPT_TEXT_MAX),
+      detail: typeof e.detail === "string" ? clipText(e.detail, LOCAL_TRANSCRIPT_DETAIL_MAX) : null,
+      toolName: typeof e.toolName === "string" ? clipText(e.toolName, 100) : null,
+      toolUseId: typeof e.toolUseId === "string" ? clipText(e.toolUseId, 200) : null,
       isError: e.isError === true,
       at: at && !isNaN(at.getTime()) ? at.toISOString() : null,
     });

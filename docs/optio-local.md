@@ -40,12 +40,12 @@ setup supply both `OPTIO_SERVER` and `OPTIO_TOKEN` for that command and add
 token for another URL is ignored. The daemon uses the saved pairing when a later
 `optio login` switches accounts or deployments.
 
-| Grant              | What the deployment can request                                                                                         |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `--execute`        | Shells and agent commands, terminal input and output, owned session history, session claims and local usage information |
-| `--remote-dirs`    | Change its starting directories from Machines or New work and discover their git remotes                                |
-| `--refresh-claude` | Request the machine's Claude access token, including automatic renewal                                                  |
-| `--refresh-codex`  | Request a ChatGPT access token for the owner's private Codex pod sessions and Jobs                                      |
+| Grant              | What the deployment can request                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--execute`        | Shells and agent commands, terminal input and output, owned session history, session claims, the list of sessions in shared folders and local usage information |
+| `--remote-dirs`    | Change its starting directories from Machines or New work and discover their git remotes                                                                        |
+| `--refresh-claude` | Request the machine's Claude access token, including automatic renewal                                                                                          |
+| `--refresh-codex`  | Request a ChatGPT access token for the owner's private Codex pod sessions and Jobs                                                                              |
 
 Named pairings start with only the grants you specify and no directories. **Execution
 is full access as your OS user.** A command can leave its starting directory, read
@@ -75,7 +75,7 @@ optio local unpair home
   separately under Settings → API Keys. A token already sent to the server
   remains valid until it expires or the provider revokes it.
 - The daemon identifies each terminal and refresh request by pairing name.
-  Use `--pairing` with `add`, `remove`, `dirs`, `status`, `claim` and temporary
+  Use `--pairing` with `add`, `remove`, `dirs`, `status`, `claim`, `sessions` and temporary
   `up --dir` or `up --name` options when multiple deployments are paired.
   Explicit `--server`, `--workspace` and `--api-key` flags must agree with the
   selected pairing. The current login and environment can point elsewhere.
@@ -198,10 +198,11 @@ owner-only permissions. Keep this state on its original computer.
 ## Claim a session started outside Optio
 
 You started `claude` or `codex` in your own terminal and now want that conversation in
-Optio, to watch and chat with from the web and the apps. **Claim** it: paste its resume
-key (the id in `claude --resume <id>` / `codex resume <id>`, the command itself, or the
-transcript's path) into **Claim a session** on the Work list or on a machine on the
-Machines page, or run `optio local claim <id>` on the machine. Optio opens it as an
+Optio, to watch and chat with from the web and the apps. **Claim** it: open **Continue a
+session** on the Work list or on a machine on the Machines page, and resume it from the list
+(below) or paste its resume key (the id in `claude --resume <id>` / `codex resume <id>`, the
+command itself, or the transcript's path) into the search box; or run
+`optio local claim <id>` on the machine. Optio opens it as an
 ordinary agent terminal on that machine running `claude --resume <id>` (or
 `codex resume <id>`) in the directory the session ran in; it appears in Work like any
 other session, with its earlier conversation (the daemon streams the transcript from its
@@ -259,15 +260,130 @@ where it ran; `codex resume` switches to the session's recorded directory itself
 look only under their own config dir (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): the daemon reads
 the same ones the agents it spawns will use.
 
-**Not yet: claiming into a pod.** A session on your laptop can't continue in an Optio pod
-today. That would need the transcript uploaded (by the daemon or the CLI), stored, and
-written into the pod's agent home under Claude Code's encoded path for the pod's
-checkout (`/workspace/...`), with the repo at the same branch and commit. Transcripts carry
-whatever the agent read — file contents, command output, pasted secrets — so the upload
-would need a size cap, encryption at rest like secrets, owner-only visibility, and deletion
-when the session is; and Claude Code's transcript lines record absolute paths (`cwd`, tool
-inputs) that would point at the laptop. Local-first covers the common case (the files are
-already where the agent runs); the pod path is a follow-up.
+To continue it in an Optio pod instead, see [Move a session to a pod](#move-a-session-to-a-pod).
+
+## The sessions on a machine
+
+**Continue a session** (`/work?view=machine`, `components/local/machine-sessions.tsx`) lists
+the Claude Code and Codex sessions a paired machine has, including ones started outside
+Optio, newest first under Today, Yesterday, This week and Earlier. The Work list links to it,
+and each online machine on the Machines page links to its own (`&host=<id>`); on the machine
+itself it is `optio local sessions [words]`. **Resume** claims the session (above) with every
+check the claim makes, and a refusal stays on its row; a session Optio already has shows
+**Open** instead. One that is open on the machine, or was written to in the last minute, says
+so in place of Resume, and why when you ask. When the machine can't check at all which sessions
+are open (`ps` or `lsof` failed: `openUnknown`), one line above the list says so with a
+**Retry**, and those sessions have no Resume until it can.
+
+Filters (`agent`, `folder`, `scripted`) are kept in the address. The folder filter narrows the
+answers in the browser; the machine isn't sent it. A session id, resume command or transcript
+path pasted into the search box searches for the bare id only, past the filters. Until a row for
+it shows, the page offers to claim it, also while the list is being read or when it can't be; it
+says no more than that the session isn't in the list. Only pressing **Resume** (or Enter, once
+the list is known not to have it) asks the machine to look outside the list, with the claim's
+checks and errors.
+
+`GET /api/local/hosts/:id/sessions` (`services/local-session-list-service.ts`) asks the
+daemon (`session-list`, `apps/cli/src/local/session-list.ts`) for one page. Like a claim it
+is for the machine's owner only. Nothing is stored in Optio.
+
+- **What leaves the machine.** Only sessions whose every recorded directory is inside a
+  shared folder. The others are only counted: those in folders this machine doesn't share,
+  those whose folder is gone, and those a claim would refuse because a line of the
+  transcript is damaged, cut off or another session's. Sessions that belong to another
+  pairing are not counted. When more than one pairing on the machine has `execute`, no
+  counts are sent at all (they would say something about the folders shared with the
+  other deployment), and the list says only that such sessions aren't listed.
+- **An unchecked session shows nowhere.** The cursor only ever names a returned session, and
+  a search compares only sessions already found to be shared, so a page that ran out of
+  time is the same whatever was searched for.
+- **Titles** are the agent CLIs' own records (Claude Code's custom, generated or summary
+  title, Codex's thread name), never prompt text; without one the row reads "Codex in app".
+  They can say what someone was working on, so the machine decides. A new pairing with
+  `execute` sends them, which the approval prompt says; `--no-session-titles` with
+  `optio local pair` (or a first `optio local up`) opts out. A pairing from before this was
+  asked sends none until someone turns them on: the list and `optio local list` show the
+  command (`optio local grants <name> … --session-titles`, with the grants it has now).
+  `grants` without either flag leaves the choice as it is, and `optio local up
+--no-session-titles` keeps titles back for one run. With titles off, a search doesn't
+  match them. A provisioned workspace sends none.
+- **What is left out.** Codex subagent threads always; scripted runs (`claude -p`,
+  `codex exec`) unless **Scripted runs** is on; symlinks and files the user doesn't own.
+  Searching for a whole session id finds that one session, scripted or not.
+- **Cost.** Every transcript is stat'ed, and the first and last 64 KB of each read once per
+  change, up to 1,000 sessions per listing (scripted runs that are left out don't count);
+  the next page goes on from there, so nothing is cut off. A session that may be listed is
+  also read whole, line by line by the claim's own rules, once, and after that only where
+  it grew. A search reads every candidate, so the first one takes longer. The daemon runs
+  one listing at a time and stops after 5 seconds, so a page can be short, or empty, and
+  still have a `nextCursor`; the page then says it is still checking.
+
+## Move a session to a pod
+
+**Move to a pod** continues a closed Claude Code or Codex session from a machine as an
+interactive session in an Optio pod: from **Continue a session** (a listed session or
+a pasted id), or the page of an ended Optio Local session. It is the same conversation, resumed by the CLI
+itself. The session on the machine is not changed.
+
+**Code does not move.** The pod gets a fresh checkout of the folder's git remote, when the
+workspace has that repo, on the machine's branch if the remote has it and on the repo's
+default branch if not. The dialog says when that isn't what the folder has checked out (a
+branch the remote lacks, or a commit with no branch) and when the folder has uncommitted
+changes or unpushed commits, and the agent is told with the first message. When no repo matches, the person
+picks one or none. A repo that needs a secret proxy or a restricted network can't be used,
+as for any pod session.
+
+**The conversation is copied**, secrets and all, only when the person confirms. The dialog
+says first what is kept and where, and whose sign-in the agent goes on with (`signIn`),
+because the conversation is sent to the model under that account: the person's own, the
+organization's, or the ChatGPT sign-in on a machine that lets Optio borrow it. It is looked up
+as a run looks it up (`defaultSignIn` in `services/pooled-agent-env.ts`), and when that can't
+say, for instance because two machines offer one, the dialog says so. `GET /api/local/hosts/:id/sessions/:sessionId/move` describes the move without
+reading any of it, `POST` does it (`services/session-move-service.ts`).
+
+- **Who.** The machine's owner, as a member, in the workspace the machine is paired with.
+  The pod session is private to them. A session already moved and still open is returned
+  instead of a second copy (a unique index holds that across API instances). Once either
+  has gone on, they are separate conversations; the dialog and the pod session say so. One
+  moved through an earlier pairing of the machine is a 409 that says to end that pod session
+  or pair the machine that way again, and not where or whose it is.
+- **The machine's half** (`apps/cli/src/local/session-export.ts`) accepts what a claim
+  accepts, and needs `execute`. The server asks for one part at a time (512 KB, 64 MB in
+  all). Before each, the daemon checks again that the session is this pairing's, that every
+  folder it ran in is shared, and that the file is the one it opened, unchanged; the server
+  checks the owner, folder and pod session. A session outside the shared folders gets the
+  same answer as one that doesn't exist, is damaged or was forked from another. The git remote is sent without any login in it.
+- **The pod's half** (`utils/session-transcript.ts`). The transcript goes over stdin into
+  the pod's home, mode 600, under a path made from the session id alone, after its SHA-256
+  matched. Its recorded directory becomes the pod's, and Codex's recorded model provider
+  becomes `openai`. Codex's sealed reasoning items are dropped, because another account can't
+  use them. Subagents' own transcripts stay on the machine; neither CLI needs them to resume.
+- **What Optio keeps**: the text of the last 1,000 things said, for the chat view, at most
+  16,384 characters each and 4 MB in all, counted as stored. Known token shapes are masked
+  (`docs/log-redaction.md`); any other secret in the chat stays readable. Tool calls and
+  output are not stored. This text outlives the pod: it goes only with run retention, when the
+  deployment sets it (`docs/log-retention.md`), and a person can't delete it themselves yet. The transcript is not written to Postgres or Redis; when the machine is connected
+  to another API instance its parts pass through Redis pub/sub, which keeps nothing.
+- **Nothing runs by itself.** The agent starts with the person's first message, which tells
+  it that it is in a fresh checkout, at which commit, and not to pick interrupted work up.
+- **It never starts over.** `interactive_sessions.moved_from` says how the copy goes
+  (`copying`, `ready`, `lost`, `failed`). A copy that fails removes what it wrote, then
+  ends the pod session with the reason; until then it is still `copying`, so no other copy can
+  start. Each copy is also a file of its own name in the pod (`~/.optio-session-copies`), so
+  one that gives up late removes only its own. One whose API instance went away is failed by the
+  housekeeping sweep, which removes what it left in the pod if the pod answers within 15
+  seconds. A failed query is logged without its values, which would be the conversation
+  (`utils/log-errors.ts`). A
+  turn fails, rather than begin a blank conversation, when the transcript is gone from the pod
+  or the CLI can't read it or go on with it (a failure to sign in or connect is not that). The session is then `lost`, and moving it again copies the
+  machine's conversation, as it is now, into the same pod session. What the agent did in the
+  pod is not in that copy; the dialog says how many messages that is before it is confirmed.
+- **Usage** counts only what the pod's turns use, not what the conversation cost on the
+  machine (`docs/usage.md`).
+
+Limits: the chat view only (no agent terminal, `OPTIO_AGENT_TERMINAL`), Claude Code and Codex
+only, and the pod uses the default sign-in for the agent. The conversation lives in the pod's
+home, so losing the pod loses what was said there.
 
 ## Claude token refresh from your machine
 
@@ -841,6 +957,13 @@ automations, runLocations}}`; 409 while the host is connected
   when Optio has it open already; errors carry `details` (`invalid_id`, `not_found`,
   `outside_allowlist`, `dir_missing`, `session_live`, `offline`, `unsupported`) and, when the
   machine found the session, `session`
+- `GET /api/local/hosts/:id/sessions?search=&agent=&includeScripted=&cursor=&limit=` — the
+  Claude Code and Codex sessions on the machine (see "The sessions on a machine") →
+  `{sessions: [{agent, sessionId, dir, branch?, title?, lastActivityAt, open, live?, scripted?,
+work}], nextCursor, hiddenCount, missingCount, unverifiedCount, titlesHidden, titlesCommand?}`
+  (the counts are null when the machine keeps them); `work` is `{id, title, state}`
+  when Optio has the session; 409 `offline` / `unsupported`, 502 when the machine couldn't
+  list, 504 when it didn't answer
 - `POST /api/local/terminals/:id/kill` — `{signal?}` (default SIGTERM); the session
   finishes (see "Kill" under Attention detection)
 - `POST /api/local/terminals/:id/input` — `{data}` (fallback for non-WS input; primary
@@ -939,7 +1062,7 @@ name, region, awsProfile?}`; see [model providers](model-providers.md)) runs Cla
 Daemon → server:
 
 - `{type:"hello", hostId, daemonVersion, dirs, terminals:[{terminalId, running}],
-claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
+claudeCredentials?, transcriptBackfill?, manageDirs?, claimSessions?, listSessions?, exportSessions?}` — first frame; server reconciles DB rows against `terminals` (rows believed running that
   the daemon doesn't have → `exited`, reason `daemon_restart`) and flushes
   `pending/host_offline` spawns.
 - `{type:"started", terminalId}` / `{type:"spawn-error", terminalId, message}`
@@ -983,6 +1106,10 @@ toolUseId, isError, at}]}` — new conversation entries distilled from the agent
   `session-lookup`: `session` is `{agent, sessionId, cwd, dir?, lastActivityAt?,
 live?}`; `code` (`not_found`, `outside_allowlist`, `dir_missing`) says why it can't be
   claimed. Delivered only to the request in flight, from the host it was sent to
+- `{type:"session-list-result", requestId, page?, error?}` — answer to `session-list`: one
+  page of the machine's sessions (`LocalMachineSessionPage`), or why not
+- `{type:"session-export-result", requestId, info?, exportId?, dataB64?, sha256?, entries?,
+done?, error?, code?}` — answer to one `session-export` step
 - `{type:"dirs-result", requestId, dirs?, path?, error?}` — answer to `dirs`: the whole
   allowlist after the change (stored as the host's `dirs`) and the directory as resolved, or
   why the daemon refused
@@ -1026,6 +1153,11 @@ Server → daemon:
 - `{type:"session-lookup", requestId, sessionId, agent?}` — find a session started outside
   Optio to claim it (read-only); only sent to daemons whose hello set `claimSessions`
   (`services/local-claim-service.ts`, `cli/src/local/session-lookup.ts`)
+- `{type:"session-list", requestId, query}` — list the machine's sessions (`query` as in the
+  REST call); only sent to daemons whose hello set `listSessions`
+- `{type:"session-export", requestId, op, sessionId, agent?, exportId?, offset?}` — hand a
+  closed session over: `inspect`, `open`, `read`, `history`, `close`; only sent to daemons
+  whose hello set `exportSessions`
 - `{type:"pong"}`
 
 Host liveness: sweeper marks hosts offline after 90 s without a ping and fails
@@ -1084,6 +1216,7 @@ before.
   there, and the form's Directory list has "+ Add a directory…"
   (`components/local/host-dirs.tsx`); a machine that can't take the request shows the
   `optio local add` command instead.
+- `/work?view=machine` — **Continue a session**: the sessions on a machine (above).
 - `/local/[id]` — focus view: full xterm.js terminal + header (title, host, dir, state,
   attention, PR / ticket badges, where it came from — GitHub, Slack, Linear, a schedule, …
   for a trigger-started one — Kill / Start / Delete). **Sessions** on the Work list

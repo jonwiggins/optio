@@ -7,15 +7,17 @@
  * - `exposure` answers for ids found in a result: `unknown` when nothing in it
  *   can be placed, which callers treat as a yes.
  *
- * Agents registered on any account's board, and pod sessions with a board
- * identity, count without a record. A record is never taken back: clearing a
+ * Agents registered on any account's board, pod sessions with a board identity,
+ * and sessions moved from a machine that Optio has no record of there count
+ * without a record. A record is never taken back: clearing a
  * conversation keeps its pod, and files can hold what a post said.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import {
+  agentTeamMembers,
   boardExposedWork,
   interactiveSessions,
   localTerminals,
@@ -83,9 +85,19 @@ export const WORK = (): { table: PgTable & { id: AnyPgColumn }; links: AnyPgColu
 ];
 
 /** Tables whose rows join one piece of work (`to`) to another it builds on (`from`). */
-export const JOINS = (): { to: AnyPgColumn; from: AnyPgColumn }[] => [
-  { to: taskDependencies.taskId, from: taskDependencies.dependsOnTaskId },
-];
+export const JOINS = (): { to: AnyPgColumn; from: AnyPgColumn; where?: SQL }[] => {
+  const m = agentTeamMembers;
+  // Asked to run a person's own work again, an agent put none of its text in it.
+  const made = eq(m.takenOn, false);
+  return [
+    { to: taskDependencies.taskId, from: taskDependencies.dependsOnTaskId },
+    { to: m.childId, from: m.parentId, where: made },
+    { to: m.runId, from: m.parentId, where: made },
+    // A report names the member, whose text is that of its work.
+    { to: m.id, from: m.childId },
+    { to: m.id, from: m.runId },
+  ];
+};
 
 /** Without a board configured there is no board text to follow. */
 export const boardConfigured = () => !!process.env.OPTIO_MOTEPOST_CONFIG;
@@ -116,13 +128,78 @@ async function step(ids: string[]) {
         await db
           .select({ from: sql<string>`${join.from}` })
           .from(join.from.table)
-          .where(inArray(join.to, ids))
+          .where(and(inArray(join.to, ids), join.where))
       ).map((r) => r.from),
     ),
     prAuthors(ids),
+    sameConversation(ids),
   ]);
   for (const id of found.flat()) if (id) from.add(id);
   return { own, from };
+}
+
+/** The agent CLI's own id of the conversation these terminals hold, or were asked to go on with. */
+const heldBy = () => sql`lower(${localTerminals.agentSessionId})`;
+const continuedBy = () => sql`lower(${localTerminals.spec}->>'resumeSessionId')`;
+const movedFrom = () => sql`lower(${interactiveSessions.movedFrom}->>'sessionId')`;
+
+/**
+ * A CLI conversation can go on in another terminal, or be moved to a pod. Its
+ * own id is the only thing they all share, so it counts as a piece of work:
+ * `noteConversation` marks it when its terminal lets go of it.
+ */
+async function sameConversation(ids: string[]) {
+  const named = await Promise.all([
+    db
+      .select({ id: sql<string | null>`${heldBy()}` })
+      .from(localTerminals)
+      .where(inArray(localTerminals.id, ids)),
+    db
+      .select({ id: sql<string | null>`${continuedBy()}` })
+      .from(localTerminals)
+      .where(inArray(localTerminals.id, ids)),
+    db
+      .select({ id: sql<string | null>`${movedFrom()}` })
+      .from(interactiveSessions)
+      .where(and(inArray(interactiveSessions.id, ids), isNotNull(interactiveSessions.movedFrom))),
+  ]);
+  const keys = idsIn(named.flat().map((r) => r.id));
+  if (!keys.length) return [];
+  const terminals = await db
+    .select({ id: localTerminals.id })
+    .from(localTerminals)
+    .where(or(inArray(heldBy(), keys), inArray(continuedBy(), keys)));
+  return [...keys, ...terminals.map((t) => t.id)];
+}
+
+/**
+ * A terminal's CLI starts another conversation, or the terminal is deleted:
+ * the conversation it held keeps what it read.
+ */
+export async function noteConversation(terminalId: string, held: string | null, next?: string) {
+  if (!boardConfigured() || (!held && !next) || (await exposure([terminalId])) === "no") return;
+  await expose(idsIn([held, next]));
+}
+
+/**
+ * Sessions moved from a machine where Optio never saw them run, or no longer
+ * has a record of it: nobody can say what they took in there.
+ */
+async function movedUnseen(ids: string[]) {
+  const [row] = await db
+    .select({ id: interactiveSessions.id })
+    .from(interactiveSessions)
+    .where(
+      and(
+        inArray(interactiveSessions.id, ids),
+        isNotNull(interactiveSessions.movedFrom),
+        sql`NOT EXISTS (SELECT 1 FROM ${localTerminals}
+          WHERE lower("local_terminals"."agent_session_id") = lower("interactive_sessions"."moved_from"->>'sessionId')
+            OR lower("local_terminals"."spec"->>'resumeSessionId') = lower("interactive_sessions"."moved_from"->>'sessionId'))`,
+      ),
+    )
+    .limit(1);
+  return !!row;
 }
 
 /** The runs and sessions whose pull request these reviews read. */
@@ -176,6 +253,7 @@ async function onBoard(ids: string[]) {
     .from(interactiveSessions)
     .where(inArray(interactiveSessions.id, ids));
   if (sessions.some((s) => !!s.settings?.motePostAddress)) return true;
+  if (await movedUnseen(ids)) return true;
   const named = new Set(ids);
   for (const scope of await boardScopes())
     if ((await boardRegistrations(scope)).some((r) => named.has(r.id))) return true;
@@ -224,6 +302,8 @@ export async function expose(
 
 /** Rows one call may create. Creating more is refused (db/work-id.ts). */
 const RESERVED = 8;
+/** What `start_team` creates for each member: its work, a run of it, and one to spare. */
+const PER_MEMBER = 3;
 
 /** Writes that carry no text into the work they name. Any tool not here marks it. */
 const TEXTLESS = new Set([
@@ -234,6 +314,7 @@ const TEXTLESS = new Set([
   "control_agent",
   "control_session",
   "control_review",
+  "stop_team",
   "delete_work",
   "delete_schedule",
   "delete_trigger",
@@ -246,6 +327,8 @@ const UNLISTED = new Set([
   "send_message",
   "send_session_message",
   "send_review_message",
+  // Marks each member it reaches as the message is stored.
+  "message_team",
   "write_task_comment",
   "control_run",
   "update_review",
@@ -292,7 +375,10 @@ export async function writeExposed<T>(
 ): Promise<T> {
   const text = textOf(tool, args);
   let authored = text === "listed" || (tool === "run_work" && (await titledByParams(args)));
-  const ids = Array.from({ length: RESERVED }, () => randomUUID());
+  const ids = Array.from(
+    { length: RESERVED + (Array.isArray(args.members) ? args.members.length * PER_MEMBER : 0) },
+    () => randomUUID(),
+  );
   await expose(ids, { authored });
   const existing = text === "none" ? [] : await changeable(principal, args);
   const callId = randomUUID();
@@ -432,15 +518,21 @@ const LISTINGS = new Set([
   "get_instance_update",
 ]);
 
+/** Team tools name the member every piece of text is from, so with no name there is no text. */
+const NAMES_AUTHORS = new Set(["team_status", "wait_for_team"]);
+
 /**
  * The one place that decides whether a controller read handed over board text,
  * from what it returned (with the ids it was asked about). A tool that isn't a
  * listing counts unless the work it returned is known and never took any in.
  */
 export async function returnedBoardText(tool: string, args: unknown, result: unknown) {
-  if (!boardConfigured()) return false;
+  // A member's report hands back nothing but a receipt.
+  if (!boardConfigured() || tool === "report") return false;
   const listing = LISTINGS.has(tool);
-  const found = await exposure(idsIn([args, result]), listing);
+  const ids = idsIn([args, result]);
+  if (!ids.length && NAMES_AUTHORS.has(tool)) return false;
+  const found = await exposure(ids, listing);
   return listing ? found === "yes" : found !== "no";
 }
 

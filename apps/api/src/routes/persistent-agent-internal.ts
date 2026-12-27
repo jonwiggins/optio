@@ -14,6 +14,8 @@ import { persistentAgents } from "../db/schema.js";
 import * as paService from "../services/persistent-agent-service.js";
 import { buildSenderId } from "@optio/shared";
 import { logger } from "../logger.js";
+import { messageRefusal } from "../services/agent-team-inheritance.js";
+import { OUTSIDE_TEAM_MESSAGE, reachableBy } from "../services/agent-team-reach.js";
 import { validateControllerToken } from "../services/controller-auth.js";
 
 const sendBodySchema = z.object({
@@ -31,9 +33,10 @@ const broadcastBodySchema = z.object({
 async function authAgentByToken(token: string | undefined) {
   if (!token) return null;
   const principal = await validateControllerToken(token, "messages");
-  return principal?.run?.agentId
-    ? paService.getPersistentAgentUnscoped(principal.run.agentId)
+  const me = principal?.run?.agentId
+    ? await paService.getPersistentAgentUnscoped(principal.run.agentId)
     : null;
+  return me && { me, principal: principal! };
 }
 
 type AgentRow = typeof persistentAgents.$inferSelect;
@@ -72,8 +75,9 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const token = req.headers["x-optio-agent-token"] as string | undefined;
-      const me = await authAgentByToken(token);
-      if (!me) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const caller = await authAgentByToken(token);
+      if (!caller) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const { me } = caller;
 
       const peers = await db
         .select({
@@ -113,8 +117,9 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const token = req.headers["x-optio-agent-token"] as string | undefined;
-      const me = await authAgentByToken(token);
-      if (!me) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const caller = await authAgentByToken(token);
+      if (!caller) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const { me } = caller;
 
       const body = req.body;
       const target = await paService.getPersistentAgentBySlug(me.workspaceId ?? null, body.to);
@@ -125,6 +130,10 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
       if (target.id === me.id) {
         return reply.code(400).send({ error: "cannot message self" });
       }
+      if (!(await reachableBy([me.id], [target.id])).size)
+        return reply.code(403).send({ error: OUTSIDE_TEAM_MESSAGE });
+      const refusal = await messageRefusal(caller.principal, { agentId: target.id });
+      if (refusal) return reply.code(403).send({ error: refusal });
 
       await paService.wakeAgent({
         agentId: target.id,
@@ -166,8 +175,9 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const token = req.headers["x-optio-agent-token"] as string | undefined;
-      const me = await authAgentByToken(token);
-      if (!me) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const caller = await authAgentByToken(token);
+      if (!caller) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const { me } = caller;
 
       const body = req.body;
       const peers = await db
@@ -183,6 +193,10 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
           ),
         );
 
+      const reachable = await reachableBy(
+        [me.id],
+        peers.map((peer) => peer.id),
+      );
       let delivered = 0;
       const senderId = buildSenderId({
         type: "agent",
@@ -190,7 +204,8 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
         slug: me.slug,
       });
       for (const peer of peers) {
-        if (peer.id === me.id) continue;
+        if (peer.id === me.id || !reachable.has(peer.id)) continue;
+        if (await messageRefusal(caller.principal, { agentId: peer.id })) continue;
         await paService.wakeAgent({
           agentId: peer.id,
           source: "agent",
@@ -224,8 +239,9 @@ export async function persistentAgentInternalRoutes(rawApp: FastifyInstance) {
     },
     async (req, reply) => {
       const token = req.headers["x-optio-agent-token"] as string | undefined;
-      const me = await authAgentByToken(token);
-      if (!me) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const caller = await authAgentByToken(token);
+      if (!caller) return reply.code(401).send({ error: "invalid OPTIO_AGENT_TOKEN" });
+      const { me } = caller;
       const { limit } = req.query;
       const messages = await paService.listRecentMessages(me.id, limit ?? 50);
       reply.send({ messages });

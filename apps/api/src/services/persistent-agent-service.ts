@@ -111,6 +111,8 @@ export async function getPersistentAgentBySlug(workspaceId: string | null, slug:
 }
 
 export interface CreatePersistentAgentInput {
+  /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+  id?: string;
   slug: string;
   name: string;
   description?: string | null;
@@ -138,6 +140,8 @@ export interface CreatePersistentAgentInput {
   podSecrets?: string[] | null;
   /** What it changes about the workspace's agent environment; null = the defaults. */
   settings?: WorkSettings | null;
+  /** Set when an agent chose when it wakes, not a person. */
+  selfScheduledAt?: Date | null;
 }
 
 export async function createPersistentAgent(
@@ -147,6 +151,7 @@ export async function createPersistentAgent(
   const [row] = await tx
     .insert(persistentAgents)
     .values({
+      ...(input.id ? { id: input.id } : {}),
       slug: input.slug,
       name: input.name,
       description: input.description ?? null,
@@ -170,6 +175,7 @@ export async function createPersistentAgent(
       ownerUserId: input.ownerUserId ?? null,
       podSecrets: input.podSecrets ?? null,
       settings: input.settings ?? null,
+      selfScheduledAt: input.selfScheduledAt ?? null,
     })
     .returning();
   return row;
@@ -239,8 +245,9 @@ export async function setControlIntent(
   id: string,
   intent: PersistentAgentControlIntent | null,
   workspaceId: string | null,
+  tx: Pick<typeof db, "update"> = db,
 ) {
-  const [row] = await db
+  const [row] = await tx
     .update(persistentAgents)
     .set({ controlIntent: intent, updatedAt: new Date() })
     .where(and(eq(persistentAgents.id, id), wsPredicate(workspaceId)))
@@ -688,6 +695,8 @@ export interface WakeAgentInput {
   senderName?: string | null;
   structuredPayload?: Record<string, unknown>;
   broadcasted?: boolean;
+  /** Has the sender taken in board text (board-exposure.ts)? Left out, it is looked up. */
+  fromBoard?: boolean;
 }
 
 /**
@@ -710,7 +719,7 @@ export async function wakeAgent(input: WakeAgentInput) {
   // Recorded first, so nothing the agent does with the message can come before it.
   if (
     input.senderId === "system:board" ||
-    (senderType === "agent" && (await senderExposed(input.senderId)))
+    (senderType === "agent" && (input.fromBoard ?? (await senderExposed(input.senderId))))
   )
     await expose([input.agentId]);
   await receivePersistentAgentMessage({

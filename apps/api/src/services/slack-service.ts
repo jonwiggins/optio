@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { logger } from "../logger.js";
 import { guardedFetch } from "../utils/outbound-url.js";
 import { readLimitedResponseText } from "../utils/http-response.js";
@@ -280,19 +281,22 @@ export async function handleSlackAction(
       if (!task) return { text: `:x: Task not found: ${taskId}` };
 
       try {
-        await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
         const { taskQueue } = await import("../workers/task-worker.js");
-        await taskQueue.add(
-          "process-task",
-          { taskId },
-          { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
-        );
+        const { runAsPerson } = await import("./agent-team-person.js");
+        await runAsPerson([taskId], async () => {
+          await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
+          await taskQueue.add(
+            "process-task",
+            { taskId },
+            { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
+          );
+        });
         return {
           text: `:arrows_counterclockwise: Task *${task.title}* has been queued for retry.`,
         };
       } catch (err) {
         return {
-          text: `:x: Failed to retry task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to retry task: ${errorMessage(err)}`,
         };
       }
     }
@@ -306,7 +310,7 @@ export async function handleSlackAction(
         return { text: `:no_entry_sign: Task *${task.title}* has been cancelled.` };
       } catch (err) {
         return {
-          text: `:x: Failed to cancel task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to cancel task: ${errorMessage(err)}`,
         };
       }
     }

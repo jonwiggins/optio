@@ -72,6 +72,18 @@ export const LocalHostSchema = z
       .describe(
         "The connected daemon can find a Claude Code or Codex session started outside Optio, to claim it (false while offline)",
       ),
+    exportSessions: z
+      .boolean()
+      .optional()
+      .describe(
+        "The connected daemon can hand over a closed session, to move it to a pod (false while offline)",
+      ),
+    listSessions: z
+      .boolean()
+      .optional()
+      .describe(
+        "The connected daemon can list the Claude Code and Codex sessions on the machine (false while offline)",
+      ),
     awsProfiles: z
       .array(z.string())
       .nullable()
@@ -363,3 +375,34 @@ export const LocalTriggerSchema = z
     updatedAt: z.date(),
   })
   .describe("Trigger attached to a local blueprint");
+
+export const SessionMovePreviewSchema = z.object({
+  agent: z.enum(["claude-code", "codex"]),
+  sessionId: z.string(),
+  hostName: z.string(),
+  dir: z.string(),
+  size: z.number().describe("The transcript's size in bytes"),
+  live: z.string().nullable().describe("Why it still looks open on the machine"),
+  remoteUrl: z.string().nullable().describe("The folder's git remote"),
+  repoUrl: z.string().nullable().describe("The workspace's repo for it"),
+  branch: z.string().nullable().describe("The branch the pod checks out"),
+  machineBranch: z.string().nullable(),
+  commit: z.string().nullable(),
+  dirty: z.boolean().nullable().describe("Uncommitted changes; null when unknown"),
+  unpushedCommits: z.number().nullable(),
+  repos: z.array(z.string()).describe("The repos to pick from when none matched"),
+  signIn: z
+    .enum(["own", "organization", "machine"])
+    .nullable()
+    .describe("Whose sign-in the pod's agent uses; null when unknown"),
+  signInMachine: z.string().optional().describe("With `machine`: the machine whose sign-in it is"),
+  existing: z
+    .object({
+      sessionId: z.string(),
+      lost: z.boolean().describe("Its pod lost the conversation: moving copies it there again"),
+      turns: z.number().describe("Messages answered in the pod, which the machine doesn't have"),
+      machineChanged: z.boolean().describe("The machine's conversation changed since the copy"),
+    })
+    .nullable()
+    .describe("The open pod session it was moved to"),
+});

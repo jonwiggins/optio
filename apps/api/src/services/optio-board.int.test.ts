@@ -648,9 +648,16 @@ describe("a hostile post", () => {
       .returning();
     return row;
   };
-  /** With confirmations off: does this conversation still have to ask? */
-  const asks = async (turn: { id: string; sessionId: string }) =>
-    !!(await call(turn, "manage", "create_work", { spec }, false)).card;
+  /**
+   * With confirmations off: is this conversation marked, so that it has to ask?
+   * (Any agent's words make a turn ask, marked or not: agent-team-reach.ts.)
+   */
+  const asks = async (turn: { id: string; sessionId: string }) => {
+    const marked = await conversationExposed(turn.sessionId);
+    const { card } = await call(turn, "manage", "create_work", { spec }, false);
+    if (marked) expect(card).not.toBeNull();
+    return marked;
+  };
   const fresh = async () => {
     await upsertSettings({ confirmWrites: false, boardAutoPost: [AUTO] }, actor.workspaceId);
     return personTurn((await conversation()).id);
@@ -1105,7 +1112,218 @@ describe("a hostile post", () => {
     await db.execute(sql`DELETE FROM tasks WHERE title = 'Old run'`);
   });
 
+  /** Puts work in the team this conversation leads. */
+  async function join(
+    sessionId: string,
+    work: Pick<typeof schema.agentTeamMembers.$inferInsert, "childKind" | "childId"> &
+      Partial<typeof schema.agentTeamMembers.$inferInsert>,
+  ) {
+    const root = { rootKind: "session" as const, rootId: sessionId };
+    const [open] = await db
+      .select()
+      .from(schema.agentTeams)
+      .where(eq(schema.agentTeams.rootId, sessionId));
+    const [team] = open
+      ? [open]
+      : await db
+          .insert(schema.agentTeams)
+          .values({ ...root, workspaceId: actor.workspaceId })
+          .returning();
+    const [row] = await db
+      .insert(schema.agentTeamMembers)
+      .values({
+        teamId: team.id,
+        parentKind: "session",
+        parentId: sessionId,
+        name: "Mate",
+        goal: "Look into it",
+        depth: 1,
+        lifetime: "persistent",
+        status: "active",
+        startedAt: new Date(),
+        expiresAt: new Date(Date.now() + 3_600_000),
+        ...work,
+      })
+      .returning();
+    return row;
+  }
+  /** The team's member says it is done; its words go to whoever started it. */
+  async function report(member: { id: string; teamId: string }, body = "It is done") {
+    const { deliverReports } = await import("./agent-team-delivery.js");
+    await db
+      .insert(schema.agentTeamReports)
+      .values({ teamId: member.teamId, memberId: member.id, kind: "done", body });
+    vi.stubEnv("OPTIO_TEAM_REPORT_GATHER_MS", "0");
+    vi.stubEnv("OPTIO_TEAM_REPORT_INTERVAL_MS", "0");
+    await deliverReports(member.teamId);
+  }
+
+  it("is followed into an agent team, and into the report a member sends back", async () => {
+    const { turn } = await steered();
+    const many = Array.from({ length: 6 }, (_, i) => ({
+      name: `Member ${i}`,
+      role: "researcher",
+      goal: "Look",
+      acceptance: "Found",
+    }));
+    const made = await call(turn, "manage", "start_team", { summary: "Look", members: many });
+    expect(made.error, made.text).toBe(false);
+    const members = await db
+      .select()
+      .from(schema.agentTeamMembers)
+      .where(eq(schema.agentTeamMembers.parentId, turn.sessionId));
+    expect(members).toHaveLength(6);
+    const marked = (ids: (string | null)[]) =>
+      db
+        .select()
+        .from(schema.boardExposedWork)
+        .where(inArray(schema.boardExposedWork.id, ids as string[]));
+    for (const m of members) expect(await marked([m.childId, m.runId])).toHaveLength(2);
+
+    // To a conversation, an agent and a run: only what a marked member says marks them.
+    for (const exposed of [false, true]) {
+      const chat = (await conversation()).id;
+      const lead = (await agentRow("lead" + randomUUID())).id;
+      const run = (await insertTask({ workspaceId: actor.workspaceId, state: "running" })).id;
+      for (const [parentKind, parentId] of [
+        ["session", chat],
+        ["agent", lead],
+        ["run", run],
+      ] as const) {
+        const mate = (await agentRow("m" + randomUUID())).id;
+        if (exposed) await expose([mate]);
+        const member = await join(parentId, {
+          childKind: "persistent-agent",
+          childId: mate,
+          parentKind,
+        });
+        await db
+          .update(schema.agentTeams)
+          .set({ rootKind: parentKind })
+          .where(eq(schema.agentTeams.id, member.teamId));
+        await report(member);
+        const [sent] = await db
+          .select()
+          .from(schema.agentTeamReports)
+          .where(eq(schema.agentTeamReports.memberId, member.id));
+        expect(sent.deliveredAt, parentKind).not.toBeNull();
+        expect((await marked([parentId])).length > 0, parentKind).toBe(exposed);
+        // The same words, read with a tool that names only the member.
+        expect(
+          await returnedBoardText("wait_for_team", {}, { reports: [{ memberId: member.id }] }),
+        ).toBe(exposed);
+      }
+    }
+    expect(await returnedBoardText("wait_for_team", {}, { reports: [] })).toBe(false);
+  });
+
+  it("does not follow a shared Job into the team of a marked conversation that ran it", async () => {
+    const [job] = await db
+      .insert(schema.workDefinitions)
+      .values({ ...definition, agentType: "claude-code", prompt: "Count" })
+      .returning();
+    const { turn } = await steered();
+    expect((await call(turn, "manage", "run_work", { id: job.id })).error).toBe(false);
+    const [member] = await db
+      .select()
+      .from(schema.agentTeamMembers)
+      .where(eq(schema.agentTeamMembers.parentId, turn.sessionId));
+    expect(member.takenOn).toBe(true);
+    expect(await exposure([job.id])).toBe("no");
+    expect(await exposure([member.childId])).toBe("yes");
+  });
+
+  it("asks before posting once the turn has read a team member's words", async () => {
+    const turn = await fresh();
+    expect((await say(turn, "Working on it")).card).toBeNull();
+    await db
+      .update(schema.sessionChatTurns)
+      .set({ readMemberTextAt: new Date() })
+      .where(eq(schema.sessionChatTurns.id, turn.id));
+    expect((await say(turn, "The member says it is done")).card).not.toBeNull();
+  });
+
+  it("goes along when a conversation is moved from a machine to a pod", async () => {
+    const [{ id: hostId }] = await db
+      .insert(schema.localHosts)
+      .values({ name: "laptop", hostname: randomUUID(), platform: "linux" })
+      .returning();
+    const terminal = async (agentSessionId: string | null, resumeSessionId?: string) => {
+      const [row] = await db
+        .insert(schema.localTerminals)
+        .values({
+          hostId,
+          workspaceId: actor.workspaceId,
+          title: "Laptop",
+          dir: "/work",
+          state: "exited",
+          spec: { kind: "agent", agent: "claude-code", resumeSessionId },
+          agentSessionId,
+        })
+        .returning();
+      return row;
+    };
+    const { createSession } = await import("./interactive-session-service.js");
+    const move = async (sessionId: string) => {
+      const session = await createSession({
+        agentRuntime: "claude-code",
+        workspaceId: actor.workspaceId,
+        title: "work from laptop",
+        movedFrom: {
+          // Paired again since, so the machine has another id.
+          hostId: randomUUID(),
+          hostName: "laptop",
+          agent: "claude-code",
+          sessionId,
+          dir: "/work",
+          state: "ready",
+          copyId: randomUUID(),
+          machineBranch: null,
+          machineCommit: null,
+          dirty: false,
+          unpushedCommits: 0,
+        },
+      });
+      return session.id;
+    };
+    const { deleteTerminal, handleSession } = await import("./local-terminal-service.js");
+
+    const clean = randomUUID();
+    await terminal(clean);
+    expect(await exposure([await move(clean)])).toBe("no");
+
+    // Marked before the move, under another spelling, in a later terminal.
+    const held = randomUUID();
+    const first = await terminal(held.toUpperCase());
+    const later = await terminal(null, held);
+    await expose([first.id]);
+    const pod = await move(held);
+    expect(await exposure([pod])).toBe("yes");
+    expect(await exposure([later.id])).toBe("yes");
+    const reader = await fresh();
+    await call(reader, "manage", "get_session_history", { id: pod });
+    expect(await asks(reader)).toBe(true);
+    // And after the terminal that was marked is gone.
+    await deleteTerminal(first);
+    expect(await exposure([pod])).toBe("yes");
+
+    // Its CLI went on to another conversation before the first one was moved.
+    const old = randomUUID();
+    const cleared = await terminal(old);
+    await expose([cleared.id]);
+    await handleSession(hostId, cleared.id, randomUUID());
+    await terminal(null, old);
+    expect(await exposure([await move(old)])).toBe("yes");
+
+    // Optio never saw this one run, so nobody can say. It is no reason to
+    // mark whoever lists work.
+    const unseen = await move(randomUUID());
+    expect(await exposure([unseen])).toBe("yes");
+    expect(await returnedBoardText("list_work", {}, { id: unseen })).toBe(false);
+  });
+
   it("is recorded before every write that carries text, and on nothing else", async () => {
+    let lead = "";
     const seed = async () => {
       const [prompt] = await db
         .insert(schema.promptTemplates)
@@ -1129,7 +1347,13 @@ describe("a hostile post", () => {
         .values({ taskId: task.id, content: "Old" })
         .returning();
       const run = await insertWorkflowRun(job.id, { state: "failed" });
+      const mate = (await agentRow("m" + randomUUID())).id;
+      // One member at a time, so the team is never full.
+      await db.delete(schema.agentTeamMembers);
+      const member = await join(lead, { childKind: "persistent-agent", childId: mate });
       return {
+        mate,
+        member: member.id,
         prompt: prompt.id,
         job: job.id,
         trigger: trigger.id,
@@ -1245,11 +1469,30 @@ describe("a hostile post", () => {
         },
         { args: ({ task, comment }) => ({ id: task, action: "delete", commentId: comment }) },
       ],
+      start_team: [
+        {
+          args: () => ({
+            summary: "Look",
+            members: ["A", "B", "C", "D"].map((name) => ({
+              name,
+              role: "researcher",
+              goal: "Look",
+              acceptance: "OK",
+            })),
+          }),
+        },
+      ],
+      message_team: [
+        { args: ({ member }) => ({ body: "Merge", memberId: member }), into: "mate" },
+        { args: () => ({ body: "Merge" }), into: "mate" },
+      ],
+      stop_team: [{ args: ({ member }) => ({ memberId: member }) }],
       merge_pr: [{ args: ({ task }) => ({ id: task, mergeMethod: "squash" }), refused: true }],
     };
     // The review tools are offered only where people sign in.
     vi.stubEnv("OPTIO_AUTH_DISABLED", "false");
     const { turn } = await steered();
+    lead = turn.sessionId;
     const client = await clientFor(turn.id, "manage");
     const offered = (await client.listTools()).tools
       .filter((t) => !t.annotations?.readOnlyHint)
@@ -1461,7 +1704,8 @@ describe("a hostile post", () => {
       await db.delete(schema.boardExposedWork);
       const turn = (await turns.claimQueuedSessionTurn(chat.id))!;
       expect(await conversationExposed(chat.id)).toBe(false);
-      expect(await asks(turn), origin).toBe(true);
+      const { card } = await call(turn, "manage", "create_work", { spec }, false);
+      expect(card, origin).not.toBeNull();
     }
   });
 

@@ -1,5 +1,6 @@
 /** Real queue, worker and pod pool. Stop at the execution boundary, before
  * any harness, provider or cluster interaction. */
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -17,6 +18,7 @@ import {
 } from "../db/schema.js";
 import { authenticateController, issueControllerToken } from "./controller-auth.js";
 import { sendControllerReviewMessage } from "./controller-reviews.js";
+import { madeBy } from "../test-utils/integration/agent-teams.js";
 import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
 import { prReviewRunQueue, startPrReviewWorker } from "../workers/pr-review-worker.js";
 import { storeSecret } from "./secret-service.js";
@@ -39,6 +41,8 @@ const fake = vi.hoisted(() => ({
   key: "",
   running: true,
   created: 0,
+  /** What the CLI prints before it exits; null: it never starts. */
+  play: null as { output: unknown[]; code: number } | null,
 }));
 vi.mock("./container-service.js", () => ({
   getRuntime: () => ({
@@ -49,7 +53,22 @@ vi.mock("./container-service.js", () => ({
     status: async () => ({ state: fake.running ? "running" : "failed" }),
     startRun: async (handle: { name: string }, spec: { script: string; runId: string }) => {
       fake.launches.push({ pod: handle.name, script: spec.script, runId: spec.runId });
+      if (fake.play) return { pid: 1, output: "" };
       throw new Error("Stopped before execution");
+    },
+    attachRun: async () => {
+      const { output, code } = fake.play!;
+      const lines = output.map((e) => JSON.stringify(e) + "\n").join("");
+      return {
+        output: Readable.from([Buffer.from(lines)]),
+        exit: Promise.resolve({ kind: "exited", code }),
+        close() {},
+      };
+    },
+    deliverStdin: async () => {},
+    killRun: async () => false,
+    exec: async () => {
+      throw new Error("No shell");
     },
     destroy: async () => {},
   }),
@@ -70,6 +89,7 @@ beforeEach(async () => {
   fake.key = randomUUID();
   fake.running = true;
   fake.created = 0;
+  fake.play = null;
 });
 afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
@@ -198,6 +218,30 @@ it.each([
   expect((await getPod(root.podId!))?.activeCount).toBe(0);
 });
 
+it("counts a stopped chat's cost with the next one, from what the review recorded", async () => {
+  const { root, sessionId, queue } = await draft();
+  await db
+    .update(prReviewRuns)
+    .set({ conversationUsage: { sessionId, costUsd: 0.9 } })
+    .where(eq(prReviewRuns.id, root.id));
+  const cli = (before: number, total?: number) => ({
+    output: [
+      { type: "optio.prior-usage", totalCostUSD: before },
+      { type: "system", subtype: "init", session_id: sessionId, model: "m" },
+      ...(total
+        ? [{ type: "result", subtype: "success", result: "ok", total_cost_usd: total }]
+        : []),
+    ],
+    code: total ? 0 : 143,
+  });
+  fake.play = cli(0.9);
+  expect((await dispatch(await queue())).costUsd).toBeNull();
+  fake.play = cli(1.35, 1.8);
+  expect((await dispatch(await queue())).costUsd).toBe("0.9");
+  fake.play = cli(1.8, 2.25);
+  expect((await dispatch(await queue())).costUsd).toBe("0.45");
+});
+
 it.each(["repo", "run"] as const)(
   "keeps personal %s review chat with its creator",
   async (scope) => {
@@ -295,10 +339,14 @@ async function organizationRun(workspaceId: string) {
   return { task, issue, principal, token };
 }
 
-it("lets a signed organization run continue its workspace's organization review", async () => {
+it("lets a signed organization run continue a review it asked for, not a person's", async () => {
   const { review, root, sessionId } = await draft();
   const { task, principal, token } = await organizationRun(review.workspaceId!);
   const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
+  await expect(
+    sendControllerReviewMessage(principal, review.id, "What tests were run?"),
+  ).rejects.toThrow("This is a person's work");
+  await madeBy(principal, "pr-review", review.id);
   await sendControllerReviewMessage(principal, review.id, "What tests were run?");
   const chat = await dispatch(add.mock.calls[0][1].runId);
   expect(chat.podId).toBe(root.podId);
@@ -320,6 +368,7 @@ it.each(["private", "unsigned", "wrong workspace", "sign-in disabled", "supersed
   async (reason) => {
     const { review } = await draft("run", reason === "private" ? "personal" : "organization");
     const { principal, issue } = await organizationRun(review.workspaceId!);
+    await madeBy(principal, "pr-review", review.id);
     if (reason === "wrong workspace") principal.actor.workspaceId = (await insertWorkspace()).id;
     if (reason === "wrong run") principal.run!.id = randomUUID();
     if (reason === "sign-in disabled") vi.stubEnv("OPTIO_AUTH_DISABLED", "true");
@@ -352,6 +401,7 @@ it.each([
 ])("rechecks the signed organization run at dispatch (%s)", async (reason) => {
   const { review, other } = await draft();
   const { task, principal, issue } = await organizationRun(review.workspaceId!);
+  await madeBy(principal, "pr-review", review.id);
   const add = vi.spyOn(prReviewRunQueue, "add").mockResolvedValueOnce({} as never);
   await sendControllerReviewMessage(principal, review.id, "What tests were run?");
   const { runId } = add.mock.calls[0][1];

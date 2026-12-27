@@ -153,6 +153,7 @@ export function useSessionLogs(sessionId: string, opts: UseSessionLogsOpts = {})
                 description: msg.description,
                 items: msg.items,
                 work: msg.work,
+                plan: msg.plan,
                 decision: null,
               },
             ]);

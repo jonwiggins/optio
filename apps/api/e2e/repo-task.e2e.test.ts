@@ -448,6 +448,30 @@ describe("repo-task e2e", () => {
     expect(resumed.outputTokens).toBe(50);
   });
 
+  it("counts a stopped resume's cost with the next one, and nothing twice", async () => {
+    const taskId = await createTask("Resume after a stop [[mock:cost:0.45]]");
+    const first = await waitForTaskState(taskId, ["needs_attention", "failed"]);
+    expect(first.costUsd).toBe("0.45");
+    // A resumed CLI reports the conversation's total: $1.35 says a run that was
+    // stopped before it could report had spent $0.45 since.
+    const resume = async (prompt: string, costUsd: string) => {
+      const { status } = await api(`/api/tasks/${taskId}/resume`, {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      });
+      expect(status).toBe(200);
+      await waitFor(
+        async () => {
+          const t = await getTask(taskId);
+          return t.state === "needs_attention" && t.costUsd === costUsd ? t : null;
+        },
+        { timeoutMs: 90_000, label: `task ${taskId} costs ${costUsd}` },
+      );
+    };
+    await resume("Go on [[mock:prior:0.9]] [[mock:cost:1.35]]", "1.35");
+    await resume("Go on [[mock:prior:1.35]] [[mock:cost:1.8]]", "1.8");
+  });
+
   it("preserves a failed attempt's cost across a bare retry (issue #580)", async () => {
     // The failed attempt still spent tokens: the fake reports $0.05 alongside
     // the error, and the task records it.

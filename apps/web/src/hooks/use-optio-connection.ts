@@ -142,6 +142,7 @@ export function useOptioConnection(
               items: frame.items,
               decision: null,
               work: frame.work,
+              plan: frame.plan,
             },
           });
           break;

@@ -135,6 +135,18 @@ export interface LocalHost {
    */
   claimSessions?: boolean;
   /**
+   * Whether the connected daemon can hand over a closed session's transcript,
+   * to continue it in a pod (`.../sessions/:sessionId/move`). Live, so false
+   * whenever the host is offline.
+   */
+  exportSessions?: boolean;
+  /**
+   * Whether the connected daemon can list the Claude Code and Codex sessions
+   * on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
+   * whenever the host is offline.
+   */
+  listSessions?: boolean;
+  /**
    * A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
    * when the machine is a workspace Optio started for a piece of work
    * (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -523,6 +535,10 @@ export type LocalDaemonMessage =
       refreshLimits?: boolean;
       /** The daemon answers `session-lookup` (finds a session to claim on the machine). */
       claimSessions?: boolean;
+      /** The daemon answers `session-list` (lists the sessions on the machine). */
+      listSessions?: boolean;
+      /** The daemon answers `session-export` (hands over a closed session's transcript). */
+      exportSessions?: boolean;
       /**
        * The daemon answers its terminals' queries (cursor position, device
        * attributes, colors) itself and drops the viewers' answers: a program
@@ -562,6 +578,31 @@ export type LocalDaemonMessage =
       session?: LocalClaimableSession;
       error?: string;
       code?: LocalSessionLookupError;
+    }
+  /** Answer to `session-list`: one page of the machine's sessions, or why not. */
+  | {
+      type: "session-list-result";
+      requestId: string;
+      page?: LocalMachineSessionPage;
+      error?: string;
+    }
+  /**
+   * Answer to one `session-export` step. `info` answers `inspect` and `open`;
+   * `dataB64` (and `sha256` with the last part) answers `read`; `entries`
+   * answers `history`. Or why the machine won't hand it over (`code`).
+   */
+  | {
+      type: "session-export-result";
+      requestId: string;
+      info?: LocalSessionExportInfo;
+      exportId?: string;
+      dataB64?: string;
+      /** Of the whole transcript, hex, with its last part. */
+      sha256?: string;
+      entries?: LocalTranscriptEntry[];
+      done?: boolean;
+      error?: string;
+      code?: LocalSessionExportError;
     }
   /**
    * Answer to the server's `credentials` request: the machine's current
@@ -702,6 +743,30 @@ export type LocalServerMessage =
       sessionId: string;
       agent?: LocalClaimAgent;
     }
+  /**
+   * List the Claude Code and Codex sessions on the machine, newest first,
+   * from the agents' own files. Read-only. Only sent to daemons whose hello
+   * set `listSessions`; answered with `session-list-result`.
+   */
+  | { type: "session-list"; requestId: string; query: LocalMachineSessionQuery }
+  /**
+   * Hand over a closed session's transcript, to continue it in a pod.
+   * `inspect` says what it is and what its folder's checkout looks like,
+   * without any of the conversation. `open` starts an export; `read` (from
+   * `offset`) and `history` (from entry `offset`) take it part by part;
+   * `close` ends it. The daemon checks the session again at every step. Only
+   * sent to daemons whose hello set `exportSessions`; answered with
+   * `session-export-result`.
+   */
+  | {
+      type: "session-export";
+      requestId: string;
+      op: "inspect" | "open" | "read" | "history" | "close";
+      sessionId: string;
+      agent?: LocalClaimAgent;
+      exportId?: string;
+      offset?: number;
+    }
   | { type: "pong" };
 
 /** The agents whose sessions can be claimed: the two that resume by id. */
@@ -730,12 +795,207 @@ export interface LocalClaimableSession {
   live?: string;
 }
 
+/** What to list of a machine's sessions. */
+export interface LocalMachineSessionQuery {
+  /** Words that must all appear in the title, folder, branch, agent or id. */
+  search?: string;
+  agent?: LocalClaimAgent;
+  /** Also list scripted runs (`claude -p`, `codex exec`), left out by default. */
+  includeScripted?: boolean;
+  /** `nextCursor` of the page before. */
+  cursor?: string;
+  limit?: number;
+}
+
+/**
+ * A Claude Code or Codex session on a paired machine, as its daemon lists
+ * it. Every directory it recorded is inside the machine's shared folders.
+ */
+export interface LocalMachineSession {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  /** The directory it last worked in, spelled as the allowlist spells it. */
+  dir: string;
+  /** The git branch the agent recorded, when it did. */
+  branch?: string;
+  /**
+   * The agent CLI's own title for it. Absent when it has none, or the
+   * machine keeps titles to itself (`titlesHidden`). Never prompt text.
+   */
+  title?: string;
+  /** When the transcript was last written (ISO). */
+  lastActivityAt: string;
+  /** A process on the machine has it open now. */
+  open: boolean;
+  /** Why it can't be resumed yet (it is open, or was just written to). */
+  live?: string;
+  /** The machine couldn't check whether it is open, so it can't be resumed until it can. */
+  openUnknown?: boolean;
+  /** A scripted run (`claude -p`, `codex exec`). */
+  scripted?: boolean;
+}
+
+/** One page of a machine's sessions, newest first. */
+export interface LocalMachineSessionPage {
+  sessions: LocalMachineSession[];
+  /**
+   * Where the next page starts; null at the end. A page can hold fewer
+   * sessions than asked for, even none, and still have a next one: the
+   * daemon stops after a few seconds of checking long transcripts.
+   */
+  nextCursor: string | null;
+  /**
+   * How many more ran in a folder the machine doesn't share with Optio, of
+   * those looked at so far. The three counts are null when the machine keeps
+   * them: another deployment is paired with it too, or one id was searched for.
+   */
+  hiddenCount: number | null;
+  /** How many more ran in a folder that is gone from the machine. */
+  missingCount: number | null;
+  /** How many more have a transcript a claim refuses: damaged, cut off, or not theirs. */
+  unverifiedCount: number | null;
+  /** The machine doesn't send titles. */
+  titlesHidden: boolean;
+  /** The command that makes this machine send them. */
+  titlesCommand?: string;
+}
+
+/** A listed session that is already in Optio: the work to open instead of resuming it again. */
+export interface LocalMachineSessionWork {
+  /** The Local terminal that ran it; its page is `/work/:id`. */
+  id: string;
+  title: string;
+  state: LocalTerminalState;
+}
+
+/** A row of `GET /api/local/hosts/:id/sessions`. */
+export interface LocalMachineSessionEntry extends LocalMachineSession {
+  work: LocalMachineSessionWork | null;
+}
+
+/** `GET /api/local/hosts/:id/sessions`. */
+export interface LocalMachineSessionsResponse {
+  sessions: LocalMachineSessionEntry[];
+  nextCursor: string | null;
+  hiddenCount: number | null;
+  missingCount: number | null;
+  unverifiedCount: number | null;
+  titlesHidden: boolean;
+  titlesCommand?: string;
+}
+
 /**
  * Why a session can't be claimed: no transcript for that id on the machine,
  * it ran in a directory the machine doesn't share with Optio, or that
  * directory is gone.
  */
 export type LocalSessionLookupError = "not_found" | "outside_allowlist" | "dir_missing";
+
+/** The largest transcript a machine hands over. */
+export const LOCAL_SESSION_EXPORT_MAX_BYTES = 64 * 1024 * 1024;
+
+/** A session the machine can hand over, and the state of the checkout it ran in. */
+export interface LocalSessionExportInfo {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  /** The shared directory it last worked in. */
+  dir: string;
+  lastActivityAt: string;
+  /** The transcript's size in bytes. */
+  size: number;
+  /** Why it looks open in another terminal, or absent. It isn't handed over then. */
+  live?: string;
+  /** The folder's `origin`, normalized, without any credentials in it. */
+  repoUrl?: string;
+  /** The branch checked out there now; absent when detached. */
+  branch?: string;
+  /** Whether the machine has seen that branch on `origin`. */
+  branchPushed?: boolean;
+  commit?: string;
+  /** Uncommitted changes in the checkout; null when git couldn't say. */
+  dirty: boolean | null;
+  /** Commits on no remote branch the machine knows of; null when git couldn't say. */
+  unpushedCommits: number | null;
+}
+
+export type LocalSessionExportError = "not_found" | "session_live" | "too_large" | "changed";
+
+/** What `GET .../sessions/:sessionId/move` shows before a session is moved to a pod. */
+export interface LocalSessionMovePreview {
+  agent: LocalClaimAgent;
+  sessionId: string;
+  hostName: string;
+  dir: string;
+  /** The transcript's size in bytes. */
+  size: number;
+  /** Why it can't be moved yet: it still looks open on the machine. */
+  live: string | null;
+  /** The folder's remote, whether or not the workspace has it. */
+  remoteUrl: string | null;
+  /** The workspace's repo for that remote; null when none matches. */
+  repoUrl: string | null;
+  /** The branch the pod checks out, when a repo matched. */
+  branch: string | null;
+  /** The branch checked out on the machine. */
+  machineBranch: string | null;
+  commit: string | null;
+  dirty: boolean | null;
+  unpushedCommits: number | null;
+  /** The workspace's repos, to pick from when none matched. */
+  repos: string[];
+  /**
+   * Whose sign-in the pod's agent would use, and so whose account the
+   * conversation is sent to the model with: the person's own, the
+   * organization's, or the ChatGPT one on `signInMachine`; null when Optio
+   * can't say.
+   */
+  signIn: "own" | "organization" | "machine" | null;
+  signInMachine?: string;
+  /** The open pod session this one was already moved to. */
+  existing: LocalSessionMoveExisting | null;
+}
+
+export interface LocalSessionMoveExisting {
+  sessionId: string;
+  /** Its pod no longer has the conversation: moving copies it into this session again. */
+  lost: boolean;
+  /** Messages the agent answered in the pod, which the machine doesn't have. */
+  turns: number;
+  /** The machine's conversation is not the one that was copied any more. */
+  machineChanged: boolean;
+}
+
+/** On a pod session continued from one on a machine. */
+export interface SessionMovedFrom {
+  hostId: string;
+  hostName: string;
+  agent: LocalClaimAgent;
+  /** The agent CLI's own session id, which the pod resumes. */
+  sessionId: string;
+  /** The directory it worked in on the machine. */
+  dir: string;
+  /**
+   * `copying` until the pod has the conversation; the session is ended when
+   * that `failed`. `lost`: the pod had it and no longer does, and it can be
+   * copied again.
+   */
+  state: "copying" | "ready" | "lost" | "failed";
+  /** Which copy this is: a new one for each. */
+  copyId: string;
+  /** Copied into this session before, by an earlier copy that was lost. */
+  again?: boolean;
+  /** The machine's transcript as it was copied, in bytes. */
+  size?: number;
+  error?: string;
+  machineBranch: string | null;
+  machineCommit: string | null;
+  dirty: boolean | null;
+  unpushedCommits: number | null;
+  /** The commit the pod checked out. */
+  commit?: string | null;
+  /** The agent has been told where it is now. */
+  continued?: boolean;
+}
 
 export type LocalDirOp = "add" | "remove";
 

@@ -7,6 +7,7 @@ import { useRailStore } from "../local/rail-store";
 import { StateBadge } from "../state-badge";
 import { WorkSwitcher } from "./work-switcher";
 import { PaneControls } from "./pane-controls";
+import { TeamButton } from "../agent-team";
 
 export function SessionWorkspace({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
@@ -28,6 +29,7 @@ export function SessionHeader({
   primary = true,
   backHref = "/work",
   testId,
+  workId,
 }: {
   identity: ReactNode;
   location: ReactNode;
@@ -36,6 +38,8 @@ export function SessionHeader({
   primary?: boolean;
   backHref?: string;
   testId?: string;
+  /** The work the page is about, for its agent team. */
+  workId?: string;
 }) {
   const collapsed = useRailStore((s) => s.collapsed);
   return (
@@ -78,6 +82,7 @@ export function SessionHeader({
           aria-label="Session controls"
         >
           {controls}
+          <TeamButton id={workId} />
         </div>
       </div>
       {footer}
@@ -89,6 +94,7 @@ export function SessionHeader({
 export function RunWorkspace({
   children,
   testId,
+  workId,
   backHref,
   icon,
   title,
@@ -105,6 +111,7 @@ export function RunWorkspace({
 }: {
   children: ReactNode;
   testId?: string;
+  workId?: string;
   backHref?: string;
   icon: ReactNode;
   title: ReactNode;
@@ -122,6 +129,7 @@ export function RunWorkspace({
     <SessionWorkspace testId={testId}>
       <SessionHeader
         backHref={backHref}
+        workId={workId}
         identity={
           <>
             {icon}

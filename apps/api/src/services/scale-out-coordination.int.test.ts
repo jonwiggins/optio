@@ -25,7 +25,7 @@ import { randomUUID } from "node:crypto";
 import { Queue } from "bullmq";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
-import { TaskState } from "@optio/shared";
+import { TaskState, WorkflowRunState } from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   prReviewRuns,
@@ -34,7 +34,9 @@ import {
   ticketProviders,
   users,
   workflowRuns,
+  workRuns,
 } from "../db/schema.js";
+import { claimWorkflowRunIn } from "./workflow-service.js";
 import { TASK_CLAIM_KEY, claimKey, withClaimLock } from "./claim-lock.js";
 import { claimInboundDelivery } from "./inbound-delivery-service.js";
 import { underPollerLease } from "./poller-lease.js";
@@ -63,6 +65,7 @@ import {
   insertRepo,
   insertTask,
   insertWorkflow,
+  insertWorkflowRun,
   insertWorkflowTrigger,
   insertWorkspace,
 } from "../test-utils/integration/fixtures.js";
@@ -193,6 +196,28 @@ describe("claims under the advisory lock", () => {
     expect(claimed).toBeGreaterThan(limit); // runs came and went
     expect(await activeCount()).toBeLessThanOrEqual(limit);
   }, 60_000);
+
+  it("claims no run that was put back to wait since it was read, until the wait is over", async () => {
+    const inAnHour = new Date(Date.now() + 3_600_000);
+    const task = await insertTask({ state: TaskState.QUEUED, provisioningRetryAt: inAnHour });
+    const run = await insertWorkflowRun((await insertWorkflow()).id, {
+      provisioningRetryAt: inAnHour,
+    });
+    const claimTask = () =>
+      withClaimLock([TASK_CLAIM_KEY], (c) =>
+        taskService.claimTransitionIn(c, task.id, TaskState.PROVISIONING, "it_claim"),
+      );
+    const claimRun = () =>
+      withClaimLock([TASK_CLAIM_KEY], (c) =>
+        claimWorkflowRunIn(c, run.id, WorkflowRunState.QUEUED, WorkflowRunState.RUNNING),
+      );
+    expect(await claimTask()).toBeNull();
+    expect(await claimRun()).toBeNull();
+
+    await db.update(workRuns).set({ provisioningRetryAt: new Date() });
+    expect(await claimTask()).toMatchObject({ state: "provisioning" });
+    expect(await claimRun()).toMatchObject({ state: "running" });
+  });
 
   it("runs after-commit steps once the claim commits, and drops them on rollback", async () => {
     const task = await insertTask({ state: TaskState.QUEUED });

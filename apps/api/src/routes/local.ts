@@ -1,9 +1,11 @@
+import { errorMessage } from "../utils/log-errors.js";
 import {
   subagentHistoryParams,
   subagentHistoryQuery,
   subagentSchema,
 } from "../schemas/subagent.js";
 import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
  * REST surface for Optio Local (hosts, terminals, blueprints, triggers).
@@ -12,7 +14,7 @@ import { canJoinSession } from "../services/session-sharing-service.js";
  */
 import { LimitsRefreshError, refreshHostLimits } from "../services/local-limits-service.js";
 import { modelProviderIdFrom, parseSessionKey } from "@optio/shared";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { db } from "../db/client.js";
@@ -30,11 +32,14 @@ import {
   LocalBlueprintSchema,
   LocalHostDirSchema,
   LocalHostSchema,
+  SessionMovePreviewSchema,
   LocalTerminalSchema,
   LocalTerminalSpecSchema,
   LocalTranscriptEntrySchema,
   LocalTriggerSchema,
 } from "../schemas/local.js";
+import { InteractiveSessionSchema } from "../schemas/session.js";
+import { logAction } from "../services/optio-action-service.js";
 import { localProof, localChallenge } from "../services/local-identity.js";
 import { isAuthDisabled } from "../services/oauth/index.js";
 import * as hostService from "../services/local-host-service.js";
@@ -43,6 +48,8 @@ import * as terminalService from "../services/local-terminal-service.js";
 import * as blueprintService from "../services/local-blueprint-service.js";
 import { HostDirError, changeHostDir } from "../services/local-dirs-service.js";
 import { ClaimError, claimSession } from "../services/local-claim-service.js";
+import { SessionListError, listMachineSessions } from "../services/local-session-list-service.js";
+import { MoveError, moveSession, previewMove } from "../services/session-move-service.js";
 import * as triggerService from "../services/trigger-service.js";
 import {
   CreateTriggerBodySchema,
@@ -190,10 +197,77 @@ const ClaimResponse = z.object({
     .describe("The session was already open in Optio: that terminal, not a new one"),
   session: ClaimableSessionSchema.optional(),
 });
+const MachineSessionsResponse = z
+  .object({
+    sessions: z.array(
+      z.object({
+        agent: z.enum(["claude-code", "codex"]),
+        sessionId: z.string(),
+        dir: z.string().describe("The shared directory it last worked in"),
+        branch: z.string().optional(),
+        title: z
+          .string()
+          .optional()
+          .describe("The agent CLI's own title; absent when it has none or the machine hides them"),
+        lastActivityAt: z.string(),
+        open: z.boolean().describe("A process on the machine has it open now"),
+        live: z.string().optional().describe("Why it can't be resumed yet"),
+        openUnknown: z
+          .boolean()
+          .optional()
+          .describe(
+            "The machine couldn't check whether it is open; it can't be resumed until it can",
+          ),
+        scripted: z.boolean().optional().describe("A scripted run (`claude -p`, `codex exec`)"),
+        work: z
+          .object({
+            id: z.string().describe("The Local terminal that ran it (`/work/:id`)"),
+            title: z.string(),
+            state: z.enum(["pending", "launching", "running", "exited", "error"]),
+          })
+          .nullable()
+          .describe("Set when the session is already in Optio: open this instead of resuming"),
+      }),
+    ),
+    nextCursor: z
+      .string()
+      .nullable()
+      .describe("The next page's `cursor`. A page may be short, or empty, and still have one"),
+    hiddenCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe(
+        "Sessions in folders the machine doesn't share, of those looked at so far. The counts " +
+          "are null when the machine keeps them (it is paired with another deployment too, or " +
+          "one id was searched for)",
+      ),
+    missingCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe("Sessions in folders that are gone from the machine"),
+    unverifiedCount: z
+      .number()
+      .int()
+      .nullable()
+      .describe("Sessions whose transcript a claim refuses (damaged or cut off)"),
+    titlesHidden: z.boolean().describe("The machine doesn't send titles"),
+    titlesCommand: z.string().optional().describe("The command that makes the machine send them"),
+  })
+  .describe("The Claude Code and Codex sessions on a machine, newest first");
 const ClaimErrorResponse = ErrorResponseSchema.extend({
   session: ClaimableSessionSchema.optional().describe(
     "What the machine found, when it found the session but can't open it (outside the allowlist, still open elsewhere)",
   ),
+});
+const MoveErrorResponse = ErrorResponseSchema.extend({
+  repos: z.array(z.string()).optional().describe("With `no_repo`: the repos to pick from"),
+});
+const MovePreviewResponse = z.object({ move: SessionMovePreviewSchema });
+const MoveResponse = z.object({
+  session: InteractiveSessionSchema,
+  reused: z.boolean().describe("The session was already moved: this is that pod session"),
 });
 const BlueprintResponse = z.object({ blueprint: LocalBlueprintSchema });
 const BlueprintsResponse = z.object({ blueprints: z.array(LocalBlueprintSchema) });
@@ -221,6 +295,8 @@ function withLiveCapabilities<T extends hostService.LocalHostRow>(host: T) {
     modelProviders: caps?.modelProviders === true,
     refreshLimits: caps?.refreshLimits === true,
     claimSessions: caps?.claimSessions === true,
+    listSessions: caps?.listSessions === true,
+    exportSessions: caps?.exportSessions === true,
   };
 }
 
@@ -579,6 +655,186 @@ export async function localRoutes(rawApp: FastifyInstance) {
     },
   );
 
+  app.get(
+    "/api/local/hosts/:id/sessions",
+    {
+      ...member,
+      schema: {
+        operationId: "listMachineSessions",
+        summary: "List the Claude Code and Codex sessions on a machine",
+        description:
+          "Asks the machine's daemon for the sessions in the agents' own files there, " +
+          "including ones started outside Optio, newest first. Only sessions that ran " +
+          "entirely in directories the machine shares with Optio are listed; the others are " +
+          "counted. Resume one with `POST /api/local/hosts/:id/claim`; one already in Optio " +
+          "names its `work`. 409 `offline` / `unsupported` when the machine can't be asked.",
+        tags: ["Local"],
+        params: z.object({ id: z.string().uuid() }),
+        querystring: z.object({
+          search: z
+            .string()
+            .trim()
+            .max(200)
+            .optional()
+            .describe("Words that must all appear in the title, folder, branch, agent or id"),
+          agent: z.enum(["claude-code", "codex"]).optional(),
+          includeScripted: z
+            .enum(["true", "false"])
+            .optional()
+            .describe("Also list scripted runs (`claude -p`, `codex exec`)"),
+          cursor: z
+            .string()
+            .regex(/^\d{1,16}:[0-9a-f-]{36}$/)
+            .optional(),
+          limit: z.coerce.number().int().min(1).max(50).optional(),
+        }),
+        response: {
+          200: MachineSessionsResponse,
+          404: ErrorResponseSchema,
+          409: ErrorResponseSchema,
+          502: ErrorResponseSchema,
+          504: ErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      const host = await hostService.getHost(req.params.id);
+      if (!host || !hostService.canAccessHost(host, req.user?.id)) {
+        return reply.status(404).send({ error: "Host not found" });
+      }
+      const { includeScripted, ...query } = req.query;
+      try {
+        return reply.send(
+          await listMachineSessions(host, req.user?.id ?? null, {
+            ...query,
+            includeScripted: includeScripted === "true",
+          }),
+        );
+      } catch (err) {
+        if (err instanceof SessionListError) {
+          return reply
+            .status(err.status)
+            .send({ error: err.message, ...(err.details ? { details: err.details } : {}) });
+        }
+        throw err;
+      }
+    },
+  );
+
+  const moveParams = z.object({ id: z.string().uuid(), sessionId: z.string().uuid() });
+  const moveErrors = {
+    400: MoveErrorResponse,
+    404: MoveErrorResponse,
+    409: MoveErrorResponse,
+    502: MoveErrorResponse,
+    504: MoveErrorResponse,
+  };
+  const moveInput = async (req: {
+    params: z.infer<typeof moveParams>;
+    user?: FastifyRequest["user"];
+  }) => {
+    const host = await hostService.getHost(req.params.id);
+    if (!host || !hostService.canAccessHost(host, req.user?.id))
+      throw new MoveError("Host not found", 404);
+    return {
+      host,
+      userId: req.user?.id ?? null,
+      workspaceId: req.user?.workspaceId ?? null,
+      sessionId: req.params.sessionId.toLowerCase(),
+    };
+  };
+  const sendMoveError = (reply: FastifyReply, err: unknown) => {
+    if (!(err instanceof MoveError)) throw err;
+    return reply.status(err.status).send({
+      error: errorMessage(err),
+      ...(err.details ? { details: err.details } : {}),
+      ...(err.repos ? { repos: err.repos } : {}),
+    });
+  };
+
+  app.get(
+    "/api/local/hosts/:id/sessions/:sessionId/move",
+    {
+      ...member,
+      schema: {
+        operationId: "previewSessionMove",
+        summary: "What moving a machine's session to a pod would do",
+        description:
+          "The repo and branch the pod would check out, and whether the session's folder has " +
+          "uncommitted changes or unpushed commits, which don't move. Nothing of the " +
+          "conversation is read.",
+        tags: ["Local"],
+        params: moveParams,
+        querystring: z.object({ agent: z.enum(["claude-code", "codex"]).optional() }),
+        response: { 200: MovePreviewResponse, ...moveErrors },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const input = await moveInput(req);
+        return reply.send({ move: await previewMove({ ...input, agent: req.query.agent }) });
+      } catch (err) {
+        return sendMoveError(reply, err);
+      }
+    },
+  );
+
+  app.post(
+    "/api/local/hosts/:id/sessions/:sessionId/move",
+    {
+      ...member,
+      schema: {
+        operationId: "moveSessionToPod",
+        summary: "Continue a machine's session in a pod",
+        description:
+          "Copies a closed Claude Code or Codex conversation from the machine into a new " +
+          "private pod session, which resumes it when its owner sends a message. The pod gets " +
+          "a fresh checkout of the folder's repo; uncommitted changes and unpushed commits " +
+          "stay on the machine, and so does the original session. Answers once the pod " +
+          "session exists: its `movedFrom.state` goes from `copying` to `ready` or `failed`. " +
+          "409 `no_repo` with `repos` when the workspace doesn't have the folder's repo and " +
+          "`repoUrl` doesn't say what to use (null for none); 409 `session_live` while it is " +
+          "open on the machine, `offline` / `unsupported` when the machine can't be asked. A " +
+          "session already moved and still open is returned with 200 and `reused`, unless its " +
+          "pod lost the conversation (`lost`): then it is copied into that same session again.",
+        tags: ["Local"],
+        params: moveParams,
+        body: z.object({
+          agent: z.enum(["claude-code", "codex"]).optional(),
+          repoUrl: z
+            .string()
+            .max(1000)
+            .nullable()
+            .optional()
+            .describe("One of the workspace's repos, or null for none"),
+        }),
+        response: { 200: MoveResponse, 201: MoveResponse, ...moveErrors },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const input = await moveInput(req);
+        const { session, reused } = await moveSession({ ...input, ...req.body });
+        if (!reused)
+          logAction({
+            workspaceId: input.workspaceId,
+            userId: req.user?.id,
+            action: "session.create",
+            params: {
+              movedFromHost: input.host.id,
+              repoUrl: session.repoUrl,
+              ...(session.movedFrom?.again ? { again: true } : {}),
+            },
+            result: { id: session.id },
+            success: true,
+          }).catch(() => {});
+        return reply.status(reused ? 200 : 201).send({ session, reused });
+      } catch (err) {
+        return sendMoveError(reply, err);
+      }
+    },
+  );
+
   app.post(
     "/api/local/hosts/:id/claim",
     {
@@ -666,7 +922,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
           });
         }
         // createTerminal's refusals (budget, provider, allowlist) are the caller's to read.
-        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -800,7 +1056,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
           modelProviderId: modelProviderIdFrom(body.agentOptions),
         });
       } catch (err) {
-        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
 
       if (announceTicket) {
@@ -1004,7 +1260,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const updated = await terminalService.startTerminal(terminal, { now: !!req.body?.now });
         reply.send({ terminal: updated });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1034,7 +1290,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const [shown] = await terminalService.presentTerminals([moved]);
         reply.send({ terminal: shown });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1065,7 +1321,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         await terminalService.killTerminal(terminal, req.body?.signal);
         reply.send({});
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1105,7 +1361,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const { terminal: resumed, reused } = await terminalService.resumeTerminal(terminal);
         reply.status(reused ? 200 : 201).send({ terminal: resumed, reused });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1246,7 +1502,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         await terminalService.deleteTerminal(terminal);
         reply.send({});
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1297,7 +1553,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         });
         reply.status(201).send({ blueprint });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1374,7 +1630,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
         },
       );
       if (problem) return reply.status(400).send({ error: problem });
-      const updated = await blueprintService.updateBlueprint(blueprint.id, req.body);
+      const updated = await editAsPerson(blueprint.id, req.body.enabled === true, () =>
+        blueprintService.updateBlueprint(blueprint.id, req.body),
+      );
       reply.send({ blueprint: updated! });
     },
   );
@@ -1420,13 +1678,15 @@ export async function localRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Blueprint not found" });
       }
       try {
-        const terminal = await blueprintService.spawnFromBlueprint(blueprint, {
-          params: req.body?.params,
-          spawnedBy: "blueprint",
-        });
+        const terminal = await runAsPerson([blueprint.id], () =>
+          blueprintService.spawnFromBlueprint(blueprint, {
+            params: req.body?.params,
+            spawnedBy: "blueprint",
+          }),
+        );
         reply.status(201).send({ terminal });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1485,11 +1745,13 @@ export async function localRoutes(rawApp: FastifyInstance) {
       const configError = triggerService.validateTriggerConfig(req.body.type, req.body.config);
       if (configError) return reply.status(400).send({ error: configError });
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: "local_blueprint",
-          targetId: blueprint.id,
-          ...req.body,
-        });
+        const trigger = await editAsPerson(blueprint.id, req.body.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: "local_blueprint",
+            targetId: blueprint.id,
+            ...req.body,
+          }),
+        );
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, req.body)) return;
@@ -1534,7 +1796,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
         if (problem) return reply.status(400).send({ error: problem });
       }
       try {
-        const updated = await triggerService.updateTrigger(req.params.triggerId, req.body);
+        const updated = await editAsPerson(blueprint.id, req.body.enabled === true, () =>
+          triggerService.updateTrigger(req.params.triggerId, req.body),
+        );
         if (!updated) return reply.status(404).send({ error: "Trigger not found" });
         reply.send({ trigger: triggerService.publicTrigger(updated) });
       } catch (err) {
@@ -1569,7 +1833,9 @@ export async function localRoutes(rawApp: FastifyInstance) {
       if (!existing) {
         return reply.status(404).send({ error: "Trigger not found" });
       }
-      await triggerService.deleteTrigger(req.params.triggerId);
+      await editAsPerson(blueprint.id, false, () =>
+        triggerService.deleteTrigger(req.params.triggerId),
+      );
       reply.send({});
     },
   );

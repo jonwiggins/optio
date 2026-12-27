@@ -29,6 +29,7 @@ import { InstanceUpdateCard } from "@/components/instance-update-card";
 import { ActionCard } from "./action-card.js";
 import { api } from "@/lib/api-client";
 import { QueuedMessages } from "@/components/queued-messages";
+import { TeamButton } from "@/components/agent-team";
 import { ChatMarkdown } from "./chat-markdown.js";
 
 const SUGGESTIONS = [
@@ -557,6 +558,7 @@ export function OptioConversation({
             {statusLabel === "Ready" && agentRuntime ? runtimeLabel(agentRuntime) : statusLabel}
           </span>
         </div>
+        <TeamButton id={sessionId} active={isOpen} className="border-0 bg-transparent px-2 py-2" />
         <button
           className={cn(iconButton, "hidden lg:block", docked && "bg-primary/10 text-primary")}
           title={docked ? "Float assistant" : "Dock assistant beside the page"}

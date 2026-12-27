@@ -9,6 +9,7 @@ import type { GitTokenContext } from "../services/git-token-service.js";
 import { updateSessionPr } from "../services/interactive-session-service.js";
 import { enqueueReconcile } from "../services/reconcile-queue.js";
 import { logger } from "../logger.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import { recordPrWatchCycleDuration } from "../telemetry/metrics.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
@@ -177,7 +178,7 @@ export async function pollPrs(): Promise<void> {
     } catch (err: any) {
       logger.warn({ err, taskId: task.id }, "Failed to check PR status");
       if (err?.status === 401 || err?.message?.includes("Bad credentials")) {
-        recordAuthEvent("github", err.message ?? "GitHub 401", "pr-watcher").catch(() => {});
+        recordAuthEvent("github", errorMessage(err, "GitHub 401"), "pr-watcher").catch(() => {});
       }
     }
   }
@@ -242,6 +243,9 @@ export async function pollPrs(): Promise<void> {
   } catch (err) {
     logger.warn({ err }, "Failed to run session PR watcher");
   }
+
+  // Not waited for: a platform that is down would hold up every repo's pull requests.
+  await import("../services/pr-review-submit.js").then((m) => m.settleSubmissionsAside());
 
   // --- PR Review staleness detection ---
   // When a ready review's PR gets new commits, mark stale so the UI

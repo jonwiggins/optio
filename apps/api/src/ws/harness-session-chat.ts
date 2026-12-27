@@ -1,4 +1,5 @@
 import { relayedOrigin } from "../services/turn-origin.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { agentTerminalEnabled, terminalState } from "../services/agent-terminal.js";
 import { getProviderCatalog, providerForAgentType } from "@optio/shared";
 import { randomUUID } from "node:crypto";
@@ -277,7 +278,7 @@ export async function attachHarnessChat(
         send({
           type: "error",
           requestId,
-          message: err instanceof Error ? err.message : "Unable to process message",
+          message: errorMessage(err, "Unable to process message"),
         }),
       );
     }),

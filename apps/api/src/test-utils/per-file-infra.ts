@@ -29,6 +29,10 @@ export async function initPerFileInfra(runDbPrefix: string): Promise<PerFileInfr
     "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c5b6a7988";
   // Never let tests talk to a real cluster or git platform by accident.
   delete process.env.GITHUB_TOKEN;
+  // The runtime defaults to a real one, and the client would find ~/.kube/config.
+  process.env.OPTIO_RUNTIME = "fake";
+  process.env.OPTIO_STATEFULSET_ENABLED = "false";
+  process.env.KUBECONFIG = "/nonexistent/optio-tests-have-no-cluster";
 
   afterAll(async () => {
     await infra.drop();

@@ -100,6 +100,10 @@ Optio enforces a strict whitelist on span attributes. The following **never** ap
 
 Error messages are run through the error classifier before recording, exposing only the category and title (never raw messages).
 
+### The API log
+
+The API log is separate from traces, and errors keep their message there, with one exception: a failed database query is logged by its Postgres error code, table, constraint and stack frames, without the query or its values. API responses and the errors stored on runs name it the same way ("Database query failed" and the code).
+
 ## Backend-Specific Setup
 
 ### Datadog

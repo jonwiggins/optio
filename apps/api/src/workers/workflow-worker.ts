@@ -10,9 +10,7 @@ import {
   canTransitionWorkflowRun,
   DEFAULT_MAX_TURNS_CODING,
   parseIntEnv,
-  describeError,
-  isDuplicateMcpNameError,
-  isCodexSignInError,
+  classifyError,
   stripNul,
 } from "@optio/shared";
 import { getEventParser } from "../services/event-parsers.js";
@@ -63,6 +61,7 @@ import { stallThresholdMs } from "../services/stall-settings.js";
 import { WORKFLOW_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
 import { resolvePodSecrets } from "../services/secret-service.js";
 import { registerRunSecrets, runSecretValues } from "../services/log-redaction.js";
+import { describeStartFailure } from "../services/start-failure.js";
 import { attributeRunCredentials } from "../services/run-credentials.js";
 import { recordAuthEvent } from "../services/auth-failure-detector.js";
 import {
@@ -75,6 +74,13 @@ import {
   connectionShellEnv,
 } from "../services/agent-environment-service.js";
 import { logger } from "../logger.js";
+import {
+  MAX_PROVISIONING_RETRIES,
+  PROVISIONING_WAIT_OVER,
+  nextProvisioningRetry,
+  provisioningWaitMs,
+  requeueSoon,
+} from "../services/provisioning-retry.js";
 import { instrumentWorkerProcessor } from "../telemetry/instrument-worker.js";
 
 import { getBullMQOptions } from "../services/redis-config.js";
@@ -155,10 +161,7 @@ export function startWorkflowWorker() {
         await attachWorkflowRun(job);
         return;
       }
-      const { workflowRunId, provisioningRetryCount = 0 } = job.data as {
-        workflowRunId: string;
-        provisioningRetryCount?: number;
-      };
+      const { workflowRunId } = job.data as { workflowRunId: string };
       const log = logger.child({ workflowRunId, jobId: job.id });
       let workflowPodId: string | null = null;
       let attemptStartedAt: Date | undefined;
@@ -190,6 +193,17 @@ export function startWorkflowWorker() {
             WorkflowRunState.FAILED,
             { errorMessage: "Workflow is disabled" },
           );
+          return;
+        }
+
+        // Another job for a run whose provisioning just failed: it waits too.
+        const waitMs = provisioningWaitMs(run);
+        if (waitMs > 0) {
+          await workflowRunQueue.add(job.name, job.data, {
+            jobId: `${workflowRunId}-provwait-${job.id}`,
+            delay: waitMs,
+            removeOnComplete: true,
+          });
           return;
         }
 
@@ -279,7 +293,12 @@ export function startWorkflowWorker() {
             workflowRunId,
             WorkflowRunState.QUEUED,
             WorkflowRunState.RUNNING,
-            { startedAt: now, lastActivityAt: now, lastProgressAt: null },
+            {
+              startedAt: now,
+              lastActivityAt: now,
+              lastProgressAt: null,
+              ...PROVISIONING_WAIT_OVER,
+            },
           );
         });
 
@@ -361,6 +380,10 @@ export function startWorkflowWorker() {
           connectionEnv,
         );
 
+        // Its secrets, masked in its output, and in what is said should it not
+        // start, wherever that is stored or shown.
+        await registerRunSecrets(workflowRunId, runSecretValues(env, [picked.env, connectionEnv]));
+
         // ── Provision pod (shared across runs within the workflow) ────
         const envSpec = workflow.environmentSpec as Record<string, string> | null;
         const pod = await workflowPool.getOrCreateWorkflowPod(workflow.id, {
@@ -407,8 +430,6 @@ export function startWorkflowWorker() {
         // once the supervisor runs; any API instance can attach to the
         // run's output from here on, and this one does so right away.
         executionAttempted = true;
-        // Its secrets, masked in its output wherever it is stored or shown.
-        await registerRunSecrets(workflowRunId, runSecretValues(env, [picked.env, connectionEnv]));
         const started = await workflowPool.startRunInPod(pod, workflowRunId, agentCommand, env, {
           slotReserved: true,
           // For claude-code, the prompt arrives via stdin (stream-json mode).
@@ -465,47 +486,37 @@ export function startWorkflowWorker() {
           if (currentRun && currentRun.state !== WorkflowRunState.COMPLETED) {
             const fromState = currentRun.state as WorkflowRunState;
 
-            // MCP conflicts and broken Codex defaults require a configuration
-            // change. Leave the normal retry budget intact for a manual retry.
-            const message = describeError(err);
-            if (
-              fromState === WorkflowRunState.RUNNING &&
-              !executionAttempted &&
-              !isDuplicateMcpNameError(message) &&
-              !isCodexSignInError(message)
-            ) {
-              const MAX_PROVISIONING_RETRIES = 3;
-              if (provisioningRetryCount < MAX_PROVISIONING_RETRIES) {
-                log.warn(
-                  { provisioningRetryCount: provisioningRetryCount + 1 },
-                  "Provisioning error, re-queuing",
-                );
+            // This job failed before it claimed the run, which another runs.
+            if (fromState === WorkflowRunState.RUNNING && !attemptStartedAt) throw err;
+
+            const message = await describeStartFailure(err, workflowRunId);
+            if (fromState === WorkflowRunState.RUNNING && attemptStartedAt && !executionAttempted) {
+              // Another run's pod isn't up yet, or its creator failed: this
+              // run picks again, and spends no retry. Otherwise it is tried
+              // again after a wait, unless waiting can't help: an unusable
+              // image, an MCP conflict or a broken Codex default needs a
+              // configuration change.
+              const again =
+                err instanceof podPool.OtherPodNotReadyError
+                  ? requeueSoon()
+                  : classifyError(message).retryable &&
+                      currentRun.provisioningRetries < MAX_PROVISIONING_RETRIES
+                    ? nextProvisioningRetry(currentRun, message)
+                    : null;
+              if (again) {
+                log.warn({ err: message, delayMs: again.delayMs }, "Pod not ready, re-queuing");
                 // Only while this attempt still owns the run: a cancel or the
                 // reconciler may have failed it meanwhile, and that stands.
-                const failed = await transitionWorkflowRunCas(
+                const queued = await workflowService.requeueUnstartedRun(
                   workflowRunId,
-                  fromState,
-                  WorkflowRunState.FAILED,
-                  { errorMessage: message },
                   { startedAt: attemptStartedAt },
+                  again.fields,
                 );
-                if (!failed) throw err;
-                await transitionWorkflowRunCas(
-                  workflowRunId,
-                  WorkflowRunState.FAILED,
-                  WorkflowRunState.QUEUED,
-                );
-                const jitter = Math.floor(Math.random() * 5000);
+                if (!queued) throw err;
                 await workflowRunQueue.add(
                   "process-workflow-run",
-                  {
-                    workflowRunId,
-                    provisioningRetryCount: provisioningRetryCount + 1,
-                  },
-                  {
-                    jobId: `${workflowRunId}-provretry-${Date.now()}`,
-                    delay: 30_000 + jitter,
-                  },
+                  { workflowRunId },
+                  { jobId: `${workflowRunId}-provretry-${Date.now()}`, delay: again.delayMs },
                 );
                 return;
               }

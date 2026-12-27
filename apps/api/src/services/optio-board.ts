@@ -227,6 +227,8 @@ export async function mayPostWithoutAsking(input: {
 
   const [turn] = await db.select().from(sessionChatTurns).where(eq(sessionChatTurns.id, turnId));
   if (!startedByPerson(turn?.origin) || (await conversationExposed(turn.sessionId))) return false;
+  // What a team member wrote may be in the post.
+  if (turn.readMemberTextAt) return false;
   // An unknown tag may be another account's agent or team, or become one.
   const own = new Set((await boardRegistrations(actor)).map((r) => r.handle));
   if ([...boardMentions(text)].some((tag) => !own.has(tag))) return false;

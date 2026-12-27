@@ -96,6 +96,13 @@ describe("interactive session prompts", () => {
     expect(prompt).toContain("started by the message board, not by the user");
   });
 
+  it("tells the coordinator when to pause, and what a member on a machine can't do", () => {
+    const prompt = assistantInstructions("");
+    expect(prompt).toContain("Pause a persistent member with optio_control_agent");
+    expect(prompt).toContain("don't pause one that leads others");
+    expect(prompt).toContain("on a person's machine has none of Optio's tools");
+  });
+
   it("only describes the board tools granted to the session and leaves channel discovery to MCP", () => {
     const prompt = (access: "read" | "post") =>
       buildSessionPrompt(

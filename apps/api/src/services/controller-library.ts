@@ -8,6 +8,7 @@ import {
   requireManage,
   tenant,
 } from "./controller-access.js";
+import { requireOwnPrompt } from "./agent-team-reach.js";
 import { db } from "../db/client.js";
 import { promptTemplates, repos } from "../db/schema.js";
 import { visibleOwner } from "./ownership.js";
@@ -82,6 +83,7 @@ export async function updateControllerPrompt(
   const row = await getControllerPrompt(p, id);
   requireChange(p, row);
   requireDefaultsAdmin(p, row);
+  await requireOwnPrompt(p, id);
   const reserved = input.name !== row.name ? prompts.reservedPromptName(input.name) : null;
   if (reserved) throw new ControllerError(400, reserved);
   return { template: await prompts.updateNamedTemplate(id, input) };
@@ -90,6 +92,7 @@ export async function deleteControllerPrompt(p: ControllerPrincipal, id: string)
   const row = await getControllerPrompt(p, id);
   requireChange(p, row);
   requireDefaultsAdmin(p, row);
+  await requireOwnPrompt(p, id);
   return { id, deleted: await prompts.deleteNamedTemplate(id) };
 }
 export async function controllerEnvironment(

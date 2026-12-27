@@ -32,6 +32,7 @@ import { Panel, PanelEmpty } from "@/components/ui/panel";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { triggerSummary } from "@/components/local/automations-section";
 import { TriggerIcon } from "@/components/brand-icon";
+import { TeamSwitchedOffNotice } from "@/components/agent-team";
 import { EventTriggerDetails } from "@/components/triggers/event-trigger-details";
 import { isSelfSecretTriggerType } from "@optio/shared";
 import { shortDir } from "@/lib/work-feed";
@@ -274,6 +275,7 @@ export default function LocalAutomationPage() {
           </>
         }
       />
+      <TeamSwitchedOffNotice id={blueprint.id} enabled={blueprint.enabled} />
 
       <div className="page-column py-6">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">

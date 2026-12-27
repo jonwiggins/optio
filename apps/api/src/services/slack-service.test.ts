@@ -13,6 +13,9 @@ import type { RepoRecord } from "./repo-service.js";
 
 // --- Mocks for async-imported modules ---
 
+vi.mock("./agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+}));
 vi.mock("./secret-service.js", () => ({
   retrieveSecret: vi.fn(),
 }));

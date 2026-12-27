@@ -140,7 +140,7 @@ describe("PATCH /api/repos/:id", () => {
       for (const payload of [{ defaultAgentType: "codex" }, { reviewAgentType: "gemini" }]) {
         const res = await app.inject({ method: "PATCH", url: "/api/repos/repo-1", payload });
         expect(res.statusCode).toBe(400);
-        expect(JSON.stringify(res.json())).toMatch(/isn't available in this deployment/);
+        expect(res.json()).toEqual({ error: "Bad Request" });
       }
       expect(mockUpdateRepo).not.toHaveBeenCalled();
       mockUpdateRepo.mockResolvedValue({ ...mockRepoData, defaultAgentType: "opencode" });
