@@ -1861,7 +1861,7 @@ export const api = {
     }),
 
   submitPrReview: (id: string) =>
-    request<{ review: any; reviewUrl?: string }>(`/api/pr-reviews/${id}/submit`, {
+    request<{ review: any; reviewUrl?: string; note?: string }>(`/api/pr-reviews/${id}/submit`, {
       method: "POST",
     }),
 

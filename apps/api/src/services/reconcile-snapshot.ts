@@ -792,7 +792,10 @@ async function buildPrReviewSnapshot(ref: RunRef): Promise<WorldSnapshot | null>
 
   // Auto-submit is encoded in repos.externalReviewMode === 'on_pr_post'.
   const repoRowFull = await db.select().from(repos).where(eq(repos.repoUrl, row.repoUrl)).limit(1);
-  const autoSubmitOnReady = repoRowFull[0]?.externalReviewMode === "on_pr_post";
+  const autoSubmitOnReady =
+    repoRowFull[0]?.externalReviewMode === "on_pr_post" &&
+    // Being posted, or perhaps posted already: then only a person submits it again.
+    !row.submission;
   const specWithAuto: PrReviewRunSpec = {
     ...run.spec,
     autoSubmitOnReady,

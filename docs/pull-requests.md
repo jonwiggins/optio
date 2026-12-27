@@ -203,3 +203,22 @@ Each repository's answer is cached for 60 seconds per API instance. Any GitHub
 or GitLab webhook delivery for the repository drops it, and **Refresh** re-reads
 anything older than 10 seconds. A repository that can't be read is named on
 the page with the reason; the rest still show.
+
+## Submitting a review
+
+A review is posted once, whoever submits it: you, an agent or the repo's automatic
+posting. While it is being posted its draft can't be changed, and a second submit
+is refused at once. **Stop** still works, but a review already on its way may
+arrive.
+
+If GitHub, GitLab or CodeCommit gives no answer, or Optio restarts at that moment,
+Optio looks for the review on the pull request and marks it submitted when it is
+there. Otherwise the review stays a draft with a notice that it couldn't be
+confirmed. Nothing posts it again by itself, and an agent can't. When you submit it
+again, Optio looks for it first and posts it only if it isn't there. A review found
+this way on GitLab or CodeCommit may miss some of its line comments, because those
+are posted one by one.
+
+For operators: `pr_reviews.submission` holds the claim (`services/pr-review-submit.ts`).
+A post is given up after two minutes (30 seconds on GitHub), and a claim older than
+five minutes counts as abandoned. The PR watcher settles those.

@@ -236,6 +236,7 @@ export async function controlControllerSession(
         goal: "Continue the conversation",
         runtime: String((target.row.spec as { agent?: string }).agent ?? "") || null,
         lifetime: "kept",
+        again: id,
         create: async () => {
           const made = await resumeTerminal(target.row).catch((err) => {
             throw new ControllerError(409, err instanceof Error ? err.message : "Unable to resume");

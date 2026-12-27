@@ -30,6 +30,13 @@ import type {
 } from "@optio/shared";
 import { parseAwsCredentials, type AwsCredentials } from "../codecommit-credential-service.js";
 import { logger } from "../../logger.js";
+import { isPostedReview, REVIEW_POST_TIMEOUT_MS } from "./review-post.js";
+
+const BODY_PREFIX = {
+  APPROVE: "",
+  REQUEST_CHANGES: "**[CHANGES REQUESTED]**\n\n",
+  COMMENT: "**[COMMENT]**\n\n",
+};
 
 /**
  * AWS CodeCommit implementation of the GitPlatform interface.
@@ -255,10 +262,11 @@ export class CodeCommitPlatform implements GitPlatform {
   ): Promise<{ url: string }> {
     const client = this.withRegion(ri);
     const id = String(prNumber);
+    const abortSignal = AbortSignal.timeout(REVIEW_POST_TIMEOUT_MS);
 
     // Resolve commit IDs once — needed for both approval state and inline comments
     const pr = await client
-      .send(new GetPullRequestCommand({ pullRequestId: id }))
+      .send(new GetPullRequestCommand({ pullRequestId: id }), { abortSignal })
       .then((r) => r.pullRequest);
     if (!pr) throw new Error(`CodeCommit pull request ${prNumber} not found`);
 
@@ -276,9 +284,11 @@ export class CodeCommitPlatform implements GitPlatform {
               revisionId,
               approvalState: "APPROVE",
             }),
+            { abortSignal },
           );
         }
       } catch (err) {
+        abortSignal.throwIfAborted();
         // Approving requires an approval rule on the PR. If none exists, fall back to a comment.
         logger.warn({ err, prNumber }, "CodeCommit approval failed, posting as comment");
       }
@@ -286,12 +296,6 @@ export class CodeCommitPlatform implements GitPlatform {
 
     // Body comment (with a prefix when requesting changes / commenting)
     if (review.body?.trim()) {
-      const prefix =
-        review.event === "REQUEST_CHANGES"
-          ? "**[CHANGES REQUESTED]**\n\n"
-          : review.event === "COMMENT"
-            ? "**[COMMENT]**\n\n"
-            : "";
       await client
         .send(
           new PostCommentForPullRequestCommand({
@@ -299,10 +303,12 @@ export class CodeCommitPlatform implements GitPlatform {
             repositoryName: ri.repo,
             beforeCommitId,
             afterCommitId,
-            content: `${prefix}${review.body}`,
+            content: `${BODY_PREFIX[review.event]}${review.body}`,
           }),
+          { abortSignal },
         )
         .catch((err) => {
+          abortSignal.throwIfAborted();
           logger.warn({ err, prNumber }, "Failed to post CodeCommit PR body comment");
         });
     }
@@ -323,8 +329,10 @@ export class CodeCommitPlatform implements GitPlatform {
               relativeFileVersion: "AFTER",
             },
           }),
+          { abortSignal },
         );
       } catch (err) {
+        abortSignal.throwIfAborted();
         logger.debug(
           { err, prNumber, path: comment.path },
           "Inline comment failed, falling back to top-level",
@@ -341,14 +349,32 @@ export class CodeCommitPlatform implements GitPlatform {
               afterCommitId,
               content: `${locationPrefix}${comment.body}`,
             }),
+            { abortSignal },
           )
           .catch(() => {
+            abortSignal.throwIfAborted();
             /* swallow — already logged */
           });
       }
     }
 
     return { url: buildPrUrl(ri, prNumber) };
+  }
+
+  async findPostedReview(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: { event: keyof typeof BODY_PREFIX; body: string; since: Date },
+  ): Promise<{ url: string } | null> {
+    if (!sent.body.trim()) return null;
+    const body = `${BODY_PREFIX[sent.event]}${sent.body}`;
+    const comments = await collectPrComments(this.withRegion(ri), prNumber);
+    return comments.some(
+      (c) =>
+        !c.location && isPostedReview({ body: c.content, at: c.creationDate }, { ...sent, body }),
+    )
+      ? { url: buildPrUrl(ri, prNumber) }
+      : null;
   }
 
   // ── Issue methods (CodeCommit has no native issues) ───────────────────────

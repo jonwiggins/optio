@@ -419,6 +419,9 @@ export async function createControllerWork(
   // A person's token: nobody's agent started this.
   if (!p.run) return workWrite.createWork(spec, p.actor);
   const lifetime = lifetimeOf(p, spec, opts.keep);
+  const approved = opts.approved || (await askedByPerson(p, spec));
+  // When it wakes is an agent's choice, unless a person approved it (`ownScheduleHold`).
+  const selfScheduled = !approved || (await actsAlone(p));
   const [started] = await startMembers(p, [
     {
       kind: kindOfSpec(spec),
@@ -426,9 +429,11 @@ export async function createControllerWork(
       goal: spec.what.prompt || spec.name,
       runtime: spec.who.runtime,
       lifetime,
-      approved: lifetime === "kept" && (opts.approved || (await askedByPerson(p, spec))),
+      approved: lifetime === "kept" && approved,
       expiresInHours: opts.expiresInHours,
-      create: async (ids) => ({ result: await workWrite.createWork(spec, p.actor, ids) }),
+      create: async (ids) => ({
+        result: await workWrite.createWork(spec, p.actor, { ...ids, selfScheduled }),
+      }),
     },
   ]);
   if (!started.ok) throw started.error;
@@ -549,6 +554,7 @@ export async function runControllerWork(
       runtime: work.data.agentType,
       lifetime: "finite",
       theirs: await isAPersons(id),
+      again: id,
       create: async ({ id: runId }) => ({ result: await startRun(work.data, params, runId) }),
     },
   ]);

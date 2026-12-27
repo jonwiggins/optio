@@ -33,7 +33,6 @@ import {
   type PrReviewFileComment,
 } from "@optio/shared";
 import { db } from "../db/client.js";
-import type { Transact } from "../db/transact.js";
 import {
   repos,
   tasks,
@@ -56,6 +55,9 @@ import { getSettings } from "./optio-settings-service.js";
 import { planReviewRun, withReviewDepth } from "./review-defaults.js";
 import { TeamRefusal } from "./controller-access.js";
 import { runAsPerson } from "./agent-team-person.js";
+import { notBeingSubmitted, submitReview } from "./pr-review-submit.js";
+
+export { ReviewSubmitError, submitReview } from "./pr-review-submit.js";
 
 export type PrReview = typeof prReviews.$inferSelect;
 export type PrReviewRun = typeof prReviewRuns.$inferSelect;
@@ -158,7 +160,10 @@ export async function transitionPrReview(
   }
 
   // Poke the reconciler so downstream decisions fire promptly.
-  await enqueueReconcile({ kind: "pr-review", id }, { reason: `transition:${to}` }).catch(() => {});
+  const poke = () =>
+    enqueueReconcile({ kind: "pr-review", id }, { reason: `transition:${to}` }).catch(() => {});
+  if (within.announce) within.announce(poke);
+  else await poke();
 
   return updated;
 }
@@ -883,7 +888,13 @@ export async function updatePrReviewDraft(
   if (updates.summary !== undefined) patch.summary = updates.summary;
   if (updates.verdict !== undefined) patch.verdict = updates.verdict;
   if (updates.fileComments !== undefined) patch.fileComments = updates.fileComments;
-  const [updated] = await tx.update(prReviews).set(patch).where(eq(prReviews.id, id)).returning();
+  const [updated] = await tx
+    .update(prReviews)
+    .set(patch)
+    .where(and(eq(prReviews.id, id), inArray(prReviews.state, editableStates), notBeingSubmitted()))
+    .returning();
+  if (!updated)
+    throw new Error("This review is being submitted right now, so the draft can't be changed.");
   return updated;
 }
 
@@ -936,7 +947,7 @@ export async function parseReviewOutput(runId: string, draftFile = ""): Promise<
     repoConfig?.externalReviewMode === "on_pr_post"
   ) {
     try {
-      await submitReview(review.id);
+      await submitReview(review.id, undefined, { by: "repo" });
       await db
         .update(prReviews)
         .set({ autoSubmitted: true, updatedAt: new Date() })
@@ -968,94 +979,6 @@ function extractVerdictJson(
     }
   }
   return null;
-}
-
-// ── Submit review ──────────────────────────────────────────────────────────
-
-export async function submitReview(
-  id: string,
-  userId?: string,
-  /**
-   * An agent submits in one transaction: a person who edits the draft meanwhile
-   * waits, and learns it was sent, instead of losing what they wrote.
-   */
-  within?: Transact,
-): Promise<{ review: PrReview; reviewUrl?: string }> {
-  const readyToSubmit = async (tx: ReviewTx) => {
-    const [review] = await tx.select().from(prReviews).where(eq(prReviews.id, id));
-    if (!review) throw new Error("PR review not found");
-    const submittable: PrReviewState[] = [PrReviewState.READY, PrReviewState.STALE];
-    if (!submittable.includes(review.state as PrReviewState)) {
-      throw new Error(`Cannot submit review in ${review.state} state`);
-    }
-    return review;
-  };
-  const review = await readyToSubmit(db);
-
-  const repoUrl = review.repoUrl;
-  const { platform, ri } = await getGitPlatformForRepo(repoUrl, {
-    userId,
-    server: !userId,
-    workspaceId: review.workspaceId ?? null,
-  });
-
-  if (!within) return sendReview(review, platform, ri, userId);
-  const announced: (() => Promise<unknown>)[] = [];
-  const sent = await within(async (tx) =>
-    sendReview(await readyToSubmit(tx), platform, ri, userId, {
-      tx,
-      announce: (step) => announced.push(step),
-    }),
-  );
-  for (const step of announced) await step();
-  return sent;
-}
-
-type Platform = Awaited<ReturnType<typeof getGitPlatformForRepo>>;
-async function sendReview(
-  review: PrReview,
-  platform: Platform["platform"],
-  ri: Platform["ri"],
-  userId: string | undefined,
-  within?: Parameters<typeof transitionPrReview>[4],
-) {
-  const { id } = review;
-  const eventMap: Record<string, "APPROVE" | "REQUEST_CHANGES" | "COMMENT"> = {
-    approve: "APPROVE",
-    request_changes: "REQUEST_CHANGES",
-    comment: "COMMENT",
-  };
-  const event = eventMap[review.verdict ?? "comment"] ?? "COMMENT";
-
-  const comments = (review.fileComments ?? [])
-    .filter((c) => c.path && c.body)
-    .map((c) => ({
-      path: c.path,
-      body: c.body,
-      ...(c.line ? { line: c.line } : {}),
-      ...(c.side ? { side: c.side } : {}),
-    }));
-
-  const result = await platform.submitReview(ri, review.prNumber, {
-    event,
-    body: review.summary ?? "Review by Optio",
-    commitId: review.headSha,
-    comments: comments.length > 0 ? comments : undefined,
-  });
-
-  await (within?.tx ?? db)
-    .update(prReviews)
-    .set({ submittedAt: new Date(), updatedAt: new Date() })
-    .where(eq(prReviews.id, id));
-  const updated = await transitionPrReview(
-    id,
-    PrReviewState.SUBMITTED,
-    "user_submit",
-    { userId },
-    within,
-  );
-
-  return { review: updated ?? review, reviewUrl: result.url };
 }
 
 // ── Re-review ──────────────────────────────────────────────────────────────

@@ -191,6 +191,12 @@ export interface GitPlatform {
       commitId?: string;
     },
   ): Promise<{ url: string }>;
+  /** A review `submitReview` got no answer for, if the platform has it. Throws when that can't be read. */
+  findPostedReview?(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; since: Date },
+  ): Promise<{ url: string } | null>;
 
   // Issue reads/writes
   listIssues(

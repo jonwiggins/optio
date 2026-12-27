@@ -1,4 +1,9 @@
 import type { GitHubFailure } from "./github.js";
+import {
+  isPostedReview,
+  REVIEW_POST_TIMEOUT_MS,
+  REVIEW_REQUEST_TIMEOUT_MS,
+} from "./review-post.js";
 import { guardedFetch } from "../../utils/outbound-url.js";
 import type { Branch, BrowsableRepository, PlatformLocation } from "@optio/shared";
 import { defaultBranchFirst } from "./pr-search.js";
@@ -21,6 +26,8 @@ import type {
  * headers GitLab sends with it (`Retry-After`, `RateLimit-Remaining`,
  * `RateLimit-Reset`), so a caller can wait as long as GitLab asks.
  */
+const CHANGES_REQUESTED = "**Changes Requested:**\n\n";
+
 export class GitLabApiError extends Error {
   readonly retryAfterMs: number | null;
   readonly rateLimitRemaining: number | null;
@@ -744,6 +751,7 @@ export class GitLabPlatform implements GitPlatform {
     },
   ): Promise<{ url: string }> {
     // GitLab has no atomic "submit review" — we make multiple calls
+    const signal = AbortSignal.timeout(REVIEW_POST_TIMEOUT_MS);
 
     // 1. Handle approval, of the commit that was reviewed when it is known:
     // GitLab refuses (409) when the MR has moved on since, and that refusal
@@ -753,12 +761,14 @@ export class GitLabPlatform implements GitPlatform {
         this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/approve`), {
           method: "POST",
           headers: this.headers(true),
+          signal,
           ...(review.commitId ? { body: JSON.stringify({ sha: review.commitId }) } : {}),
         });
       const movedOn = (err: unknown) => err instanceof GitLabApiError && err.status === 409;
       try {
         await approve();
       } catch (err) {
+        signal.throwIfAborted();
         if (movedOn(err)) throw err;
         // GitLab refuses an approval the user already gave, and no new
         // "approved this merge request" note is made, so a "Changes
@@ -770,9 +780,11 @@ export class GitLabPlatform implements GitPlatform {
             await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/unapprove`), {
               method: "POST",
               headers: this.headers(true),
+              signal,
             });
             await approve();
           } catch (retryErr) {
+            signal.throwIfAborted();
             if (movedOn(retryErr)) throw retryErr;
           }
         }
@@ -787,12 +799,14 @@ export class GitLabPlatform implements GitPlatform {
         await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/discussions`), {
           method: "POST",
           headers: this.headers(true),
-          body: JSON.stringify({ body: `**Changes Requested:**\n\n${review.body}` }),
+          signal,
+          body: JSON.stringify({ body: `${CHANGES_REQUESTED}${review.body}` }),
         });
       } else {
         await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/notes`), {
           method: "POST",
           headers: this.headers(true),
+          signal,
           body: JSON.stringify({ body: review.body }),
         });
       }
@@ -805,9 +819,10 @@ export class GitLabPlatform implements GitPlatform {
       try {
         const mrData = await this.fetchJson<{
           diff_refs?: { base_sha: string; start_sha: string; head_sha: string };
-        }>(this.url(ri, `/merge_requests/${prNumber}`), { headers: this.headers() });
+        }>(this.url(ri, `/merge_requests/${prNumber}`), { headers: this.headers(), signal });
         diffRefs = mrData.diff_refs ?? null;
       } catch {
+        signal.throwIfAborted();
         // Continue without diff_refs — comments will be posted as plain notes below
       }
 
@@ -829,10 +844,12 @@ export class GitLabPlatform implements GitPlatform {
             await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/discussions`), {
               method: "POST",
               headers: this.headers(true),
+              signal,
               body: JSON.stringify({ body: comment.body, position }),
             });
             continue;
           } catch {
+            signal.throwIfAborted();
             // GitLab refused the position (a line outside the diff, an
             // unchanged line it needs both line numbers for): post it as a
             // located note below rather than lose the finding.
@@ -845,17 +862,41 @@ export class GitLabPlatform implements GitPlatform {
           await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/notes`), {
             method: "POST",
             headers: this.headers(true),
+            signal,
             body: JSON.stringify({ body: `${locationPrefix}${comment.body}` }),
           });
         } catch {
+          signal.throwIfAborted();
           // Individual comment failures are non-critical
         }
       }
     }
 
     // GitLab doesn't return a review URL; construct the MR URL
-    const mrUrl = `${ri.apiBaseUrl.replace(/\/api\/v4$/, "")}/${ri.owner}/${ri.repo}/-/merge_requests/${prNumber}`;
-    return { url: mrUrl };
+    return { url: this.mrUrl(ri, prNumber) };
+  }
+
+  private mrUrl(ri: RepoIdentifier, prNumber: number): string {
+    return `${ri.apiBaseUrl.replace(/\/api\/v4$/, "")}/${ri.owner}/${ri.repo}/-/merge_requests/${prNumber}`;
+  }
+
+  async findPostedReview(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; since: Date },
+  ): Promise<{ url: string } | null> {
+    // An approval with nothing to say leaves no note of ours to look for.
+    if (!sent.body.trim()) return null;
+    const body = `${sent.event === "REQUEST_CHANGES" ? CHANGES_REQUESTED : ""}${sent.body}`;
+    const notes = await this.fetchJson<any[]>(
+      this.url(ri, `/merge_requests/${prNumber}/notes?order_by=created_at&sort=desc&per_page=100`),
+      { headers: this.headers(), signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS) },
+    );
+    return notes.some(
+      (n) => !n.system && isPostedReview({ body: n.body, at: n.created_at }, { ...sent, body }),
+    )
+      ? { url: this.mrUrl(ri, prNumber) }
+      : null;
   }
 
   /** Whether this token's user has approved the MR (false when GitLab can't say). */

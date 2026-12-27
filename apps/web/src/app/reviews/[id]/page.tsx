@@ -15,6 +15,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { RunWorkspace } from "@/components/work-detail/session-workspace";
 import { StatePipelineStrip } from "@/components/state-pipeline-strip";
 import { PrStatusBar } from "@/components/pr-status-bar";
+import { ReviewUnconfirmedNotice } from "@/components/review-unconfirmed-notice";
 import { ComposerPanel } from "@/components/work-detail/conversation";
 import { ChatComposer } from "@/components/chat-box";
 import type { UserMessage } from "@/components/log-viewer";
@@ -60,6 +61,7 @@ interface Review {
   userEngaged: boolean;
   autoSubmitted: boolean;
   submittedAt: string | null;
+  submission?: { unconfirmed?: boolean } | null;
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -226,9 +228,15 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
     try {
       const res = await api.submitPrReview(id);
       setReview(res.review);
-      toast.success("Review submitted");
+      if (res.note) toast.warning(res.note);
+      else toast.success("Review submitted");
     } catch (err: any) {
       toast.error(err.message || "Failed to submit");
+      // It may now be waiting for somebody to look.
+      await api
+        .getPrReview(id)
+        .then((r) => setReview(r.review))
+        .catch(() => {});
     }
     setSubmitting(false);
   };
@@ -440,6 +448,8 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
           />
         </div>
       </div>
+
+      <ReviewUnconfirmedNotice review={review} />
 
       {review.errorMessage &&
         review.state === "failed" &&
@@ -707,7 +717,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                             disabled={submitting || !verdict}
                           >
                             {submitting ? <Loader2 className="animate-spin" /> : <Send />}
-                            Submit Review
+                            {review.submission?.unconfirmed ? "Check and submit" : "Submit Review"}
                           </Button>
                         )}
                         {review.state === "submitted" && (

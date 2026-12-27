@@ -684,6 +684,43 @@ describe("GitLabPlatform", () => {
       expect(noteBody).toContain("**Changes Requested:**");
       expect(noteBody).toContain("Fix tests");
     });
+
+    it("gives up, instead of leaving out what it had no time for", async () => {
+      const stop = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(stop.signal);
+      mockJsonResponse({}); // note
+      mockJsonResponse({}); // no diff refs
+      mockFetch.mockImplementationOnce(async () => {
+        stop.abort(new DOMException("The operation timed out", "TimeoutError"));
+        throw stop.signal.reason;
+      });
+      await expect(
+        platform.submitReview(ri, 7, {
+          event: "COMMENT",
+          body: "One thing",
+          comments: [{ path: "a.ts", line: 4, body: "This" }],
+        }),
+      ).rejects.toThrow("timed out");
+      for (const [, init] of mockFetch.mock.calls) expect(init.signal).toBe(stop.signal);
+      timeout.mockRestore();
+    });
+
+    it("finds a review it got no answer for", async () => {
+      const since = new Date("2026-01-01T10:00:00Z");
+      const find = (event: "COMMENT" | "REQUEST_CHANGES", over: object = {}) => {
+        mockJsonResponse([
+          {
+            body: "**Changes Requested:**\n\nFix tests",
+            created_at: "2026-01-01T10:00:05Z",
+            ...over,
+          },
+        ]);
+        return platform.findPostedReview(ri, 7, { event, body: "Fix tests", since });
+      };
+      expect((await find("REQUEST_CHANGES"))?.url).toContain("merge_requests/7");
+      expect(await find("COMMENT")).toBeNull();
+      expect(await find("REQUEST_CHANGES", { created_at: "2026-01-01T09:00:00Z" })).toBeNull();
+    });
   });
 
   describe("listIssues", () => {

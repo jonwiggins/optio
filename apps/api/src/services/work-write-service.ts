@@ -524,6 +524,8 @@ export async function createWork(
     /** Ids chosen beforehand, so a record of who started the work can come first (agent-teams.ts). */
     id?: string;
     runId?: string;
+    /** An agent chose when it wakes. */
+    selfScheduled?: boolean;
   } = {},
 ): Promise<WorkCreated> {
   const kind = kindOfSpec(spec);
@@ -694,6 +696,7 @@ export async function createWork(
               id: opts.id,
               workspaceId: actor.workspaceId,
               createdBy: actor.userId,
+              selfScheduledAt: trigger && opts.selfScheduled ? new Date() : null,
               ...owned,
             },
             tx,

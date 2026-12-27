@@ -4,7 +4,8 @@
  * has worked. Pausing it, or changing one thing about it, approves nothing.
  * After any of these an agent acting on its own can't change it any more.
  */
-import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentTeamMembers, agentTeams, persistentAgents } from "../db/schema.js";
 
@@ -58,6 +59,20 @@ export async function personTookOver(ids: string[]): Promise<() => Promise<void>
 }
 
 /**
+ * A person's act on this has worked: their Stop is lifted, and a takeover that
+ * somebody else's act at the same time made, and may still take back, stands.
+ */
+const settled = (ids: string[]) =>
+  db
+    .update(agentTeamMembers)
+    .set({
+      stoppedByPerson: false,
+      // No longer the time that act would look for.
+      approvedAt: sql`${agentTeamMembers.approvedAt} + interval '1 microsecond'`,
+    })
+    .where(about(ids));
+
+/**
  * A person runs this themselves. It is theirs before the run is made, because
  * a run of work that was stopped is refused otherwise, and isn't if the run
  * can't be started after all.
@@ -75,6 +90,7 @@ export async function runAsPerson<T>(ids: string[], run: () => Promise<T>): Prom
     await undo();
     throw err;
   });
+  if (ids.length) await settled(ids);
   for (const t of stopped)
     await db
       .update(agentTeams)
@@ -93,36 +109,33 @@ export async function editAsPerson<T>(
   edit: () => Promise<T>,
 ): Promise<T> {
   // Said before it is written, so an agent changing it at the same time finds out.
-  const now = new Date();
+  // The mark is this edit's own: another person's may be saved at the same time.
+  const mark = randomUUID();
+  const { personEdits, personEditedAt } = agentTeamMembers;
   const marked = await db
     .update(agentTeamMembers)
-    .set({ personEditedAt: now })
-    .where(and(about([id]), isNull(agentTeamMembers.personEditedAt)))
+    .set({ personEdits: sql`array_append(${personEdits}, ${mark}::uuid)` })
+    .where(about([id]))
     .returning({ id: agentTeamMembers.id });
-  const undo = () =>
-    marked.length &&
-    db
+  const unmark = async (saved: boolean) => {
+    if (!marked.length) return;
+    await db
       .update(agentTeamMembers)
-      .set({ personEditedAt: null })
-      .where(
-        and(
-          inArray(
-            agentTeamMembers.id,
-            marked.map((m) => m.id),
-          ),
-          eq(agentTeamMembers.personEditedAt, now),
-        ),
-      );
+      .set({
+        personEdits: sql`array_remove(${personEdits}, ${mark}::uuid)`,
+        ...(saved ? { personEditedAt: sql`COALESCE(${personEditedAt}, now())` } : {}),
+      })
+      .where(sql`${mark}::uuid = ANY(${personEdits})`);
+  };
   const result = await edit().catch(async (err) => {
-    await undo();
+    await unmark(false);
     throw err;
   });
-  if (!result) {
-    await undo();
-    return result;
-  }
+  await unmark(!!result);
+  if (!result) return result;
   if (approves) {
     await personTookOver([id]);
+    await settled([id]);
     // When it wakes is a person's choice again.
     await db
       .update(persistentAgents)

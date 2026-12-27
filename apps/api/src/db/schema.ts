@@ -1817,6 +1817,17 @@ export const prReviews = pgTable(
     userEngaged: boolean("user_engaged").notNull().default(false),
     autoSubmitted: boolean("auto_submitted").notNull().default(false),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    // Being posted to its platform now, or it isn't known whether it was (pr-review-submit.ts).
+    submission: jsonb("submission").$type<{
+      id: string;
+      at: string;
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      /** Of all that was sent, to tell whether the draft has changed since. */
+      digest: string;
+      lineComments: number;
+      unconfirmed?: true;
+    }>(),
     errorMessage: text("error_message"),
     createdBy: uuid("created_by"),
     // Control plane — same shape as tasks/workflow_runs.
@@ -2724,6 +2735,11 @@ export const agentTeamMembers = pgTable("agent_team_members", {
   takenOn: boolean("taken_on").notNull().default(false),
   // A person changed it since: no agent acting on its own may any more.
   personEditedAt: timestamp("person_edited_at", { withTimezone: true }),
+  // People's changes being saved at this moment, each with a mark of its own.
+  personEdits: uuid("person_edits")
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
   // A person approved it as lasting, or took it over after it ended. Once it
   // has left the team, this is what makes it a person's own work again.
   approvedAt: timestamp("approved_at", { withTimezone: true }),

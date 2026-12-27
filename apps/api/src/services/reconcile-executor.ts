@@ -1262,11 +1262,13 @@ async function applySubmitReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
     return { status: "error", reason: "wrong_kind", error: new Error("not pr-review") };
   }
   const prReviewId = snapshot.run.ref.id;
-  const { submitReview } = await import("./pr-review-service.js");
+  const { ReviewSubmitError, submitReview } = await import("./pr-review-submit.js");
   try {
-    await submitReview(prReviewId);
+    await submitReview(prReviewId, undefined, { by: "repo" });
     return { status: "applied", reason: "auto_submitted" };
   } catch (err) {
+    // Somebody is submitting it, or it waits for a person.
+    if (err instanceof ReviewSubmitError) return { status: "skipped", reason: err.message };
     const cooldown = await handleGithubWriteBlock(snapshot, err);
     if (cooldown) return cooldown;
     const msg = err instanceof Error ? err.message : String(err);

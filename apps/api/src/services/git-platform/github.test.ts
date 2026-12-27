@@ -455,7 +455,27 @@ describe("GitHubPlatform", () => {
       expect(payload.comments).toHaveLength(1);
       expect(payload.comments[0].path).toBe("src/index.ts");
       expect(result.url).toContain("pullrequestreview");
+      expect(call[1].signal).toBeInstanceOf(AbortSignal);
     });
+  });
+
+  it("finds a review it got no answer for", async () => {
+    const since = new Date("2026-01-01T10:00:00Z");
+    const review = (over: object) => ({
+      state: "COMMENTED",
+      body: "Fine\r\nas is",
+      submitted_at: "2026-01-01T10:00:05Z",
+      html_url: "https://github.com/acme/widgets/pull/42#r1",
+      ...over,
+    });
+    const find = (over: object) => {
+      mockJsonResponse([review(over)]);
+      return platform.findPostedReview(ri, 42, { event: "COMMENT", body: "Fine\nas is", since });
+    };
+    expect(await find({})).toEqual({ url: "https://github.com/acme/widgets/pull/42#r1" });
+    expect(await find({ submitted_at: "2026-01-01T09:00:00Z" })).toBeNull();
+    expect(await find({ state: "APPROVED" })).toBeNull();
+    expect(await find({ body: "Else" })).toBeNull();
   });
 
   describe("listIssues", () => {

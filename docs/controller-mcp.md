@@ -154,7 +154,9 @@ unless it is a member of a team, which messages only that team. The message is a
 and the agent that gets it acts with its own access. A message to an agent or run
 that a team made or started is refused when the receiver has secrets, connections
 or a sign-in the sender lacks, with `send_message`, `message_team` and the agents'
-own message API alike. Tool writes appear in
+own message API alike. Controller access isn't compared: a member may message a
+teammate that has more of it, and that teammate stays within the team's limits.
+Tool writes appear in
 the Activity audit with the calling run/agent id; prompts, messages and tokens
 are not copied into the audit.
 

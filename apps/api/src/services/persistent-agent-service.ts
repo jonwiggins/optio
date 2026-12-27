@@ -139,6 +139,8 @@ export interface CreatePersistentAgentInput {
   podSecrets?: string[] | null;
   /** What it changes about the workspace's agent environment; null = the defaults. */
   settings?: WorkSettings | null;
+  /** Set when an agent chose when it wakes, not a person. */
+  selfScheduledAt?: Date | null;
 }
 
 export async function createPersistentAgent(
@@ -172,6 +174,7 @@ export async function createPersistentAgent(
       ownerUserId: input.ownerUserId ?? null,
       podSecrets: input.podSecrets ?? null,
       settings: input.settings ?? null,
+      selfScheduledAt: input.selfScheduledAt ?? null,
     })
     .returning();
   return row;

@@ -126,7 +126,11 @@ export async function isAPersons(id: string): Promise<boolean> {
 const persons = (rows: Member[]) => {
   // Asking for another run of a review leaves records of it too, so the first one says who made it.
   const [first] = [...rows].sort((a, b) => +a.createdAt - +b.createdAt);
-  return !first || first.takenOn || rows.some((m) => m.approvedAt || m.personEditedAt);
+  return (
+    !first ||
+    first.takenOn ||
+    rows.some((m) => m.approvedAt || m.personEditedAt || m.personEdits.length)
+  );
 };
 
 const recordsOf = (ids: string[]) => db.select().from(agentTeamMembers).where(namedBy(ids));
@@ -654,6 +658,8 @@ export interface NewMember {
   approved?: boolean;
   /** A run of a person's own work: it goes back to them when its part here ends. */
   theirs?: boolean;
+  /** Work that exists already, and is started again. */
+  again?: string;
   /** Creates the work under the ids the record already names. */
   create: (ids: {
     id: string;
@@ -840,6 +846,7 @@ export async function startMembers(
   const caller = await callerOf(p);
   if (!caller) throw new ControllerError(403, "Only an agent's own run has a team");
   await checkAdmission(p, caller, wanted.length);
+  await refuseStopped(caller, ...wanted.flatMap((w) => w.again ?? []));
   const rules = await rulesFor(p, caller);
   const { limits } = rules;
   const members = await db.transaction(async (tx) => {
@@ -1086,7 +1093,7 @@ export async function runAgain<T>(
     return make();
   }
   await checkAdmission(p, caller, 0);
-  if (m && stoppedSince(m, caller)) throw new ControllerError(409, STOPPED);
+  await refuseStopped(caller, work.id);
   const rules = await rulesFor(p, caller);
   const taken = await db.transaction(async (tx) => {
     const team = await lockTeam(tx, p, caller, !mine);
@@ -1116,6 +1123,25 @@ export async function runAgain<T>(
 const STOPPED = "A person stopped this. It can't run again until they ask for it.";
 const stoppedSince = (m: Member, caller: TeamCaller) =>
   m.stoppedByPerson && !!m.endedAt && caller.askedAt <= m.endedAt;
+
+/**
+ * What a person stopped, or a run of it, isn't started again by an agent until
+ * a person asks. Only whoever led it can have been asked since: a later run of
+ * the same Job began by itself, and another agent wasn't told of the Stop.
+ */
+async function refuseStopped(caller: TeamCaller, ...ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const runs = await db
+    .select({ workId: workRuns.workId })
+    .from(workRuns)
+    .where(inArray(workRuns.id, ids));
+  const forPerson = caller.kind === "session" && !caller.member;
+  for (const m of await recordsOf([...ids, ...runs.flatMap((r) => r.workId ?? [])])) {
+    if (!m.stoppedByPerson) continue;
+    if (stoppedSince(m, caller) || (!forPerson && !(await leadsOrIsIn(caller, m.teamId))))
+      throw new ControllerError(409, STOPPED);
+  }
+}
 
 /** Records work that exists already under the caller, whose own it now answers to. */
 async function record(

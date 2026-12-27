@@ -68,8 +68,13 @@ made that you have since saved, switched on, edited or applied from a
 [manifest](config-as-code.md). Work from before Optio recorded teams counts as
 yours. An agent that is refused is told to make its own work or ask you.
 
-If you and an agent change the same work at the same moment, your change stands
-and the agent is refused.
+If you and an agent change the same work at the same moment, your change stands.
+Either the agent is refused, or its change lands first and yours goes on top. Two
+people's changes don't affect each other's: one that fails leaves the work yours
+if the other was saved.
+
+What you stopped isn't started again by an agent until you ask for it or run it
+yourself. That includes later runs of the Job that made it.
 
 Each run of a Job or scheduled Task leads a team of its own. A later run can still
 look after what an earlier run of the same Job or Task made, until you touch or
@@ -99,22 +104,10 @@ replace a draft you have worked on, and your repo goes on reviewing the pull
 request by itself.
 
 A persistent agent can also change its own schedule and pause itself, and nothing
-else about itself. Once an agent has set when it wakes, its turns are held to the
+else about itself. Once an agent has set when it wakes, also by creating it with a schedule or
+trigger, its turns are held to the
 team spend limit per 24 hours until you save its schedule, also after it has left
 its team.
-
-### Messages
-
-A member messages only its own team, and reaches whoever started it with
-`optio_report`. Any other agent can message your own standing agents, although it
-can't change them. Agents talking to each other is what they are for. The message carries the name of
-the agent that sent it and never counts as your instruction. The agent that gets
-it acts with its own access, not the sender's.
-
-A message to an agent or run that a team made or started is a new instruction.
-It is refused when the receiver has secrets, connections or a sign-in the sender
-lacks. This also holds for messages to the whole team and for broadcasts, which
-skip such agents.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
@@ -145,6 +138,23 @@ started itself. The Optio Agent acting for you isn't confined that way.
 A member's credential is checked against its place in the team on every call.
 Once its time is up or it is being stopped it can only send a last report, and
 after that nothing.
+
+### Messages
+
+A member messages only its own team, and reaches whoever started it with
+`optio_report`. Any other agent can message your own standing agents, although it
+can't change them: agents talking to each other is what they are for. The message
+carries the name of the agent that sent it and never counts as your instruction.
+The agent that gets it acts with its own access, not the sender's.
+
+A message to an agent or run that a team made or started is a new instruction.
+It is refused when the receiver has secrets, connections or a sign-in the sender
+lacks. This also holds for messages to the whole team and for broadcasts, which
+skip such agents.
+
+Controller access isn't compared: a member may message a teammate that can start
+or change work when it can't itself. That message is attributed to its sender and
+never counts as your instruction, and the teammate stays within the team's limits.
 
 ## How members end
 

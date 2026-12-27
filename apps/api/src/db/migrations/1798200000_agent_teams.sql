@@ -55,6 +55,7 @@ CREATE TABLE "agent_team_members" (
   "ending_until" timestamp with time zone,
   "taken_on" boolean NOT NULL DEFAULT false,
   "person_edited_at" timestamp with time zone,
+  "person_edits" uuid[] NOT NULL DEFAULT '{}',
   "approved_at" timestamp with time zone,
   "stopped_by_person" boolean NOT NULL DEFAULT false,
   "expires_at" timestamp with time zone NOT NULL,
@@ -96,3 +97,6 @@ ALTER TABLE "optio_settings"
   ADD COLUMN "team_default_expiry_hours" integer NOT NULL DEFAULT 24;
 --> statement-breakpoint
 ALTER TABLE "persistent_agents" ADD COLUMN "self_scheduled_at" timestamp with time zone;
+--> statement-breakpoint
+-- A review being posted to its platform, or one nobody could confirm (services/pr-review-submit.ts).
+ALTER TABLE "pr_reviews" ADD COLUMN "submission" jsonb;

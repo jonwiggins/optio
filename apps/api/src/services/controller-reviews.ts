@@ -71,6 +71,7 @@ export async function createControllerReview(p: ControllerPrincipal, prUrl: stri
           role: "Reviewer",
           goal: `Review ${prUrl}`,
           lifetime: "finite",
+          again: before?.id,
           create: async ({ id }) => {
             const made = await launch(id);
             // Somebody else's, started since.
@@ -121,6 +122,7 @@ async function reviewAgain(p: ControllerPrincipal, id: string, goal: string, cha
       goal,
       lifetime: "finite",
       theirs,
+      again: id,
       create: async ({ id: runId }) => ({ runId: id, result: await run(runId) }),
     },
   ]);
@@ -151,11 +153,17 @@ export async function controlControllerReview(
   if (action === "submit") {
     if (!["ready", "stale"].includes(row.state))
       throw new ControllerError(409, `Cannot submit review in ${row.state} state`);
-    const result = await reviews.submitReview(
-      id,
-      p.actor.userId ?? undefined,
-      (await actsAlone(p)) ? unlessTouched(id) : undefined,
-    );
+    const result = await reviews
+      .submitReview(
+        id,
+        p.actor.userId ?? undefined,
+        (await actsAlone(p)) ? { by: "agent", within: unlessTouched(id) } : {},
+      )
+      .catch((err) => {
+        throw err instanceof reviews.ReviewSubmitError
+          ? new ControllerError(409, err.message)
+          : err;
+      });
     return { id, state: result.review.state, reviewUrl: result.reviewUrl };
   }
   if (action === "cancel") await reviews.setControlIntent(id, action);

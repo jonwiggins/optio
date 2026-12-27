@@ -1,4 +1,5 @@
 import { githubRepoApiUrl } from "./github-url.js";
+import { isPostedReview, REVIEW_REQUEST_TIMEOUT_MS } from "./review-post.js";
 import { browseGitHubRepos } from "../github-repo-browse-service.js";
 import type { Branch, BrowsableRepository, PlatformLocation } from "@optio/shared";
 import { defaultBranchFirst, filterBranches } from "./pr-search.js";
@@ -610,8 +611,35 @@ export class GitHubPlatform implements GitPlatform {
       method: "POST",
       headers: this.headers(true),
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
     });
     return { url: data.html_url ?? "" };
+  }
+
+  async findPostedReview(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; since: Date },
+  ): Promise<{ url: string } | null> {
+    const state = {
+      APPROVE: "APPROVED",
+      REQUEST_CHANGES: "CHANGES_REQUESTED",
+      COMMENT: "COMMENTED",
+    }[sent.event];
+    const signal = AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS);
+    // Oldest first, so it is on the last page.
+    for (let page = 1; page <= 20; page++) {
+      const data = await this.fetchJson<any[]>(
+        this.url(ri, `/pulls/${prNumber}/reviews?per_page=100&page=${page}`),
+        { headers: this.headers(), signal },
+      );
+      const found = data.find(
+        (r) => r.state === state && isPostedReview({ body: r.body, at: r.submitted_at }, sent),
+      );
+      if (found) return { url: found.html_url ?? "" };
+      if (data.length < 100) return null;
+    }
+    throw new Error("GitHub review pagination incomplete");
   }
 
   // ── Issue reads/writes ────────────────────────────────────────────────────

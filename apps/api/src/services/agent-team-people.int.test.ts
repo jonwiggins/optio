@@ -549,7 +549,7 @@ describe("what an earlier run of the same Job made", () => {
         run: { kind: "work-run" as const, id: fired.id },
       };
     };
-    return { ...w, work, next };
+    return { ...w, repo, work, next };
   }
 
   it("is the next run's to look after, under its own team's limits", async () => {
@@ -617,6 +617,88 @@ describe("what an earlier run of the same Job made", () => {
       "This is a person's work",
     );
     expect((await definition(made.id)).enabled).toBe(false);
+  });
+
+  it("can't be started again by any tool once a person stopped it", async () => {
+    for (const kind of ["job", "scheduled task"] as const) {
+      const { next, repo } = await twoRuns(kind);
+      const first = await next();
+      await controller.createControllerWork(first, job());
+      await controller.createControllerWork(
+        first,
+        job("Fix", { where: { runTarget: "cluster", repoUrl: repo.repoUrl } }),
+      );
+      const [aJob, task] = await membersOf(first.run.id);
+      await teams.stopTeam(aJob.teamId, { byPerson: true });
+      await teams.sweepTeam(aJob.teamId);
+      for (const id of [aJob.runId!, task.childId])
+        await db.update(workRuns).set({ state: "failed" }).where(eq(workRuns.id, id));
+      const later = await next();
+      const tries = {
+        "its run": () => controls.controlControllerRun(later, aJob.runId!, "retry"),
+        "the task": () => controls.controlControllerRun(later, task.childId, "retry"),
+        "the Job": () => controller.runControllerWork(later, aJob.childId),
+      };
+      for (const [what, again] of Object.entries(tries))
+        await expect(again(), `${kind}: ${what}`).rejects.toThrow("A person stopped this");
+      expect((await run(task.childId)).state).toBe("failed");
+      // Until a person runs it.
+      await runAsPerson([task.childId], async () => true);
+      await controls.controlControllerRun(later, task.childId, "retry");
+    }
+  });
+});
+
+describe("two people changing the same work at once", () => {
+  async function agentsJob() {
+    const w = await withRootAgent();
+    const made = await controller.createControllerWork(w.agentP, { ...job(), ...daily });
+    return { ...w, made };
+  }
+  const later = () => {
+    let fail!: (err: Error) => void;
+    const promise = new Promise<never>((_, reject) => (fail = reject));
+    return { promise, fail };
+  };
+
+  it("takes back only the mark of the one whose edit failed", async () => {
+    const { agentP, made } = await agentsJob();
+    const slow = later();
+    const first = editAsPerson(made.id, false, () => slow.promise);
+    first.catch(() => {});
+    await vi.waitFor(async () => expect(await teams.isAPersons(made.id)).toBe(true));
+    await editAsPerson(made.id, false, async () => true);
+    slow.fail(new Error("refused"));
+    await expect(first).rejects.toThrow("refused");
+    await expect(controller.setControllerWorkEnabled(agentP, made.id, false)).rejects.toThrow(
+      "This is a person's work",
+    );
+  });
+
+  it("leaves it the agent's when both failed", async () => {
+    const { agentP, made } = await agentsJob();
+    const [a, b] = [later(), later()];
+    const both = [a, b].map((l) => editAsPerson(made.id, false, () => l.promise));
+    both.forEach((e) => e.catch(() => {}));
+    a.fail(new Error("no"));
+    b.fail(new Error("no"));
+    await Promise.allSettled(both);
+    await controller.setControllerWorkEnabled(agentP, made.id, false);
+  });
+
+  it("keeps the takeover of the one whose run started", async () => {
+    const { made } = await agentsJob();
+    const m = (await teams.memberFor([made.id]))!;
+    await teams.stopTeam(m.teamId, { byPerson: true });
+    await teams.sweepTeam(m.teamId);
+    const slow = later();
+    const first = runAsPerson([made.id], () => slow.promise);
+    first.catch(() => {});
+    await vi.waitFor(async () => expect((await row(m.id)).approvedAt).toBeTruthy());
+    await runAsPerson([made.id], async () => true);
+    slow.fail(new Error("refused"));
+    await expect(first).rejects.toThrow("refused");
+    expect(await teams.memberFor([made.id])).toBeNull();
   });
 });
 
@@ -752,6 +834,33 @@ describe("an agent whose schedule an agent set", () => {
     };
     await controller.setControllerSchedule(itself, { id, ...cron });
     expect((await endOf(id)).status).toBe("released");
+    await holds(id);
+  });
+
+  it("is too when the agent made it with one", async () => {
+    const w = await withRootAgent();
+    const waits = { ...job("Watcher"), then: "waits-for-messages" };
+    const { id } = await controller.createControllerWork(w.agentP, { ...waits, ...daily } as never);
+    // Not one with no schedule, nor one a person approved.
+    const selfScheduled = async (made: string) =>
+      (await db.select().from(persistentAgents).where(eq(persistentAgents.id, made)))[0]
+        .selfScheduledAt;
+    const plain = await controller.createControllerWork(w.agentP, {
+      ...waits,
+      name: "Plain",
+    } as never);
+    expect(await selfScheduled(plain.id)).toBeNull();
+    const approved = await controller.createControllerWork(
+      w.p,
+      { ...waits, name: "Approved", ...daily } as never,
+      { keep: true, approved: true },
+    );
+    expect(await selfScheduled(approved.id)).toBeNull();
+    const m = (await teams.memberFor([id]))!;
+    await teams.stopTeam(m.teamId, { byPerson: true });
+    await db.update(persistentAgents).set({ state: "archived" }).where(eq(persistentAgents.id, id));
+    await teams.sweepTeam(m.teamId);
+    await runAsPerson([id], async () => true);
     await holds(id);
   });
 
@@ -964,6 +1073,7 @@ describe("a review that was there before an agent asked for another", () => {
         expect([now.summary, now.state, sent], at).toEqual(["The person's", "ready", []]);
         tally.refused++;
       } else {
+        expect(edited.body.error, at).toMatch(/submitted/);
         expect([now.state, sent], at).toEqual(["submitted", ["Agent's"]]);
         tally.sent++;
       }
@@ -996,12 +1106,43 @@ describe("a review that was there before an agent asked for another", () => {
   });
 
   it("doesn't stop the repo's reviews of one an agent made either", async () => {
-    const { repo, call, agent, ws } = await reviewed();
+    const { repo, call, agent, ws, w } = await reviewed();
     const prUrl = `${repo.repoUrl}/pull/9`;
     expect((await call("create_review", { prUrl })).error).toBeNull();
     const [m] = await membersOf(agent.id);
     await teams.stopTeam(m.teamId, { byPerson: true });
     await teams.sweepTeam(m.teamId);
+    // Another agent, whose turn began after the Stop, doesn't start it again.
+    const id = m.runId!;
+    await db
+      .update(prReviews)
+      .set({ state: "ready", controlIntent: null })
+      .where(eq(prReviews.id, id));
+    const [other] = await db
+      .insert(persistentAgents)
+      .values({
+        workspaceId: ws.id,
+        ownerUserId: w.user.id,
+        slug: randomUUID(),
+        name: "Other",
+        initialPrompt: "x",
+        state: "running",
+        ...manage,
+      })
+      .returning();
+    const [turn] = await db
+      .insert(persistentAgentTurns)
+      .values({ agentId: other.id, turnNumber: 1, wakeSource: "user", startedAt: new Date() })
+      .returning();
+    const others = await connect({
+      ...w.agentP,
+      run: { kind: "turn", id: turn.id, agentId: other.id, slug: other.slug },
+    });
+    for (const [name, args] of [
+      ["create_review", { prUrl }],
+      ["control_review", { id, action: "rereview" }],
+    ] as const)
+      expect((await others(name, args)).error, name).toContain("A person stopped this");
     const sweep = await launchPrReview({ prUrl, workspaceId: ws.id, origin: "auto" });
     expect("run" in sweep && (await runBudgetHold("review", sweep.run!.id))).toBeNull();
   });

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
 import {
   CodeCommitClient,
@@ -317,6 +317,40 @@ describe("CodeCommitPlatform", () => {
       const calls = ccMock.commandCalls(PostCommentForPullRequestCommand);
       expect(calls[0].args[0].input.content).toContain("[CHANGES REQUESTED]");
       expect(calls[0].args[0].input.content).toContain("fix things");
+    });
+
+    it("finds a review it got no answer for", async () => {
+      ccMock.on(GetCommentsForPullRequestCommand).resolves({
+        commentsForPullRequestData: [
+          {
+            comments: [
+              {
+                content: "**[COMMENT]**\n\nfine",
+                creationDate: new Date("2026-01-01T10:00:05Z"),
+              },
+            ],
+          },
+        ],
+      });
+      const since = new Date("2026-01-01T10:00:00Z");
+      const find = (event: "COMMENT" | "APPROVE") =>
+        platform.findPostedReview(ri, 42, { event, body: "fine", since });
+      expect((await find("COMMENT"))?.url).toContain("pull-requests/42");
+      expect(await find("APPROVE")).toBeNull();
+    });
+
+    it("gives up, instead of leaving out what it had no time for", async () => {
+      const stop = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(stop.signal);
+      ccMock.on(GetPullRequestCommand).resolves({ pullRequest: { revisionId: "rev1" } });
+      ccMock.on(PostCommentForPullRequestCommand).callsFake(() => {
+        stop.abort(new DOMException("The operation timed out", "TimeoutError"));
+        throw new Error("Request aborted");
+      });
+      await expect(
+        platform.submitReview(ri, 42, { event: "COMMENT", body: "fine" }),
+      ).rejects.toThrow("timed out");
+      timeout.mockRestore();
     });
 
     it("posts inline comments with location", async () => {
