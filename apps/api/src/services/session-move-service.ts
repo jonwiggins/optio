@@ -30,6 +30,7 @@ import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { interactiveSessions, sessionChatEvents, sessionChatTurns } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { isUniqueViolation } from "../utils/db-errors.js";
 import { POOLED_CHECKOUT_DIR } from "../utils/pod-env.js";
 import {
@@ -543,7 +544,7 @@ async function copyConversation(session: Session, from: SessionMovedFrom, size: 
     await failMove(
       session.id,
       from.copyId,
-      err instanceof MoveError ? err.message : "Could not copy the conversation to the pod.",
+      err instanceof MoveError ? errorMessage(err) : "Could not copy the conversation to the pod.",
       handle,
     );
   } finally {

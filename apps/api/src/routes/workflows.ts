@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -395,7 +396,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -523,7 +524,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -654,7 +655,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -747,7 +748,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -791,7 +792,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

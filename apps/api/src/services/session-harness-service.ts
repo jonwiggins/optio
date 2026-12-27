@@ -1,4 +1,5 @@
 /** Interactive work runs the same harnesses and MCP environment as other pod work. */
+import { errorMessage } from "../utils/log-errors.js";
 import {
   agentTerminalEnabled,
   rememberTerminalState,
@@ -42,7 +43,6 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
-import { errorMessage } from "../utils/log-errors.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import {
   assistantInstructions,

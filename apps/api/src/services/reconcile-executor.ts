@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import {
   GitLabNotReadyError,
   classifyGitLabFailure,
@@ -240,7 +241,7 @@ async function applyRepoTransition(
     // StateRaceError means another worker won; treat as stale. So is an
     // invalid transition, a run the retention emptied included
     // (RunPrunedError, services/pruned-run.ts, whose message is its reason).
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -483,7 +484,7 @@ async function applyResumeAgent(
       );
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -516,7 +517,7 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
     await recordObservedChecks(snapshot);
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }
@@ -638,7 +639,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     }
     const cooldown = await handleGithubWriteBlock(snapshot, err);
     if (cooldown) return cooldown;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     logger.warn({ err, taskId, prNumber: parsed.prNumber }, "auto-merge failed");
     return { status: "error", reason: `merge_failed:${msg}`, error: err };
   }
@@ -661,7 +662,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     );
     return { status: "applied", reason: "auto_merged" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -898,7 +899,7 @@ async function applyRequeueRun(
 
 /** A transition lost the race or was invalid against the row's current state. */
 function isStaleTransitionError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorMessage(err);
   return (
     msg.includes("StateRace") ||
     msg.includes("State race:") ||
@@ -1080,7 +1081,7 @@ async function reviewerStillAsksForChanges(
     );
     return { status: "applied", reason: "auto_merge_changes_requested" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "stale", reason: msg };
   }
 }
@@ -1122,7 +1123,7 @@ async function autoMergeNotReady(
       );
       return { status: "applied", reason: "auto_merge_not_ready_needs_attention" };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errorMessage(err);
       return { status: "stale", reason: msg };
     }
   }
@@ -1191,7 +1192,7 @@ async function handleGithubWriteBlock(
   const { untilMs, incrementAttempts } = githubCooldownDeadlineMs(failure, attempts, nowMs);
   await persistGithubCooldown(run.kind, run.ref.id, untilMs, {
     incrementAttempts,
-    errorMessage: err instanceof Error ? err.message : String(err),
+    errorMessage: errorMessage(err),
   });
   await enqueueReconcile(run.ref, {
     reason: `${platform}_cooldown:${failure.kind}`,
@@ -1250,7 +1251,7 @@ async function applyLaunchReviewRun(
     });
     return { status: "applied", reason: `launch_${action.runKind}` };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }
@@ -1267,7 +1268,7 @@ async function applySubmitReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
   } catch (err) {
     const cooldown = await handleGithubWriteBlock(snapshot, err);
     if (cooldown) return cooldown;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }

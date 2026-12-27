@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
@@ -181,7 +182,7 @@ export async function submitTask(
     try {
       await addDependencies(task.id, dependsOn);
     } catch (err) {
-      throw new TaskInputError(err instanceof Error ? err.message : String(err));
+      throw new TaskInputError(errorMessage(err));
     }
     return (
       (await transitionTask(

@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   AGENT_CREDENTIAL_OPTION_KEY,
@@ -528,7 +529,7 @@ export async function verifyAgentCredential(
   try {
     return await verifier(value, fetchImpl);
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
+    const reason = errorMessage(err);
     return { valid: false, error: `Could not reach the service: ${reason}` };
   }
 }

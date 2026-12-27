@@ -1,9 +1,9 @@
 import pino from "pino";
-import { serializeError } from "./utils/log-errors.js";
+import { errorLogging } from "./utils/log-errors.js";
 
 export const logger = pino({
   level: process.env.LOG_LEVEL ?? "info",
-  serializers: { err: serializeError },
+  ...errorLogging,
   transport:
     process.env.NODE_ENV !== "production"
       ? { target: "pino-pretty", options: { colorize: true } }

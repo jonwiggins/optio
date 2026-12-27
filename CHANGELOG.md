@@ -20,10 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Resumed agent runs no longer count earlier turns' cost again. After `--resume`, recent Claude Code reports the cost of the whole conversation, and Optio added that total each time: for Tasks that resumed their agent, PR reviews that continued an earlier run, and older pod chats. Three $0.45 turns were recorded as $2.70 instead of $1.35. A run stopped midway is now counted with the next one that resumes it. Spend already recorded stays as it was.
-- A failed database write no longer puts the row's contents, such as a Local session's conversation, in the API log. An emoji cut in half by a length limit no longer makes a write fail.
+- An emoji cut in half by a length limit no longer makes a write fail.
+- The "Logged in to Optio" page that `optio login` opens shows its check mark instead of garbled characters. Update the CLI on your machines for this.
 - A profile picture that fails to load shows the placeholder icon instead of a broken image.
 - On iOS, sending clears the composer and preserves follow-up typing, including when delivery fails. Work keeps the last available rows during temporary outages and identifies sources that failed to refresh. Late sign-in responses no longer affect a different server.
 - A repo pod whose creator went away while it waited for the pod (an API restart or rollout mid-create) no longer keeps every run of the repo in `provisioning` forever, retrying "Timed out waiting for pod" every two minutes while the pod runs unused. Its pod record, still provisioning and never named after `OPTIO_STALE_PROVISIONING_MS` (10 min), is provisioned again under the same id: the StatefulSet and its running pod are found again and the record is marked ready. The record is not removed, so the pod's workspace is kept as before. If the cluster refuses that attempt before the pod is waited for (a 503 from the Kubernetes API, for example), the record is left as it was found and the next run of the repo tries again.
+- A failed database query is reported as "Database query failed" with its error code. Before, its text and values could be included in API and chat responses, in errors stored on runs and config syncs, and in the API log. An API request that fails unexpectedly answers with a generic message; answers that refuse a request for any other reason read as before.
+- Traces of background jobs record a failed job's error by category, as documented, instead of its message.
 
 ## [0.30.0] - 2026-12-20
 

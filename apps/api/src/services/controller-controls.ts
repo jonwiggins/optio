@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireChange, requireReviewWorkspace } from "./controller-access.js";
 import { getControllerWork } from "./controller-service.js";
@@ -26,7 +27,7 @@ export async function controlControllerRun(
       return { id, state: run.state, action };
     } catch (err) {
       if (err instanceof Error && /^Cannot (retry|cancel) workflow run/.test(err.message))
-        throw new ControllerError(409, err.message);
+        throw new ControllerError(409, errorMessage(err));
       throw err;
     }
   }
@@ -38,7 +39,7 @@ export async function controlControllerRun(
       err instanceof TaskControlError ||
       (err instanceof Error && err.name === "InvalidTransitionError")
     )
-      throw new ControllerError(409, err.message);
+      throw new ControllerError(409, errorMessage(err));
     throw err;
   }
 }

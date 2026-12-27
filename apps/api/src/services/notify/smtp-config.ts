@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { eq } from "drizzle-orm";
 import { db } from "../../db/client.js";
 import { notifySmtpSettings } from "../../db/schema.js";
@@ -179,7 +180,7 @@ export async function smtpSettingsView(): Promise<SmtpSettingsView> {
   try {
     env = envSmtpConfig();
   } catch (err) {
-    envError = err instanceof Error ? err.message : String(err);
+    envError = errorMessage(err);
   }
   const row = await readRow();
   const c = row ? configOfRow(row) : env;

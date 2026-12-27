@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import {
   subagentHistoryParams,
   subagentHistoryQuery,
@@ -744,7 +745,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
   const sendMoveError = (reply: FastifyReply, err: unknown) => {
     if (!(err instanceof MoveError)) throw err;
     return reply.status(err.status).send({
-      error: err.message,
+      error: errorMessage(err),
       ...(err.details ? { details: err.details } : {}),
       ...(err.repos ? { repos: err.repos } : {}),
     });
@@ -920,7 +921,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
           });
         }
         // createTerminal's refusals (budget, provider, allowlist) are the caller's to read.
-        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1054,7 +1055,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
           modelProviderId: modelProviderIdFrom(body.agentOptions),
         });
       } catch (err) {
-        return reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        return reply.status(400).send({ error: errorMessage(err) });
       }
 
       if (announceTicket) {
@@ -1258,7 +1259,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const updated = await terminalService.startTerminal(terminal, { now: !!req.body?.now });
         reply.send({ terminal: updated });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1288,7 +1289,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const [shown] = await terminalService.presentTerminals([moved]);
         reply.send({ terminal: shown });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1319,7 +1320,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         await terminalService.killTerminal(terminal, req.body?.signal);
         reply.send({});
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1359,7 +1360,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         const { terminal: resumed, reused } = await terminalService.resumeTerminal(terminal);
         reply.status(reused ? 200 : 201).send({ terminal: resumed, reused });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1500,7 +1501,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         await terminalService.deleteTerminal(terminal);
         reply.send({});
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1551,7 +1552,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         });
         reply.status(201).send({ blueprint });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -1680,7 +1681,7 @@ export async function localRoutes(rawApp: FastifyInstance) {
         });
         reply.status(201).send({ terminal });
       } catch (err) {
-        reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(409).send({ error: errorMessage(err) });
       }
     },
   );

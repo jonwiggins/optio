@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { logger } from "../logger.js";
 import { anyChatHook } from "./notify/chat-hooks.js";
 import { emailAvailable } from "./notify/email.js";
@@ -39,7 +40,7 @@ export async function notify(input: NotifyInput): Promise<NotifyResult> {
   try {
     return await deliver(input);
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = errorMessage(err);
     logger.warn({ kind: input.kind, error }, "notify: not sent");
     return { sent: [], skipped: [], error };
   }
