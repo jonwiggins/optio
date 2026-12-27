@@ -230,6 +230,43 @@ test("a member's page shows its team without overflowing a phone; other work sho
   await shot(page, "team-narrow");
 });
 
+test("a Job says why its team's end switched it off, until it is on again", async ({
+  page,
+  request,
+}) => {
+  const made = await request.post(`${API}/api/jobs`, {
+    data: { name: `Nightly export check ${Date.now()}`, promptTemplate: "Check it" },
+  });
+  const { id } = (await made.json()).workflow;
+  await request.patch(`${API}/api/jobs/${id}`, { data: { enabled: false } });
+  await page.route(`**/api/teams/about/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        teams: [
+          {
+            ...team(),
+            members: [
+              member({ workId: id, lifetime: "scheduled", status: "expired", switchedOff: true }),
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto(`/jobs/${id}`);
+  const notice = page.getByRole("note");
+  await expect(notice).toContainText("Nobody had approved it to run without the team’s limits.");
+  await shot(page, "job-switched-off");
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(notice).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await shot(page, "job-switched-off-phone");
+  await request.patch(`${API}/api/jobs/${id}`, { data: { enabled: true } });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /Nightly export check/ })).toBeVisible();
+  await expect(notice).toBeHidden();
+});
+
 test("Work says who started a member", async ({ page }) => {
   await page.route("**/api/work", async (route) => {
     const response = await route.fetch();

@@ -882,7 +882,7 @@ export function createControllerMcp(
   );
   tool(
     "send_message",
-    "Queue a direct message to an address from list_agents or a message's replyTo. Persistent agents wake; active task and Job agents receive durable inbox messages that they check through MCP. Finished runs reject new messages and are never restarted. Returns a receipt, not a synchronous reply. Cannot message yourself or another person's private agent.",
+    "Queue a direct message to an address from list_agents or a message's replyTo. Persistent agents wake; active task and Job agents receive durable inbox messages that they check through MCP. Finished runs reject new messages and are never restarted. Returns a receipt, not a synchronous reply. Cannot message yourself or another person's private agent. An agent or run that a team made is refused if it has secrets, connections or a sign-in you lack.",
     {
       to: z.string().min(1).max(200),
       body: z.string().trim().min(1).max(20000),

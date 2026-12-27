@@ -68,6 +68,20 @@ made that you have since saved, switched on, edited or applied from a
 [manifest](config-as-code.md). Work from before Optio recorded teams counts as
 yours. An agent that is refused is told to make its own work or ask you.
 
+If you and an agent change the same work at the same moment, your change stands
+and the agent is refused.
+
+Each run of a Job or scheduled Task leads a team of its own. A later run can still
+look after what an earlier run of the same Job or Task made, until you touch or
+stop it. Changing it or switching it on puts it under the later run's limits. A
+run can't change its own Job.
+
+One exception keeps work nobody approved from running for ever. Saving all of it,
+switching it on or running it approves work a team made. A pause, a changed
+trigger or an edit of single fields through the API doesn't. Such work is yours
+to change, but it is still switched off when its part in the team ends. Its page
+then says why, and switching it on keeps it.
+
 A run of your work that an agent starts or tries again counts for the agent's
 team while it is part of it: a place, the spend and the time limit. It doesn't
 change your settings. When its time in the team is up it is yours again as you
@@ -85,9 +99,21 @@ replace a draft you have worked on, and your repo goes on reviewing the pull
 request by itself.
 
 A persistent agent can also change its own schedule and pause itself, and nothing
-else about itself. Once it has set its own schedule, its turns count toward the
-spend limit of its team (for an agent no other agent started, per 24 hours) until
-you save when it wakes.
+else about itself. Once an agent has set when it wakes, its turns are held to the
+team spend limit per 24 hours until you save its schedule, also after it has left
+its team.
+
+### Messages
+
+An agent can message your own standing agents, although it can't change them.
+Agents talking to each other is what they are for. The message carries the name of
+the agent that sent it and never counts as your instruction. The agent that gets
+it acts with its own access, not the sender's.
+
+A message to an agent or run that a team made or started is a new instruction.
+It is refused when the receiver has secrets, connections or a sign-in the sender
+lacks. This also holds for messages to the whole team and for broadcasts, which
+skip such agents. A member reaches whoever started it with `optio_report`.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
@@ -127,8 +153,8 @@ after that nothing.
   conversation or agent at the top ends.
 - **A run of your own work that an agent started or tried again**: handed back at
   its time limit, as described under [Your own work](#your-own-work).
-- **A schedule or trigger an agent saved**: switched off when it expires, and a
-  run in progress is ended. Nothing goes on by itself without a person's approval.
+- **A schedule or trigger an agent saved**: switched off when it expires, its page
+  says so, and a run in progress is ended. Nothing goes on by itself without a person's approval.
 - **A task that follows its pull request** and that you started, tried again or
   ran from the conversation: leaves the team at its time limit and goes on until
   the PR is merged, within its repo's own cap on resumes. One that was part of a
@@ -200,7 +226,9 @@ can't pass a limit. The same check runs in the transaction that writes any run
 it. What a person does goes through `runAsPerson` and `editAsPerson`, which approve
 only what worked. `mayChange` refuses an agent acting on its own anything its team
 has no untouched record of making; a member is marked `taken_on` when it is a run
-of a person's work, and `person_edited_at` when a person has changed it. A run
+of a person's work, and `person_edited_at` when a person has changed it. A person's
+change marks that before it writes, and an agent's change checks it in the
+transaction that writes, so neither is lost. A run
 held by its team says so with a message that starts "Agent team:". Every
 controller tool declares whether it can cause a run (`ToolEffect`), which picks
 its checks. The sweep that ends expired members is safe on several API

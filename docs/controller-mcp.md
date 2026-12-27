@@ -144,9 +144,17 @@ made, until a person saves, enables, edits or applies it. That covers
 `update_work`, `set_work_enabled`, `delete_work`, every schedule and trigger tool,
 `update_prompt` and `delete_prompt` for a prompt saved work uses, and a new prompt
 for a run. Anyone else's work it can read and run. It can also change its own
-schedule and pause itself. Work with no recorded creator, such as definitions
+schedule and pause itself. Runs of the same Job or scheduled Task share what they
+made. Work with no recorded creator, such as definitions
 from before Optio recorded teams, counts as a person's. API keys and a person's
-own Optio Agent conversation aren't limited this way. Tool writes appear in
+own Optio Agent conversation aren't limited this way.
+
+An agent can't change a person's own standing agent, but it can message it. The
+message is attributed to its sender and never counts as the person's instruction,
+and the agent that gets it acts with its own access. A message to an agent or run
+that a team made or started is refused when the receiver has secrets, connections
+or a sign-in the sender lacks, with `send_message`, `message_team` and the agents'
+own message API alike. Tool writes appear in
 the Activity audit with the calling run/agent id; prompts, messages and tokens
 are not copied into the audit.
 
