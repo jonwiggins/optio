@@ -100,3 +100,6 @@ ALTER TABLE "persistent_agents" ADD COLUMN "self_scheduled_at" timestamp with ti
 --> statement-breakpoint
 -- A review being posted to its platform, or one nobody could confirm (services/pr-review-submit.ts).
 ALTER TABLE "pr_reviews" ADD COLUMN "submission" jsonb;
+--> statement-breakpoint
+-- A person cancelled this run: an agent doesn't run it again until they ask.
+ALTER TABLE "tasks" ADD COLUMN "stopped_by_person_at" timestamp with time zone;

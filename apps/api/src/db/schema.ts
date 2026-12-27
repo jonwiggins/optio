@@ -259,6 +259,8 @@ function runColumns() {
     provisioningRetries: integer("provisioning_retries").notNull().default(0),
     provisioningRetryAt: timestamp("provisioning_retry_at", { withTimezone: true }),
     provisioningError: text("provisioning_error"),
+    // A person cancelled it: no agent runs it again until they ask (services/agent-teams.ts).
+    stoppedByPersonAt: timestamp("stopped_by_person_at", { withTimezone: true }),
     // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
     // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
     // set) | "exited". consumed_bytes: how much of the pod-side output file

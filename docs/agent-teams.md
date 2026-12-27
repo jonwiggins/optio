@@ -79,7 +79,8 @@ people's changes don't affect each other's: one that fails leaves the work yours
 if the other was saved.
 
 What you stopped isn't started again by an agent until you ask for it or run it
-yourself. That includes later runs of the Job that made it.
+yourself. That includes later runs of the Job that made it. Cancelling a task or a
+Job run counts the same, also for work that was never in a team.
 
 Each run of a Job or scheduled Task leads a team of its own. A later run can still
 look after what an earlier run of the same Job or Task made, until you touch or
@@ -116,7 +117,11 @@ its team.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
-and counts only what it knows. Usage budgets and **Pause all agent work** apply
+and counts only what it knows. A run stopped midway has no cost yet: it is
+[recorded with the next run](usage.md) that resumes the same conversation. Until
+then the team's spend is too low, and it stays so if nothing resumes it or if a
+run outside the team does. The other way round, a team turn that resumes a
+conversation also counts what your own stopped run in it had spent. Usage budgets and **Pause all agent work** apply
 as before.
 
 A team's budget starts afresh when everyone in it has finished and a person asks

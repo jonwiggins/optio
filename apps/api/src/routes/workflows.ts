@@ -1,6 +1,6 @@
 import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
+import { cancelAsPerson, editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as workflowService from "../services/workflow-service.js";
@@ -785,7 +785,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
       const changeErr = await runChangeError(existing.workflowId, req, "delete");
       if (changeErr) return reply.status(403).send({ error: changeErr });
       try {
-        const run = await workflowService.cancelWorkflowRun(id);
+        const run = await cancelAsPerson([id], () => workflowService.cancelWorkflowRun(id));
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,

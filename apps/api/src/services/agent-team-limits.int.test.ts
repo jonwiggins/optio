@@ -9,6 +9,11 @@ import { eq, inArray, sql } from "drizzle-orm";
 import Fastify from "fastify";
 import { CODEX_APP_SERVER_ERROR } from "@optio/shared";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
+import { bulkRoutes } from "../routes/bulk.js";
+import { localRoutes } from "../routes/local.js";
+import { taskRoutes } from "../routes/tasks.js";
+import { workflowRoutes } from "../routes/workflows.js";
+import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 import { persistentAgentInternalRoutes } from "../routes/persistent-agent-internal.js";
 import { db } from "../db/client.js";
 import {
@@ -38,6 +43,7 @@ import {
   expire,
   finishRun,
   job,
+  madeBy,
   manage,
   member,
   membersOf,
@@ -67,6 +73,8 @@ import { storeSecret } from "./secret-service.js";
 import { upsertSettings } from "./optio-settings-service.js";
 import { runBudgetHold } from "./usage-budget-service.js";
 import { runAsPerson } from "./agent-team-person.js";
+import { resumeAgentWork, stopAllAgentWork } from "./agent-work-pause.js";
+import { handleSlackAction } from "./slack-service.js";
 import { createWorkflowRun, requeueUnstartedRun } from "./workflow-service.js";
 import { nextProvisioningRetry } from "./provisioning-retry.js";
 import { teamView } from "./agent-team-view.js";
@@ -757,23 +765,26 @@ describe("a member's run that waits to be provisioned again", () => {
     expect((await run(id)).state).toBe(task ? "cancelled" : "failed");
   });
 
-  it("has failed at once when Optio leaves the failure to a person, tries left or not", async () => {
-    const { m, runId } = await waitingJob();
-    const failed = { state: "failed", maxRetries: 3, retryCount: 0 } as const;
-    await db
-      .update(workRuns)
-      .set({ ...failed, errorMessage: "Pod lost" })
-      .where(eq(workRuns.id, runId));
-    await teams.sweepTeam(m.teamId);
-    expect((await row(m.id)).status).toBe("active");
-    await db
-      .update(workRuns)
-      .set({ errorMessage: CODEX_APP_SERVER_ERROR })
-      .where(eq(workRuns.id, runId));
-    await teams.sweepTeam(m.teamId);
-    expect(await row(m.id)).toMatchObject({ status: "failed" });
-    expect((await reportsOf(m.id))[0].body).toContain("no longer support app-server sign-in");
-  });
+  it.each([
+    CODEX_APP_SERVER_ERROR,
+    'Duplicate MCP name "docs" from a connection. Rename one of them.',
+  ])(
+    "has failed at once when Optio leaves it to a person, tries left: %s",
+    async (errorMessage) => {
+      const { m, runId } = await waitingJob();
+      const failed = { state: "failed", maxRetries: 3, retryCount: 0 } as const;
+      await db
+        .update(workRuns)
+        .set({ ...failed, errorMessage: "Pod lost" })
+        .where(eq(workRuns.id, runId));
+      await teams.sweepTeam(m.teamId);
+      expect((await row(m.id)).status).toBe("active");
+      await db.update(workRuns).set({ errorMessage }).where(eq(workRuns.id, runId));
+      await teams.sweepTeam(m.teamId);
+      expect(await row(m.id)).toMatchObject({ status: "failed" });
+      expect((await reportsOf(m.id))[0].body).toContain(errorMessage);
+    },
+  );
 
   it("ends it when its time runs out, and holds it when the team's money has", async () => {
     const { m, runId } = await waitingJob();
@@ -816,6 +827,268 @@ describe("a member's run that waits to be provisioned again", () => {
     const open = (await membersOf(session.id)).filter((m) => !m.endedAt);
     expect(open.map((m) => m.childId)).toEqual([waiting.id]);
     expect(await teams.memberFor([queued.id])).toBeNull();
+  });
+});
+
+describe("the sweep of a team", () => {
+  const work = { state: "needs_attention", errorMessage: "Which parser?" } as const;
+  /** A member that is blocked, and how that ends. */
+  const cases = {
+    "a task a person resumes": async () => {
+      const w = await world();
+      const task = await insertTask({ workspaceId: w.ws.id, ownerUserId: w.user.id, ...work });
+      await controller.createControllerWork(w.p, job());
+      const [m] = await membersOf(w.session.id);
+      await db
+        .update(agentTeamMembers)
+        .set({ childKind: "repo-task", childId: task.id, runId: null })
+        .where(eq(agentTeamMembers.id, m.id));
+      return {
+        w,
+        id: task.id,
+        lift: () =>
+          runAsPerson([task.id], () =>
+            db
+              .update(workRuns)
+              .set({ state: "running", errorMessage: null })
+              .where(eq(workRuns.id, task.id)),
+          ),
+      };
+    },
+    "a budget hold that lifts": async () => {
+      const w = await world();
+      const { id: jobId } = await controller.createControllerWork(w.p, job());
+      const [m] = await membersOf(w.session.id);
+      await db
+        .update(workRuns)
+        .set({ state: "queued", errorMessage: "Usage budget reached: wait." })
+        .where(eq(workRuns.id, m.runId!));
+      return {
+        w,
+        id: jobId,
+        lift: () =>
+          db.update(workRuns).set({ errorMessage: null }).where(eq(workRuns.id, m.runId!)),
+      };
+    },
+    "a standing agent paused and resumed": async () => {
+      const w = await world();
+      await startTeam(w.p, plan(member("Standing", { lifetime: "persistent" })));
+      const [m] = await membersOf(w.session.id);
+      const set = (state: "paused" | "idle") =>
+        db.update(persistentAgents).set({ state }).where(eq(persistentAgents.id, m.childId));
+      await set("paused");
+      return { w, id: m.childId, lift: () => set("idle") };
+    },
+  };
+  it.each(Object.entries(cases))("goes on once nothing blocks %s", async (_, make) => {
+    const { w, id, lift } = await make();
+    const m = (await membersOf(w.session.id)).find((x) => x.childId === id)!;
+    await teams.sweepTeam(m.teamId);
+    expect((await row(m.id)).lastNotice).toBeTruthy();
+    await lift();
+    await teams.sweepTeam(m.teamId);
+    expect(await row(m.id)).toMatchObject({ lastNotice: null, endedAt: null });
+
+    // Reports are written, more can start, and time limits hold.
+    await startTeam(w.p, plan(member("Next")));
+    const next = (await membersOf(w.session.id)).at(-1)!;
+    await finishRun(next.runId ?? next.childId);
+    await teams.sweepTeam(m.teamId);
+    const told = await db
+      .select()
+      .from(agentTeamReports)
+      .where(eq(agentTeamReports.memberId, next.id));
+    expect(told.map((r) => r.kind)).toEqual(["done"]);
+    await expire(m.id);
+    await teams.sweepTeam(m.teamId);
+    // The reconciler archives an agent; the rest has ended.
+    const after = await row(m.id);
+    expect(after.endReason).toBe("expired");
+    if (m.lifetime !== "persistent") expect(after.endedAt).not.toBeNull();
+  });
+
+  it("isn't held up by one member it can't settle, nor are other teams", async () => {
+    const w = await world();
+    await startTeam(w.p, plan(member("Broken"), member("Late"), member("Finished")));
+    const [broken, late, finished] = await membersOf(w.session.id);
+    const other = await world();
+    await startTeam(other.p, plan(member("Elsewhere")));
+    const [elsewhere] = await membersOf(other.session.id);
+    await finishRun(broken.runId ?? broken.childId);
+    await finishRun(finished.runId ?? finished.childId);
+    await finishRun(elsewhere.runId ?? elsewhere.childId);
+    await expire(late.id);
+    // The database refuses every write to one member.
+    await db.execute(sql`CREATE FUNCTION refuse_member() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql`);
+    await db.execute(
+      sql.raw(`CREATE TRIGGER refuse_member BEFORE UPDATE ON agent_team_members
+        FOR EACH ROW WHEN (OLD.id = '${broken.id}') EXECUTE FUNCTION refuse_member()`),
+    );
+    try {
+      await teams.sweepTeams();
+      await teams.sweepTeams();
+      expect((await row(broken.id)).status).toBe("active");
+      expect((await row(late.id)).status).toBe("expired");
+      expect((await row(finished.id)).status).toBe("done");
+      expect((await row(elsewhere.id)).status).toBe("done");
+    } finally {
+      await db.execute(sql`DROP FUNCTION refuse_member() CASCADE`);
+    }
+    await teams.sweepTeams();
+    expect((await row(broken.id)).status).toBe("done");
+  });
+});
+
+describe("a run a person cancelled", () => {
+  async function cancelled(kind: "job" | "task", mine: boolean) {
+    // An agent only gets at a person's own runs when it isn't in a team.
+    const w = mine
+      ? await withManager().then((x) => ({ ...x, agentP: x.leadP }))
+      : await withRootAgent();
+    let id: string;
+    if (kind === "task") {
+      const repo = await insertRepo({ workspaceId: w.ws.id });
+      const at = { workspaceId: w.ws.id, ownerUserId: w.user.id, repoUrl: repo.repoUrl };
+      id = (await insertTask({ ...at, state: "running" })).id;
+      if (mine) await madeBy(w.agentP, "repo-task", id);
+    } else if (mine) {
+      const made = await controller.createControllerWork(w.agentP, job());
+      id = (await membersOf(w.session.id)).find((m) => m.childId === made.id)!.runId!;
+    } else {
+      const theirs = await insertWorkflow({ workspaceId: w.ws.id, ownerUserId: w.user.id });
+      id = (await createWorkflowRun(theirs.id)).id;
+    }
+    const app = await buildRouteTestApp(
+      async (a) => {
+        await a.register(taskRoutes);
+        await a.register(workflowRoutes);
+      },
+      { user: { id: w.user.id, workspaceId: w.ws.id, workspaceRole: "member" } },
+    );
+    const url = kind === "task" ? "/api/tasks" : "/api/workflow-runs";
+    const send = async (action: string) =>
+      (await app.inject({ method: "POST", url: `${url}/${id}/${action}` })).statusCode;
+    expect(await send("cancel")).toBe(200);
+    return { ...w, id, send, over: (await run(id)).state };
+  }
+  const cases = (["job", "task"] as const).flatMap((kind) =>
+    [true, false].map((mine) => ({ kind, mine })),
+  );
+
+  it.each(cases)("isn't tried again by an agent ($kind, made by it: $mine)", async (c) => {
+    const w = await cancelled(c.kind, c.mine);
+    const retry = (p: ControllerPrincipal) => controls.controlControllerRun(p, w.id, "retry");
+    // At once, and after the sweep has recorded the ending.
+    await expect(retry(w.agentP)).rejects.toMatchObject({ status: 409 });
+    await teams.sweepTeams();
+    await expect(retry(w.agentP)).rejects.toMatchObject({ status: 409 });
+    // Their conversation neither, before they write again.
+    await expect(retry(w.p)).rejects.toMatchObject({ status: 409 });
+    expect((await run(w.id)).state).toBe(w.over);
+    const next = await newTurn(w.session.id, "person");
+    await retry(sessionPrincipal(w.session, next.id));
+    expect(await run(w.id)).toMatchObject({ state: "queued", stoppedByPersonAt: null });
+  });
+
+  it.each(cases)("is once they retried it ($kind, made by it: $mine)", async (c) => {
+    const w = await cancelled(c.kind, c.mine);
+    expect(await w.send("retry")).toBe(200);
+    expect((await run(w.id)).stoppedByPersonAt).toBeNull();
+    await db.update(workRuns).set({ state: "failed" }).where(eq(workRuns.id, w.id));
+    await controls.controlControllerRun(w.agentP, w.id, "retry");
+    expect((await run(w.id)).state).toBe("queued");
+  });
+
+  it("counts every way a person cancels, and no agent's own cancel", async () => {
+    const w = await withRootAgent();
+    const tokenP = { ...w.p, run: undefined };
+    const user = { id: w.user.id, workspaceId: w.ws.id, workspaceRole: "member" as const };
+    const app = await buildRouteTestApp(
+      async (a) => {
+        await a.register(bulkRoutes);
+        await a.register(localRoutes);
+      },
+      { user },
+    );
+    const post = async (url: string) =>
+      expect((await app.inject({ method: "POST", url })).statusCode).toBe(200);
+    const theirs = await insertWorkflow({ workspaceId: w.ws.id, ownerUserId: w.user.id });
+    const aTask = async () =>
+      (await insertTask({ workspaceId: w.ws.id, ownerUserId: w.user.id, state: "running" })).id;
+    const aRun = async () => (await createWorkflowRun(theirs.id)).id;
+    const inTerminal = async (id: string) => {
+      const [host] = await db
+        .insert(localHosts)
+        .values({ userId: w.user.id, name: "M", hostname: "m", platform: "linux" } as never)
+        .returning();
+      const [terminal] = await db
+        .insert(localTerminals)
+        .values({
+          hostId: host.id,
+          userId: w.user.id,
+          workspaceId: w.ws.id,
+          dir: "/work",
+          title: "Run",
+          state: "pending",
+          spec: {},
+          taskId: id,
+        } as never)
+        .returning();
+      await post(`/api/local/terminals/${terminal.id}/kill`);
+    };
+    const ways: [string, () => Promise<string>, (id: string) => Promise<unknown>][] = [
+      ["their token, a task", aTask, (id) => controls.controlControllerRun(tokenP, id, "cancel")],
+      ["their token, a run", aRun, (id) => controls.controlControllerRun(tokenP, id, "cancel")],
+      ["Slack", aTask, (id) => handleSlackAction("cancel_task", id)],
+      ["their terminal", aTask, inTerminal],
+      ["all active tasks", aTask, () => post("/api/tasks/bulk/cancel-active")],
+      ["everything, a task", aTask, () => stopAllAgentWork("Enough", w.user.id)],
+      ["everything, a run", aRun, () => stopAllAgentWork("Enough", w.user.id)],
+    ];
+    for (const [how, make, cancel] of ways) {
+      const id = await make();
+      await cancel(id);
+      expect((await run(id)).stoppedByPersonAt, how).not.toBeNull();
+      if (how !== "their terminal") expect((await run(id)).state, how).toMatch(/cancelled|failed/);
+    }
+
+    await resumeAgentWork(w.user.id);
+    const own = (await controller.createControllerWork(w.agentP, job())).id;
+    const runId = (await teams.memberFor([own]))!.runId!;
+    await controls.controlControllerRun(w.agentP, runId, "cancel");
+    expect((await run(runId)).stoppedByPersonAt).toBeNull();
+    await controls.controlControllerRun(w.agentP, runId, "retry");
+    expect((await run(runId)).state).toBe("queued");
+  });
+
+  it("keeps no mark when the cancel failed", async () => {
+    const w = await cancelled("job", false);
+    await runAsPerson([w.id], async () => {});
+    await db.update(workRuns).set({ state: "completed" }).where(eq(workRuns.id, w.id));
+    expect(await w.send("cancel")).toBe(400);
+    expect((await run(w.id)).stoppedByPersonAt).toBeNull();
+  });
+});
+
+it("doesn't show the last try's result while a member is tried again", async () => {
+  const { p, session } = await world();
+  await controller.createControllerWork(p, job());
+  const [m] = await membersOf(session.id);
+  await finishRun(m.runId!, "failed");
+  await teams.sweepTeam(m.teamId);
+  const { result } = await row(m.id);
+  expect(result).toContain("42");
+  // A try that can't start leaves the ending as it was.
+  await db.update(workRuns).set({ state: "completed" }).where(eq(workRuns.id, m.runId!));
+  await expect(controls.controlControllerRun(p, m.runId!, "retry")).rejects.toThrow();
+  expect((await row(m.id)).result).toBe(result);
+  await db.update(workRuns).set({ state: "failed" }).where(eq(workRuns.id, m.runId!));
+  await controls.controlControllerRun(p, m.runId!, "retry");
+  const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, m.teamId));
+  expect((await teamView(team, p.actor)).members[0]).toMatchObject({
+    status: "active",
+    result: null,
   });
 });
 

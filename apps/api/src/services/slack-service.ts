@@ -4,6 +4,7 @@ import { guardedFetch } from "../utils/outbound-url.js";
 import { readLimitedResponseText } from "../utils/http-response.js";
 import type { TaskState } from "@optio/shared";
 import type { RepoRecord } from "./repo-service.js";
+import { cancelAsPerson } from "./agent-team-person.js";
 
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "http://localhost:3000";
 const MAX_SLACK_ERROR_BODY_BYTES = 2_000;
@@ -306,7 +307,9 @@ export async function handleSlackAction(
       if (!task) return { text: `:x: Task not found: ${taskId}` };
 
       try {
-        await taskService.transitionTask(taskId, TaskState.CANCELLED, "slack_cancel");
+        await cancelAsPerson([taskId], () =>
+          taskService.transitionTask(taskId, TaskState.CANCELLED, "slack_cancel"),
+        );
         return { text: `:no_entry_sign: Task *${task.title}* has been cancelled.` };
       } catch (err) {
         return {

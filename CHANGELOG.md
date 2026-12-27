@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent acting on its own can no longer change a person's saved work. It can't edit, schedule, switch on or off or delete it, change its triggers or the saved prompts it uses, give its runs a new prompt, cancel runs it didn't start, or edit, submit, chat with or schedule a person's pull request review. It can still ask for another review, read and run that work, and change work its own team made until a person saves or edits it. Definitions saved before this version have no record of which agent made them, so they count as a person's. Runs of the same Job share what they made. A persistent agent can still change its own schedule and pause itself; its turns are then held to the team spend limit per 24 hours until a person saves the schedule. API keys and your own Optio Agent conversation work as before.
 - An agent can't message an agent or run that a team made if it has secrets, connections or a sign-in the sender lacks. Messages to a person's own agents work as before.
 - Work an agent's team made and no person approved is switched off when its part in the team ends, also if a person paused it or edited a field. Its page says why; switch it on to keep it.
-- What a person stopped can't be started again by a later run of the same Job, or by another agent, until a person runs it.
+- What a person stopped or cancelled can't be started again by a later run of the same Job, or by another agent, until a person runs it.
 - Putting work that came from an agent team on a schedule always asks a person first, even with confirmations off.
 
 ### Fixed

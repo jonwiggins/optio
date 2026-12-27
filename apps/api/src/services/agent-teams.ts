@@ -48,7 +48,7 @@ import { ControllerError, TeamRefusal } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { startedByPerson } from "./turn-origin.js";
 import { childStates, endChild, runEnded, type ChildState } from "./agent-team-children.js";
-import { editAsPerson, personTookOver, runAsPerson } from "./agent-team-person.js";
+import { editAsPerson, personTookOver, runAsPerson, stopLifted } from "./agent-team-person.js";
 
 export type Team = typeof agentTeams.$inferSelect;
 export type Member = typeof agentTeamMembers.$inferSelect;
@@ -578,7 +578,7 @@ export async function teamHold(ids: (string | null | undefined)[]): Promise<stri
       return `${TEAM_HOLD_PREFIX} all ${limits.teamMaxMembers} places are taken. It starts when one is free.`;
     await tx
       .update(agentTeamMembers)
-      .set({ status: "active", endReason: null, endedAt: null, endingUntil: null })
+      .set({ status: "active", endReason: null, endedAt: null, endingUntil: null, result: null })
       .where(eq(agentTeamMembers.id, m.id));
     return null;
   });
@@ -1093,7 +1093,15 @@ export async function runAgain<T>(
   if (mine && isOpen(mine)) {
     const why = refusalOf(mine);
     if (why) throw new ControllerError(409, `${mine.name} can't be run again now: ${why}.`);
-    return make();
+    await refuseCancelled(caller, [work.id]);
+    const again = await make();
+    await stopLifted([work.id]);
+    // What it said of the last try isn't this one's.
+    await db
+      .update(agentTeamMembers)
+      .set({ result: null })
+      .where(and(eq(agentTeamMembers.id, mine.id), openMember));
+    return again;
   }
   await checkAdmission(p, caller, 0);
   await refuseStopped(caller, work.id);
@@ -1115,12 +1123,14 @@ export async function runAgain<T>(
       approvedAt: null,
     });
   });
-  return make().catch(async (err) => {
+  const made = await make().catch(async (err) => {
     // Nothing ran, so its last ending stands.
     const was = m?.endedAt ? (m.status as EndStatus) : "failed";
-    await finalize(taken, was, null, { report: false });
+    await finalize(taken, was, m?.result ?? null, { report: false });
     throw err;
   });
+  await stopLifted([work.id]);
+  return made;
 }
 
 const STOPPED = "A person stopped this. It can't run again until they ask for it.";
@@ -1134,6 +1144,7 @@ const stoppedSince = (m: Member, caller: TeamCaller) =>
  */
 async function refuseStopped(caller: TeamCaller, ...ids: string[]): Promise<void> {
   if (!ids.length) return;
+  await refuseCancelled(caller, ids);
   const runs = await db
     .select({ workId: workRuns.workId })
     .from(workRuns)
@@ -1144,6 +1155,24 @@ async function refuseStopped(caller: TeamCaller, ...ids: string[]): Promise<void
     if (stoppedSince(m, caller) || (!forPerson && !(await leadsOrIsIn(caller, m.teamId))))
       throw new ControllerError(409, STOPPED);
   }
+}
+
+/** The same for a run a person cancelled, whether or not it was ever in a team. */
+async function refuseCancelled(caller: TeamCaller, ids: string[]): Promise<void> {
+  const runs = await db
+    .select({ at: workRuns.stoppedByPersonAt })
+    .from(workRuns)
+    .where(
+      and(
+        inArray(workRuns.id, ids),
+        isNotNull(workRuns.stoppedByPersonAt),
+        inArray(workRuns.state, ["cancelled", "failed"]),
+      ),
+    );
+  if (!runs.length) return;
+  let told = caller.kind === "session" && !caller.member;
+  for (const m of await recordsOf(ids)) told ||= await leadsOrIsIn(caller, m.teamId);
+  if (!told || runs.some((r) => caller.askedAt <= r.at!)) throw new ControllerError(409, STOPPED);
 }
 
 /** Records work that exists already under the caller, whose own it now answers to. */
@@ -1169,6 +1198,9 @@ async function record(
     endedAt: null,
     endingUntil: null,
     stoppedByPerson: false,
+    // Its last part's words aren't this one's.
+    result: null,
+    lastNotice: null,
     startedAt: new Date(),
     // Nobody outlives whoever started them.
     expiresAt: parent && parent.expiresAt < until ? parent.expiresAt : until,
@@ -1349,44 +1381,71 @@ async function settleTeam(teamId: string): Promise<void> {
     .select()
     .from(agentTeamMembers)
     .where(and(eq(agentTeamMembers.teamId, teamId), openMember));
-  const states = await childStates(members);
+  const states = await readableStates(members);
   for (const m of members) {
-    const s = states.get(m.id)!;
-    if (m.status === "stopping" || m.endReason) continue;
-    if (s.missing) {
-      if (m.status === "creating" && Date.now() - +m.createdAt < CREATE_TIMEOUT_MS) continue;
-      await finalize(
-        m.id,
-        "failed",
-        m.status === "creating" ? "It never started." : "Its work was deleted.",
-      );
-    } else if (s.ended && m.childKind === "persistent-agent") {
-      // Someone archived it: end it the same way, which looks for its code first.
-      await db
-        .update(agentTeamMembers)
-        .set({ status: "stopping", endReason: "stopped" })
-        .where(and(eq(agentTeamMembers.id, m.id), eq(agentTeamMembers.status, "active")));
-    } else if (s.ended) {
-      // Its creator hasn't confirmed it yet; it will be looked at again.
-      if (m.status === "creating" && Date.now() - +m.createdAt < CREATE_TIMEOUT_MS) continue;
-      await finalize(m.id, s.ended, outcome(m, s), { wakes: m.lifetime !== "kept" });
-    } else if ((s.blockedOn ?? null) !== m.lastNotice) {
-      await db.transaction(async (tx) => {
-        const [noted] = await tx
-          .update(agentTeamMembers)
-          .set({ lastNotice: s.blockedOn })
-          .where(
-            and(
-              eq(agentTeamMembers.id, m.id),
-              openMember,
-              sql`${agentTeamMembers.lastNotice} IS NOT DISTINCT FROM ${m.lastNotice}`,
-            ),
-          )
-          .returning();
-        if (noted && s.blockedOn)
-          await insertReport(tx, noted, "blocked", s.blockedOn, s.needsHelp);
-      });
+    const s = states.get(m.id);
+    if (s && m.status !== "stopping" && !m.endReason)
+      await attempt(m.id, "settled", () => settleMember(m, s));
+  }
+}
+
+/** One step of the sweep. What fails is tried again next time and holds up nothing else. */
+async function attempt<T>(id: string, step: string, run: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await run();
+  } catch (err) {
+    logger.warn({ err, id }, `Agent team sweep: not ${step}`);
+    return undefined;
+  }
+}
+
+/** Every member's state, without the ones that can't be read now. */
+async function readableStates(members: Member[]): Promise<Map<string, ChildState>> {
+  try {
+    return await childStates(members);
+  } catch {
+    const read = new Map<string, ChildState>();
+    for (const m of members) {
+      const one = await attempt(m.id, "read", () => childStates([m]));
+      if (one?.has(m.id)) read.set(m.id, one.get(m.id)!);
     }
+    return read;
+  }
+}
+
+async function settleMember(m: Member, s: ChildState): Promise<void> {
+  if (s.missing) {
+    if (m.status === "creating" && Date.now() - +m.createdAt < CREATE_TIMEOUT_MS) return;
+    await finalize(
+      m.id,
+      "failed",
+      m.status === "creating" ? "It never started." : "Its work was deleted.",
+    );
+  } else if (s.ended && m.childKind === "persistent-agent") {
+    // Someone archived it: end it the same way, which looks for its code first.
+    await db
+      .update(agentTeamMembers)
+      .set({ status: "stopping", endReason: "stopped" })
+      .where(and(eq(agentTeamMembers.id, m.id), eq(agentTeamMembers.status, "active")));
+  } else if (s.ended) {
+    // Its creator hasn't confirmed it yet; it will be looked at again.
+    if (m.status === "creating" && Date.now() - +m.createdAt < CREATE_TIMEOUT_MS) return;
+    await finalize(m.id, s.ended, outcome(m, s), { wakes: m.lifetime !== "kept" });
+  } else if ((s.blockedOn ?? null) !== m.lastNotice) {
+    await db.transaction(async (tx) => {
+      const [noted] = await tx
+        .update(agentTeamMembers)
+        .set({ lastNotice: s.blockedOn ?? null })
+        .where(
+          and(
+            eq(agentTeamMembers.id, m.id),
+            openMember,
+            sql`${agentTeamMembers.lastNotice} IS NOT DISTINCT FROM ${m.lastNotice}`,
+          ),
+        )
+        .returning();
+      if (noted && s.blockedOn) await insertReport(tx, noted, "blocked", s.blockedOn, s.needsHelp);
+    });
   }
 }
 
@@ -1560,8 +1619,8 @@ const mayBeLeft = (m: Member) =>
  * resumes. A planned member was given its time on the card, so it needs to
  * have opened the pull request by then.
  */
-const followsItsPr = (m: Member, s: ChildState) =>
-  m.parentKind === "session" && !!s.followsPr && (!m.acceptance || !!s.link);
+const followsItsPr = (m: Member, s: ChildState | undefined) =>
+  m.parentKind === "session" && !!s?.followsPr && (!m.acceptance || !!s.link);
 
 /** One team's turn of the sweep. Any instance may do it, at the same time as any other. */
 export async function sweepTeam(teamId: string): Promise<void> {
@@ -1569,7 +1628,7 @@ export async function sweepTeam(teamId: string): Promise<void> {
   if (!team) return;
   await db.update(agentTeams).set({ sweptAt: new Date() }).where(eq(agentTeams.id, teamId));
   await settleTeam(teamId);
-  const over = await rootEnded(team);
+  const over = await attempt(teamId, "checked for its end", () => rootEnded(team));
   const open = await db
     .select()
     .from(agentTeamMembers)
@@ -1577,42 +1636,50 @@ export async function sweepTeam(teamId: string): Promise<void> {
     .orderBy(asc(agentTeamMembers.createdAt));
   const now = new Date();
   const past = open.filter((m) => m.status === "active" && m.expiresAt <= now);
-  const states = await childStates(past);
+  const states = await readableStates(past);
   const left = new Set<string>();
   // Work the person asked for outlives the team; it just stops being part of it.
   for (const m of open) {
     if (m.status !== "active" || m.endReason) continue;
     const time = m.expiresAt <= now;
+    if (time && m.parentKind === "session" && !states.has(m.id)) {
+      // Whether it follows its pull request can't be read now. Nothing of it starts meanwhile.
+      left.add(m.id);
+      continue;
+    }
     const goes =
       m.lifetime === "kept"
         ? (time || over) && mayBeLeft(m)
-        : time && (m.takenOn || followsItsPr(m, states.get(m.id)!));
+        : time && (m.takenOn || followsItsPr(m, states.get(m.id)));
     if (!goes) continue;
-    await finalize(m.id, "released", null);
+    // Not cut short for a release that failed.
     left.add(m.id);
+    await attempt(m.id, "released", () => finalize(m.id, "released", null));
   }
 
   const reported = open.filter((m) => m.status === "active" && m.endReason === "done");
-  const idle = await childStates(reported);
+  const idle = await readableStates(reported);
   const mark = async (members: Member[], reason: TeamEndReason) => {
     if (!members.length) return;
-    await db.transaction(async (tx) => {
-      await tx.select().from(agentTeams).where(eq(agentTeams.id, teamId)).for("update");
-      const all = await tx
-        .select()
-        .from(agentTeamMembers)
-        .where(eq(agentTeamMembers.teamId, teamId));
-      for (const m of members) {
-        // Whoever finished leaves its own team running; anyone cut short doesn't.
-        const chosen =
-          reason === "done" ? all.filter((x) => x.id === m.id) : withDescendants(all, m.id);
-        await markStopping(
-          tx,
-          chosen.filter((x) => isOpen(x) && x.status !== "stopping"),
-          reason,
-        );
-      }
-    });
+    const markAll = () =>
+      db.transaction(async (tx) => {
+        await tx.select().from(agentTeams).where(eq(agentTeams.id, teamId)).for("update");
+        const all = await tx
+          .select()
+          .from(agentTeamMembers)
+          .where(eq(agentTeamMembers.teamId, teamId));
+        for (const m of members) {
+          // Whoever finished leaves its own team running; anyone cut short doesn't.
+          const chosen =
+            reason === "done" ? all.filter((x) => x.id === m.id) : withDescendants(all, m.id);
+          await markStopping(
+            tx,
+            chosen.filter((x) => isOpen(x) && x.status !== "stopping"),
+            reason,
+          );
+        }
+      });
+    await attempt(teamId, `marked as ${reason}`, markAll);
   };
   await mark(
     reported.filter((m) => !idle.get(m.id)?.busy || !m.endingUntil || m.endingUntil <= now),

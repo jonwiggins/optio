@@ -158,6 +158,16 @@ describe("a session moved from a machine", () => {
       .set({ childKind: "local-terminal", childId: terminal.id, runId: null })
       .where(eq(agentTeamMembers.id, m.id));
     expect(await isMembersWork(copy.id)).toBe(true);
+    // Resumed on the machine, and resumed again, it is still that conversation.
+    let last = terminal;
+    for (let i = 0; i < 2; i++) {
+      const { id: _, ...same } = last;
+      [last] = await db
+        .insert(localTerminals)
+        .values({ ...same, resumedFromTerminalId: last.id, agentSessionId: randomUUID() })
+        .returning();
+      expect(await isMembersWork(last.id)).toBe(true);
+    }
     // The copy itself is the person's: no member, and none of its cost the team's.
     expect(await teams.memberFor([copy.id])).toBeNull();
     const turn = await newTurn(copy.id, "person");
