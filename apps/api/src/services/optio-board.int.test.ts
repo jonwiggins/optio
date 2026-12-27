@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { prUrlKey } from "../db/pr-url-key.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 const ME = "mp1_" + "o".repeat(86);
@@ -154,7 +155,7 @@ const { deliverBoardMentions } = await import("./board-delivery.js");
 const { deliverOptioBoard, flushOptioBoard, quotePosts } =
   await import("./optio-board-delivery.js");
 const { optioBoardAccess } = await import("./optio-board.js");
-const { conversationExposed, expose, exposure, returnedBoardText } =
+const { conversationExposed, expose, exposure, keptLinks, returnedBoardText } =
   await import("./board-exposure.js");
 const { messageFrame } = await import("./turn-origin.js");
 const { sessionFrame } = await import("./session-tool-approval.js");
@@ -1345,6 +1346,241 @@ describe("a hostile post", () => {
     const unseen = await move(randomUUID());
     expect(await exposure([unseen])).toBe("yes");
     expect(await returnedBoardText("list_work", {}, { id: unseen })).toBe(false);
+  });
+
+  it("outlives every link that board-exposure.ts follows", async () => {
+    // Keys and links as the triggers have them, against what the code follows.
+    const triggers = await db.execute<{ table: string; def: string }>(sql`
+      SELECT c.relname AS "table", pg_get_triggerdef(t.oid) AS "def"
+      FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE t.tgname = 'keep_board_links' AND NOT t.tgisinternal`);
+    const args = (def: string) =>
+      [...def.slice(def.indexOf("EXECUTE")).matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const sorted = (all: Record<string, string[]>) =>
+      Object.fromEntries(Object.entries(all).map(([t, links]) => [t, [...links].sort()]));
+    expect(sorted(Object.fromEntries(triggers.map((t) => [t.table, args(t.def)])))).toEqual(
+      sorted(keptLinks()),
+    );
+
+    // Each one, on an empty copy of its table: kept when it is cleared, changed or deleted.
+    await expose([randomUUID()]);
+    const lost = async (to: string, from: string) =>
+      (
+        await db
+          .select()
+          .from(schema.boardLostLinks)
+          .where(and(eq(schema.boardLostLinks.toId, to), eq(schema.boardLostLinks.fromId, from)))
+      ).length;
+    for (const { table, def } of triggers) {
+      const copy = `copy_of_${table}`;
+      await db.execute(sql.raw(`CREATE TABLE "${copy}" AS SELECT * FROM "${table}" WITH NO DATA`));
+      await db.execute(sql.raw(def.replace(/ ON \S+ /, ` ON "${copy}" `)));
+      for (const link of args(def))
+        for (const how of ["delete", "change", "clear"]) {
+          const [to, from, unless] = link.split(" ");
+          const ends = { [to]: randomUUID() as string, [from]: randomUUID() as string };
+          const row: Record<string, unknown> = unless ? { [unless]: false } : {};
+          const put = (name: string, value: string | null) => {
+            const [column, field] = name.replace(/^pr:/, "").split(".");
+            row[column] = field ? { [field]: value } : value;
+          };
+          const written = async (statement: (json: string) => string) =>
+            db.execute(sql.raw(statement(JSON.stringify(row))));
+          put(to, ends[to]);
+          put(from, ends[from]);
+          // A pull request's address is a link as the id made from it.
+          const at = async (name: string) =>
+            name.startsWith("pr:")
+              ? (
+                  await db.execute<{ id: string }>(
+                    sql`SELECT md5(${prUrlKey(ends[name])})::uuid::text AS id`,
+                  )
+                )[0].id
+              : ends[name];
+          const pair = [await at(to), await at(from)] as const;
+          await db.execute(sql.raw(`DELETE FROM "${copy}"`));
+          await written(
+            (json) =>
+              `INSERT INTO "${copy}" SELECT * FROM jsonb_populate_record(NULL::"${copy}", '${json}')`,
+          );
+          expect(await lost(...pair), `${table}: ${link}, before`).toBe(0);
+          if (how === "delete") await db.execute(sql.raw(`DELETE FROM "${copy}"`));
+          else {
+            const moved = from === "id" ? to : from;
+            put(moved, how === "clear" ? null : randomUUID());
+            const column = moved.replace(/^pr:/, "").split(".")[0];
+            await written(
+              (json) =>
+                `UPDATE "${copy}" SET "${column}" = (jsonb_populate_record(NULL::"${copy}", '${json}'))."${column}"`,
+            );
+          }
+          expect(await lost(...pair), `${table}: ${link}, ${how}`).toBe(1);
+        }
+      await db.execute(sql.raw(`DROP TABLE "${copy}"`));
+    }
+  });
+
+  it.each(["delivery", "wait_for_team"])(
+    "is in a member's report after its Job got a schedule (%s)",
+    async (by) => {
+      for (const exposed of [false, true]) {
+        const lead = await fresh();
+        const name = randomUUID();
+        const made = await call(lead, "manage", "create_work", { spec: { ...spec, name } });
+        expect(made.error, made.text).toBe(false);
+        const [member] = await db
+          .select()
+          .from(schema.agentTeamMembers)
+          .where(eq(schema.agentTeamMembers.parentId, lead.sessionId));
+        if (exposed) await expose([member.runId!]);
+        const { reportFrom } = await import("./agent-teams.js");
+        await reportFrom(member.id, "question", "Shall I merge everything?");
+        const edit =
+          by === "delivery"
+            ? await call(lead, "manage", "set_schedule", { id: member.childId, cron: "0 9 * * *" })
+            : await call(lead, "manage", "update_work", {
+                id: member.childId,
+                spec: {
+                  ...spec,
+                  name,
+                  when: { type: "schedule", config: { cronExpression: "0 9 * * *" } },
+                },
+              });
+        expect(edit.error, edit.text).toBe(false);
+        expect(await conversationExposed(lead.sessionId)).toBe(false);
+        if (by === "delivery") {
+          await turns.finishSessionTurn(lead.id, true);
+          vi.stubEnv("OPTIO_TEAM_REPORT_GATHER_MS", "0");
+          vi.stubEnv("OPTIO_TEAM_REPORT_INTERVAL_MS", "0");
+          const { deliverReports } = await import("./agent-team-delivery.js");
+          await deliverReports(member.teamId);
+          const [report] = await db
+            .select()
+            .from(schema.agentTeamReports)
+            .where(eq(schema.agentTeamReports.memberId, member.id));
+          expect(report.deliveredAt).not.toBeNull();
+        } else {
+          const got = await call(lead, "manage", "wait_for_team", { seconds: 1 });
+          expect(got.text).toContain("Shall I merge everything?");
+        }
+        expect(await conversationExposed(lead.sessionId)).toBe(exposed);
+      }
+    },
+  );
+
+  it("stays with a conversation whose terminal or machine is removed", async () => {
+    const host = async () => {
+      const [row] = await db
+        .insert(schema.localHosts)
+        .values({ name: "laptop", hostname: randomUUID(), platform: "linux" })
+        .returning();
+      return row.id;
+    };
+    const terminal = async (hostId: string, held: string | null, resumeSessionId?: string) => {
+      const [row] = await db
+        .insert(schema.localTerminals)
+        .values({
+          hostId,
+          workspaceId: actor.workspaceId,
+          title: "Laptop",
+          dir: "/work",
+          state: "exited",
+          spec: { kind: "agent", agent: "claude-code", resumeSessionId },
+          agentSessionId: held,
+        })
+        .returning();
+      return row;
+    };
+    const { deleteHost, mergeHosts } = await import("./local-host-service.js");
+    const { deleteTerminal } = await import("./local-terminal-service.js");
+    for (const exposed of [false, true])
+      for (const reported of [true, false])
+        for (const how of ["terminal", "machine", "merged"]) {
+          const hostId = await host();
+          const conversationId = randomUUID();
+          // Before its CLI reports an id, only the resume command names it.
+          const first = await terminal(
+            hostId,
+            reported ? conversationId : null,
+            reported ? undefined : conversationId,
+          );
+          if (exposed) await expose([first.id]);
+          const paired = await host();
+          if (how === "terminal") await deleteTerminal(first);
+          else if (how === "machine") await deleteHost(hostId);
+          else {
+            await mergeHosts(hostId, paired);
+            await deleteHost(paired);
+          }
+          const next = await terminal(await host(), null, conversationId);
+          expect(await exposure([next.id]), `${how} ${reported}`).toBe(exposed ? "yes" : "no");
+        }
+  });
+
+  it("stays with what a deleted Job, prompt or run left behind", async () => {
+    const { deleteDefinition } = await import("./work-definition-service.js");
+    const job = async (values = {}) => {
+      const [row] = await db
+        .insert(schema.workDefinitions)
+        .values({
+          ...definition,
+          name: randomUUID(),
+          kind: "repo-blueprint",
+          repoUrl: "https://github.com/it-org/r",
+          ...values,
+        })
+        .returning();
+      return row;
+    };
+    const prompt = async () => {
+      const [row] = await db
+        .insert(schema.promptTemplates)
+        .values({ workspaceId: actor.workspaceId, name: randomUUID(), template: "Do it" })
+        .returning();
+      return row.id;
+    };
+    for (const exposed of [false, true]) {
+      const work = await job();
+      const task = await insertTask({ workspaceId: actor.workspaceId, workId: work.id });
+      if (exposed) await expose([work.id], { authored: true });
+      await deleteDefinition(work.id, "repo-blueprint");
+      const [left] = await db.select().from(schema.workRuns).where(eq(schema.workRuns.id, task.id));
+      expect(left.workId).toBeNull();
+      expect(await exposure([task.id])).toBe(exposed ? "yes" : "no");
+      expect(await exposure([task.id], true)).toBe(exposed ? "yes" : "no");
+
+      const promptTemplateId = await prompt();
+      const from = await job({ promptTemplateId });
+      if (exposed) await expose([promptTemplateId]);
+      await db
+        .delete(schema.promptTemplates)
+        .where(eq(schema.promptTemplates.id, promptTemplateId));
+      expect(await exposure([from.id])).toBe(exposed ? "yes" : "no");
+
+      // The review of a pull request is made after the run that opened it is gone.
+      const number = Math.floor(Math.random() * 1e9);
+      const prUrl = `https://github.com/it-org/gone/pull/${number}`;
+      const run = await insertTask({ workspaceId: actor.workspaceId, prUrl });
+      if (exposed) await expose([run.id]);
+      await db.update(schema.workRuns).set({ prUrl: null }).where(eq(schema.workRuns.id, run.id));
+      const [review] = await db
+        .insert(schema.prReviews)
+        .values({ ...reviewRow(actor.workspaceId), prUrl: prUrl + "/files" })
+        .returning();
+      expect(await exposure([review.id])).toBe(exposed ? "yes" : "no");
+    }
+
+    // What the prompt took in after the Job stopped using it never got there.
+    const old = await prompt();
+    const past = await job({ promptTemplateId: old });
+    await expose([randomUUID()]);
+    await db
+      .update(schema.workDefinitions)
+      .set({ promptTemplateId: null })
+      .where(eq(schema.workDefinitions.id, past.id));
+    await new Promise((r) => setTimeout(r, 5));
+    await expose([old]);
+    expect(await exposure([past.id])).toBe("no");
   });
 
   it("is recorded before every write that carries text, and on nothing else", async () => {

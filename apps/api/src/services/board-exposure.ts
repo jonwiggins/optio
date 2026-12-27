@@ -9,16 +9,18 @@
  *
  * Agents registered on any account's board, pod sessions with a board identity,
  * and sessions moved from a machine that Optio has no record of there count
- * without a record. A record is never taken back: clearing a
+ * without a record. A link between pieces of work that is deleted or changed is
+ * kept in `board_lost_links`, by triggers. A record is never taken back: clearing a
  * conversation keeps its pod, and files can hold what a post said.
  */
-import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, eq, inArray, getTableName, isNotNull, sql } from "drizzle-orm";
 import type { AnyPgColumn, PgTable } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import {
   agentTeamMembers,
   boardExposedWork,
+  boardLostLinks,
   interactiveSessions,
   localTerminals,
   persistentAgents,
@@ -84,15 +86,18 @@ export const WORK = (): { table: PgTable & { id: AnyPgColumn }; links: AnyPgColu
   { table: promptTemplates, links: [] },
 ];
 
-/** Tables whose rows join one piece of work (`to`) to another it builds on (`from`). */
-export const JOINS = (): { to: AnyPgColumn; from: AnyPgColumn; where?: SQL }[] => {
+/**
+ * Tables whose rows join one piece of work (`to`) to another it builds on
+ * (`from`), except where `unless` is true.
+ */
+export const JOINS = (): { to: AnyPgColumn; from: AnyPgColumn; unless?: AnyPgColumn }[] => {
   const m = agentTeamMembers;
   // Asked to run a person's own work again, an agent put none of its text in it.
-  const made = eq(m.takenOn, false);
+  const unless = m.takenOn;
   return [
     { to: taskDependencies.taskId, from: taskDependencies.dependsOnTaskId },
-    { to: m.childId, from: m.parentId, where: made },
-    { to: m.runId, from: m.parentId, where: made },
+    { to: m.childId, from: m.parentId, unless },
+    { to: m.runId, from: m.parentId, unless },
     // A report names the member, whose text is that of its work.
     { to: m.id, from: m.childId },
     { to: m.id, from: m.runId },
@@ -107,11 +112,17 @@ function idsIn(value: unknown): string[] {
   return [...new Set(found.map((id) => id.toLowerCase()))];
 }
 
+/** One piece of work (`to`) that something came to from another; `lost` when that link is gone. */
+interface Link {
+  to: string;
+  from: string | null;
+  lost?: Date;
+}
+
 /** One step: the work among `ids`, and the work each piece came from. */
 async function step(ids: string[]) {
   const own = new Set<string>();
-  const from = new Set<string>();
-  const found = await Promise.all([
+  const found: Link[][] = await Promise.all([
     ...WORK().map(async ({ table, links }) => {
       const rows = await db
         .select({
@@ -121,64 +132,55 @@ async function step(ids: string[]) {
         .from(table)
         .where(inArray(table.id, ids));
       for (const row of rows) own.add(row.id);
-      return rows.flatMap((r) => r.from);
+      return rows.flatMap((r) => r.from.map((from) => ({ to: r.id, from })));
     }),
-    ...JOINS().map(async (join) =>
-      (
-        await db
-          .select({ from: sql<string>`${join.from}` })
-          .from(join.from.table)
-          .where(and(inArray(join.to, ids), join.where))
-      ).map((r) => r.from),
+    ...JOINS().map((join) =>
+      db
+        .select({ to: sql<string>`${join.to}`, from: sql<string | null>`${join.from}` })
+        .from(join.from.table)
+        .where(and(inArray(join.to, ids), join.unless && eq(join.unless, false))),
     ),
+    db
+      .select({ to: boardLostLinks.toId, from: boardLostLinks.fromId, lost: boardLostLinks.lostAt })
+      .from(boardLostLinks)
+      .where(inArray(boardLostLinks.toId, ids)),
     prAuthors(ids),
     sameConversation(ids),
   ]);
-  for (const id of found.flat()) if (id) from.add(id);
-  return { own, from };
+  return { own, links: found.flat() };
 }
 
 /** The agent CLI's own id of the conversation these terminals hold, or were asked to go on with. */
-const heldBy = () => sql`lower(${localTerminals.agentSessionId})`;
-const continuedBy = () => sql`lower(${localTerminals.spec}->>'resumeSessionId')`;
-const movedFrom = () => sql`lower(${interactiveSessions.movedFrom}->>'sessionId')`;
+const heldBy = () => sql<string | null>`lower(${localTerminals.agentSessionId})`;
+const continuedBy = () => sql<string | null>`lower(${localTerminals.spec}->>'resumeSessionId')`;
 
 /**
  * A CLI conversation can go on in another terminal, or be moved to a pod. Its
- * own id is the only thing they all share, so it counts as a piece of work:
- * `noteConversation` marks it when its terminal lets go of it.
+ * own id is the only thing they all share, so it counts as a piece of work
+ * that leads to and from every terminal that held it.
  */
-async function sameConversation(ids: string[]) {
-  const named = await Promise.all([
+async function sameConversation(ids: string[]): Promise<Link[]> {
+  const found = await Promise.all([
+    ...[heldBy(), continuedBy()].flatMap((key) => [
+      db
+        .select({ to: sql<string>`${localTerminals.id}`, from: key })
+        .from(localTerminals)
+        .where(inArray(localTerminals.id, ids)),
+      db
+        .select({ to: sql<string>`${key}`, from: sql<string>`${localTerminals.id}` })
+        .from(localTerminals)
+        .where(inArray(key, ids)),
+    ]),
     db
-      .select({ id: sql<string | null>`${heldBy()}` })
-      .from(localTerminals)
-      .where(inArray(localTerminals.id, ids)),
-    db
-      .select({ id: sql<string | null>`${continuedBy()}` })
-      .from(localTerminals)
-      .where(inArray(localTerminals.id, ids)),
-    db
-      .select({ id: sql<string | null>`${movedFrom()}` })
+      .select({
+        to: interactiveSessions.id,
+        from: sql<string | null>`lower(${interactiveSessions.movedFrom}->>'sessionId')`,
+      })
       .from(interactiveSessions)
       .where(and(inArray(interactiveSessions.id, ids), isNotNull(interactiveSessions.movedFrom))),
   ]);
-  const keys = idsIn(named.flat().map((r) => r.id));
-  if (!keys.length) return [];
-  const terminals = await db
-    .select({ id: localTerminals.id })
-    .from(localTerminals)
-    .where(or(inArray(heldBy(), keys), inArray(continuedBy(), keys)));
-  return [...keys, ...terminals.map((t) => t.id)];
-}
-
-/**
- * A terminal's CLI starts another conversation, or the terminal is deleted:
- * the conversation it held keeps what it read.
- */
-export async function noteConversation(terminalId: string, held: string | null, next?: string) {
-  if (!boardConfigured() || (!held && !next) || (await exposure([terminalId])) === "no") return;
-  await expose(idsIn([held, next]));
+  // A CLI may name its conversations any way it likes; ids are all that is followed.
+  return found.flat().filter((l) => l.from && idsIn(l.from)[0] === l.from);
 }
 
 /**
@@ -202,48 +204,85 @@ async function movedUnseen(ids: string[]) {
   return !!row;
 }
 
+/** A pull request as an id, for links to it that outlive what opened it (`board_link_end`). */
+const prId = (key: string) => {
+  const h = createHash("md5").update(key).digest("hex");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+};
+
 /** The runs and sessions whose pull request these reviews read. */
-async function prAuthors(ids: string[]) {
+async function prAuthors(ids: string[]): Promise<Link[]> {
   const reviewed = await db
-    .select({ key: sql<string>`${prUrlKey(prReviews.prUrl)}` })
+    .select({ id: prReviews.id, key: sql<string>`${prUrlKey(prReviews.prUrl)}` })
     .from(prReviews)
     .where(inArray(prReviews.id, ids));
   if (!reviewed.length) return [];
   // Known values, so each lookup goes through its index (db/pr-url-key.ts).
   const keys = [...new Set(reviewed.map((r) => r.key))];
-  const found = await Promise.all([
+  const opened = async (table: PgTable, id: AnyPgColumn, url: AnyPgColumn) =>
     db
-      .select({ id: workRuns.id })
-      .from(workRuns)
-      .where(and(isNotNull(workRuns.prUrl), inArray(prUrlKey(workRuns.prUrl), keys))),
-    db
-      .select({ id: taskPrs.taskId })
-      .from(taskPrs)
-      .where(inArray(prUrlKey(taskPrs.url), keys)),
-    db
-      .select({ id: sessionPrs.sessionId })
-      .from(sessionPrs)
-      .where(inArray(prUrlKey(sessionPrs.prUrl), keys)),
+      .select({ from: sql<string>`${id}`, key: sql<string>`${prUrlKey(url)}` })
+      .from(table)
+      .where(and(isNotNull(url), inArray(prUrlKey(url), keys)));
+  const authors = await Promise.all([
+    opened(workRuns, workRuns.id, workRuns.prUrl),
+    opened(taskPrs, taskPrs.taskId, taskPrs.url),
+    opened(sessionPrs, sessionPrs.sessionId, sessionPrs.prUrl),
   ]);
-  return found.flat().map((r) => r.id);
+  return reviewed.flatMap(({ id, key }) => [
+    { to: id, from: prId(key) },
+    ...authors.flat().flatMap((a) => (a.key === key ? [{ to: id, from: a.from }] : [])),
+  ]);
 }
 
 /**
- * All the work `ids` lead back to, over any number of steps; null when there
- * is too much of it to follow. `known` is whether any id was work at all.
+ * What the triggers of migration 1798250000 keep when it is deleted, cleared or
+ * changed, as they spell it: every link followed above. A test compares them.
+ */
+export function keptLinks(): Record<string, string[]> {
+  const kept: Record<string, string[]> = {
+    interactive_sessions: ["id moved_from.sessionId"],
+    local_terminals: [
+      "id agent_session_id",
+      "agent_session_id id",
+      "id spec.resumeSessionId",
+      "spec.resumeSessionId id",
+    ],
+    tasks: ["pr:pr_url id"],
+    task_prs: ["pr:url task_id"],
+    session_prs: ["pr:pr_url session_id"],
+  };
+  const add = (table: PgTable, link: string) => (kept[getTableName(table)] ??= []).push(link);
+  for (const { table, links } of WORK()) for (const c of links) add(table, `id ${c.name}`);
+  for (const { to, from, unless } of JOINS())
+    add(to.table, [to.name, from.name, ...(unless ? [unless.name] : [])].join(" "));
+  return kept;
+}
+
+/**
+ * All the work `ids` lead back to, over any number of steps, each with the time
+ * until which what it took in came along (`Infinity`: it still does); null when
+ * there is too much of it to follow. `known` is whether any id was work at all.
  */
 async function trace(ids: string[]) {
-  const seen = new Set(ids);
+  const until = new Map(ids.map((id) => [id, Infinity]));
   let known = false;
   let next = ids;
   for (let steps = 0; next.length; steps++) {
-    if (steps === MAX_STEPS || seen.size > MAX_IDS) return null;
-    const { own, from } = await step(next);
+    if (steps === MAX_STEPS || until.size > MAX_IDS) return null;
+    const { own, links } = await step(next);
     known ||= own.size > 0;
-    next = [...from].filter((id) => !seen.has(id));
-    for (const id of next) seen.add(id);
+    const further = new Set<string>();
+    for (const { to, from, lost } of links) {
+      if (!from) continue;
+      const reach = Math.min(until.get(to) ?? Infinity, lost ? +lost : Infinity);
+      if (reach <= (until.get(from) ?? -Infinity)) continue;
+      until.set(from, reach);
+      further.add(from);
+    }
+    next = [...further];
   }
-  return { known, all: [...seen] };
+  return { known, until };
 }
 
 /** Is any of this work on a board: a session with a board identity, or anyone's registered agent? */
@@ -260,13 +299,16 @@ async function onBoard(ids: string[]) {
   return false;
 }
 
-async function recorded(ids: string[], authored = false) {
-  if (!ids.length) return false;
+async function recorded(until: Map<string, number>, authored = false) {
   const rows = await db
-    .select({ authored: boardExposedWork.authored })
+    .select({
+      id: boardExposedWork.id,
+      authored: boardExposedWork.authored,
+      at: boardExposedWork.createdAt,
+    })
     .from(boardExposedWork)
-    .where(inArray(boardExposedWork.id, ids));
-  return rows.some((r) => !authored || r.authored);
+    .where(inArray(boardExposedWork.id, [...until.keys()]));
+  return rows.some((r) => +r.at <= until.get(r.id)! && (!authored || r.authored));
 }
 
 /**
@@ -277,14 +319,16 @@ async function recorded(ids: string[], authored = false) {
 export async function exposure(ids: string[], authored = false): Promise<Exposure> {
   if (!ids.length) return "unknown";
   const found = await trace(ids);
-  if (!found || (await recorded(found.all, authored))) return "yes";
+  if (!found || (await recorded(found.until, authored))) return "yes";
   // A registration that can't be read is no proof the agent isn't on a board.
-  if (!authored && found.known && (await onBoard(found.all).catch(() => true))) return "yes";
+  if (!authored && found.known && (await onBoard([...found.until.keys()]).catch(() => true)))
+    return "yes";
   return found.known ? "no" : "unknown";
 }
 
 /** A conversation's own record, for what it may do without asking. */
-export const conversationExposed = (sessionId: string) => recorded([sessionId]);
+export const conversationExposed = (sessionId: string) =>
+  recorded(new Map([[sessionId, Infinity]]));
 
 export async function expose(
   ids: string[],

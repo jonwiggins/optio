@@ -1,4 +1,3 @@
-import { noteConversation } from "./board-exposure.js";
 import { newWorkId } from "../db/work-id.js";
 import { writeTerminalContent } from "./local-terminal-content.js";
 import { storeSubagent } from "./local-subagent-service.js";
@@ -921,8 +920,6 @@ export async function deleteTerminal(row: LocalTerminalRow): Promise<void> {
   if (row.state === "running" || row.state === "launching") {
     throw new Error("Kill the terminal before deleting it");
   }
-  // A later terminal, or a pod session, may go on with its conversation.
-  await noteConversation(row.id, row.agentSessionId);
   await db.delete(localTerminals).where(eq(localTerminals.id, row.id));
   await publishLocalChanged({
     terminalId: row.id,
@@ -1104,7 +1101,6 @@ export async function handleSession(
   if (typeof agentSessionId !== "string" || !/^[\w.-]{1,128}$/.test(agentSessionId)) return;
   const row = await getTerminal(terminalId);
   if (!row || row.hostId !== hostId || row.agentSessionId === agentSessionId) return;
-  if (row.agentSessionId) await noteConversation(row.id, row.agentSessionId, agentSessionId);
   const updated = await updateTerminal(terminalId, { agentSessionId });
   if (updated) await notifyChanged(updated);
 }

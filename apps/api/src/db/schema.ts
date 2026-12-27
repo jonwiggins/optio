@@ -2741,8 +2741,6 @@ export const sessionToolApprovals = pgTable(
   (t) => [index("session_tool_approvals_session_idx").on(t.sessionId)],
 );
 
-/** What the Optio Agent posted on a message board: routes replies back and says
- * whether the person approved the exact text (services/optio-board.ts). */
 /** Work that took in message board text (services/board-exposure.ts). `id` is any work's id. */
 export const boardExposedWork = pgTable(
   "board_exposed_work",
@@ -2758,6 +2756,20 @@ export const boardExposedWork = pgTable(
   (t) => [primaryKey({ columns: [t.id, t.callId] })],
 );
 
+// Links between pieces of work that are gone, kept by the triggers of migration
+// 1798250000 for services/board-exposure.ts.
+export const boardLostLinks = pgTable(
+  "board_lost_links",
+  {
+    toId: uuid("to_id").notNull(),
+    fromId: uuid("from_id").notNull(),
+    lostAt: timestamp("lost_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.toId, table.fromId] })],
+);
+
+/** What the Optio Agent posted on a message board: routes replies back and says
+ * whether the person approved the exact text (services/optio-board.ts). */
 export const optioBoardPosts = pgTable(
   "optio_board_posts",
   {
