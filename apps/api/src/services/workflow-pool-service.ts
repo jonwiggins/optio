@@ -7,9 +7,9 @@ import { podIsolationKey, isolatedPodResource } from "./pod-isolation.js";
  * concurrent runs. Rows live in `agent_pods` (pool "standalone", keyed by the
  * Job's id); picking, slots, and count repair are agent-pod-pool's.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { workflowRuns, interactiveSessions, sessionChatTurns } from "../db/schema.js";
+import { agentPods, workflowRuns, interactiveSessions, sessionChatTurns } from "../db/schema.js";
 import { getRuntime } from "./container-service.js";
 import type { ContainerSpec } from "@optio/shared";
 import { generateWorkflowPodName, parseIntEnv, type RepoImageConfig } from "@optio/shared";
@@ -23,6 +23,7 @@ import type { RunStartResult } from "@optio/container-runtime";
 import { updatedAtMatches } from "../utils/pg-timestamp.js";
 
 const IDLE_TIMEOUT_MS = parseIntEnv("OPTIO_WORKFLOW_POD_IDLE_MS", 600000); // 10 min default
+const REMOVE_TIMEOUT_MS = 15_000;
 
 export type WorkflowPod = podPool.AgentPod;
 
@@ -241,6 +242,53 @@ export async function releaseRun(runId: string, podId: string, startedAt?: Date)
     .catch((err) => logger.warn({ err, runId, podId }, "Failed to clear the run's pod"));
 }
 
+/** Delete the pod from the cluster, then its row. Throws when the cluster didn't take it. */
+async function removeWorkflowPod(pod: WorkflowPod): Promise<void> {
+  if (pod.managedBy === "job" && pod.jobName) {
+    await getWorkloadManager().deleteJob(pod.jobName);
+  } else if (pod.podName) {
+    await getRuntime().destroy(podPool.podHandle(pod));
+  }
+  await podPool.deletePod(pod.id);
+}
+
+/** The pods of `workflowId` that came up: one that never did has run nothing. */
+const podsThatRan = (workflowId: string) =>
+  db
+    .select()
+    .from(agentPods)
+    .where(
+      and(
+        eq(agentPods.pool, "standalone"),
+        eq(agentPods.poolKey, workflowId),
+        isNotNull(agentPods.podName),
+      ),
+    );
+
+export const workflowPodsLeft = async (workflowId: string): Promise<boolean> =>
+  (await podsThatRan(workflowId)).length > 0;
+
+/**
+ * Delete every pod of `workflowId` now, busy or not. One that can't be
+ * deleted, or not within REMOVE_TIMEOUT_MS, keeps its row for the next try.
+ */
+export async function removeWorkflowPods(workflowId: string): Promise<void> {
+  await Promise.all(
+    (await podsThatRan(workflowId)).map(async (pod) => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("The cluster did not answer")),
+          REMOVE_TIMEOUT_MS,
+        );
+      });
+      await Promise.race([removeWorkflowPod(pod), late])
+        .catch((err) => logger.warn({ err, podId: pod.id }, "Failed to remove workflow pod"))
+        .finally(() => clearTimeout(timer));
+    }),
+  );
+}
+
 /**
  * Reap idle workflow pods: ready, nothing running, and no use within
  * IDLE_TIMEOUT_MS. Higher instance indices go first so the pool contracts
@@ -248,7 +296,6 @@ export async function releaseRun(runId: string, podId: string, startedAt?: Date)
  */
 export async function cleanupIdleWorkflowPods(): Promise<number> {
   const idle = await podPool.idlePods("standalone", new Date(Date.now() - IDLE_TIMEOUT_MS));
-  const rt = getRuntime();
   let cleaned = 0;
 
   for (const pod of [...idle].sort((a, b) => b.instanceIndex - a.instanceIndex)) {
@@ -260,12 +307,7 @@ export async function cleanupIdleWorkflowPods(): Promise<number> {
         .where(and(eq(interactiveSessions.podId, pod.id), eq(interactiveSessions.state, "active")))
         .limit(1);
       if (session) continue;
-      if (pod.managedBy === "job" && pod.jobName) {
-        await getWorkloadManager().deleteJob(pod.jobName);
-      } else if (pod.podName) {
-        await rt.destroy(podPool.podHandle(pod));
-      }
-      await podPool.deletePod(pod.id);
+      await removeWorkflowPod(pod);
       logger.info(
         {
           workflowId: pod.poolKey,

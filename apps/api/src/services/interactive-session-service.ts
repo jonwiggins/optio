@@ -330,16 +330,20 @@ export async function updateSessionAgentSessionId(id: string, agentSessionId: st
     .where(eq(interactiveSessions.id, id));
 }
 
+/** Whether its owner deleted the chat text (session-text-service.ts). */
+const textDeleted = () =>
+  sql<boolean>`COALESCE(${interactiveSessions.movedFrom} ? 'textDeletedAt', false)`;
+
 /** Serialize updates from chat and every terminal pane so no discovered links are lost. */
 export async function addSessionLinks(sessionId: string, incoming: WorkLink[]) {
   if (!incoming.length) return;
   await db.transaction(async (tx) => {
     const [session] = await tx
-      .select({ links: interactiveSessions.links })
+      .select({ links: interactiveSessions.links, textDeleted: textDeleted() })
       .from(interactiveSessions)
       .where(eq(interactiveSessions.id, sessionId))
       .for("update");
-    if (!session) return;
+    if (!session || session.textDeleted) return;
     const links = mergePodWorkLinks(session.links, incoming);
     if (JSON.stringify(links) === JSON.stringify(session.links)) return;
     await tx
@@ -449,17 +453,27 @@ export interface AppendSessionChatEventInput {
  * retention cap so a long-running session doesn't grow unboundedly.
  */
 export async function appendSessionChatEvent(input: AppendSessionChatEventInput) {
-  const [event] = await db
-    .insert(sessionChatEvents)
-    .values({
-      sessionId: input.sessionId,
-      stream: input.stream ?? "stdout",
-      content: stripNul(input.content),
-      logType: input.logType ?? null,
-      metadata: input.metadata ? sanitizeJson(input.metadata) : null,
-      timestamp: input.timestamp ?? new Date(),
-    })
-    .returning();
+  const [event] = await db.transaction(async (tx) => {
+    // Held until the row is in: whoever deletes the text either waits and
+    // sees it, or came first and is seen here.
+    const [session] = await tx
+      .select({ textDeleted: textDeleted() })
+      .from(interactiveSessions)
+      .where(eq(interactiveSessions.id, input.sessionId))
+      .for("key share");
+    if (session?.textDeleted) throw new Error("The chat text of this session was deleted");
+    return tx
+      .insert(sessionChatEvents)
+      .values({
+        sessionId: input.sessionId,
+        stream: input.stream ?? "stdout",
+        content: stripNul(input.content),
+        logType: input.logType ?? null,
+        metadata: input.metadata ? sanitizeJson(input.metadata) : null,
+        timestamp: input.timestamp ?? new Date(),
+      })
+      .returning();
+  });
 
   // Remember references independently of chat retention and browser connections.
   const text = `${input.content}\n${JSON.stringify(input.metadata ?? {})}`;

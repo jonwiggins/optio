@@ -995,6 +995,8 @@ export interface SessionMovedFrom {
   commit?: string | null;
   /** The agent has been told where it is now. */
   continued?: boolean;
+  /** When its owner deleted Optio's copies of what was said in it. */
+  textDeletedAt?: string;
 }
 
 export type LocalDirOp = "add" | "remove";

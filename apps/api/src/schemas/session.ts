@@ -41,6 +41,10 @@ export const InteractiveSessionSchema = z
         unpushedCommits: z.number().nullable(),
         commit: z.string().nullable().optional().describe("The commit the pod checked out"),
         continued: z.boolean().optional(),
+        textDeletedAt: z
+          .string()
+          .optional()
+          .describe("When its owner deleted Optio's copies of the chat text"),
       })
       .nullable()
       .optional()

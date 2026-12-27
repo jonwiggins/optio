@@ -3213,6 +3213,8 @@ data class SessionMovedFrom(
     val commit: String? = null,
     /** The agent has been told where it is now. */
     val continued: Boolean? = null,
+    /** When its owner deleted Optio's copies of what was said in it. */
+    val textDeletedAt: String? = null,
 ) {
     @Serializable(with = State.Companion::class)
     enum class State(override val raw: String) : RawEnum {

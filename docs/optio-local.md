@@ -362,7 +362,8 @@ reading any of it, `POST` does it (`services/session-move-service.ts`).
   16,384 characters each and 4 MB in all, counted as stored. Known token shapes are masked
   (`docs/log-redaction.md`); any other secret in the chat stays readable. Tool calls and
   output are not stored. This text outlives the pod: it goes only with run retention, when the
-  deployment sets it (`docs/log-retention.md`), and a person can't delete it themselves yet. The transcript is not written to Postgres or Redis; when the machine is connected
+  deployment sets it (`docs/log-retention.md`), or when its owner
+  [deletes it](#delete-the-chat-text). The transcript is not written to Postgres or Redis; when the machine is connected
   to another API instance its parts pass through Redis pub/sub, which keeps nothing.
 - **Nothing runs by itself.** The agent starts with the person's first message, which tells
   it that it is in a fresh checkout, at which commit, and not to pick interrupted work up.
@@ -380,6 +381,39 @@ reading any of it, `POST` does it (`services/session-move-service.ts`).
   pod is not in that copy; the dialog says how many messages that is before it is confirmed.
 - **Usage** counts only what the pod's turns use, not what the conversation cost on the
   machine (`docs/usage.md`).
+
+### Delete the chat text
+
+**Delete chat text**, on the page of an ended session that was moved from a machine, deletes
+every copy Optio has of what was said in it, for good (`DELETE /api/sessions/:id/chat`,
+`services/session-text-service.ts`). Web only so far.
+
+- **Who.** The session's owner, signed in. Anyone else gets the 404 a private session gives,
+  workspace admins and people it was shared with included. The owner's own API key is refused
+  (403), and no controller tool does it: an agent can't. With sign-in turned off there is
+  nobody to tell apart, so anyone who reaches the API can.
+- **When.** Once the session has ended, no turn is queued or running and no copy is under
+  way, checked under the session row's lock in the transaction that deletes; a 409 otherwise.
+  Everything that stores text for the session takes the same lock, so a turn that was slow to
+  stop can't write after it.
+- **What goes.** In Postgres, all at once: the stored messages (`session_chat_events`, the
+  subagents' included), the approval requests with their arguments and feedback
+  (`session_tool_approvals`), each turn's prompt and prompt hash (`session_chat_turns`), and
+  the session's first prompt, the links found in the chat and the CLI's session id
+  (`interactive_sessions`). Then the pod. It is this session's alone and has no volume, so the
+  transcript, the CLI's own history and each turn's prompt and output go with it, and so does
+  anything never pushed from it.
+- **What stays.** The session's row (title, repo, branch, times, which machine and folder it
+  came from), its usage and cost, its pull requests, and `movedFrom.textDeletedAt`.
+- **What Optio can't delete.** The original on the machine, which is never asked; an Optio
+  Local session of the same conversation, which has its own history; database backups; what
+  the agent pushed, posted or passed to other work; and what the model's provider keeps.
+- **If the pod can't be deleted**, the page says that the pod still has the text and offers
+  **Try again** (`podTextLeft`). The housekeeping sweep also deletes an ended session's pod
+  once it is idle. Deleting twice does nothing more and keeps the first time.
+
+The session can't be resumed: an ended pod session never can. Moving the machine's session
+again makes a new pod session, by the rules above.
 
 Limits: the chat view only (no agent terminal, `OPTIO_AGENT_TERMINAL`), Claude Code and Codex
 only, and the pod uses the default sign-in for the agent. The conversation lives in the pod's

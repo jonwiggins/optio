@@ -102,6 +102,37 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
       "href",
       `/work/${podSession}`,
     );
+
+    // Once it has ended, its owner deletes what was said, here on a phone.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/work/${podSession}`);
+    await expect(page.getByText("Why does login flake?")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Delete chat text" })).toHaveCount(0);
+    await request.post(`${API}/api/sessions/${podSession}/end`);
+    await page.reload();
+    const open = page.getByRole("button", { name: "Delete chat text" });
+    await open.focus();
+    await page.keyboard.press("Enter");
+    const warning = page.getByRole("dialog", { name: "Delete the chat text?" });
+    await expect(warning.getByText(/The original on E2E laptop isn.t touched/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(warning).toHaveCount(0);
+    await expect(open).toBeFocused();
+    await expect(page.getByText("Why does login flake?")).toBeVisible();
+    await open.click();
+    const box = (await warning.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    await warning.getByRole("button", { name: "Delete chat text" }).click();
+    await expect(page.getByText(/The chat text was deleted on/)).toBeVisible();
+    await expect(page.getByText("Why does login flake?")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText(/can.t be read or resumed from Optio/)).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByRole("button", { name: "Delete chat text" })).toHaveCount(0);
+    const { events } = await (await request.get(`${API}/api/sessions/${podSession}/chat`)).json();
+    expect(events).toEqual([]);
   } finally {
     if (podSession) await request.post(`${API}/api/sessions/${podSession}/end`);
     daemon.close();
