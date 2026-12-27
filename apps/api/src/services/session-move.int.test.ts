@@ -101,6 +101,7 @@ async function setup(
     platform: "darwin",
     dirs: [{ path: DIR }],
   });
+  const gate: { before?: (op: string) => Promise<unknown> } = {};
   relay.registerDaemon(
     host.id,
     user.id,
@@ -110,13 +111,16 @@ async function setup(
       send(data) {
         const msg = JSON.parse(String(data));
         if (msg.type !== "session-export") return;
-        queueMicrotask(() => deliverSessionExportResult(host.id, machine.answer(msg)));
+        void (async () => {
+          await gate.before?.(msg.op);
+          deliverSessionExportResult(host.id, machine.answer(msg));
+        })();
       },
     },
     capabilities,
   );
   const input = { host, userId: user.id, workspaceId: workspace.id, sessionId };
-  return { input, machine, host, user, workspace, sessionId };
+  return { input, machine, gate, host, user, workspace, sessionId };
 }
 
 const row = async (id: string) =>
@@ -327,17 +331,16 @@ describe("moving a session to a pod", () => {
   });
 
   it("stops when the machine withdraws the folder midway", async () => {
-    const { input, machine, host, sessionId } = await setup();
+    const { input, machine, gate, host, sessionId } = await setup();
     let reads = 0;
     machine.override = (msg) => {
       if (msg.op === "read") reads++;
       return undefined;
     };
-    const original = machine.answer;
-    machine.answer = (msg) => {
-      if (msg.op === "open")
-        void db.update(localHosts).set({ dirs: [] }).where(eq(localHosts.id, host.id)).execute();
-      return original(msg);
+    // Withdrawn by the time the machine has answered.
+    gate.before = async (op) => {
+      if (op === "open")
+        await db.update(localHosts).set({ dirs: [] }).where(eq(localHosts.id, host.id));
     };
     const { session } = await moveSession(input);
     const failed = await settled(session.id);
@@ -345,7 +348,7 @@ describe("moving a session to a pod", () => {
       state: "failed",
       error: "The machine no longer shares this session",
     });
-    expect(reads).toBeLessThan(3);
+    expect(reads).toBe(0);
     expect(podFiles().filter((f) => f.includes(sessionId))).toEqual([]);
   });
 
