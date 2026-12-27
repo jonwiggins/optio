@@ -10,6 +10,7 @@ import { runAgain } from "./agent-teams.js";
 import { requireWithinReach } from "./agent-team-inheritance.js";
 import { actsAlone, mayChange, mayEnd, mayRun } from "./agent-team-reach.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
+import { cancelAsPerson } from "./agent-team-person.js";
 
 export async function controlControllerRun(
   p: ControllerPrincipal,
@@ -27,7 +28,11 @@ export async function controlControllerRun(
   if (work.data.kind === "standalone" && action !== "cancel" && action !== "retry")
     throw new ControllerError(400, "Job runs support cancel or retry");
   const { data } = work;
-  if (action === "cancel") return control(p, data, action);
+  if (action === "cancel") {
+    const cancel = () => control(p, data, action);
+    // A person's own token.
+    return p.run ? cancel() : cancelAsPerson([id], cancel);
+  }
   if (prompt && (await actsAlone(p)))
     await requireWithinReach(p, {
       runtime: data.agentType,

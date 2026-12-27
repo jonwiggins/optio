@@ -5,7 +5,7 @@ import {
   subagentSchema,
 } from "../schemas/subagent.js";
 import { listSubagents, subagentHistory } from "../services/local-subagent-service.js";
-import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
+import { cancelAsPerson, editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import { canJoinSession } from "../services/session-sharing-service.js";
 /**
  * REST surface for Optio Local (hosts, terminals, blueprints, triggers).
@@ -1318,7 +1318,8 @@ export async function localRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Terminal not found" });
       }
       try {
-        await terminalService.killTerminal(terminal, req.body?.signal);
+        const runs = [terminal.taskId, terminal.workflowRunId].filter((id) => id !== null);
+        await cancelAsPerson(runs, () => terminalService.killTerminal(terminal, req.body?.signal));
         reply.send({});
       } catch (err) {
         reply.status(409).send({ error: errorMessage(err) });

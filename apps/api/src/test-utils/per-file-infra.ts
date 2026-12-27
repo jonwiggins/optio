@@ -14,6 +14,7 @@
  *     sequence in the admin database (round-robin over the server's
  *     `databases` count — 4096 via scripts/test-infra.sh), flushed on lease.
  */
+import { fileURLToPath } from "node:url";
 import { afterAll } from "vitest";
 import { provisionRunInfra, type RunInfra } from "./provision.js";
 
@@ -32,7 +33,9 @@ export async function initPerFileInfra(runDbPrefix: string): Promise<PerFileInfr
   // The runtime defaults to a real one, and the client would find ~/.kube/config.
   process.env.OPTIO_RUNTIME = "fake";
   process.env.OPTIO_STATEFULSET_ENABLED = "false";
-  process.env.KUBECONFIG = "/nonexistent/optio-tests-have-no-cluster";
+  process.env.KUBECONFIG = fileURLToPath(
+    new URL("./integration/no-cluster.kubeconfig.yaml", import.meta.url),
+  );
 
   afterAll(async () => {
     await infra.drop();

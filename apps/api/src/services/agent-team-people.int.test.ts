@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   agentTeamMembers,
@@ -335,7 +335,33 @@ describe("a person's work, to an agent acting on its own", () => {
     w.agentP.actor.userId = null;
     await upsertSettings({ teamMaxMembers: 1000 }, w.ws.id);
     const act = await person(w);
-    // Their save, against each of the agent's writes, landing before, during and after it.
+    /** Holds the work's record until both wait for it, `first` ahead of `second`. */
+    const inOrder = async <A, B>(id: string, first: () => Promise<A>, second: () => Promise<B>) => {
+      const waiting = (n: number) =>
+        vi.waitFor(
+          async () => {
+            const [row] = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+              FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+            expect(row.n).toBe(n);
+          },
+          { timeout: 20_000, interval: 5 },
+        );
+      const going = await db.transaction(async (tx) => {
+        await tx
+          .select()
+          .from(agentTeamMembers)
+          .where(eq(agentTeamMembers.childId, id))
+          .for("update");
+        const a = Promise.allSettled([first()]);
+        await waiting(1);
+        const b = Promise.allSettled([second()]);
+        await waiting(2);
+        return { a, b };
+      });
+      return [(await going.a)[0], (await going.b)[0]] as const;
+    };
+    // Their save, against each of the agent's writes: in each order, then landing
+    // before, during and after it.
     const agents: [string, (id: string, triggerId: string, name: string) => Promise<unknown>][] = [
       ["edit", (id, _t, name) => controller.updateControllerWork(w.agentP, id, reword(name))],
       ["pause", (id) => controller.setControllerWorkEnabled(w.agentP, id, false)],
@@ -348,16 +374,15 @@ describe("a person's work, to an agent acting on its own", () => {
       ["delete", (id) => controls.deleteControllerWork(w.agentP, id)],
     ];
     const mine = (name: string) => reword(name, { what: { prompt: "The person's" } });
-    const tally = { refused: 0, before: 0 };
     for (const by of ["save", "manifest"] as const)
       for (const [what, change] of agents)
-        for (let round = 0; round < (what === "edit" ? 30 : 9); round++) {
+        for (let round = -2; round < (what === "edit" ? 30 : 9); round++) {
           const name = `Race ${randomUUID()}`;
           const made = await controller.createControllerWork(w.agentP, { ...job(name), ...daily });
           const [trigger] = await schedules(made.id);
           const later = (ms: number) => new Promise((r) => setTimeout(r, ms));
           const save = async () => {
-            await later((round % 9) * 5);
+            if (round > 0) await later((round % 9) * 5);
             if (by === "save")
               return (await act("PATCH", `/api/work/${made.id}`, mine(name))).status;
             const { items } = await applyManifests({
@@ -367,17 +392,18 @@ describe("a person's work, to an agent acting on its own", () => {
             });
             return items[0].action === "error" ? 400 : 200;
           };
-          const [saved, changed] = await Promise.allSettled([
-            save(),
-            change(made.id, trigger.id, name),
-          ]);
-          const at = `${by} against ${what}, round ${round}`;
+          const write = () => change(made.id, trigger.id, name);
+          const at = `${by} against ${what}, ${["person first", "agent first"][round + 2] ?? `round ${round}`}`;
+          let saved: PromiseSettledResult<number>, changed: PromiseSettledResult<unknown>;
+          if (round === -2) [saved, changed] = await inOrder(made.id, save, write);
+          else if (round === -1) [changed, saved] = await inOrder(made.id, write, save);
+          else [saved, changed] = await Promise.allSettled([save(), write()]);
+          if (round < 0) expect(changed.status, at).toBe(round === -2 ? "rejected" : "fulfilled");
           const status = saved.status === "fulfilled" ? saved.value : saved.reason;
           if (changed.status === "rejected") {
             expect([403, 409], `${at}: ${changed.reason}`).toContain(changed.reason.status);
             expect(status, at).toBe(200);
-            tally.refused++;
-          } else tally.before++;
+          }
           const now = await definition(made.id);
           if (what === "delete" && changed.status === "fulfilled") {
             // It was gone first, and the person is told.
@@ -393,8 +419,6 @@ describe("a person's work, to an agent acting on its own", () => {
             ]);
           }
         }
-    expect(tally.refused).toBeGreaterThan(20);
-    expect(tally.before).toBeGreaterThan(20);
   }, 120_000);
 
   it("is refused in the write itself, so nothing needs switching off", async () => {

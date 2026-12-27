@@ -15,6 +15,7 @@ import type { RepoRecord } from "./repo-service.js";
 
 vi.mock("./agent-team-person.js", () => ({
   runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  cancelAsPerson: (_ids: string[], cancel: () => unknown) => cancel(),
 }));
 vi.mock("./secret-service.js", () => ({
   retrieveSecret: vi.fn(),

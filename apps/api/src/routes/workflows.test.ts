@@ -22,6 +22,7 @@ const mockGetWorkflowRunLogs = vi.fn();
 const mockQueueAdd = vi.fn().mockResolvedValue({});
 vi.mock("../services/agent-team-person.js", () => ({
   runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  cancelAsPerson: (_ids: string[], cancel: () => unknown) => cancel(),
   editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
 }));
 vi.mock("../workers/workflow-worker.js", () => ({

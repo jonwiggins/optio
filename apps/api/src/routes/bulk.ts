@@ -6,7 +6,7 @@ import { eq, and } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { tasks } from "../db/schema.js";
 import { TaskState } from "@optio/shared";
-import { runAsPerson } from "../services/agent-team-person.js";
+import { cancelAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import * as taskService from "../services/task-service.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { requireRole } from "../plugins/auth.js";
@@ -129,7 +129,9 @@ export async function bulkRoutes(rawApp: FastifyInstance) {
       let cancelled = 0;
       for (const task of allActive) {
         try {
-          await taskService.transitionTask(task.id, TaskState.CANCELLED, "bulk_cancel");
+          await cancelAsPerson([task.id], () =>
+            taskService.transitionTask(task.id, TaskState.CANCELLED, "bulk_cancel"),
+          );
           cancelled++;
         } catch {
           // Skip tasks that can't transition

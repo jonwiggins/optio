@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { agentTeamMembers, agentTeams, persistentAgents } from "../db/schema.js";
+import { agentTeamMembers, agentTeams, persistentAgents, workRuns } from "../db/schema.js";
 
 const about = (ids: string[]) =>
   or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids));
@@ -62,8 +62,9 @@ export async function personTookOver(ids: string[]): Promise<() => Promise<void>
  * A person's act on this has worked: their Stop is lifted, and a takeover that
  * somebody else's act at the same time made, and may still take back, stands.
  */
-const settled = (ids: string[]) =>
-  db
+async function settled(ids: string[]) {
+  await stopLifted(ids);
+  await db
     .update(agentTeamMembers)
     .set({
       stoppedByPerson: false,
@@ -71,6 +72,29 @@ const settled = (ids: string[]) =>
       approvedAt: sql`${agentTeamMembers.approvedAt} + interval '1 microsecond'`,
     })
     .where(about(ids));
+}
+
+/** These runs were started again since a person cancelled them. */
+export const stopLifted = (ids: string[]) =>
+  db
+    .update(workRuns)
+    .set({ stoppedByPersonAt: null })
+    .where(and(inArray(workRuns.id, ids), isNotNull(workRuns.stoppedByPersonAt)));
+
+/** A person cancels a run themselves: like a Stop, the last word for every agent. */
+export async function cancelAsPerson<T>(ids: string[], cancel: () => Promise<T>): Promise<T> {
+  // Said first, so no agent starts it again in between.
+  const at = new Date();
+  if (ids.length)
+    await db.update(workRuns).set({ stoppedByPersonAt: at }).where(inArray(workRuns.id, ids));
+  return cancel().catch(async (err) => {
+    await db
+      .update(workRuns)
+      .set({ stoppedByPersonAt: null })
+      .where(and(inArray(workRuns.id, ids), eq(workRuns.stoppedByPersonAt, at)));
+    throw err;
+  });
+}
 
 /**
  * A person runs this themselves. It is theirs before the run is made, because

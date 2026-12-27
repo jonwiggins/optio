@@ -134,8 +134,8 @@ export const OUTSIDE_TEAM_MESSAGE =
 /**
  * Whether this work, run, turn, review or terminal was a team member's: what
  * it wrote is an agent's word. A run on a machine is read through its
- * terminal, which only points at it. So is a pod session that a member's
- * conversation was moved to: it shows what was said on the machine.
+ * terminal, which only points at it. A conversation that goes on elsewhere, in
+ * a resumed terminal or moved to a pod, still shows what was said before.
  */
 export async function isMembersWork(id: string): Promise<boolean> {
   const moved = await db
@@ -156,6 +156,7 @@ export async function isMembersWork(id: string): Promise<boolean> {
         job: localTerminals.workflowRunId,
         task: localTerminals.taskId,
         automation: localTerminals.blueprintId,
+        resumed: localTerminals.resumedFromTerminalId,
       })
       .from(localTerminals)
       .where(eq(localTerminals.id, id)),
@@ -165,6 +166,7 @@ export async function isMembersWork(id: string): Promise<boolean> {
       .where(eq(persistentAgentTurns.id, id)),
     db.select({ on: prReviewRuns.prReviewId }).from(prReviewRuns).where(eq(prReviewRuns.id, id)),
   ]);
+  if (terminal?.resumed && (await isMembersWork(terminal.resumed))) return true;
   const runIds = [id, terminal?.job, terminal?.task].filter((x): x is string => !!x);
   const runs = await db
     .select({ work: workRuns.workId, parent: workRuns.parentTaskId })

@@ -1,6 +1,6 @@
 import { errorMessage } from "../utils/log-errors.js";
 import { TaskControlError, controlTask } from "../services/task-control-service.js";
-import { runAsPerson } from "../services/agent-team-person.js";
+import { cancelAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -933,7 +933,9 @@ export async function taskRoutes(rawApp: FastifyInstance) {
       // A private task runs with its owner's credentials: only they may act on it.
       const changeErr = await workChangeError(existing.ownerUserId, workActor(req), "run");
       if (changeErr) return reply.status(403).send({ error: changeErr });
-      const task = await controlTask(id, "cancel", { userId: req.user?.id, task: existing });
+      const task = await cancelAsPerson([id], () =>
+        controlTask(id, "cancel", { userId: req.user?.id, task: existing }),
+      );
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,

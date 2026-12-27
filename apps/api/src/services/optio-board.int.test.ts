@@ -1264,14 +1264,14 @@ describe("a hostile post", () => {
       return row;
     };
     const { createSession } = await import("./interactive-session-service.js");
-    const move = async (sessionId: string) => {
+    // Unless told otherwise the machine was paired again since, so it has another id.
+    const move = async (sessionId: string, host: string = randomUUID()) => {
       const session = await createSession({
         agentRuntime: "claude-code",
         workspaceId: actor.workspaceId,
         title: "work from laptop",
         movedFrom: {
-          // Paired again since, so the machine has another id.
-          hostId: randomUUID(),
+          hostId: host,
           hostName: "laptop",
           agent: "claude-code",
           sessionId,
@@ -1306,6 +1306,31 @@ describe("a hostile post", () => {
     // And after the terminal that was marked is gone.
     await deleteTerminal(first);
     expect(await exposure([pod])).toBe("yes");
+
+    // Resumed twice under new ids, then moved: still what a member wrote
+    // (agent-team-reach.ts), and marked exactly when that member was.
+    const { isMembersWork } = await import("./agent-team-reach.js");
+    for (const exposed of [false, true]) {
+      const ran = await terminal(randomUUID());
+      await join((await conversation()).id, { childKind: "local-terminal", childId: ran.id });
+      if (exposed) await expose([ran.id]);
+      const shown = [ran.id];
+      let last = ran;
+      for (let i = 0; i < 2; i++) {
+        const next = await terminal(randomUUID());
+        await db
+          .update(schema.localTerminals)
+          .set({ resumedFromTerminalId: last.id })
+          .where(eq(schema.localTerminals.id, next.id));
+        last = next;
+        shown.push(last.id);
+      }
+      shown.push(await move(last.agentSessionId!, hostId));
+      for (const id of shown) {
+        expect(await isMembersWork(id)).toBe(true);
+        expect(await exposure([id])).toBe(exposed ? "yes" : "no");
+      }
+    }
 
     // Its CLI went on to another conversation before the first one was moved.
     const old = randomUUID();
