@@ -426,6 +426,16 @@ export function startWorkflowWorker() {
               maxTurns: workflow.maxTurns ?? undefined,
             });
 
+        // Cancelled (or failed by the reconciler) while its pod came up.
+        const [waiting] = await db
+          .select({ state: workflowRuns.state })
+          .from(workflowRuns)
+          .where(thisAttempt());
+        if (waiting?.state !== WorkflowRunState.RUNNING) {
+          log.info("The run moved on while its pod came up; not starting its agent");
+          return;
+        }
+
         // Start the agent under the run protocol: the start exec returns
         // once the supervisor runs; any API instance can attach to the
         // run's output from here on, and this one does so right away.

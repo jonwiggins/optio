@@ -192,15 +192,22 @@ export async function stopAllAgentWork(
     }
   };
 
-  // Tasks (Repo Tasks and standalone ones). A task setting up its pod can't be
-  // cancelled mid-setup; the worker cancels it before its agent starts
-  // (task-worker.ts, `stopped` above).
+  // Tasks (Repo Tasks and standalone ones). One claimed just before the pause,
+  // which this sweep may miss, is cancelled by its worker before its agent
+  // starts (task-worker.ts, `stopped` above).
   const taskService = await import("./task-service.js");
   const { cancelAsPerson } = await import("./agent-team-person.js");
   const activeTasks = await db
     .select({ id: tasks.id })
     .from(tasks)
-    .where(inArray(tasks.state, [TaskState.WAITING_ON_DEPS, TaskState.QUEUED, TaskState.RUNNING]));
+    .where(
+      inArray(tasks.state, [
+        TaskState.WAITING_ON_DEPS,
+        TaskState.QUEUED,
+        TaskState.PROVISIONING,
+        TaskState.RUNNING,
+      ]),
+    );
   for (const t of activeTasks)
     await attempt("tasks", () =>
       cancelAsPerson([t.id], () =>

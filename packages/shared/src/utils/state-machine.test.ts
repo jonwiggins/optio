@@ -23,6 +23,10 @@ describe("state-machine", () => {
       expect(canTransition(TaskState.QUEUED, TaskState.CANCELLED)).toBe(true);
     });
 
+    it("allows cancelling a task whose pod is being made", () => {
+      expect(canTransition(TaskState.PROVISIONING, TaskState.CANCELLED)).toBe(true);
+    });
+
     it("allows failing queued tasks", () => {
       expect(canTransition(TaskState.QUEUED, TaskState.FAILED)).toBe(true);
     });

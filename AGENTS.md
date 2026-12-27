@@ -145,6 +145,7 @@ pending → queued → provisioning → running → pr_opened → completed
                                     ↓                ↓
                                  cancelled         cancelled
                                running → failed → queued (retry)
+                               queued, provisioning, running → cancelled (Cancel)
 ```
 
 State machine in `packages/shared/src/utils/state-machine.ts`. All transitions validated — invalid ones throw `InvalidTransitionError`. Always use `taskService.transitionTask()`.

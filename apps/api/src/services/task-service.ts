@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { errorMessage } from "../utils/log-errors.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
+import { dropQueuedMessages, withoutResumeData } from "./resume-data.js";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
 import {
@@ -49,12 +50,12 @@ export class StateRaceError extends Error {
   }
 }
 
-/** Caller-supplied task metadata without the run retention's `retention` key. */
+/** Caller-supplied task metadata without the system's own keys: the run retention's and the worker's (resume-data.ts). */
 function withoutRetentionMarker(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  if (!metadata || !Object.hasOwn(metadata, "retention")) return metadata;
-  const { retention: _retention, ...rest } = metadata;
+  if (!metadata) return metadata;
+  const { retention: _retention, resume: _resume, ...rest } = metadata;
   return rest;
 }
 
@@ -436,7 +437,7 @@ export async function transitionTask(
   // the attempt reset commit together. Extra fields or a version guard need
   // the transaction even when the target is not queued.
   const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
-  const run =
+  const write = () =>
     toState === TaskState.QUEUED || hasExtra || expectedVersion || onlyIf
       ? db.transaction((tx) =>
           writeTransition(
@@ -452,7 +453,12 @@ export async function transitionTask(
           ),
         )
       : writeTransition(db, id, toState, trigger, message, userId, undefined, expectedVersion);
-  const written = await run;
+  const written = await write().catch((err) => {
+    // A cancel is wanted whatever the task just moved to: once more, from there.
+    if (toState !== TaskState.CANCELLED || expectedVersion || onlyIf) throw err;
+    if (!(err instanceof StateRaceError)) throw err;
+    return write();
+  });
   await announceTransition(written);
   return written.updatedTask;
 }
@@ -578,6 +584,8 @@ async function writeTransition(
   ) {
     updateFields.completedAt = new Date();
   }
+  // What a resume brought ends with a cancel: a later Retry is without it.
+  if (toState === TaskState.CANCELLED) updateFields.metadata = withoutResumeData;
   // Clear error fields on successful completion (PR merged after prior errors)
   // and on PR-open: the agent can exit non-zero after opening a valid PR, in
   // which case updateTaskResult has already persisted e.g. "Exit code: 1".
@@ -782,6 +790,11 @@ async function announceTransition(written: WrittenTransition) {
       .then(({ cascadeFailure }) => cascadeFailure(id))
       .catch((err) => logger.warn({ err, taskId: id }, "Failed to cascade failure to dependents"));
   }
+
+  if (toState === TaskState.CANCELLED && currentState === TaskState.QUEUED)
+    await dropQueuedMessages(id).catch((err) =>
+      logger.warn({ err, taskId: id }, "Failed to drop a cancelled task's queued messages"),
+    );
 
   // A cancelled task must actually stop: kill the in-pod agent process so it
   // stops burning tokens (#549) — from whichever instance took the cancel
@@ -1029,6 +1042,7 @@ export async function forceRedoTask(id: string) {
             errorMessage: null,
             startedAt: null,
             completedAt: null,
+            metadata: withoutResumeData,
             ...FRESH_PROVISIONING,
             ...fresh,
             updatedAt: new Date(),

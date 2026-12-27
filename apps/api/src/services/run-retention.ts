@@ -222,7 +222,7 @@ const STEPS: Array<[string, Step]> = [
     (c, now) => sql`UPDATE tasks t SET
         prompt = CASE WHEN t.kind = 'repo' THEN '' ELSE NULL END,
         result_summary = NULL, error_message = NULL, pr_review_comments = NULL, output = NULL,
-        metadata = COALESCE(t.metadata, '{}'::jsonb)
+        metadata = (COALESCE(t.metadata, '{}'::jsonb) - 'resume')
           || jsonb_build_object('retention', jsonb_build_object('prunedAt', ${now.toISOString()}::text))
       WHERE t.id IN (
         SELECT t.id FROM tasks t WHERE ${finishedRun(c)}

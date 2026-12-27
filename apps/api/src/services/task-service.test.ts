@@ -56,6 +56,10 @@ vi.mock("./task-pr-service.js", async (importOriginal) => {
 vi.mock("./task-cancellation-service.js", () => ({
   terminateTaskExecution: vi.fn().mockResolvedValue({ signalled: true, agentKilled: true }),
 }));
+vi.mock("./resume-data.js", () => ({
+  withoutResumeData: "without-resume",
+  dropQueuedMessages: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("../workers/webhook-worker.js", () => ({
   enqueueWebhookEvent: vi.fn().mockResolvedValue(undefined),
 }));

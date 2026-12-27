@@ -154,6 +154,23 @@ export const taskStateEnum = pgEnum("task_state", [
 
 // ── Runs ────────────────────────────────────────────────────────────────────
 
+/**
+ * A run's metadata, without `resume` when read: the message a person resumed
+ * the task with, which rows carry until an agent has it and which goes to
+ * nobody else. Every read of a run comes through here, so no route, event or
+ * tool returns it. `services/resume-data.ts` reads it by name.
+ */
+const runMetadata = customType<{ data: Record<string, unknown>; driverData: unknown }>({
+  dataType: () => "jsonb",
+  toDriver: (value) => JSON.stringify(value),
+  fromDriver: (value) => {
+    const all = (typeof value === "string" ? JSON.parse(value) : value) as Record<string, unknown>;
+    if (!all || !Object.hasOwn(all, "resume")) return all;
+    const { resume: _resume, ...rest } = all;
+    return rest;
+  },
+});
+
 // The one runs table, `tasks` (docs/plans/work-unification.md, phase 3):
 // every run, a repo task (`kind = 'repo'`) or a Job run (`kind =
 // 'standalone'`). Code about one kind goes through a view (db/run-views.ts):
@@ -197,7 +214,7 @@ function runColumns() {
     errorMessage: text("error_message"),
     ticketSource: text("ticket_source"),
     ticketExternalId: text("ticket_external_id"),
-    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    metadata: runMetadata("metadata"),
     retryCount: integer("retry_count").notNull().default(0),
     recoveryRequired: boolean("recovery_required").notNull().default(false),
     maxRetries: integer("max_retries").notNull().default(3),

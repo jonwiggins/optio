@@ -138,6 +138,12 @@ import { activityFlusher } from "../services/activity-flush.js";
 import { watchRunQuietWork } from "../services/run-progress.js";
 import { stallLimits } from "../services/stall-settings.js";
 import { TASK_CLAIM_KEY, withClaimLock } from "../services/claim-lock.js";
+import {
+  clearResumeData,
+  queuedStart,
+  readResumeData,
+  storeResumeData,
+} from "../services/resume-data.js";
 
 const bullmqOpts = getBullMQOptions();
 
@@ -153,19 +159,8 @@ export function startTaskWorker() {
         await attachTask(job);
         return;
       }
-      const {
-        taskId,
-        resumeSessionId,
-        resumePrompt,
-        restartFromBranch,
-        reuseWorktree,
-        reviewOverride: queuedReview,
-      } = job.data as {
+      const { taskId, reviewOverride: queuedReview } = job.data as {
         taskId: string;
-        resumeSessionId?: string;
-        resumePrompt?: string;
-        restartFromBranch?: boolean;
-        reuseWorktree?: boolean;
         reviewOverride?: {
           renderedPrompt: string;
           taskFileContent: string;
@@ -188,6 +183,7 @@ export function startTaskWorker() {
       // instance that finishes it.
       let slotHeld = false;
       let ended: RunEnd | null = null;
+      let jobData: { taskId: string } = { taskId };
       // From the start exec on, a failure is the run's (its setup in the
       // pod), not provisioning's: no provisioning retry, as when the task
       // was already `running` for it.
@@ -196,6 +192,7 @@ export function startTaskWorker() {
       try {
         // Verify task is in queued state before proceeding
         // (BullMQ may retry stale jobs from a previous failed attempt)
+        const start = await queuedStart(taskId);
         const currentTask = await taskService.getTask(taskId);
         if (!currentTask || currentTask.state !== "queued") {
           log.info({ state: currentTask?.state }, "Skipping — task is not in queued state");
@@ -217,10 +214,14 @@ export function startTaskWorker() {
           return;
         }
 
+        // From here on the row has what a resume brought, for whichever job
+        // starts the task; this one queues it again without.
+        jobData = await storeResumeData({ ...job.data, taskId }, start);
+
         // Another job for a task whose provisioning just failed: it waits too.
         const waitMs = provisioningWaitMs(currentTask);
         if (waitMs > 0) {
-          await taskQueue.add(job.name, job.data, {
+          await taskQueue.add(job.name, jobData, {
             jobId: `${taskId}-provwait-${job.id}`,
             priority: currentTask.priority ?? 100,
             delay: waitMs,
@@ -238,7 +239,7 @@ export function startTaskWorker() {
               reconcileBackoffUntil: new Date(Date.now() + BUDGET_RETRY_MS),
             })
             .where(eq(tasks.id, taskId));
-          await taskQueue.add(job.name, job.data, {
+          await taskQueue.add(job.name, jobData, {
             jobId: `${taskId}-budget-${Date.now()}`,
             delay: BUDGET_RETRY_MS,
             removeOnComplete: true,
@@ -273,7 +274,7 @@ export function startTaskWorker() {
           if (!met) {
             log.info("Dependencies not yet met, re-scheduling");
             const jitter = Math.floor(Math.random() * 5000);
-            await taskQueue.add("process-task", job.data, {
+            await taskQueue.add("process-task", jobData, {
               jobId: `${taskId}-depwait-${Date.now()}`,
               priority: currentTask.priority ?? 100,
               delay: 15000 + jitter,
@@ -286,11 +287,12 @@ export function startTaskWorker() {
         // No repo pod, no worktree, no cluster concurrency: the Optio Local
         // daemon runs the agent in the task's directory and the terminal's
         // lifecycle drives the task's state (services/local-run-service.ts).
-        // Resume jobs (CI failure / review feedback) carry the same
+        // A resume (CI failure / review feedback) brings the same
         // resumePrompt / resumeSessionId the pod path uses.
         if (currentTask.runTarget === "local") {
           const { dispatchLocalTask } = await import("../services/local-run-service.js");
-          const terminal = await dispatchLocalTask(currentTask, { resumePrompt, resumeSessionId });
+          const terminal = await dispatchLocalTask(currentTask, await readResumeData(taskId));
+          if (terminal) await clearResumeData(taskId);
           log.info(
             { terminalId: terminal?.id ?? null, terminalState: terminal?.state ?? null },
             "Task dispatched to a local host",
@@ -310,7 +312,7 @@ export function startTaskWorker() {
           if (delayMs > 0) {
             log.info({ delayMs }, "Off-peak only — holding task until off-peak window");
             await db.update(tasks).set({ updatedAt: new Date() }).where(eq(tasks.id, taskId));
-            await taskQueue.add("process-task", job.data, {
+            await taskQueue.add("process-task", jobData, {
               jobId: `${taskId}-offpeak-${Date.now()}`,
               priority: currentTask.priority ?? 100,
               delay: delayMs,
@@ -388,7 +390,7 @@ export function startTaskWorker() {
 
         if (!claimed) {
           const jitter = Math.floor(Math.random() * 5000);
-          await taskQueue.add("process-task", injectTraceContextIntoJob(job.data), {
+          await taskQueue.add("process-task", injectTraceContextIntoJob(jobData), {
             jobId: `${taskId}-delayed-${Date.now()}`,
             priority: currentTask.priority ?? 100,
             delay: 10000 + jitter,
@@ -397,11 +399,16 @@ export function startTaskWorker() {
         }
         claimedHere = true;
         log.info("Provisioning");
-        hold = await beginHold(taskRef(taskId));
+        const mine = (hold = await beginHold(taskRef(taskId)));
+        const stillStarting = async () =>
+          (await renewAttachment(mine)) &&
+          (await taskService.getTask(taskId))?.state === TaskState.PROVISIONING;
 
         // Get task details
         const task = await taskService.getTask(taskId);
         if (!task) throw new Error(`Task not found: ${taskId}`);
+        const { resumeSessionId, resumePrompt, restartFromBranch, reuseWorktree } =
+          await readResumeData(taskId);
 
         // Recovery, retry and redo may enqueue just the task ID. A review
         // must never fall through to the repo's coding or planning prompt.
@@ -847,8 +854,8 @@ export function startTaskWorker() {
         repoPodId = pod.id;
         slotHeld = true;
         log.info({ podName: pod.podName, instanceIndex: pod.instanceIndex }, "Repo pod ready");
-        if (!(await renewAttachment(hold))) {
-          log.info("The task moved on while its pod came up (a force-redo); leaving it");
+        if (!(await stillStarting())) {
+          log.info("The task moved on while its pod came up (a cancel, a force-redo); leaving it");
           return;
         }
 
@@ -866,6 +873,8 @@ export function startTaskWorker() {
               "Existing PR found — skipping agent, transitioning to pr_opened",
             );
             await taskService.updateTaskPr(taskId, existingPr.url);
+            // No agent starts: a message must not turn up with a later one.
+            await clearResumeData(taskId);
             await repoPool.updateWorktreeState(taskId, "preserved");
             await taskService.transitionTask(taskId, TaskState.RUNNING, "worktree_created");
             await taskService.transitionTask(
@@ -912,15 +921,22 @@ export function startTaskWorker() {
         if (pause) {
           const message = pauseMessage(pause);
           log.info({ stopped: pause.stopped }, "Agent work paused — not starting the agent");
-          await taskService.transitionTask(taskId, TaskState.QUEUED, "agent_work_paused", message);
-          if (pause.stopped) {
-            await taskService.transitionTask(
-              taskId,
-              TaskState.CANCELLED,
-              "agent_work_stopped",
-              message,
-            );
-          } else {
+          const starting = and(
+            eq(tasks.state, TaskState.PROVISIONING),
+            eq(tasks.attachedBy, hold.token),
+          );
+          await taskService.transitionTask(
+            taskId,
+            pause.stopped ? TaskState.CANCELLED : TaskState.QUEUED,
+            pause.stopped ? "agent_work_stopped" : "agent_work_paused",
+            message,
+            undefined,
+            undefined,
+            undefined,
+            // Not over a cancel or a new attempt that came meanwhile.
+            starting,
+          );
+          if (!pause.stopped) {
             await db
               .update(tasks)
               .set({
@@ -928,7 +944,7 @@ export function startTaskWorker() {
                 reconcileBackoffUntil: new Date(Date.now() + BUDGET_RETRY_MS),
               })
               .where(eq(tasks.id, taskId));
-            await taskQueue.add(job.name, job.data, {
+            await taskQueue.add(job.name, jobData, {
               jobId: `${taskId}-budget-${Date.now()}`,
               delay: BUDGET_RETRY_MS,
               removeOnComplete: true,
@@ -937,6 +953,10 @@ export function startTaskWorker() {
           return;
         }
 
+        if (!(await stillStarting())) {
+          log.info("The task moved on before its agent started (a cancel, a force-redo)");
+          return;
+        }
         const runStartedAt = new Date();
         log.info("Starting agent in worktree");
         startAttempted = true;
@@ -1005,7 +1025,13 @@ export function startTaskWorker() {
           // Nor is an attempt of another job's: the task may have been redone
           // and started again meanwhile, or this job never claimed it.
           const currentTask = await taskService.getTask(taskId);
-          const mine = hold ? eq(tasks.attachedBy, hold.token) : isNull(tasks.attachedBy);
+          // Nor is it put back over a cancel that comes while this decides.
+          const mine =
+            currentTask &&
+            and(
+              eq(tasks.state, currentTask.state),
+              hold ? eq(tasks.attachedBy, hold.token) : isNull(tasks.attachedBy),
+            );
           if (
             claimedHere &&
             currentTask &&
@@ -1032,7 +1058,7 @@ export function startTaskWorker() {
                   undefined,
                   mine,
                 );
-                await taskQueue.add("process-task", job.data, {
+                await taskQueue.add("process-task", jobData, {
                   jobId: `${taskId}-podwait-${Date.now()}`,
                   priority: currentTask.priority ?? 100,
                   delay: again.delayMs,
@@ -1084,7 +1110,7 @@ export function startTaskWorker() {
                 undefined,
                 mine,
               );
-              await taskQueue.add("process-task", job.data, {
+              await taskQueue.add("process-task", jobData, {
                 jobId: `${taskId}-provretry-${Date.now()}`,
                 priority: currentTask.priority ?? 100,
                 delay: retry.delayMs,

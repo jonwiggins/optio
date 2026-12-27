@@ -910,7 +910,7 @@ describe("run retention", () => {
       repoUrl: "https://github.com/o/r",
       repoBranch: "main",
       agentType: "claude-code",
-      metadata: { retention: { prunedAt: "2026-01-01T00:00:00Z" }, keep: 1 },
+      metadata: { retention: { prunedAt: "2026-01-01T00:00:00Z" }, resume: {}, keep: 1 },
     });
     const r = await run(task.id);
     expect(isPromptPruned(r)).toBe(false);
