@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
 import Fastify from "fastify";
+import { CODEX_APP_SERVER_ERROR } from "@optio/shared";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { persistentAgentInternalRoutes } from "../routes/persistent-agent-internal.js";
 import { db } from "../db/client.js";
@@ -66,7 +67,9 @@ import { storeSecret } from "./secret-service.js";
 import { upsertSettings } from "./optio-settings-service.js";
 import { runBudgetHold } from "./usage-budget-service.js";
 import { runAsPerson } from "./agent-team-person.js";
-import { createWorkflowRun } from "./workflow-service.js";
+import { createWorkflowRun, requeueUnstartedRun } from "./workflow-service.js";
+import { nextProvisioningRetry } from "./provisioning-retry.js";
+import { teamView } from "./agent-team-view.js";
 import { decideSessionApproval } from "./session-tool-approval.js";
 import * as terminals from "./local-terminal-service.js";
 
@@ -679,6 +682,140 @@ describe("when a member has finished", () => {
     expect(await asked(session.id)).toEqual([]);
     const next = await newTurn(session.id, "person");
     await planForApproval(sessionPrincipal(session, next.id), plan(member("B")));
+  });
+});
+
+describe("a member's run that waits to be provisioned again", () => {
+  /** The worker claimed the run and couldn't start it: queued again, due later. */
+  async function couldntStart(id: string) {
+    const startedAt = new Date();
+    await db.update(workRuns).set({ state: "running", startedAt }).where(eq(workRuns.id, id));
+    const { fields } = nextProvisioningRetry(await run(id), "no node had room");
+    expect(await requeueUnstartedRun(id, { startedAt }, fields)).toBeTruthy();
+  }
+  async function waitingJob() {
+    const w = await world();
+    await upsertSettings({ teamMaxMembers: 1, confirmWrites: false }, w.ws.id);
+    await controller.createControllerWork(w.p, job("Fetch"));
+    const [m] = await membersOf(w.session.id);
+    const runId = m.runId ?? m.childId;
+    await couldntStart(runId);
+    await teams.sweepTeam(m.teamId);
+    return { ...w, m, runId };
+  }
+  const reportsOf = (id: string) =>
+    db.select().from(agentTeamReports).where(eq(agentTeamReports.memberId, id));
+
+  it("keeps its place and says why it waits, without a report for each try", async () => {
+    const { p, m, runId, session } = await waitingJob();
+    expect(await row(m.id)).toMatchObject({ status: "active", endedAt: null, lastNotice: null });
+    expect(await reportsOf(m.id)).toEqual([]);
+    const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, m.teamId));
+    const [shown] = (await teamView(team, p.actor)).members;
+    expect(shown.state).toMatch(/^queued\. Couldn't start: no node had room\. Trying again at /);
+    expect(shown.blockedOn).toBeNull();
+    // It is still the one member the team may have.
+    await expect(controller.createControllerWork(p, job())).rejects.toThrow("1 of 1 members");
+
+    // Out of tries, it has failed, and its coordinator is told once.
+    await db
+      .update(workRuns)
+      .set({ state: "failed", errorMessage: "No node had room", retryCount: 9 })
+      .where(eq(workRuns.id, runId));
+    await teams.sweepTeam(m.teamId);
+    await teams.sweepTeam(m.teamId);
+    expect((await row(m.id)).status).toBe("failed");
+    expect(await reportsOf(m.id)).toHaveLength(1);
+    expect(await membersOf(session.id)).toHaveLength(1);
+  });
+
+  it.each([true, false])("ends it for good when the team is stopped (a task: %s)", async (task) => {
+    const { p, ws, m, runId } = await waitingJob();
+    let id = runId;
+    if (task) {
+      const repo = await insertRepo({ workspaceId: ws.id });
+      const made = await insertTask({ workspaceId: ws.id, repoUrl: repo.repoUrl, state: "queued" });
+      id = made.id;
+      await db
+        .update(workRuns)
+        .set(nextProvisioningRetry(await run(id), "no node had room").fields)
+        .where(eq(workRuns.id, id));
+      await db
+        .update(agentTeamMembers)
+        .set({ childKind: "repo-task", childId: id, runId: null })
+        .where(eq(agentTeamMembers.id, m.id));
+    }
+    await teams.stopTeam(m.teamId, { byPerson: true });
+    await teams.sweepTeam(m.teamId);
+    expect((await row(m.id)).status).toBe("stopped");
+    expect((await run(id)).state).toBe(task ? "cancelled" : "failed");
+    // The job that was due finds nothing to start, and no agent starts it again.
+    expect(await runBudgetHold(task ? "task" : "job", id)).toMatch(/was stopped/);
+    await expect(controls.controlControllerRun(p, id, "retry")).rejects.toMatchObject({
+      status: 409,
+    });
+    expect((await run(id)).state).toBe(task ? "cancelled" : "failed");
+  });
+
+  it("has failed at once when Optio leaves the failure to a person, tries left or not", async () => {
+    const { m, runId } = await waitingJob();
+    const failed = { state: "failed", maxRetries: 3, retryCount: 0 } as const;
+    await db
+      .update(workRuns)
+      .set({ ...failed, errorMessage: "Pod lost" })
+      .where(eq(workRuns.id, runId));
+    await teams.sweepTeam(m.teamId);
+    expect((await row(m.id)).status).toBe("active");
+    await db
+      .update(workRuns)
+      .set({ errorMessage: CODEX_APP_SERVER_ERROR })
+      .where(eq(workRuns.id, runId));
+    await teams.sweepTeam(m.teamId);
+    expect(await row(m.id)).toMatchObject({ status: "failed" });
+    expect((await reportsOf(m.id))[0].body).toContain("no longer support app-server sign-in");
+  });
+
+  it("ends it when its time runs out, and holds it when the team's money has", async () => {
+    const { m, runId } = await waitingJob();
+    await charge(m.childId, "1000");
+    // What the worker asks once the wait is over.
+    expect(await runBudgetHold("job", runId)).toMatch(/this agent team has spent/);
+    await expire(m.id);
+    await teams.sweepTeam(m.teamId);
+    await teams.sweepTeam(m.teamId);
+    expect((await row(m.id)).status).toBe("expired");
+    expect((await run(runId)).state).toBe("failed");
+  });
+
+  it("starts it now for its coordinator as the same member, and still within the limits", async () => {
+    const { p, m, runId, session } = await waitingJob();
+    await controls.controlControllerRun(p, runId, "retry");
+    expect(await run(runId)).toMatchObject({
+      state: "queued",
+      provisioningRetryAt: null,
+      provisioningRetries: 0,
+    });
+    expect(await membersOf(session.id)).toHaveLength(1);
+    await charge(m.childId, "1000");
+    expect(await runBudgetHold("job", runId)).toMatch(/this agent team has spent/);
+  });
+
+  it("counts a person's waiting run an agent starts now, but not one that was only queued", async () => {
+    const { p, ws, user, session } = await world();
+    const theirs = await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id });
+    const [waiting, queued] = [
+      await createWorkflowRun(theirs.id),
+      await createWorkflowRun(theirs.id),
+    ];
+    await couldntStart(waiting.id);
+    await controls.controlControllerRun(p, waiting.id, "retry");
+    expect((await run(waiting.id)).provisioningRetryAt).toBeNull();
+    await expect(controls.controlControllerRun(p, queued.id, "retry")).rejects.toMatchObject({
+      status: 409,
+    });
+    const open = (await membersOf(session.id)).filter((m) => !m.endedAt);
+    expect(open.map((m) => m.childId)).toEqual([waiting.id]);
+    expect(await teams.memberFor([queued.id])).toBeNull();
   });
 });
 

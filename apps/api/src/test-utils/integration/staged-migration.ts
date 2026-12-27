@@ -39,7 +39,11 @@ export interface StagedDatabase {
   drop(): Promise<void>;
 }
 
-export async function stageDatabase(untilTag: string): Promise<StagedDatabase> {
+/** `without`: tags the deployment doesn't have although it has later ones (merged after them). */
+export async function stageDatabase(
+  untilTag: string,
+  { without = [] }: { without?: string[] } = {},
+): Promise<StagedDatabase> {
   const adminUrl = process.env.OPTIO_TEST_PG_URL;
   if (!adminUrl) throw new Error("stageDatabase needs OPTIO_TEST_PG_URL (integration globalSetup)");
 
@@ -77,7 +81,7 @@ export async function stageDatabase(untilTag: string): Promise<StagedDatabase> {
   const partialUntil = (tag: string): string => {
     const at = journal.entries.findIndex((e) => e.tag === tag);
     if (at < 0) throw new Error(`No migration tagged ${tag}`);
-    return copyWith(journal.entries.slice(0, at + 1));
+    return copyWith(journal.entries.slice(0, at + 1).filter((e) => !without.includes(e.tag)));
   };
   const partial = partialUntil(untilTag);
 

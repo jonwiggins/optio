@@ -5,7 +5,13 @@
  * where it is, and named in the report.
  */
 import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
-import { PersistentAgentPodLifecycle, TaskState, type TeamChildKind } from "@optio/shared";
+import {
+  PersistentAgentPodLifecycle,
+  TaskState,
+  isCodexSignInError,
+  isDuplicateMcpNameError,
+  type TeamChildKind,
+} from "@optio/shared";
 import { db } from "../db/client.js";
 import {
   agentPods,
@@ -22,6 +28,7 @@ import {
   type agentTeamMembers,
 } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { provisioningWaitReason } from "./provisioning-retry.js";
 
 type Member = typeof agentTeamMembers.$inferSelect;
 type Run = typeof workRuns.$inferSelect;
@@ -140,7 +147,10 @@ function rowState(r: Run, followsPr: boolean): ChildState {
       if (
         r.kind === "standalone" &&
         (r.retryCount ?? 0) < (r.maxRetries ?? 0) &&
-        !r.recoveryRequired
+        !r.recoveryRequired &&
+        // It leaves these to a person (decideFailed).
+        !isDuplicateMcpNameError(r.errorMessage) &&
+        !isCodexSignInError(r.errorMessage)
       )
         return { ...base, state: "retrying" };
       return {
@@ -157,7 +167,10 @@ function rowState(r: Run, followsPr: boolean): ChildState {
       return { ...base, blockedOn: r.errorMessage || "It needs attention.", needsHelp: true };
     default: {
       const held = !base.busy && r.errorMessage ? r.errorMessage : null;
-      return held ? { ...base, blockedOn: held, needsHelp: false } : base;
+      if (held) return { ...base, blockedOn: held, needsHelp: false };
+      // Tried again by itself, so its team sees why but isn't told each time.
+      const waiting = provisioningWaitReason(r);
+      return waiting ? { ...base, state: `${base.state}. ${waiting}` } : base;
     }
   }
 }

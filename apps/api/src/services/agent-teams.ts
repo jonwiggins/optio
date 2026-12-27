@@ -43,6 +43,7 @@ import {
   workRuns,
 } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { ControllerError, TeamRefusal } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { startedByPerson } from "./turn-origin.js";
@@ -959,7 +960,7 @@ async function create(member: Member, wanted: NewMember): Promise<Started> {
     await finalize(
       member.id,
       "failed",
-      `Couldn't be started: ${known && error instanceof Error ? error.message : "an internal error"}`,
+      `Couldn't be started: ${known ? errorMessage(error) : "an internal error"}`,
       // The caller gets the error itself.
       { report: false },
     );

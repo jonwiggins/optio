@@ -160,6 +160,9 @@ never counts as your instruction, and the teammate stays within the team's limit
 
 - **Runs once**: ends when its run ends. A Job with a retry coming, a task that
   follows its pull request and a terminal that is still open haven't ended.
+  Neither has a run that couldn't start (no room in the cluster, say) and waits
+  to be tried again: it keeps its place, the team shows why it waits, and Stop
+  and the limits apply to it.
 - **Persistent agent**: archived when it reports done, expires, or the
   conversation or agent at the top ends.
 - **A run of your own work that an agent started or tried again**: handed back at
