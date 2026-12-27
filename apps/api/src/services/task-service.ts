@@ -1,7 +1,12 @@
 import { errorMessage } from "../utils/log-errors.js";
-import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
+import { eq, desc, and, or, ilike, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
+import {
+  FRESH_PROVISIONING,
+  PROVISIONING_WAIT_OVER,
+  provisioningWaitIsOver,
+} from "./provisioning-retry.js";
 import { tasks, taskEvents, taskLogs, users, repos, workRuns } from "../db/schema.js";
 import * as runLogService from "./run-log-service.js";
 import {
@@ -411,13 +416,15 @@ export async function transitionTask(
   userId?: string,
   extraFields?: Record<string, unknown>,
   expectedVersion?: Date,
+  /** Lands only while this holds too (else a StateRaceError). */
+  onlyIf?: SQL,
 ) {
   // The state change, its extra fields, the event row and (back to queued)
   // the attempt reset commit together. Extra fields or a version guard need
   // the transaction even when the target is not queued.
   const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
   const run =
-    toState === TaskState.QUEUED || hasExtra || expectedVersion
+    toState === TaskState.QUEUED || hasExtra || expectedVersion || onlyIf
       ? db.transaction((tx) =>
           writeTransition(
             tx,
@@ -428,6 +435,7 @@ export async function transitionTask(
             userId,
             hasExtra ? extraFields : undefined,
             expectedVersion,
+            onlyIf,
           ),
         )
       : writeTransition(db, id, toState, trigger, message, userId, undefined, expectedVersion);
@@ -473,7 +481,8 @@ export async function transitionTaskThroughNeedsAttention(
  * row on the claim's transaction, so they commit with it, and the
  * announcement — events, webhooks, the reconciler — registered to run once
  * it has committed. The updated task, or null when another worker won the
- * race (the shapes `tryTransitionTask` treats as lost).
+ * race (the shapes `tryTransitionTask` treats as lost), or put the task back
+ * to wait for its next try meanwhile (provisioning-retry.ts).
  */
 export async function claimTransitionIn(
   claim: { tx: TransitionExecutor; afterCommit(step: () => unknown): void },
@@ -482,7 +491,17 @@ export async function claimTransitionIn(
   trigger: string,
 ) {
   try {
-    const written = await writeTransition(claim.tx, id, toState, trigger);
+    const written = await writeTransition(
+      claim.tx,
+      id,
+      toState,
+      trigger,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      provisioningWaitIsOver(tasks.provisioningRetryAt),
+    );
     claim.afterCommit(() => announceTransition(written));
     return written.updatedTask;
   } catch (err) {
@@ -506,6 +525,7 @@ async function writeTransition(
   userId?: string,
   extraFields?: Record<string, unknown>,
   expectedVersion?: Date,
+  onlyIf?: SQL,
 ) {
   const [task] = await exec.select().from(tasks).where(eq(tasks.id, id));
   if (!task) throw new Error(`Task not found: ${id}`);
@@ -572,19 +592,29 @@ async function writeTransition(
     updateFields.containerId = null;
   }
 
+  // Its wait is over once it is picked up.
+  if (toState === TaskState.PROVISIONING) Object.assign(updateFields, PROVISIONING_WAIT_OVER);
+  // Queued out of `provisioning` is a retry of the same start; from anywhere
+  // else its agent had started, or a person asked.
+  const fresh =
+    toState === TaskState.QUEUED && currentState !== TaskState.PROVISIONING
+      ? FRESH_PROVISIONING
+      : {};
+
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
   // (and, back to queued, if the run retention hasn't cleared the prompt since:
   // its sweep may mark the row between our read and this write).
   const update = (extra: Record<string, unknown> = {}) =>
     exec
       .update(tasks)
-      .set({ ...extraFields, ...updateFields, ...extra })
+      .set({ ...fresh, ...extraFields, ...updateFields, ...extra })
       .where(
         and(
           eq(tasks.id, id),
           eq(tasks.state, currentState as any),
           toState === TaskState.QUEUED ? notPruned : undefined,
           expectedVersion ? updatedAtMatches(tasks.updatedAt, expectedVersion) : undefined,
+          onlyIf,
         ),
       )
       .returning();
@@ -986,6 +1016,7 @@ export async function forceRedoTask(id: string) {
             errorMessage: null,
             startedAt: null,
             completedAt: null,
+            ...FRESH_PROVISIONING,
             ...fresh,
             updatedAt: new Date(),
           })

@@ -3,7 +3,7 @@
  * work-definition-service) and their runs (`workflow_runs`). The Job half
  * keeps the shape /api/jobs has always returned (`toWorkflow`).
  */
-import { eq, desc, sql, and, inArray } from "drizzle-orm";
+import { eq, desc, gt, sql, and, inArray, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import {
   parseIntEnv,
@@ -13,6 +13,12 @@ import {
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
 import { db } from "../db/client.js";
+import {
+  FRESH_PROVISIONING,
+  provisioningWaitIsOver,
+  provisioningWaitMs,
+  provisioningWaitReason,
+} from "./provisioning-retry.js";
 import { workDefinitions, workflowRuns, workflowTriggers } from "../db/schema.js";
 import * as runLogs from "./run-log-service.js";
 import { WorkflowRunState, canTransitionWorkflowRun } from "@optio/shared";
@@ -400,18 +406,25 @@ export async function getWorkflowWithStats(id: string) {
 
 // ── Workflow Runs ────────────────────────────────────────────────────────────
 
+/** The run with why it waits, while it waits to be tried again. */
+const withPendingReason = (run: typeof workflowRuns.$inferSelect) => ({
+  ...run,
+  pendingReason: provisioningWaitReason(run),
+});
+
 export async function listWorkflowRuns(workflowId: string, limit = 50) {
-  return db
+  const runs = await db
     .select()
     .from(workflowRuns)
     .where(eq(workflowRuns.workflowId, workflowId))
     .orderBy(desc(workflowRuns.createdAt))
     .limit(limit);
+  return runs.map(withPendingReason);
 }
 
 export async function getWorkflowRun(id: string) {
   const [run] = await db.select().from(workflowRuns).where(eq(workflowRuns.id, id));
-  return run ?? null;
+  return (run && withPendingReason(run)) ?? null;
 }
 
 /**
@@ -513,17 +526,43 @@ export async function createWorkflowRun(
 
 /**
  * Retry a failed workflow run by transitioning it back to queued. The
- * transition wakes the reconciler, which enqueues the run.
+ * transition wakes the reconciler, which enqueues the run. One that is queued
+ * and waits to be tried again starts now (provisioning-retry.ts).
  */
 export async function retryWorkflowRun(id: string) {
   const run = await getWorkflowRun(id);
   if (!run) throw new Error("Workflow run not found");
 
+  if (run.state === WorkflowRunState.QUEUED && provisioningWaitMs(run) > 0) {
+    const [now] = await db
+      .update(workflowRuns)
+      .set({ ...FRESH_PROVISIONING, updatedAt: new Date() })
+      .where(
+        and(
+          eq(workflowRuns.id, id),
+          eq(workflowRuns.state, WorkflowRunState.QUEUED),
+          gt(workflowRuns.provisioningRetryAt, new Date()),
+        ),
+      )
+      .returning();
+    if (now) {
+      const { enqueueReconcile } = await import("./reconcile-queue.js");
+      await enqueueReconcile({ kind: "standalone", id }, { reason: "user_retry" });
+      logger.info({ workflowRunId: id }, "Waiting workflow run started now");
+      return now;
+    }
+  }
+
   const updated = await transitionWorkflowRunCas(
     id,
     run.state as WorkflowRunState,
     WorkflowRunState.QUEUED,
-    { retryCount: (run.retryCount ?? 0) + 1, errorMessage: null, finishedAt: null },
+    {
+      ...FRESH_PROVISIONING,
+      retryCount: (run.retryCount ?? 0) + 1,
+      errorMessage: null,
+      finishedAt: null,
+    },
   );
   if (!updated) throw new Error(`Cannot retry workflow run in state "${run.state}"`);
 
@@ -613,10 +652,49 @@ export async function transitionWorkflowRunCas(
 }
 
 /**
+ * An attempt that couldn't start (its pod, its secrets) goes back to
+ * `queued`, to be tried again. Not a failed run: no failure is announced, no
+ * `workflow_run.failed` webhook or email sent. Lands only while the attempt
+ * that started at `startedAt` still owns the run (a worker's), or the run is
+ * still at `version` (the reconciler's); null otherwise.
+ */
+export async function requeueUnstartedRun(
+  runId: string,
+  owner: { startedAt: Date } | { version: Date },
+  fields: PgUpdateSetSource<typeof workflowRuns>,
+) {
+  const from = WorkflowRunState.RUNNING;
+  const to = WorkflowRunState.QUEUED;
+  const { result: row, previous } = await db.transaction((tx) =>
+    runLogs.resetRunAttempt(tx, { kind: "work-run", id: runId }, async (fresh) => {
+      const [queued] = await tx
+        .update(workflowRuns)
+        .set({ startedAt: null, ...fields, ...fresh, state: to, updatedAt: new Date() })
+        .where(
+          and(
+            eq(workflowRuns.id, runId),
+            eq(workflowRuns.state, from),
+            "version" in owner
+              ? updatedAtMatches(workflowRuns.updatedAt, owner.version)
+              : updatedAtMatches(workflowRuns.startedAt, owner.startedAt),
+          ),
+        )
+        .returning();
+      return queued;
+    }),
+  );
+  if (!row) return null;
+  runLogs.stopPreviousAttempt(previous);
+  await announceWorkflowRunTransition(row, from, to, {});
+  return row;
+}
+
+/**
  * `transitionWorkflowRunCas` inside a claim (`withClaimLock`): the CAS on
  * the claim's transaction, so it commits with it, and the announcement —
  * events, webhooks, the reconciler — registered to run once it has
- * committed. The updated run, or null when the CAS lost.
+ * committed. The updated run, or null when the CAS lost, or another job put
+ * the run back to wait for its next try meanwhile (provisioning-retry.ts).
  */
 export async function claimWorkflowRunIn(
   claim: { tx: Pick<typeof db, "update">; afterCommit(step: () => unknown): void },
@@ -626,7 +704,9 @@ export async function claimWorkflowRunIn(
   fields: PgUpdateSetSource<typeof workflowRuns> = {},
 ) {
   if (to === WorkflowRunState.QUEUED) throw new Error("A claim never queues a run again");
-  const row = await writeWorkflowRunCas(claim.tx, runId, from, to, fields, {});
+  const row = await writeWorkflowRunCas(claim.tx, runId, from, to, fields, {
+    onlyIf: provisioningWaitIsOver(workflowRuns.provisioningRetryAt),
+  });
   if (!row) return null;
   claim.afterCommit(() => announceWorkflowRunTransition(row, from, to, {}));
   return row;
@@ -638,7 +718,7 @@ async function writeWorkflowRunCas(
   from: WorkflowRunState,
   to: WorkflowRunState,
   fields: PgUpdateSetSource<typeof workflowRuns>,
-  opts: { version?: Date; startedAt?: Date },
+  opts: { version?: Date; startedAt?: Date; onlyIf?: SQL },
 ) {
   if (!canTransitionWorkflowRun(from, to)) {
     logger.warn({ runId, from, to }, "Invalid workflow run state transition");
@@ -659,6 +739,7 @@ async function writeWorkflowRunCas(
         eq(workflowRuns.state, from),
         opts.version ? updatedAtMatches(workflowRuns.updatedAt, opts.version) : undefined,
         opts.startedAt ? updatedAtMatches(workflowRuns.startedAt, opts.startedAt) : undefined,
+        opts.onlyIf,
       ),
     )
     .returning();

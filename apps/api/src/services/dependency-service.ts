@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.js";
 import { taskDependencies, tasks } from "../db/schema.js";
 import { TaskState, detectCycle, type DagEdge, getOffPeakInfo, parseIntEnv } from "@optio/shared";
+import { provisioningWaitReason } from "./provisioning-retry.js";
 import * as taskService from "./task-service.js";
 import { taskQueue } from "../workers/task-worker.js";
 import { canUse } from "./ownership.js";
@@ -240,6 +241,10 @@ export async function computePendingReason(taskId: string): Promise<string | nul
       }
     }
   }
+
+  // Waiting to be started again after its pod couldn't be made
+  const provisioning = provisioningWaitReason(task);
+  if (provisioning) return provisioning;
 
   // Check off-peak hold for queued tasks
   if (task.state === "queued" && !task.ignoreOffPeak) {

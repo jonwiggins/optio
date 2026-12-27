@@ -24,7 +24,9 @@ import {
   prReviewRuns,
   persistentAgents,
   persistentAgentTurns,
+  workRuns,
 } from "../db/schema.js";
+import { nextAfterInterruption } from "./provisioning-retry.js";
 import type {
   Action,
   CommonReattach,
@@ -784,36 +786,49 @@ async function applyRequeueRun(
   const version = run.status.updatedAt;
   switch (run.kind) {
     case "repo":
-      // provisioning → queued, as the worker's own provisioning retry does;
-      // the transition wakes the reconciler, whose queued pass enqueues it.
-      return applyRepoTransition(
-        {
-          kind: "transition",
-          to: TaskState.QUEUED,
-          statusPatch: { errorMessage: message },
-          trigger: action.trigger,
-          reason: action.reason,
-        },
-        snapshot,
-      );
     case "standalone": {
-      // running → failed → queued, as the worker's provisioning retry does,
-      // without spending a retry: nothing ran. Only the first step is gated
-      // on the version; the reconciler's own failed pass may win the second
-      // (then the run is queued all the same).
-      const { transitionWorkflowRunCas } = await import("./workflow-service.js");
-      const failed = await transitionWorkflowRunCas(
-        run.ref.id,
-        WorkflowRunState.RUNNING,
-        WorkflowRunState.FAILED,
-        { errorMessage: message },
-        { version, wakeReconciler: false },
-      );
-      if (!failed) return { status: "stale", reason: "cas_failed_requeue_run" };
-      await transitionWorkflowRunCas(run.ref.id, WorkflowRunState.FAILED, WorkflowRunState.QUEUED, {
-        errorMessage: null,
-        finishedAt: null,
-      });
+      // Back to queued, as the worker's own provisioning retry does, and
+      // counted with those (provisioning-retry.ts): this is also where a run
+      // ends up whose worker couldn't write that its start had failed. The
+      // write is gated on the version, so the count read here still holds.
+      const [row] = await db
+        .select({ provisioningRetries: workRuns.provisioningRetries })
+        .from(workRuns)
+        .where(eq(workRuns.id, run.ref.id));
+      if (!row) return { status: "stale", reason: "run_gone" };
+      const cause =
+        "The start was cut short: the API instance went away, or could not record why it failed";
+      const retry = nextAfterInterruption(row, cause);
+      if (run.kind === "repo") {
+        // The transition wakes the reconciler, whose queued pass enqueues it,
+        // or a delayed pass once the wait is over.
+        return applyRepoTransition(
+          {
+            kind: "transition",
+            to: retry ? TaskState.QUEUED : TaskState.FAILED,
+            statusPatch: { ...retry?.fields, errorMessage: retry ? null : cause },
+            trigger: retry ? action.trigger : "provisioning_permanent_failure",
+            reason: retry ? action.reason : cause,
+          },
+          snapshot,
+        );
+      }
+      if (!retry) {
+        return applyStandaloneTransition(
+          {
+            kind: "transition",
+            to: WorkflowRunState.FAILED,
+            statusPatch: { errorMessage: cause, finishedAt: new Date() },
+            trigger: action.trigger,
+            reason: cause,
+          },
+          snapshot,
+        );
+      }
+      const { requeueUnstartedRun } = await import("./workflow-service.js");
+      if (!(await requeueUnstartedRun(run.ref.id, { version }, retry.fields)))
+        return { status: "stale", reason: "cas_failed_requeue_run" };
+      await scheduleBackoffReconcile(run.ref, retry.fields.reconcileBackoffUntil);
       return { status: "applied", reason: `requeue_run:${action.trigger}` };
     }
     case "pr-review": {
