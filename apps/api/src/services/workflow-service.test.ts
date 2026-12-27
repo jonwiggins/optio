@@ -454,7 +454,7 @@ describe("workflow-service", () => {
       });
 
       const result = await listWorkflowRuns("w-1");
-      expect(result).toEqual(runs);
+      expect(result).toMatchObject(runs);
     });
   });
 
@@ -468,7 +468,7 @@ describe("workflow-service", () => {
       });
 
       const result = await getWorkflowRun("wr-1");
-      expect(result).toEqual(run);
+      expect(result).toEqual({ ...run, pendingReason: null });
     });
 
     it("returns null when not found", async () => {

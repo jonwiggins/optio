@@ -5,6 +5,7 @@
  * pod which any API instance can append to, so delivery no longer needs the
  * instance that is streaming the run.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { RunStdinClosedError } from "@optio/container-runtime";
 import type { tasks } from "../db/schema.js";
 import * as podPool from "./agent-pod-pool.js";
@@ -73,7 +74,7 @@ export async function deliverTaskMessage(
     await messageService
       .markDeliveryError(
         message.messageId,
-        turnOver ? TURN_OVER_ERROR : err instanceof Error ? err.message : "delivery failed",
+        turnOver ? TURN_OVER_ERROR : errorMessage(err, "delivery failed"),
       )
       .catch(() => {});
     return false;

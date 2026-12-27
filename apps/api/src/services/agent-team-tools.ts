@@ -15,6 +15,7 @@ import {
 import { AgentTypeSchema } from "../schemas/task.js";
 import { db } from "../db/client.js";
 import { agentTeamMembers, agentTeams, connections, localHosts } from "../db/schema.js";
+import { errorMessage } from "../utils/log-errors.js";
 import { ControllerError, tenant } from "./controller-access.js";
 import { usableBy } from "./ownership.js";
 import { childStates } from "./agent-team-children.js";
@@ -303,7 +304,7 @@ export async function startTeam(p: ControllerPrincipal, plan: Plan) {
             href: (s.result as { href?: string }).href,
             expiresAt: s.member.expiresAt,
           }
-        : { error: s.error instanceof Error ? s.error.message : "Couldn't be started" }),
+        : { error: errorMessage(s.error, "Couldn't be started") }),
     })),
     note: "Reports reach this conversation by themselves. End your turn instead of waiting unless you need a result now.",
   };

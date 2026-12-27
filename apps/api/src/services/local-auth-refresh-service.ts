@@ -18,6 +18,7 @@
  * daemon is connected to (an owner task, `relay.runOnOwner`), and only the
  * outcome travels back to the instance that asked.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { randomUUID } from "node:crypto";
 import type { LocalDaemonMessage } from "@optio/shared";
 import { logger } from "../logger.js";
@@ -107,7 +108,7 @@ export async function refreshClaudeTokenFromHost(
   try {
     ran = await relay.runOnOwner(host.id, REFRESH_TASK, { trigger }, REQUEST_TIMEOUT_MS + 30_000);
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   }
   if (ran === "offline") return { ok: false, error: "That machine is offline" };
   if (ran === "timeout") return { ok: false, error: "The machine did not answer in time" };
@@ -137,7 +138,7 @@ async function refreshHere(hostId: string, trigger: "manual" | "auto"): Promise<
   try {
     result = await requestCredentials(host.id);
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   }
   if (!result.token) {
     return { ok: false, error: result.error ?? "The machine sent no token" };

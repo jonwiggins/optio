@@ -95,6 +95,7 @@ interface WorkflowRun {
   outputTokens: number | null;
   modelUsed: string | null;
   errorMessage: string | null;
+  pendingReason?: string | null;
   sessionId: string | null;
   podName: string | null;
   localTerminalId?: string | null;
@@ -547,10 +548,13 @@ function RunsTable({
                   <span className={run.state === "failed" ? "text-warning" : undefined}>
                     {RUN_LABEL[run.state] ?? run.state}
                   </span>
-                  {run.errorMessage && (
-                    <span className="text-text-muted/70" title={run.errorMessage}>
+                  {(run.errorMessage ?? run.pendingReason) && (
+                    <span
+                      className="text-text-muted/70"
+                      title={run.errorMessage ?? run.pendingReason ?? undefined}
+                    >
                       {" "}
-                      · {run.errorMessage}
+                      · {run.errorMessage ?? run.pendingReason}
                     </span>
                   )}
                 </div>

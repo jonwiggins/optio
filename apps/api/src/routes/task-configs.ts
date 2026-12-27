@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance } from "fastify";
 import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -269,7 +270,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ taskConfig });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -412,7 +413,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ taskConfig });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -582,7 +583,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -648,7 +649,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         reply.send({ trigger: triggerService.publicTrigger(updated) });
       } catch (err) {
         if (replyTriggerError(reply, err, req.body)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -750,7 +751,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(202).send({ taskId: task.id });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

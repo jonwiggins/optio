@@ -11,13 +11,16 @@ import { api } from "@/lib/api-client";
 export function useLocalHosts(opts: { pollMs?: number } = {}) {
   const [hosts, setHosts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   const refetch = useCallback(async () => {
     try {
       const res = await api.listLocalHosts();
       setHosts(res.hosts);
+      setFailed(false);
     } catch {
       // Local may be unavailable (no daemon ever paired); the picker copes.
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -40,5 +43,5 @@ export function useLocalHosts(opts: { pollMs?: number } = {}) {
     return () => clearInterval(interval);
   }, [refetch, opts.pollMs]);
 
-  return { hosts, loading, refetch, replaceHost };
+  return { hosts, loading, /** The last request failed. */ failed, refetch, replaceHost };
 }

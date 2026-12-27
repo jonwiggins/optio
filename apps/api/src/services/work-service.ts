@@ -32,6 +32,7 @@ import {
   type localHosts,
   type persistentAgents,
 } from "../db/schema.js";
+import { provisioningWaitReason } from "./provisioning-retry.js";
 import * as taskService from "./task-service.js";
 import * as workflowService from "./workflow-service.js";
 import * as definitions from "./work-definition-service.js";
@@ -539,7 +540,7 @@ function jobRunRow(r: JobRunRow, job: WorkDefinition, at: Context): WorkRow {
     then: "exits",
     status,
     statusLabel,
-    note: r.errorMessage ?? null,
+    note: r.errorMessage ?? provisioningWaitReason(r),
     prUrl: null,
     triggers: at.startedBy(null, r.triggerId),
     lastActivity: iso(r.updatedAt ?? r.createdAt),

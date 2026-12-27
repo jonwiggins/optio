@@ -8,6 +8,7 @@
  * trigger are written in one transaction, so a rejected trigger leaves
  * nothing behind.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { ORGANIZATION_REMOTE_WORKSPACE_REFUSED } from "./remote-workspace-policy.js";
 import {
   cleanWorkSettings,
@@ -663,7 +664,7 @@ export async function createWork(
         });
         return made(terminal.id);
       } catch (err) {
-        throw new WorkError(400, err instanceof Error ? err.message : String(err));
+        throw new WorkError(400, errorMessage(err));
       }
     }
 

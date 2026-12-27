@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -396,7 +397,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -526,7 +527,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ workflow });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -657,7 +658,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -719,7 +720,8 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         operationId: "retryWorkflowRun",
         summary: "Retry a workflow run",
         description:
-          "Re-queue a failed workflow run. Returns 400 if the run is not retryable, 403 if " +
+          "Re-queue a failed workflow run, or start one now that is queued and waits to be " +
+          "tried again. Returns 400 if the run is not retryable, 403 if " +
           "the Job is someone else's personal work. Requires `member` role.",
         tags: ["Workflows"],
         params: IdParamsSchema,
@@ -750,7 +752,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -794,7 +796,7 @@ export async function workflowRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ run });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

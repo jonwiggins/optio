@@ -24,12 +24,9 @@
  *   // ... app.inject(...) as usual
  */
 import Fastify from "fastify";
-import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import {
-  validatorCompiler,
-  serializerCompiler,
-  ResponseSerializationError,
-} from "fastify-type-provider-zod";
+import { installErrorHandler } from "../utils/route-errors.js";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { validatorCompiler, serializerCompiler } from "fastify-type-provider-zod";
 
 const DEFAULT_TEST_USER = {
   id: "user-1",
@@ -50,68 +47,6 @@ export interface BuildRouteTestAppOptions {
   user?: TestUser | null;
   /** Enable request logging (default: false). */
   logger?: boolean;
-}
-
-/**
- * Mirror of the production error handler in `apps/api/src/server.ts`. Keep
- * these in sync — if you change one, change the other. A centralized
- * factory is the right long-term home for this handler; for now the
- * duplication is explicit and tested.
- */
-function installErrorHandler(app: FastifyInstance): void {
-  app.setErrorHandler((error: FastifyError | Error, _req, reply: FastifyReply) => {
-    const isDev = process.env.NODE_ENV !== "production";
-
-    type FpvIssue = { path: (string | number)[] };
-    type FpvValidationEntry = {
-      instancePath?: string;
-      params?: { issue?: FpvIssue; zodError?: unknown };
-    };
-    const fpvValidation = (error as unknown as { validation?: unknown }).validation as
-      FpvValidationEntry[] | undefined;
-    const isFpvZodValidation =
-      Array.isArray(fpvValidation) && fpvValidation.length > 0 && !!fpvValidation[0]?.params?.issue;
-
-    if (isFpvZodValidation) {
-      if (isDev) {
-        return reply.status(400).send({
-          error: "Validation error",
-          details: JSON.stringify(fpvValidation),
-        });
-      }
-      const fields = fpvValidation
-        .map((v) => v.params?.issue?.path?.join(".") ?? "")
-        .filter(Boolean);
-      const details = fields.length
-        ? `Invalid fields: ${fields.join(", ")}`
-        : "Invalid request body";
-      return reply.status(400).send({ error: "Validation error", details });
-    }
-
-    if (error instanceof ResponseSerializationError) {
-      return reply.status(500).send({ error: "Internal server error" });
-    }
-
-    if (error.name === "ZodError") {
-      if (isDev) {
-        return reply.status(400).send({ error: "Validation error", details: error.message });
-      }
-      const zodError = error as unknown as { issues: Array<{ path: (string | number)[] }> };
-      const fields = zodError.issues.map((i) => i.path.join(".")).filter(Boolean);
-      const details = fields.length
-        ? `Invalid fields: ${fields.join(", ")}`
-        : "Invalid request body";
-      return reply.status(400).send({ error: "Validation error", details });
-    }
-
-    if (error.name === "InvalidTransitionError") {
-      return reply.status(409).send({ error: error.message });
-    }
-    reply.status(500).send({ error: "Internal server error" });
-    // Nothing returned on purpose: a value handed back from a sync error
-    // handler is sent again by Fastify (`reply.send(result)`).
-    return undefined;
-  });
 }
 
 export async function buildRouteTestApp(

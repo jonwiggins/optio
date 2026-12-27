@@ -12,6 +12,7 @@
  *
  * Only `node:net` / `node:tls`; every probe ends by its deadline.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import net from "node:net";
 import tls from "node:tls";
 import { parseSslConfig } from "../db/ssl.js";
@@ -199,7 +200,7 @@ export function planHostLeg(arg: string): PlannedLeg {
 }
 
 function errorText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).split("\n")[0];
+  return errorMessage(err).split("\n")[0];
 }
 
 /** `ENOENT`, `EACCES`, … of a failed file read; nothing else of the error. */
@@ -217,7 +218,7 @@ export function fileErrorCode(err: unknown): string | null {
 export function redisConfigErrorText(err: unknown): string {
   const code = fileErrorCode(err);
   if (code) return `the REDIS_CA_CERT_PATH file could not be read (${code})`;
-  const message = err instanceof Error ? err.message : "";
+  const message = errorMessage(err, "");
   if (message === "REDIS_URL is empty") return message;
   const nodes = /^REDIS_URL lists (\d+) nodes;/.exec(message);
   if (nodes) {

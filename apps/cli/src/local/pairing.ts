@@ -168,6 +168,12 @@ export async function confirmGrants(pair: Pairing, approve?: boolean) {
     process.stderr.write(
       "Shell access runs commands as you and can read files and credentials anywhere your account can, beyond the starting directory. Use a separate OS account for different trust levels.\n",
     );
+  if (pair.grants.execute)
+    process.stderr.write(
+      !pair.grants.sessionTitles
+        ? "It can list the Claude Code and Codex sessions in the starting directories, without their titles. Pass --session-titles to send titles too.\n"
+        : "It can list the Claude Code and Codex sessions in the starting directories, with their titles. Pass --no-session-titles to keep titles on this machine.\n",
+    );
   if (pair.grants.remoteDirs)
     process.stderr.write(
       "The deployment can add and remove starting directories on this machine.\n",
@@ -333,8 +339,10 @@ export async function pairServer(
     hostId,
     hostname,
     dirs: legacy?.dirs.map(({ path }) => ({ path })) ?? [],
-    grants,
+    grants: { ...grants },
   };
+  // This machine ran Optio before it could be asked about titles: leave them off.
+  if (pair.pendingImport && pair.grants.sessionTitles) delete pair.grants.sessionTitles;
   // Managed workspaces have a single pre-registered host, explicitly provisioned
   // by Optio. They never join the local store or inherit machine credentials.
   if (mode === "provisioned") {

@@ -68,6 +68,10 @@ const PR_ATTENTION: Record<string, { title: string; description: string }> = {
   },
 };
 
+/** Queued until its next try after its pod couldn't be started; Retry starts it now. */
+const waitsToRetry = (task: { state: string; provisioningRetryAt?: string | null }) =>
+  task.state === "queued" && Date.parse(task.provisioningRetryAt ?? "") > Date.now();
+
 /** Both task links and task-backed Local sessions render this workspace. */
 export function TaskWorkspace({
   id,
@@ -272,7 +276,7 @@ export function TaskWorkspace({
   const prAttention =
     task.state === "needs_attention" ? PR_ATTENTION[task.errorMessage] : undefined;
   const canCancel = ["running", "queued", "provisioning", "needs_attention"].includes(task.state);
-  const canRetry = ["failed", "cancelled"].includes(task.state);
+  const canRetry = ["failed", "cancelled"].includes(task.state) || waitsToRetry(task);
   // Backfilled ticket tasks (initial provider sweep) sit in pending until the
   // user starts them; pipeline steps stay pending until their deps complete.
   const canStart = task.state === "pending" && task.taskType !== "step";
@@ -449,7 +453,10 @@ export function TaskWorkspace({
               <Clock className="w-3.5 h-3.5 text-warning shrink-0" />
             )}
             <span
-              className={pendingReason.includes("off-peak") ? "text-info/80" : "text-warning/80"}
+              className={cn(
+                "min-w-0 [overflow-wrap:anywhere]",
+                pendingReason.includes("off-peak") ? "text-info/80" : "text-warning/80",
+              )}
             >
               {pendingReason}
             </span>

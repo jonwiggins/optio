@@ -8,6 +8,7 @@ vi.mock("./reconcile-snapshot.js", () => ({
 }));
 
 const mockDbUpdate = vi.fn();
+const mockRow = vi.fn();
 const mockTransitionTask = vi.fn();
 const mockTransitionTaskThroughNeedsAttention = vi.fn();
 const mockTaskQueueAdd = vi.fn();
@@ -37,6 +38,7 @@ function chainable(returning: unknown) {
 vi.mock("../db/client.js", () => ({
   db: {
     update: (...args: unknown[]) => mockDbUpdate(...args),
+    select: () => ({ from: () => ({ where: async () => [mockRow()] }) }),
   },
 }));
 
@@ -49,6 +51,7 @@ vi.mock("../db/schema.js", () => ({
     errorMessage: "error_message",
   },
   workflowRuns: { id: "id", updatedAt: "updated_at", state: "state" },
+  workRuns: { id: "id", provisioningRetries: "provisioning_retries" },
   prReviews: {
     id: "id",
     updatedAt: "updated_at",
@@ -90,10 +93,12 @@ vi.mock("../workers/webhook-worker.js", () => ({
 }));
 
 const mockTransitionWorkflowRunCas = vi.fn();
+const mockRequeueUnstartedRun = vi.fn();
 vi.mock("./workflow-service.js", () => ({
   getWorkflowRun: (...args: unknown[]) => mockGetWorkflowRun(...args),
   getWorkflow: (...args: unknown[]) => mockGetWorkflow(...args),
   transitionWorkflowRunCas: (...args: unknown[]) => mockTransitionWorkflowRunCas(...args),
+  requeueUnstartedRun: (...args: unknown[]) => mockRequeueUnstartedRun(...args),
 }));
 
 const mockEnqueueReconcile = vi.fn().mockResolvedValue(undefined);
@@ -1333,6 +1338,7 @@ describe("reconcile-executor — reattach and requeueRun", () => {
 
   it("requeueRun puts a provisioning task back in the queue (the worker's provisioning retry)", async () => {
     mockTransitionTask.mockResolvedValueOnce({});
+    mockRow.mockReturnValueOnce({ provisioningRetries: 0 });
     const snap = repoSnapshot();
     snap.run.status.state = TaskState.PROVISIONING;
 
@@ -1354,57 +1360,63 @@ describe("reconcile-executor — reattach and requeueRun", () => {
       "provisioning_unattached_never_started",
       undefined,
       expect.objectContaining({
-        errorMessage:
-          "The instance starting the run went away before its agent started; queued again.",
+        errorMessage: null,
         reconcileAttempts: 0,
         reconcileBackoffUntil: null,
+        // Counted, but the first in a row waits for nothing.
+        provisioningRetries: 1,
+        provisioningRetryAt: null,
       }),
       BASE_VERSION,
     );
   });
 
-  it("requeueRun takes a Job run through failed back to queued without spending a retry", async () => {
-    mockTransitionWorkflowRunCas.mockResolvedValueOnce({ id: "run-1" });
+  const requeueJobRun: Action = {
+    kind: "requeueRun",
+    runId: "run-1",
+    trigger: "start_interrupted",
+    reason: "r",
+  };
+
+  it("requeueRun of a Job run waits when it isn't the first in a row, and says nothing of a failure", async () => {
+    mockRow.mockReturnValueOnce({ provisioningRetries: 1 });
+    mockRequeueUnstartedRun.mockResolvedValueOnce({ id: "run-1" });
+
+    expect(await executeAction(requeueJobRun, standaloneSnapshot())).toMatchObject({
+      status: "applied",
+    });
+    expect(mockRequeueUnstartedRun).toHaveBeenCalledWith(
+      "run-1",
+      { version: BASE_VERSION },
+      expect.objectContaining({ provisioningRetries: 2, provisioningRetryAt: expect.any(Date) }),
+    );
+    expect(mockEnqueueReconcile).toHaveBeenCalledWith(
+      { kind: "standalone", id: "run-1" },
+      { reason: "backoff_expired", delayMs: expect.any(Number) },
+    );
+    expect(mockTransitionWorkflowRunCas).not.toHaveBeenCalled();
+  });
+
+  it("requeueRun from a stale snapshot changes nothing more", async () => {
+    mockRow.mockReturnValueOnce({ provisioningRetries: 1 });
+    mockRequeueUnstartedRun.mockResolvedValueOnce(null);
+    expect((await executeAction(requeueJobRun, standaloneSnapshot())).status).toBe("stale");
+    expect(mockEnqueueReconcile).not.toHaveBeenCalled();
+  });
+
+  it("requeueRun fails a run whose retries are spent", async () => {
+    mockRow.mockReturnValueOnce({ provisioningRetries: 5 });
     mockTransitionWorkflowRunCas.mockResolvedValueOnce({ id: "run-1" });
     const snap = standaloneSnapshot();
     snap.run.status.state = WorkflowRunState.RUNNING;
-
-    const outcome = await executeAction(
-      { kind: "requeueRun", runId: "run-1", trigger: "start_interrupted", reason: "r" },
-      snap,
-    );
-
-    expect(outcome.status).toBe("applied");
-    expect(mockTransitionWorkflowRunCas).toHaveBeenNthCalledWith(
-      1,
+    expect((await executeAction(requeueJobRun, snap)).status).toBe("applied");
+    expect(mockTransitionWorkflowRunCas).toHaveBeenCalledWith(
       "run-1",
       WorkflowRunState.RUNNING,
       WorkflowRunState.FAILED,
-      expect.objectContaining({
-        errorMessage: expect.stringContaining("before its agent started"),
-      }),
-      { version: BASE_VERSION, wakeReconciler: false },
+      expect.objectContaining({ errorMessage: expect.stringContaining("was cut short") }),
+      expect.anything(),
     );
-    expect(mockTransitionWorkflowRunCas).toHaveBeenNthCalledWith(
-      2,
-      "run-1",
-      WorkflowRunState.FAILED,
-      WorkflowRunState.QUEUED,
-      { errorMessage: null, finishedAt: null },
-    );
-    // No retryCount in either step: nothing ran.
-    for (const call of mockTransitionWorkflowRunCas.mock.calls) {
-      expect(call[3]).not.toHaveProperty("retryCount");
-    }
-  });
-
-  it("requeueRun of a Job run from a stale snapshot stops at the first step", async () => {
-    mockTransitionWorkflowRunCas.mockResolvedValueOnce(null);
-    const outcome = await executeAction(
-      { kind: "requeueRun", runId: "run-1", trigger: "start_interrupted", reason: "r" },
-      standaloneSnapshot(),
-    );
-    expect(outcome.status).toBe("stale");
-    expect(mockTransitionWorkflowRunCas).toHaveBeenCalledTimes(1);
+    expect(mockRequeueUnstartedRun).not.toHaveBeenCalled();
   });
 });

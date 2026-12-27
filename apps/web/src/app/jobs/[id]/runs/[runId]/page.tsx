@@ -51,6 +51,8 @@ interface WorkflowRun {
   outputTokens: number | null;
   modelUsed: string | null;
   errorMessage: string | null;
+  /** Why a queued run waits to be tried again, and when. */
+  pendingReason?: string | null;
   sessionId: string | null;
   podName: string | null;
   /** Local runs: the terminal on the owner's machine executing this attempt. */
@@ -195,7 +197,7 @@ export default function WorkflowRunDetailPage({
   const duration = run.startedAt
     ? formatDuration(run.startedAt, run.finishedAt ?? undefined)
     : null;
-  const canRetry = run.state === "failed";
+  const canRetry = run.state === "failed" || !!run.pendingReason;
   const canCancel = run.state === "running" || run.state === "queued";
   const hasOutput = run.output && Object.keys(run.output).length > 0;
   const hasParams = run.params && Object.keys(run.params).length > 0;
@@ -271,6 +273,18 @@ export default function WorkflowRunDetailPage({
         </>
       }
     >
+      {/* Waiting to be tried again: not a failure */}
+      {run.pendingReason && (
+        <div className="shrink-0 border-b border-warning/20 bg-warning/5 py-2.5">
+          <div className="page-column flex items-center gap-2 text-xs">
+            <Clock className="w-3.5 h-3.5 text-warning shrink-0" />
+            <span className="min-w-0 text-warning/80 [overflow-wrap:anywhere]">
+              {run.pendingReason}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* GitHub credential recovery — distinct from the Claude token banner */}
       {classifiedError?.recovery === "github-token" && (
         <div className="shrink-0 border-b border-border bg-bg-card">

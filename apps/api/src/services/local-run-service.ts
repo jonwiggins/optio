@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { ORGANIZATION_REMOTE_WORKSPACE_REFUSED } from "./remote-workspace-policy.js";
 import { localTraceabilityNote } from "./work-traceability.js";
 /**
@@ -323,7 +324,7 @@ export async function dispatchLocalWorkflowRun(
     log.info({ terminalId: terminal.id, hostId: resolved.host.id }, "local job run dispatched");
     return terminal;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorMessage(err);
     log.warn({ err }, "local job run spawn failed");
     await failLocalWorkflowRun(run, workflow, message);
     return null;
@@ -470,7 +471,7 @@ export async function dispatchLocalTask(
     log.info({ terminalId: terminal.id, hostId: resolved.host.id }, "local task dispatched");
     return terminal;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorMessage(err);
     log.warn({ err }, "local task spawn failed");
     await failLocalTask(task, message);
     return null;
@@ -505,7 +506,7 @@ async function remoteWorkspacePlace(
     const { wakeRemoteWorkspaceWork } = await import("./remote-workspace-service.js");
     return (await wakeRemoteWorkspaceWork({ ...input, ...place })) ?? place;
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorMessage(err) };
   }
 }
 

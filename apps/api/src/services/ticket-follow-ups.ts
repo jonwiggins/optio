@@ -40,6 +40,7 @@
  * integrations aren't). Anyone else's comment is left alone and taken as
  * skipped, so it is asked about once and never counts against the limit.
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { and, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import {
   TaskState,
@@ -479,7 +480,7 @@ async function resumeFromComments(
       ),
     );
     logger.info(
-      { taskId: task.id, err: err instanceof Error ? err.message : String(err) },
+      { taskId: task.id, err: errorMessage(err) },
       "[ticket-follow-ups] The work moved on before its follow-up; the comment waits",
     );
     return false;

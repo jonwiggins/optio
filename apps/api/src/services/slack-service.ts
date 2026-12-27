@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { logger } from "../logger.js";
 import { guardedFetch } from "../utils/outbound-url.js";
 import { readLimitedResponseText } from "../utils/http-response.js";
@@ -295,7 +296,7 @@ export async function handleSlackAction(
         };
       } catch (err) {
         return {
-          text: `:x: Failed to retry task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to retry task: ${errorMessage(err)}`,
         };
       }
     }
@@ -309,7 +310,7 @@ export async function handleSlackAction(
         return { text: `:no_entry_sign: Task *${task.title}* has been cancelled.` };
       } catch (err) {
         return {
-          text: `:x: Failed to cancel task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to cancel task: ${errorMessage(err)}`,
         };
       }
     }

@@ -5,13 +5,14 @@
  * task that tracks the PR before it is queued.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { parseRepoUrl, type PrFacts } from "@optio/shared";
 import { db } from "../db/client.js";
 import { prReviews, taskPrs, tasks, users } from "../db/schema.js";
 import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
 
 const fetchFacts = vi.fn<(...a: unknown[]) => Promise<PrFacts[]>>();
+const submitReview = vi.fn<(...a: unknown[]) => Promise<void>>();
 vi.mock("./git-platform/github-pr-facts.js", () => ({
   fetchGitHubPrFacts: (...a: unknown[]) => fetchFacts(...a),
 }));
@@ -22,6 +23,7 @@ vi.mock("./git-token-service.js", async (orig) => ({
       getPullRequest: async () => {
         throw new Error("offline");
       },
+      submitReview: (...a: unknown[]) => submitReview(...a),
     },
     ri: parseRepoUrl(repoUrl),
     token: "tok",
@@ -201,6 +203,25 @@ describe("pr-inbox-service", () => {
     expect(res.errors).toEqual([
       { repo: "acme/no", message: "Optio's token for this repository was rejected" },
     ]);
+  });
+
+  it("names a failed query, in the panel and in an action's answer, without its values", async () => {
+    const ws = await insertWorkspace();
+    const repoUrl = "https://github.com/acme/ok";
+    await insertRepo({ workspaceId: ws.id, repoUrl, fullName: "acme/ok" });
+    const failed = await db.execute(sql`select ${"a-value\u0000"}::text`).catch((e: Error) => e);
+    fetchFacts.mockRejectedValueOnce(failed);
+    const res = await inbox.getPrInbox({ workspaceId: ws.id, userId: null });
+    expect(res.errors).toEqual([{ repo: "acme/ok", message: "Database query failed (22021)" }]);
+
+    fetchFacts.mockResolvedValue([facts(`${repoUrl}/pull/1`)]);
+    submitReview.mockRejectedValueOnce(failed);
+    const approve = inbox.runPrQuickAction({
+      prUrl: `${repoUrl}/pull/1`,
+      action: "approve",
+      actor: { userId: null, workspaceId: ws.id, role: "admin" } as never,
+    });
+    await expect(approve).rejects.toThrow(/^Database query failed \(22021\)$/);
   });
 
   it("send to agent: a new task on the PR's branch, tracking the PR before it runs", async () => {

@@ -465,7 +465,7 @@ describe("POST /api/tasks", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 
   it("rejects missing required fields (400 from Zod body schema)", async () => {
@@ -476,7 +476,7 @@ describe("POST /api/tasks", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 
   it("rejects repoBranch with shell injection characters", async () => {
@@ -492,7 +492,7 @@ describe("POST /api/tasks", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 
   it("accepts valid repoBranch names", async () => {
@@ -774,7 +774,7 @@ describe("POST /api/tasks/reorder", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json().error).toBe("Validation error");
+    expect(res.json()).toEqual({ error: "Bad Request" });
   });
 });
 
