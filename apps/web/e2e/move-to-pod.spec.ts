@@ -115,6 +115,9 @@ test("a machine's session is moved to a pod", async ({ page, request }) => {
     await page.keyboard.press("Enter");
     const warning = page.getByRole("dialog", { name: "Delete the chat text?" });
     await expect(warning.getByText(/The original on E2E laptop isn.t touched/)).toBeVisible();
+    await expect(
+      warning.getByText(/already posted, pushed or passed to other work stays/),
+    ).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(warning).toHaveCount(0);
     await expect(open).toBeFocused();

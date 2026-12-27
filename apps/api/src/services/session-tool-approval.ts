@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { db } from "../db/client.js";
 import { sessionToolApprovals, sessionChatTurns } from "../db/schema.js";
 import { broadcastSessionChat } from "./session-turn-service.js";
+import { TEXT_DELETED, lockSessionText } from "./session-text-lock.js";
 import { WorkSpecSchema } from "../schemas/work.js";
 
 export class SessionApprovalError extends Error {}
@@ -141,10 +142,11 @@ export async function requestSessionApproval(
   tool: string,
   args: Record<string, unknown>,
 ) {
-  const [row] = await db
-    .insert(sessionToolApprovals)
-    .values({ sessionId, turnId, tool, args })
-    .returning();
+  const [row] = await db.transaction(async (tx) => {
+    // The arguments are what was said.
+    if (await lockSessionText(tx, sessionId)) throw new SessionApprovalError(TEXT_DELETED);
+    return tx.insert(sessionToolApprovals).values({ sessionId, turnId, tool, args }).returning();
+  });
   await sessionFrame(sessionId, approvalFrame(row));
   broadcastSessionChat(sessionId, { type: "status", status: "waiting_for_approval" });
   const deadline = Date.now() + 10 * 60_000;

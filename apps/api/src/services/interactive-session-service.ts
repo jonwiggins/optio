@@ -27,6 +27,7 @@ import {
 } from "@optio/shared";
 import { getOrCreateRepoPod } from "./repo-pool-service.js";
 import { logger } from "../logger.js";
+import { TEXT_DELETED, lockSessionText, textDeleted } from "./session-text-lock.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 
 export async function createSession(input: {
@@ -331,10 +332,6 @@ export async function updateSessionAgentSessionId(id: string, agentSessionId: st
     .where(eq(interactiveSessions.id, id));
 }
 
-/** Whether its owner deleted the chat text (session-text-service.ts). */
-const textDeleted = () =>
-  sql<boolean>`COALESCE(${interactiveSessions.movedFrom} ? 'textDeletedAt', false)`;
-
 /** Serialize updates from chat and every terminal pane so no discovered links are lost. */
 export async function addSessionLinks(sessionId: string, incoming: WorkLink[]) {
   if (!incoming.length) return;
@@ -455,14 +452,7 @@ export interface AppendSessionChatEventInput {
  */
 export async function appendSessionChatEvent(input: AppendSessionChatEventInput) {
   const [event] = await db.transaction(async (tx) => {
-    // Held until the row is in: whoever deletes the text either waits and
-    // sees it, or came first and is seen here.
-    const [session] = await tx
-      .select({ textDeleted: textDeleted() })
-      .from(interactiveSessions)
-      .where(eq(interactiveSessions.id, input.sessionId))
-      .for("key share");
-    if (session?.textDeleted) throw new Error("The chat text of this session was deleted");
+    if (await lockSessionText(tx, input.sessionId)) throw new Error(TEXT_DELETED);
     return tx
       .insert(sessionChatEvents)
       .values({

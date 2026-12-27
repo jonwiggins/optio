@@ -25,10 +25,17 @@ export function DeleteChatTextButton({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ledTeam, setLedTeam] = useState(false);
 
   function show(next: boolean) {
     setError(null);
     setOpen(next);
+    if (next)
+      api
+        .getAgentTeams(sessionId)
+        .then(({ teams }) => setLedTeam(teams.some((t) => t.root.id === sessionId)))
+        // Then the dialog only says that what was passed to other work stays.
+        .catch(() => {});
   }
 
   async function confirm() {
@@ -75,6 +82,13 @@ export function DeleteChatTextButton({
               conversation. Changes in the pod that were never pushed go too. The session, its cost
               and its pull requests stay in your history.
             </p>
+            <p>Text the agent already posted, pushed or passed to other work stays.</p>
+            {ledTeam && (
+              <p>
+                This session led a team of agents. The team&apos;s goals and reports are deleted.
+                Its members&apos; own work, with their prompts and transcripts, stays.
+              </p>
+            )}
             <p>
               The original on {hostName} isn&apos;t touched. If it also ran there as an Optio Local
               session, that session keeps its own history.

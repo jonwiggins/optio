@@ -395,16 +395,22 @@ every copy Optio has of what was said in it, for good (`DELETE /api/sessions/:id
 - **When.** Once the session has ended, no turn is queued or running and no copy is under
   way, checked under the session row's lock in the transaction that deletes; a 409 otherwise.
   Everything that stores text for the session takes the same lock, so a turn that was slow to
-  stop can't write after it.
+  stop can't write after it. If the session led an [agent team](agent-teams.md), every member
+  must have ended too: stop the team, or wait.
 - **What goes.** In Postgres, all at once: the stored messages (`session_chat_events`, the
   subagents' included), the approval requests with their arguments and feedback
   (`session_tool_approvals`), each turn's prompt and prompt hash (`session_chat_turns`), and
   the session's first prompt, the links found in the chat and the CLI's session id
-  (`interactive_sessions`). Then the pod. It is this session's alone and has no volume, so the
+  (`interactive_sessions`). Of every agent team it led: the request, each member's goal,
+  acceptance, result and last notice, and all reports (`agent_teams`, `agent_team_members`,
+  `agent_team_reports`); a member that is started again later adds none. Then the pod. It is this session's alone and has no volume, so the
   transcript, the CLI's own history and each turn's prompt and output go with it, and so does
   anything never pushed from it.
 - **What stays.** The session's row (title, repo, branch, times, which machine and folder it
-  came from), its usage and cost, its pull requests, and `movedFrom.textDeletedAt`.
+  came from), its usage and cost, its pull requests, and `movedFrom.textDeletedAt`. A team it
+  led still shows who was in it (names, roles, times, cost). Its members' own work is separate
+  work with its own history, so their prompts, runs and transcripts stay, including what the
+  session told them. The dialog says so when there was a team.
 - **What Optio can't delete.** The original on the machine, which is never asked; an Optio
   Local session of the same conversation, which has its own history; database backups; what
   the agent pushed, posted or passed to other work; and what the model's provider keeps.
