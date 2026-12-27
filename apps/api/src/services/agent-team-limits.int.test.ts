@@ -1062,6 +1062,91 @@ describe("a run a person cancelled", () => {
     expect((await run(runId)).state).toBe("queued");
   });
 
+  it.each(cases)("stays so when they cancel twice ($kind, made by it: $mine)", async (c) => {
+    const w = await cancelled(c.kind, c.mine);
+    expect(await w.send("cancel")).toBe(c.kind === "task" ? 409 : 400);
+    expect((await run(w.id)).stoppedByPersonAt).not.toBeNull();
+    await expect(controls.controlControllerRun(w.agentP, w.id, "retry")).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it.each(["job", "task"] as const)("is one an agent had cancelled before them (%s)", async (k) => {
+    const w = await cancelled(k, true);
+    // As it is when the agent was first.
+    await db.update(workRuns).set({ stoppedByPersonAt: null }).where(eq(workRuns.id, w.id));
+    await w.send("cancel");
+    await expect(controls.controlControllerRun(w.agentP, w.id, "retry")).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it("has its earlier mark back when another cancel fails", async () => {
+    const w = await cancelled("job", false);
+    const { stoppedByPersonAt } = await run(w.id);
+    await db
+      .update(workRuns)
+      .set({ state: "failed", errorMessage: "It broke" })
+      .where(eq(workRuns.id, w.id));
+    expect(await w.send("cancel")).toBe(400);
+    expect((await run(w.id)).stoppedByPersonAt).toEqual(stoppedByPersonAt);
+  });
+
+  it.each([true, false])("isn't let go by a retry it landed in (in the team: %s)", async (open) => {
+    const w = await cancelled("job", true);
+    if (!open) await teams.sweepTeams();
+    const m = (await teams.memberFor([w.id], { past: true }))!;
+    expect(m.endedAt === null).toBe(open);
+    const next = await newTurn(w.session.id, "person");
+    const p = sessionPrincipal(w.session, next.id);
+    let landed: Date | null = null;
+    await teams.runAgain(p, { id: w.id, kind: "run", name: "Run", goal: "" }, async () => {
+      await w.send("cancel");
+      landed = (await run(w.id)).stoppedByPersonAt;
+    });
+    expect(landed).not.toBeNull();
+    expect((await run(w.id)).stoppedByPersonAt).toEqual(landed);
+  });
+
+  it("isn't let go by the person's own retry it landed in", async () => {
+    const w = await cancelled("job", false);
+    await runAsPerson([w.id], () => w.send("cancel"));
+    expect((await run(w.id)).stoppedByPersonAt).not.toBeNull();
+  });
+
+  it.each(["standalone", "repo-blueprint"] as const)(
+    "isn't started again as a new run of what the team made (%s)",
+    async (kind) => {
+      const w = await cancelled("job", true);
+      const workId = (await run(w.id)).workId!;
+      // Which kind of definition it is makes no difference to the rule.
+      await db
+        .update(workDefinitions)
+        .set({ kind, repoUrl: "https://github.com/acme/app" })
+        .where(eq(workDefinitions.id, workId));
+      const again = (p: ControllerPrincipal) => controller.runControllerWork(p, workId);
+      const runs = () => db.select().from(workRuns).where(eq(workRuns.workId, workId));
+      await expect(again(w.agentP)).rejects.toMatchObject({ status: 409 });
+      await teams.sweepTeams();
+      await expect(again(w.agentP)).rejects.toMatchObject({ status: 409 });
+      await expect(again(w.p)).rejects.toMatchObject({ status: 409 });
+      expect(await runs()).toHaveLength(1);
+      if (kind !== "standalone") return;
+      const next = await newTurn(w.session.id, "person");
+      await again(sessionPrincipal(w.session, next.id));
+      expect(await runs()).toHaveLength(2);
+      // The latest run is what counts.
+      await again(w.p);
+    },
+  );
+
+  it("leaves a person's own Job for their agent to run", async () => {
+    const w = await cancelled("job", false);
+    const workId = (await run(w.id)).workId!;
+    await controller.runControllerWork(w.agentP, workId);
+    expect(await db.select().from(workRuns).where(eq(workRuns.workId, workId))).toHaveLength(2);
+  });
+
   it("keeps no mark when the cancel failed", async () => {
     const w = await cancelled("job", false);
     await runAsPerson([w.id], async () => {});

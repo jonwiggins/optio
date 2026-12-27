@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { agentTeamMembers, agentTeams, persistentAgents, workRuns } from "../db/schema.js";
+import { RUN_CANCELLED } from "../utils/run-cancelled.js";
 
 const about = (ids: string[]) =>
   or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids));
@@ -62,8 +63,8 @@ export async function personTookOver(ids: string[]): Promise<() => Promise<void>
  * A person's act on this has worked: their Stop is lifted, and a takeover that
  * somebody else's act at the same time made, and may still take back, stands.
  */
-async function settled(ids: string[]) {
-  await stopLifted(ids);
+async function settled(ids: string[], cancels: Map<string, Date>) {
+  await cancelsLifted(cancels);
   await db
     .update(agentTeamMembers)
     .set({
@@ -74,24 +75,53 @@ async function settled(ids: string[]) {
     .where(about(ids));
 }
 
-/** These runs were started again since a person cancelled them. */
-export const stopLifted = (ids: string[]) =>
-  db
-    .update(workRuns)
-    .set({ stoppedByPersonAt: null })
+/** When a person cancelled each of these runs, for those one did. */
+export async function cancelMarks(ids: string[]): Promise<Map<string, Date>> {
+  const rows = await db
+    .select({ id: workRuns.id, at: workRuns.stoppedByPersonAt })
+    .from(workRuns)
     .where(and(inArray(workRuns.id, ids), isNotNull(workRuns.stoppedByPersonAt)));
+  return new Map(rows.map((r) => [r.id, r.at!]));
+}
 
-/** A person cancels a run themselves: like a Stop, the last word for every agent. */
-export async function cancelAsPerson<T>(ids: string[], cancel: () => Promise<T>): Promise<T> {
-  // Said first, so no agent starts it again in between.
-  const at = new Date();
-  if (ids.length)
-    await db.update(workRuns).set({ stoppedByPersonAt: at }).where(inArray(workRuns.id, ids));
-  return cancel().catch(async (err) => {
+/** These runs were started again since those cancels. A newer one stands. */
+export async function cancelsLifted(marks: Map<string, Date>): Promise<void> {
+  for (const [id, at] of marks)
     await db
       .update(workRuns)
       .set({ stoppedByPersonAt: null })
-      .where(and(inArray(workRuns.id, ids), eq(workRuns.stoppedByPersonAt, at)));
+      .where(and(eq(workRuns.id, id), eq(workRuns.stoppedByPersonAt, at)));
+}
+
+/** A person cancels a run themselves: like a Stop, the last word for every agent. */
+export async function cancelAsPerson<T>(ids: string[], cancel: () => Promise<T>): Promise<T> {
+  if (!ids.length) return cancel();
+  // Said first, so no agent starts it again in between.
+  const at = new Date();
+  const before = await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ id: workRuns.id, at: workRuns.stoppedByPersonAt })
+      .from(workRuns)
+      .where(inArray(workRuns.id, ids))
+      .for("update");
+    await tx.update(workRuns).set({ stoppedByPersonAt: at }).where(inArray(workRuns.id, ids));
+    return rows;
+  });
+  return cancel().catch(async (err) => {
+    for (const r of before)
+      await db
+        .update(workRuns)
+        .set({ stoppedByPersonAt: r.at })
+        .where(
+          and(
+            eq(workRuns.id, r.id),
+            eq(workRuns.stoppedByPersonAt, at),
+            // Cancelled already, by an agent maybe: their word on it counts all the same.
+            // A cancelled Job run is stored as failed (`cancelWorkflowRun`).
+            sql`NOT (${workRuns.state} = 'cancelled' OR (${workRuns.state} = 'failed'
+              AND ${workRuns.errorMessage} IS NOT DISTINCT FROM ${RUN_CANCELLED}))`,
+          ),
+        );
     throw err;
   });
 }
@@ -102,6 +132,7 @@ export async function cancelAsPerson<T>(ids: string[], cancel: () => Promise<T>)
  * can't be started after all.
  */
 export async function runAsPerson<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+  const cancels = await cancelMarks(ids);
   const undo = await personTookOver(ids);
   // A stopped team of its own may start things again: a person asked for it.
   const stopped = ids.length
@@ -114,7 +145,7 @@ export async function runAsPerson<T>(ids: string[], run: () => Promise<T>): Prom
     await undo();
     throw err;
   });
-  if (ids.length) await settled(ids);
+  if (ids.length) await settled(ids, cancels);
   for (const t of stopped)
     await db
       .update(agentTeams)
@@ -151,6 +182,7 @@ export async function editAsPerson<T>(
       })
       .where(sql`${mark}::uuid = ANY(${personEdits})`);
   };
+  const cancels = await cancelMarks([id]);
   const result = await edit().catch(async (err) => {
     await unmark(false);
     throw err;
@@ -159,7 +191,7 @@ export async function editAsPerson<T>(
   if (!result) return result;
   if (approves) {
     await personTookOver([id]);
-    await settled([id]);
+    await settled([id], cancels);
     // When it wakes is a person's choice again.
     await db
       .update(persistentAgents)

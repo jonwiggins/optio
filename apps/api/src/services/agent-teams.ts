@@ -49,7 +49,13 @@ import { ControllerError, TeamRefusal } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { startedByPerson } from "./turn-origin.js";
 import { childStates, endChild, runEnded, type ChildState } from "./agent-team-children.js";
-import { editAsPerson, personTookOver, runAsPerson, stopLifted } from "./agent-team-person.js";
+import {
+  cancelMarks,
+  cancelsLifted,
+  editAsPerson,
+  personTookOver,
+  runAsPerson,
+} from "./agent-team-person.js";
 
 export type Team = typeof agentTeams.$inferSelect;
 export type Member = typeof agentTeamMembers.$inferSelect;
@@ -1088,6 +1094,8 @@ export async function runAgain<T>(
 ): Promise<T> {
   const caller = await callerOf(p);
   if (!caller) return runAsPerson([work.id], make);
+  // Looked at before it is refused, so a Cancel that lands from here on stands.
+  const cancels = await cancelMarks([work.id]);
   const forPerson = caller.kind === "session" && !caller.member;
   const m = await memberFor([work.id], { past: true });
   const mine = teamsOwn(m);
@@ -1096,7 +1104,7 @@ export async function runAgain<T>(
     if (why) throw new ControllerError(409, `${mine.name} can't be run again now: ${why}.`);
     await refuseCancelled(caller, [work.id]);
     const again = await make();
-    await stopLifted([work.id]);
+    await cancelsLifted(cancels);
     // What it said of the last try isn't this one's.
     await db
       .update(agentTeamMembers)
@@ -1130,7 +1138,7 @@ export async function runAgain<T>(
     await finalize(taken, was, m?.result ?? null, { report: false });
     throw err;
   });
-  await stopLifted([work.id]);
+  await cancelsLifted(cancels);
   return made;
 }
 
@@ -1158,14 +1166,28 @@ async function refuseStopped(caller: TeamCaller, ...ids: string[]): Promise<void
   }
 }
 
-/** The same for a run a person cancelled, whether or not it was ever in a team. */
+/**
+ * The same for a run a person cancelled, whether or not it was ever in a team,
+ * and for what a team made when that was its latest run. A person's own Job
+ * stays theirs to have run: cancelling a run of it doesn't switch it off.
+ */
 async function refuseCancelled(caller: TeamCaller, ids: string[]): Promise<void> {
+  const looked = [...ids];
+  for (const id of ids) {
+    const [latest] = await db
+      .select({ id: workRuns.id })
+      .from(workRuns)
+      .where(eq(workRuns.workId, id))
+      .orderBy(desc(workRuns.createdAt))
+      .limit(1);
+    if (latest && teamsOwn(await memberFor([id], { past: true }))) looked.push(latest.id);
+  }
   const runs = await db
     .select({ at: workRuns.stoppedByPersonAt })
     .from(workRuns)
     .where(
       and(
-        inArray(workRuns.id, ids),
+        inArray(workRuns.id, looked),
         isNotNull(workRuns.stoppedByPersonAt),
         inArray(workRuns.state, ["cancelled", "failed"]),
       ),
