@@ -45,7 +45,7 @@ export async function controlTask(
   if (action === "run-now" && task.state !== "queued")
     throw new TaskControlError("Task is not in queued state");
   if (action === "redo" || action === "run-now") {
-    const start = await queuedStart(id);
+    const start = action === "run-now" ? await queuedStart(id) : 0;
     const pending = await taskQueue.getJobs(["waiting", "delayed", "prioritized"]);
     for (const job of pending) {
       if (job.data?.taskId !== id) continue;
