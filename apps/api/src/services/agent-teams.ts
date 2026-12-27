@@ -364,6 +364,8 @@ async function sessionRequest(sessionId: string): Promise<string> {
         eq(sessionChatEvents.sessionId, sessionId),
         eq(sessionChatEvents.logType, "user_message"),
         sql`COALESCE(${sessionChatEvents.metadata}->'frame'->>'origin', 'person') = 'person'`,
+        // Copied from a machine's transcript (session-move-service.ts): who wrote it there isn't known.
+        sql`${sessionChatEvents.metadata}->>'movedFrom' IS DISTINCT FROM 'true'`,
       ),
     )
     .orderBy(desc(sessionChatEvents.timestamp), desc(sessionChatEvents.seq))

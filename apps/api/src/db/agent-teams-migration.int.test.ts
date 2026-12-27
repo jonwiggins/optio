@@ -22,8 +22,8 @@ it("upgrades a database that already has a later migration, and leaves it as a n
     const { sql: old } = staged;
     const [{ teams }] = await old`SELECT to_regclass('agent_teams') AS teams`;
     expect(teams).toBeNull();
-    const [session] = await old`INSERT INTO interactive_sessions (repo_url, branch)
-      VALUES ('', '') RETURNING id`;
+    const [session] = await old`INSERT INTO interactive_sessions (repo_url, branch, moved_from)
+      VALUES ('', '', '{"state":"ready"}') RETURNING id`;
     await old`INSERT INTO session_chat_turns (session_id, request_id, prompt_hash, state)
       VALUES (${session.id}, gen_random_uuid(), 'x', 'queued')`;
     await old`INSERT INTO optio_settings DEFAULT VALUES`;
@@ -36,6 +36,8 @@ it("upgrades a database that already has a later migration, and leaves it as a n
     // A person had typed what was queued before; what doesn't say is not a person's.
     const [turn] = await old`SELECT origin, sent_at IS NOT NULL AS sent FROM session_chat_turns`;
     expect(turn).toEqual({ origin: "person", sent: true });
+    const [moved] = await old`SELECT moved_from FROM interactive_sessions`;
+    expect(moved.moved_from).toEqual({ state: "ready" });
     const [settings] = await old`SELECT team_max_members, team_max_depth FROM optio_settings`;
     expect(settings).toEqual({ team_max_members: 10, team_max_depth: 2 });
     const [waiting] = await old`SELECT state, provisioning_retries, provisioning_error

@@ -68,6 +68,11 @@ made that you have since saved, switched on, edited or applied from a
 [manifest](config-as-code.md). Work from before Optio recorded teams counts as
 yours. An agent that is refused is told to make its own work or ask you.
 
+A session you moved from your machine to a pod is yours like any other. Agents
+acting on their own can't message, stop or resume it, and your coordinator is
+told nothing of the machine or folder it came from. Its earlier messages don't
+count as your request to a team it leads.
+
 If you and an agent change the same work at the same moment, your change stands.
 Either the agent is refused, or its change lands first and yours goes on top. Two
 people's changes don't affect each other's: one that fails leaves the work yours

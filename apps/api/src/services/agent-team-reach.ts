@@ -4,11 +4,12 @@
  * isn't a member (the person's conversation, an agent a person started) is
  * held only by the ordinary owner and workspace rules.
  */
-import { eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import {
   agentTeamMembers,
   agentTeams,
+  interactiveSessions,
   localTerminals,
   persistentAgentTurns,
   persistentAgents,
@@ -133,9 +134,22 @@ export const OUTSIDE_TEAM_MESSAGE =
 /**
  * Whether this work, run, turn, review or terminal was a team member's: what
  * it wrote is an agent's word. A run on a machine is read through its
- * terminal, which only points at it.
+ * terminal, which only points at it. So is a pod session that a member's
+ * conversation was moved to: it shows what was said on the machine.
  */
 export async function isMembersWork(id: string): Promise<boolean> {
+  const moved = await db
+    .select({ id: localTerminals.id })
+    .from(interactiveSessions)
+    .innerJoin(
+      localTerminals,
+      and(
+        sql`${localTerminals.hostId}::text = ${interactiveSessions.movedFrom}->>'hostId'`,
+        sql`${localTerminals.agentSessionId} = ${interactiveSessions.movedFrom}->>'sessionId'`,
+      ),
+    )
+    .where(eq(interactiveSessions.id, id));
+  for (const original of moved) if (await isMembersWork(original.id)) return true;
   const [[terminal], [turn], [review]] = await Promise.all([
     db
       .select({
