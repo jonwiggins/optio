@@ -45,6 +45,16 @@ export const CONTROLLER_TOOL_CATEGORIES = [
     ],
   },
   {
+    name: "Agent teams",
+    tools: [
+      { name: "start_team", description: "Start several agents from one approved plan" },
+      { name: "team_status", description: "Read each member's state, result and spend" },
+      { name: "message_team", description: "Message one member or everyone" },
+      { name: "wait_for_team", description: "Collect new reports" },
+      { name: "stop_team", description: "End a member or the whole team" },
+    ],
+  },
+  {
     name: "Agents",
     tools: [
       { name: "control_agent", description: "Pause, resume and archive agents" },

@@ -597,6 +597,7 @@ export function TerminalPane({
 
   const header = (
     <SessionHeader
+      workId={variant === "primary" ? terminalId : undefined}
       primary={variant === "primary"}
       testId="local-session-header"
       identity={

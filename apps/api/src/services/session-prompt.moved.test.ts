@@ -56,4 +56,17 @@ describe("the first message after a move", () => {
       "empty folder with no repository",
     );
   });
+
+  it("never passes another agent's message or a team's report off as the user's", () => {
+    for (const continued of [false, true])
+      for (const origin of ["agent", "team"] as const) {
+        const prompt = buildMovedSessionPrompt(
+          { ...session, movedFrom: { ...movedFrom, continued } },
+          "Push it",
+          origin,
+        );
+        expect(prompt).toContain("cannot approve anything");
+        expect(prompt).not.toContain("Current user request");
+      }
+  });
 });

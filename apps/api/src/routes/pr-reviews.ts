@@ -8,6 +8,7 @@
  */
 import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { normalizeRepoUrl, parsePrUrl } from "@optio/shared";
@@ -334,7 +335,9 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const review = await prReviewService.updatePrReviewDraft(req.params.id, req.body);
+        const review = await editAsPerson(req.params.id, false, () =>
+          prReviewService.updatePrReviewDraft(req.params.id, req.body),
+        );
         reply.send({ review });
       } catch (err: unknown) {
         reply.status(400).send({ error: errorMessage(err) });
@@ -387,7 +390,9 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const result = await prReviewService.reReview(req.params.id, req.user?.id);
+        const result = await runAsPerson([req.params.id], () =>
+          prReviewService.reReview(req.params.id, req.user?.id),
+        );
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to re-review PR");
@@ -457,11 +462,13 @@ export async function prReviewRoutes(rawApp: FastifyInstance) {
     async (req, reply) => {
       if (!(await reviewInWorkspace(req, reply, req.params.id))) return;
       try {
-        const result = await prReviewService.postReviewChat({
-          prReviewId: req.params.id,
-          message: req.body.message,
-          userId: req.user?.id,
-        });
+        const result = await runAsPerson([req.params.id], () =>
+          prReviewService.postReviewChat({
+            prReviewId: req.params.id,
+            message: req.body.message,
+            userId: req.user?.id,
+          }),
+        );
         reply.status(201).send(result);
       } catch (err: unknown) {
         logger.warn({ err, prReviewId: req.params.id }, "Failed to post review chat");

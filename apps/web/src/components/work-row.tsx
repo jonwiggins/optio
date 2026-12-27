@@ -86,6 +86,17 @@ export function WorkRowView({ row, whereLabel }: { row: WorkRow; whereLabel?: st
           max={4}
           className="relative z-10 mt-2"
         />
+        {row.startedBy && (
+          <p className="mt-1 truncate text-xs text-text-muted">
+            {row.startedBy.role ? `${row.startedBy.role}, started by ` : "Started by "}
+            <Link
+              href={row.startedBy.href}
+              className="relative z-10 hover:text-primary hover:underline"
+            >
+              {row.startedBy.name}
+            </Link>
+          </p>
+        )}
         {row.note && (
           <p className="mt-1 truncate text-xs text-text-muted" title={row.note}>
             {row.note}

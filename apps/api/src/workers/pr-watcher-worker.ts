@@ -244,6 +244,9 @@ export async function pollPrs(): Promise<void> {
     logger.warn({ err }, "Failed to run session PR watcher");
   }
 
+  // Not waited for: a platform that is down would hold up every repo's pull requests.
+  await import("../services/pr-review-submit.js").then((m) => m.settleSubmissionsAside());
+
   // --- PR Review staleness detection ---
   // When a ready review's PR gets new commits, mark stale so the UI
   // can prompt a rereview. The reconciler handles auto-rereview for

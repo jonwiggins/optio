@@ -5,8 +5,10 @@ import {
   DEFAULT_OPTIO_AGENT_MODEL,
   ALL_OPTIO_TOOL_NAMES,
   parseReviewDepth,
+  TEAM_LIMIT_DEFAULTS,
   type OptioSettings,
   type ReviewDepth,
+  type TeamLimitSettings,
   type UpdateOptioSettingsInput,
 } from "@optio/shared";
 
@@ -19,7 +21,7 @@ interface ReviewDefaults {
   reviewDepth: ReviewDepth;
 }
 
-export type WorkspaceSettings = OptioSettings & ReviewDefaults;
+export type WorkspaceSettings = OptioSettings & ReviewDefaults & TeamLimitSettings;
 
 export type UpdateWorkspaceSettingsInput = UpdateOptioSettingsInput & Partial<ReviewDefaults>;
 
@@ -59,6 +61,7 @@ export async function getSettings(workspaceId?: string | null): Promise<Workspac
     enabledTools: [],
     confirmWrites: true,
     maxTurns: 20,
+    ...TEAM_LIMIT_DEFAULTS,
     defaultReviewAgentType: null,
     defaultReviewModel: null,
     reviewDepth: "thorough",
@@ -95,6 +98,12 @@ export async function upsertSettings(
     if (input.enabledTools !== undefined) updates.enabledTools = input.enabledTools;
     if (input.confirmWrites !== undefined) updates.confirmWrites = input.confirmWrites;
     if (input.maxTurns !== undefined) updates.maxTurns = input.maxTurns;
+    if (input.teamMaxMembers !== undefined) updates.teamMaxMembers = input.teamMaxMembers;
+    if (input.teamMaxDepth !== undefined) updates.teamMaxDepth = input.teamMaxDepth;
+    if (input.teamMaxSpendUsd !== undefined)
+      updates.teamMaxSpendUsd = String(input.teamMaxSpendUsd);
+    if (input.teamDefaultExpiryHours !== undefined)
+      updates.teamDefaultExpiryHours = input.teamDefaultExpiryHours;
     if (input.defaultReviewAgentType !== undefined)
       updates.defaultReviewAgentType = input.defaultReviewAgentType;
     if (input.defaultReviewModel !== undefined)
@@ -119,6 +128,11 @@ export async function upsertSettings(
         enabledTools: input.enabledTools ?? [],
         confirmWrites: input.confirmWrites ?? true,
         maxTurns: input.maxTurns ?? 20,
+        teamMaxMembers: input.teamMaxMembers,
+        teamMaxDepth: input.teamMaxDepth,
+        teamMaxSpendUsd:
+          input.teamMaxSpendUsd === undefined ? undefined : String(input.teamMaxSpendUsd),
+        teamDefaultExpiryHours: input.teamDefaultExpiryHours,
         defaultReviewAgentType: input.defaultReviewAgentType ?? null,
         defaultReviewModel: input.defaultReviewModel ?? null,
         reviewDepth: input.reviewDepth ?? "thorough",
@@ -141,6 +155,10 @@ function mapRow(row: typeof optioSettings.$inferSelect): WorkspaceSettings {
       : row.enabledTools,
     confirmWrites: row.confirmWrites,
     maxTurns: row.maxTurns,
+    teamMaxMembers: row.teamMaxMembers,
+    teamMaxDepth: row.teamMaxDepth,
+    teamMaxSpendUsd: Number(row.teamMaxSpendUsd),
+    teamDefaultExpiryHours: row.teamDefaultExpiryHours,
     defaultReviewAgentType: row.defaultReviewAgentType ?? null,
     defaultReviewModel: row.defaultReviewModel ?? null,
     reviewDepth: parseReviewDepth(row.reviewDepth) ?? "thorough",

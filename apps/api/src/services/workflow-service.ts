@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /**
  * Jobs — `standalone` work definitions (rows in work_definitions, CRUD in
  * work-definition-service) and their runs (`workflow_runs`). The Job half
@@ -12,6 +13,7 @@ import {
   type RunTarget,
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
+import { RUN_CANCELLED } from "../utils/run-cancelled.js";
 import { db } from "../db/client.js";
 import {
   FRESH_PROVISIONING,
@@ -468,24 +470,31 @@ export async function createWorkflowRun(
   if (!workflow) throw new Error("Workflow not found");
   if (!workflow.enabled) throw new Error("Workflow is disabled");
 
-  const [run] = await db
-    .insert(workflowRuns)
-    .values({
-      ...(opts?.id ? { id: opts.id } : {}),
-      workflowId,
-      triggerId: opts?.triggerId,
-      params: opts?.params,
-      title: workflow.runTitle
-        ? renderRunTitle(workflow.runTitle, opts?.params, workflow.name)
-        : null,
-      state: WorkflowRunState.QUEUED,
-      // A run is its Job's: seen in the Job's workspace, run as its owner.
-      workspaceId: workflow.workspaceId,
-      ownerUserId: workflow.ownerUserId,
-      runTarget: workflow.runTarget,
-      maxRetries: workflow.maxRetries,
-    })
-    .returning();
+  const id = opts?.id ?? randomUUID();
+  const { admitRun } = await import("./agent-teams.js");
+  const admit = await admitRun({ id, workId: workflowId });
+  const run = await db.transaction(async (tx) => {
+    await admit?.(tx);
+    const [made] = await tx
+      .insert(workflowRuns)
+      .values({
+        id,
+        workflowId,
+        triggerId: opts?.triggerId,
+        params: opts?.params,
+        title: workflow.runTitle
+          ? renderRunTitle(workflow.runTitle, opts?.params, workflow.name)
+          : null,
+        state: WorkflowRunState.QUEUED,
+        // A run is its Job's: seen in the Job's workspace, run as its owner.
+        workspaceId: workflow.workspaceId,
+        ownerUserId: workflow.ownerUserId,
+        runTarget: workflow.runTarget,
+        maxRetries: workflow.maxRetries,
+      })
+      .returning();
+    return made;
+  });
 
   logger.info({ workflowRunId: run.id, workflowId }, "Workflow run created");
 
@@ -591,7 +600,7 @@ export async function cancelWorkflowRun(id: string) {
     run.state as WorkflowRunState,
     WorkflowRunState.FAILED,
     {
-      errorMessage: "Cancelled by user",
+      errorMessage: RUN_CANCELLED,
       finishedAt: new Date(),
       retryCount: Math.max(run.retryCount ?? 0, workflow?.maxRetries ?? 0),
     },

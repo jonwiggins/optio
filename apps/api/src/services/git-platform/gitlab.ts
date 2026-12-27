@@ -1,4 +1,10 @@
 import type { GitHubFailure } from "./github.js";
+import {
+  isPostedReview,
+  oursAmong,
+  REVIEW_POST_TIMEOUT_MS,
+  REVIEW_REQUEST_TIMEOUT_MS,
+} from "./review-post.js";
 import { guardedFetch } from "../../utils/outbound-url.js";
 import type { Branch, BrowsableRepository, PlatformLocation } from "@optio/shared";
 import { defaultBranchFirst } from "./pr-search.js";
@@ -21,6 +27,8 @@ import type {
  * headers GitLab sends with it (`Retry-After`, `RateLimit-Remaining`,
  * `RateLimit-Reset`), so a caller can wait as long as GitLab asks.
  */
+const CHANGES_REQUESTED = "**Changes Requested:**\n\n";
+
 export class GitLabApiError extends Error {
   readonly retryAfterMs: number | null;
   readonly rateLimitRemaining: number | null;
@@ -744,6 +752,7 @@ export class GitLabPlatform implements GitPlatform {
     },
   ): Promise<{ url: string }> {
     // GitLab has no atomic "submit review" — we make multiple calls
+    const signal = AbortSignal.timeout(REVIEW_POST_TIMEOUT_MS);
 
     // 1. Handle approval, of the commit that was reviewed when it is known:
     // GitLab refuses (409) when the MR has moved on since, and that refusal
@@ -753,12 +762,14 @@ export class GitLabPlatform implements GitPlatform {
         this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/approve`), {
           method: "POST",
           headers: this.headers(true),
+          signal,
           ...(review.commitId ? { body: JSON.stringify({ sha: review.commitId }) } : {}),
         });
       const movedOn = (err: unknown) => err instanceof GitLabApiError && err.status === 409;
       try {
         await approve();
       } catch (err) {
+        signal.throwIfAborted();
         if (movedOn(err)) throw err;
         // GitLab refuses an approval the user already gave, and no new
         // "approved this merge request" note is made, so a "Changes
@@ -770,9 +781,11 @@ export class GitLabPlatform implements GitPlatform {
             await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/unapprove`), {
               method: "POST",
               headers: this.headers(true),
+              signal,
             });
             await approve();
           } catch (retryErr) {
+            signal.throwIfAborted();
             if (movedOn(retryErr)) throw retryErr;
           }
         }
@@ -787,12 +800,14 @@ export class GitLabPlatform implements GitPlatform {
         await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/discussions`), {
           method: "POST",
           headers: this.headers(true),
-          body: JSON.stringify({ body: `**Changes Requested:**\n\n${review.body}` }),
+          signal,
+          body: JSON.stringify({ body: `${CHANGES_REQUESTED}${review.body}` }),
         });
       } else {
         await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/notes`), {
           method: "POST",
           headers: this.headers(true),
+          signal,
           body: JSON.stringify({ body: review.body }),
         });
       }
@@ -805,9 +820,10 @@ export class GitLabPlatform implements GitPlatform {
       try {
         const mrData = await this.fetchJson<{
           diff_refs?: { base_sha: string; start_sha: string; head_sha: string };
-        }>(this.url(ri, `/merge_requests/${prNumber}`), { headers: this.headers() });
+        }>(this.url(ri, `/merge_requests/${prNumber}`), { headers: this.headers(), signal });
         diffRefs = mrData.diff_refs ?? null;
       } catch {
+        signal.throwIfAborted();
         // Continue without diff_refs — comments will be posted as plain notes below
       }
 
@@ -829,10 +845,12 @@ export class GitLabPlatform implements GitPlatform {
             await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/discussions`), {
               method: "POST",
               headers: this.headers(true),
+              signal,
               body: JSON.stringify({ body: comment.body, position }),
             });
             continue;
           } catch {
+            signal.throwIfAborted();
             // GitLab refused the position (a line outside the diff, an
             // unchanged line it needs both line numbers for): post it as a
             // located note below rather than lose the finding.
@@ -845,21 +863,93 @@ export class GitLabPlatform implements GitPlatform {
           await this.fetchJson(this.url(ri, `/merge_requests/${prNumber}/notes`), {
             method: "POST",
             headers: this.headers(true),
+            signal,
             body: JSON.stringify({ body: `${locationPrefix}${comment.body}` }),
           });
         } catch {
+          signal.throwIfAborted();
           // Individual comment failures are non-critical
         }
       }
     }
 
     // GitLab doesn't return a review URL; construct the MR URL
-    const mrUrl = `${ri.apiBaseUrl.replace(/\/api\/v4$/, "")}/${ri.owner}/${ri.repo}/-/merge_requests/${prNumber}`;
-    return { url: mrUrl };
+    return { url: this.mrUrl(ri, prNumber) };
+  }
+
+  private mrUrl(ri: RepoIdentifier, prNumber: number): string {
+    return `${ri.apiBaseUrl.replace(/\/api\/v4$/, "")}/${ri.owner}/${ri.repo}/-/merge_requests/${prNumber}`;
+  }
+
+  async postingAccount(ri: RepoIdentifier): Promise<string | null> {
+    const me = await this.fetchJson<{ username?: string }>(`${ri.apiBaseUrl}/user`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
+    });
+    return me.username ?? null;
+  }
+
+  async findPostedReview(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: {
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      since: Date;
+      account: string | null;
+    },
+  ): Promise<{ url: string; sure: boolean } | null> {
+    const notes = await this.notesSince(ri, prNumber, sent.since);
+    const url = this.mrUrl(ri, prNumber);
+    const ours = (matching: any[]) =>
+      oursAmong(
+        matching.map((n) => ({ url, author: n.author?.username })),
+        sent.account,
+      );
+    const body = `${sent.event === "REQUEST_CHANGES" ? CHANGES_REQUESTED : ""}${sent.body}`;
+    const text = sent.body.trim()
+      ? ours(
+          notes.filter(
+            (n) =>
+              !n.system && isPostedReview({ body: n.body, at: n.created_at }, { ...sent, body }),
+          ),
+        )
+      : null;
+    // The approval goes first: without its text the rest was never posted either.
+    if (sent.event !== "APPROVE" || (sent.body.trim() && !text)) return text;
+    // GitLab dates each approval with a note of its own, which nobody can write.
+    // An approval from before isn't this one, and the text alone isn't an approval.
+    const approval = ours(
+      notes.filter(
+        (n) =>
+          n.system &&
+          /^approved this merge request/i.test(n.body ?? "") &&
+          Date.parse(n.created_at) >= +sent.since,
+      ),
+    );
+    if (approval?.sure) return approval;
+    return approval || text ? { url, sure: false } : null;
+  }
+
+  /** Every note since then. Throws rather than leave some out. */
+  private async notesSince(ri: RepoIdentifier, prNumber: number, since: Date): Promise<any[]> {
+    const signal = AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS);
+    const notes: any[] = [];
+    for (let page = 1; page <= 100; page++) {
+      const batch = await this.fetchJson<any[]>(
+        this.url(
+          ri,
+          `/merge_requests/${prNumber}/notes?order_by=created_at&sort=desc&per_page=100&page=${page}`,
+        ),
+        { headers: this.headers(), signal },
+      );
+      notes.push(...batch);
+      if (batch.length < 100 || Date.parse(batch.at(-1).created_at) < +since) return notes;
+    }
+    throw new Error("GitLab note pagination incomplete");
   }
 
   /** Whether this token's user has approved the MR (false when GitLab can't say). */
-
   private async hasApproved(ri: RepoIdentifier, prNumber: number): Promise<boolean> {
     try {
       const approvals = await this.fetchJson<any>(

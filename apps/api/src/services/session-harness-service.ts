@@ -43,6 +43,7 @@ import {
 } from "./log-redaction.js";
 import { sessionFrame, expireSessionApprovals } from "./session-tool-approval.js";
 import { logger } from "../logger.js";
+import { startedByPerson, messageFrame } from "./turn-origin.js";
 import { attributeRunCredentials, withRunCredentials } from "./run-credentials.js";
 import {
   assistantInstructions,
@@ -167,7 +168,8 @@ async function runHarnessSessionTurn(
       if (role !== "member" && role !== "admin")
         throw new Error("The session owner no longer has permission to run work in this workspace");
     }
-    if (session.assistant && session.title === "New session") {
+    const { origin } = claim.turn;
+    if (session.assistant && session.title === "New session" && startedByPerson(origin)) {
       await db
         .update(interactiveSessions)
         .set({ title: prompt.replace(/\s+/g, " ").slice(0, 60) })
@@ -189,12 +191,15 @@ async function runHarnessSessionTurn(
       session = { ...session, ...updated };
     }
     const { usageBudgetHold } = await import("./usage-budget-service.js");
+    const { sessionTeamHold } = await import("./agent-teams.js");
     const hold = await usageBudgetHold({
       workspaceId: session.workspaceId,
       ownerUserId: session.userId,
       workId: sessionId,
     });
     if (hold) throw new Error(hold);
+    const teamReason = await sessionTeamHold(sessionId, origin);
+    if (teamReason) throw new Error(teamReason);
     const runtime = session.agentRuntime!;
     if (session.movedFrom) {
       broadcastSessionChat(sessionId, { type: "status", status: "thinking", provisioning: true });
@@ -203,13 +208,14 @@ async function runHarnessSessionTurn(
     const { movedFrom } = session;
     copyId = movedFrom?.copyId;
     const fullPrompt = movedFrom
-      ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt)
+      ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt, origin)
       : buildSessionPrompt(
           session,
           await listSessionChatEvents(sessionId, { limit: 1000 }),
           prompt,
+          origin,
         );
-    await sessionFrame(sessionId, { type: "user_message", content: prompt, requestId });
+    await sessionFrame(sessionId, messageFrame(origin, prompt, { requestId }));
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",

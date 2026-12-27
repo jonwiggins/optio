@@ -35,6 +35,7 @@ import {
 import { selectedChannels } from "./motepost.js";
 import { mergeConfirmationRequired } from "./deployment-settings.js";
 import { db } from "../db/client.js";
+import { transact, type Transact } from "../db/transact.js";
 import * as definitions from "./work-definition-service.js";
 import type { WorkDefinition, WorkDefinitionValues } from "./work-definition-service.js";
 import * as triggerService from "./trigger-service.js";
@@ -334,6 +335,25 @@ async function checkAutoMerge(
   if (problem) throw new WorkError(400, problem);
 }
 
+/** The same for an edit. Merging saved on for another repo or branch is new. */
+export async function checkSavedAutoMerge(
+  spec: WorkSpec,
+  existing: Pick<WorkDefinition, "id" | "autoMerge">,
+  retargeted: boolean,
+): Promise<void> {
+  await checkAutoMerge(
+    spec,
+    retargeted
+      ? null
+      : {
+          autoMerge: existing.autoMerge,
+          ...(existing.autoMerge === true
+            ? await definitions.autoMergeConfirmationOf(existing.id)
+            : {}),
+        },
+  );
+}
+
 /**
  * The stamp a person's write adds when they accepted the dialog for merging
  * on: now, and who. Undefined otherwise, so an edit that keeps merging on
@@ -500,7 +520,14 @@ function conflict(err: unknown, kind: WorkKind, spec: WorkSpec): never {
 export async function createWork(
   spec: WorkSpec,
   actor: Actor,
-  opts: { start?: boolean } = {},
+  opts: {
+    start?: boolean;
+    /** Ids chosen beforehand, so a record of who started the work can come first (agent-teams.ts). */
+    id?: string;
+    runId?: string;
+    /** An agent chose when it wakes. */
+    selfScheduled?: boolean;
+  } = {},
 ): Promise<WorkCreated> {
   const kind = kindOfSpec(spec);
   check(spec, kind);
@@ -519,6 +546,7 @@ export async function createWork(
       try {
         const task = await taskService.submitTask(
           {
+            id: opts.id,
             title: spec.name.trim(),
             prompt: spec.what.prompt.trim(),
             repoUrl: spec.where.repoUrl!,
@@ -567,6 +595,7 @@ export async function createWork(
             kind,
             {
               ...columns,
+              ...(opts.id ? { id: opts.id } : {}),
               name: columns.name!,
               prompt: columns.prompt!,
               workspaceId: actor.workspaceId,
@@ -589,7 +618,7 @@ export async function createWork(
         conflict(err, kind, spec);
       }
       if (kind === "standalone" && !trigger && opts.start !== false) {
-        const run = await workflowService.createWorkflowRun(definition.id);
+        const run = await workflowService.createWorkflowRun(definition.id, { id: opts.runId });
         return {
           ...made(definition.id),
           run: { id: run.id, href: `/jobs/${definition.id}/runs/${run.id}` },
@@ -623,6 +652,7 @@ export async function createWork(
         : { kind: "shell" };
       try {
         const terminal = await terminalService.createTerminal({
+          id: opts.id,
           host,
           userId: actor.userId,
           workspaceId: actor.workspaceId,
@@ -641,6 +671,7 @@ export async function createWork(
     case "pod-session": {
       // Agent sessions retain the harness, prompt and environment; terminals use the repo shell.
       const session = await sessionService.createSession({
+        id: opts.id,
         repoUrl: spec.where.repoUrl || undefined,
         repoBranch: spec.where.repoBranch,
         agentRuntime: spec.who.runtime,
@@ -663,8 +694,10 @@ export async function createWork(
           const row = await paService.createPersistentAgent(
             {
               ...columns,
+              id: opts.id,
               workspaceId: actor.workspaceId,
               createdBy: actor.userId,
+              selfScheduledAt: trigger && opts.selfScheduled ? new Date() : null,
               ...owned,
             },
             tx,
@@ -779,7 +812,12 @@ async function getOwnAgent(id: string, actor: Actor) {
  * are refused. The one trigger the form edits follows the answer
  * (`saveEditedTrigger`). Row and trigger change together.
  */
-export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Promise<WorkCreated> {
+export async function updateWork(
+  id: string,
+  spec: WorkSpec,
+  actor: Actor,
+  within: Transact = transact,
+): Promise<WorkCreated> {
   const existing = await getOwnDefinition(id, actor);
   if (!existing) {
     const agent = await getOwnAgent(id, actor);
@@ -802,15 +840,7 @@ export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Prom
   const retargeted =
     (columns.repoUrl !== undefined && columns.repoUrl !== existing.repoUrl) ||
     (columns.repoBranch !== undefined && columns.repoBranch !== existing.repoBranch);
-  await checkAutoMerge(
-    spec,
-    retargeted
-      ? null
-      : {
-          autoMerge: existing.autoMerge,
-          ...(existing.autoMerge === true ? await definitions.autoMergeConfirmationOf(id) : {}),
-        },
-  );
+  await checkSavedAutoMerge(spec, existing, retargeted);
   if (kind !== "local-blueprint") {
     // Personal work is its owner's to change; the owner and secrets follow the answers.
     const planned = await planWorkUpdate(
@@ -832,7 +862,7 @@ export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Prom
 
   let madeTriggerRow: triggerService.TriggerRow | null = null;
   try {
-    await db.transaction(async (tx) => {
+    await within(async (tx) => {
       await definitions.updateDefinition(id, kind, columns, tx);
       const stamp = confirmationStamp(spec, actor);
       if (stamp) await definitions.saveAutoMergeConfirmation(id, stamp, tx);
@@ -921,11 +951,15 @@ async function updateAgentWork(
  * tasks and terminals stay). Personal work is its owner's, or an admin's,
  * to delete.
  */
-export async function deleteWork(id: string, actor: Actor): Promise<boolean> {
+export async function deleteWork(
+  id: string,
+  actor: Actor,
+  within: Transact = transact,
+): Promise<boolean> {
   const existing = await getOwnDefinition(id, actor);
   if (!existing) return false;
   await assertMayChange(existing, actor, "delete");
-  return definitions.deleteDefinition(id, existing.kind);
+  return definitions.deleteDefinition(id, existing.kind, within);
 }
 
 /** Throws 403 unless the actor may change this definition (personal work is its owner's). */

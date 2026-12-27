@@ -1,4 +1,6 @@
 import { githubRepoApiUrl } from "./github-url.js";
+import { githubGraphqlUrl } from "./github-pr-facts.js";
+import { isPostedReview, oursAmong, REVIEW_REQUEST_TIMEOUT_MS } from "./review-post.js";
 import { browseGitHubRepos } from "../github-repo-browse-service.js";
 import type { Branch, BrowsableRepository, PlatformLocation } from "@optio/shared";
 import { defaultBranchFirst, filterBranches } from "./pr-search.js";
@@ -610,8 +612,61 @@ export class GitHubPlatform implements GitPlatform {
       method: "POST",
       headers: this.headers(true),
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
     });
     return { url: data.html_url ?? "" };
+  }
+
+  /** GraphQL answers an App installation's token too, which `/user` refuses. */
+  async postingAccount(ri: RepoIdentifier): Promise<string | null> {
+    const res = await this.fetchJson<{ data?: { viewer?: { login?: string } } }>(
+      githubGraphqlUrl(ri.apiBaseUrl),
+      {
+        method: "POST",
+        headers: this.headers(true),
+        body: JSON.stringify({ query: "{ viewer { login } }" }),
+        signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
+      },
+    );
+    return res.data?.viewer?.login ?? null;
+  }
+
+  async findPostedReview(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: {
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      since: Date;
+      account: string | null;
+    },
+  ): Promise<{ url: string; sure: boolean } | null> {
+    const state = {
+      APPROVE: "APPROVED",
+      REQUEST_CHANGES: "CHANGES_REQUESTED",
+      COMMENT: "COMMENTED",
+    }[sent.event];
+    const signal = AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS);
+    const account = sent.account?.toLowerCase() ?? null;
+    const authorOf = (r: any): string | null => {
+      const login: string | undefined = r.user?.login?.toLowerCase();
+      // A name that is ours but for an App's suffix proves nothing either way.
+      if (!login || login === `${account}[bot]` || account === `${login}[bot]`) return null;
+      return login;
+    };
+    const found: { url: string; author: string | null }[] = [];
+    // Oldest first, so it is on the last page.
+    for (let page = 1; page <= 20; page++) {
+      const data = await this.fetchJson<any[]>(
+        this.url(ri, `/pulls/${prNumber}/reviews?per_page=100&page=${page}`),
+        { headers: this.headers(), signal },
+      );
+      for (const r of data)
+        if (r.state === state && isPostedReview({ body: r.body, at: r.submitted_at }, sent))
+          found.push({ url: r.html_url ?? "", author: authorOf(r) });
+      if (data.length < 100) return oursAmong(found, account);
+    }
+    throw new Error("GitHub review pagination incomplete");
   }
 
   // ── Issue reads/writes ────────────────────────────────────────────────────

@@ -9,6 +9,7 @@
 import { errorMessage } from "../../utils/log-errors.js";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
+import { editAsPerson } from "../agent-team-person.js";
 import {
   MANIFEST_APPLY_ORDER,
   isManifestKind,
@@ -271,52 +272,63 @@ async function applyOne(
   }
 
   const ident = handler.identify(row);
-  const reason = handler.replaceReason(row, desired);
-  if (reason) {
-    if (opts.dryRun) {
-      handler.stub?.(desired, ctx);
+  if (kind === "Work" && !opts.dryRun)
+    // Written down by a person, so it is theirs whichever agent made it, and as
+    // it is from the moment no agent can change it any more.
+    return editAsPerson(ident.id, true, async () =>
+      match(await handler.get(ident.table, ident.id, ctx)),
+    );
+  return match(row);
+
+  async function match(row: unknown): Promise<{ item: ConfigPlanItem; wrote: boolean }> {
+    if (!row) throw new ManifestError(`"${name}" was deleted meanwhile`);
+    const reason = handler.replaceReason(row, desired);
+    if (reason) {
+      if (opts.dryRun) {
+        handler.stub?.(desired, ctx);
+        return {
+          item: { ...base, action: "replace", resourceId: ident.id, message: reason },
+          wrote: false,
+        };
+      }
+      await handler.remove(ident.table, ident.id, ctx);
+      const created = await handler.create(desired, ctx);
+      await record(created);
       return {
-        item: { ...base, action: "replace", resourceId: ident.id, message: reason },
+        item: {
+          ...base,
+          action: "replace",
+          resourceId: handler.identify(created).id,
+          message: reason,
+        },
+        wrote: true,
+      };
+    }
+
+    const changes = await handler.diff(row, desired, ctx);
+    if (changes.length === 0) {
+      await record(row);
+      return {
+        item: { ...base, action: adopted ? "adopt" : "unchanged", resourceId: ident.id },
         wrote: false,
       };
     }
-    await handler.remove(ident.table, ident.id, ctx);
-    const created = await handler.create(desired, ctx);
-    await record(created);
-    return {
-      item: {
-        ...base,
-        action: "replace",
-        resourceId: handler.identify(created).id,
-        message: reason,
-      },
-      wrote: true,
+    // The file is what it was when the row was last written, so the row moved:
+    // someone edited it in the UI, and the file wins.
+    const reverted = !!object && object.hash === p.hash;
+    const item: ConfigPlanItem = {
+      ...base,
+      action: "update",
+      resourceId: ident.id,
+      changes,
+      ...(reverted ? { reverted } : {}),
+      ...(adopted ? { message: "adopted an existing resource with this name" } : {}),
     };
+    if (opts.dryRun) return { item, wrote: false };
+    const updated = await handler.update(row, desired, ctx);
+    await record(updated);
+    return { item, wrote: true };
   }
-
-  const changes = await handler.diff(row, desired, ctx);
-  if (changes.length === 0) {
-    await record(row);
-    return {
-      item: { ...base, action: adopted ? "adopt" : "unchanged", resourceId: ident.id },
-      wrote: false,
-    };
-  }
-  // The file is what it was when the row was last written, so the row moved:
-  // someone edited it in the UI, and the file wins.
-  const reverted = !!object && object.hash === p.hash;
-  const item: ConfigPlanItem = {
-    ...base,
-    action: "update",
-    resourceId: ident.id,
-    changes,
-    ...(reverted ? { reverted } : {}),
-    ...(adopted ? { message: "adopted an existing resource with this name" } : {}),
-  };
-  if (opts.dryRun) return { item, wrote: false };
-  const updated = await handler.update(row, desired, ctx);
-  await record(updated);
-  return { item, wrote: true };
 }
 
 /** Make the workspace match the manifests (or, `dryRun`, say what that would take). */
