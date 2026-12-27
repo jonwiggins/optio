@@ -234,6 +234,9 @@ importers:
       postgres:
         specifier: ^3.4.9
         version: 3.4.9
+      tsx:
+        specifier: ^4.23.16
+        version: 4.23.16
       tweetnacl:
         specifier: ^1.0.3
         version: 1.0.3
@@ -274,9 +277,6 @@ importers:
       openapi-typescript:
         specifier: ^7.13.0
         version: 7.13.0(typescript@5.9.3)
-      tsx:
-        specifier: ^4.23.16
-        version: 4.23.16
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

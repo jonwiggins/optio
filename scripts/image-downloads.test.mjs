@@ -36,23 +36,6 @@ const SOURCES = [...DOCKERFILES, ...SCRIPTS];
 // [file, a substring of the offending command, why it stays as it is].
 const ALLOWED = [
   [
-    "images/base.Dockerfile",
-    "curl -fsS https://cursor.com/install | bash",
-    "Cursor's agent CLI tracks its latest release, and Cursor publishes no versioned archive with checksums",
-  ],
-  [
-    "images/base.Dockerfile",
-    "npm install -g @openai/codex",
-    "the Codex CLI tracks its latest release (the build checks the flag Optio needs)",
-  ],
-  ["images/base.Dockerfile", "@google/gemini-cli", "the Gemini CLI tracks its latest release"],
-  ["Dockerfile.agent", "npm install -g @openai/codex", "the Codex CLI tracks its latest release"],
-  [
-    "Dockerfile.api",
-    "npm install -g tsx",
-    "registry packages follow the registry's current version so rebuilds get fixes (.hadolint.yaml)",
-  ],
-  [
     "images/python.Dockerfile",
     "pip3 install --no-cache-dir --break-system-packages poetry",
     "registry packages follow the registry's current version so rebuilds get fixes (.hadolint.yaml)",
