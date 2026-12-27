@@ -62,6 +62,7 @@ import {
 } from "@/components/settings/jira-provider-form";
 import { WorkspaceCreationSettings } from "@/components/settings/workspace-creation-settings";
 import { SharedGitTokenSettings } from "@/components/settings/shared-git-token-settings";
+import { OptioBoardSettings } from "@/components/settings/optio-board-settings";
 import { OnboardingSettings } from "@/components/settings/onboarding-settings";
 import { RunRetentionSettings } from "@/components/settings/run-retention-settings";
 import { DeploymentAdminsAllWorkspaces } from "@/components/settings/deployment-admins-all-workspaces";
@@ -1381,6 +1382,7 @@ function OptioAgentSettings() {
   const [systemPrompt, setSystemPrompt] = useState("");
   const [enabledTools, setEnabledTools] = useState<string[]>([...ALL_CONTROLLER_TOOL_NAMES]);
   const [confirmWrites, setConfirmWrites] = useState(true);
+  const [boardAutoPost, setBoardAutoPost] = useState<string[]>([]);
   const [maxTurns, setMaxTurns] = useState(20);
   const [teamLimits, setTeamLimits] = useState<TeamLimitSettings>(TEAM_LIMIT_DEFAULTS);
   const [loading, setLoading] = useState(true);
@@ -1404,6 +1406,7 @@ function OptioAgentSettings() {
             : [...ALL_CONTROLLER_TOOL_NAMES],
         );
         setConfirmWrites(s.confirmWrites);
+        setBoardAutoPost(s.boardAutoPost ?? []);
         setMaxTurns(s.maxTurns);
         setTeamLimits((prev) => ({
           teamMaxMembers: s.teamMaxMembers ?? prev.teamMaxMembers,
@@ -1433,6 +1436,7 @@ function OptioAgentSettings() {
         systemPrompt,
         enabledTools: toolsToSave,
         confirmWrites,
+        boardAutoPost,
         maxTurns,
         ...teamLimits,
       });
@@ -1615,6 +1619,11 @@ function OptioAgentSettings() {
         </Field>
       </div>
 
+      <OptioBoardSettings
+        confirmWrites={confirmWrites}
+        autoPost={boardAutoPost}
+        onAutoPostChange={setBoardAutoPost}
+      />
       <div data-testid="team-limits" className="pt-4 border-t border-border space-y-3">
         <div>
           <h4 className="text-xs font-medium text-text">Agent teams</h4>

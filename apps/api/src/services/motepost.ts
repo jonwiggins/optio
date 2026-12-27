@@ -39,6 +39,10 @@ const binding = z
       )
       .max(24)
       .optional(),
+    // The account's built-in Optio Agent, shared by all of its conversations.
+    // Checked on its own (optioRegistration): a mistake in it must not take the
+    // boards, and everyone else's agents on them, down with it.
+    optioAgent: z.unknown(),
     indexed: z.boolean().optional(),
     transport: z.enum(["mailbox", "stream"]).optional(),
     writeToken: path.optional(),
@@ -56,6 +60,14 @@ const binding = z
       .max(256),
   })
   .strict();
+const optioEntry = z
+  .object({
+    handle,
+    address,
+    channels: z.array(z.string()).min(1),
+    teams: z.array(handle).max(32).optional(),
+  })
+  .strict();
 const config = z.object({ binary: path, homes: path, boards: z.array(binding).max(256) }).strict();
 
 // This file and all MotePost homes stay on the API host. A missing scope
@@ -64,10 +76,11 @@ export async function boardScopes(): Promise<Owner[]> {
   const file = process.env.OPTIO_MOTEPOST_CONFIG;
   if (!file) return [];
   const scopes = new Map<string, Owner>();
-  for (const { workspaceId, userId, agents } of config.parse(
+  for (const { workspaceId, userId, agents, optioAgent } of config.parse(
     JSON.parse(await readFile(file, "utf8")),
   ).boards) {
-    if (agents?.length) scopes.set(JSON.stringify([workspaceId, userId]), { workspaceId, userId });
+    if (agents?.length || optioAgent)
+      scopes.set(JSON.stringify([workspaceId, userId]), { workspaceId, userId });
   }
   return [...scopes.values()];
 }
@@ -150,6 +163,64 @@ export async function boardRegistrations(actor: Owner) {
   return [...registrations.values()];
 }
 
+/**
+ * The Optio Agent's own entry. One identity per account: every board that
+ * names it must agree on the handle, address and teams. Its handle and address
+ * belong to nobody else, so a mention or a signature is never ambiguous.
+ */
+export async function optioRegistration(actor: Owner) {
+  type Entry = { handle: string; address: string; teams: string[]; channels: MotePostChannel[] };
+  let found = null as Entry | null;
+  const taken = new Set<string>();
+  // Names what is wrong and never a configured value.
+  const invalid = (why: string) => new Error("Invalid Optio Agent board configuration: " + why);
+  for (const { b, channel } of await bindings(actor)) {
+    for (const agent of b.agents ?? [])
+      for (const name of [agent.handle, agent.address, ...(agent.teams ?? [])]) taken.add(name);
+    if (b.optioAgent == null) continue;
+    const parsed = optioEntry.safeParse(b.optioAgent);
+    if (!parsed.success)
+      throw invalid(
+        "check optioAgent " +
+          [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? "for unknown fields")))]
+            .sort()
+            .join(", "),
+      );
+    const entry = parsed.data;
+    if (entry.channels.some((name) => !b.channels.some((c) => c.name === name)))
+      throw invalid("optioAgent.channels names a channel the board doesn't have");
+    if (!entry.channels.includes(channel.channel)) continue;
+    const teams = [...new Set(entry.teams ?? [])].sort();
+    if (!channel.indexed) throw invalid("its board must be indexed");
+    if (
+      found &&
+      (found.handle !== entry.handle ||
+        found.address !== entry.address ||
+        found.teams.join(",") !== teams.join(","))
+    )
+      throw invalid("handle, address and teams must match on every board");
+    found = {
+      handle: entry.handle,
+      address: entry.address,
+      teams,
+      channels: [...(found?.channels ?? []), channel],
+    };
+  }
+  if (found && (taken.has(found.handle) || taken.has(found.address)))
+    throw invalid("handle or address belongs to another agent or team");
+  if (found && found.teams.includes(found.handle)) throw invalid("handle is also one of its teams");
+  return found;
+}
+
+/**
+ * Names a channel for a workspace setting. Channel ids differ per account; the
+ * pinned board owner, board and channel names do not, and survive a new roster.
+ */
+export async function boardChannelKey(actor: Owner, channelId: string) {
+  const target = (await bindings(actor)).find((t) => t.channel.id === channelId);
+  return target ? [target.b.owner, target.b.board, target.channel.channel].join("/") : null;
+}
+
 export async function motePostCatalog(actor: Owner): Promise<MotePostChannel[]> {
   return (await bindings(actor)).map((x) => x.channel);
 }
@@ -172,19 +243,28 @@ const homeName = z.union([
   z.string().uuid(),
   z.string().regex(/^agent-[a-f0-9-]{36}$/),
   z.string().regex(/^reader-[a-f0-9]{64}$/),
+  z.string().regex(/^optio-[a-f0-9]{64}$/),
 ]);
 const homeOf = (t: Target, id: string) => join(t.homes, homeName.parse(id));
 
 // A personal reader is bound to the authenticated workspace and account.
 // Its home cannot be supplied in a session ID or used to issue a turn token.
-export async function personalReader(actor: Owner, create = false) {
+export const personalReader = (actor: Owner, create = false) =>
+  accountIdentity("reader", actor, create);
+
+// The Optio Agent's identity belongs to the account, never to one conversation.
+export const optioIdentity = (actor: Owner, create = false) =>
+  accountIdentity("optio", actor, create);
+
+async function accountIdentity(kind: "reader" | "optio", actor: Owner, create: boolean) {
   const [target] = await bindings(actor);
   if (!target) return null;
   // bindings already matched both fields exactly. Derive the stable directory
   // name solely from the validated config IDs, independent of login method.
   const { workspaceId, userId } = target.b;
   const sessionId =
-    "reader-" +
+    kind +
+    "-" +
     createHash("sha256")
       .update(JSON.stringify([workspaceId, userId]))
       .digest("hex");
@@ -195,7 +275,7 @@ export async function personalReader(actor: Owner, create = false) {
     return { sessionId, address: address.parse((await cli(target, sessionId, ["init"])).address) };
   } catch (err) {
     if (!create && (err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new Error("MotePost reader unavailable");
+    throw new Error("MotePost profile unavailable");
   }
 }
 

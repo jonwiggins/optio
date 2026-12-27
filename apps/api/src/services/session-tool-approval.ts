@@ -9,6 +9,9 @@ import { WorkSpecSchema } from "../schemas/work.js";
 export class SessionApprovalError extends Error {}
 /** What a card says besides the tool's arguments. No tool has an argument of this name. */
 export const APPROVAL_NOTE = "optioNote";
+/** Set on a card that is only there because the conversation has read board text. */
+export const BOARD_MARKED = "optioBoardMarked";
+const BOARD_REASON = "Asks because this conversation has read the message board.";
 
 /** Same durable conversation and bus for the page and the assistant panel. */
 export async function sessionFrame(sessionId: string, frame: Record<string, unknown>) {
@@ -30,7 +33,17 @@ export async function sessionFrame(sessionId: string, frame: Record<string, unkn
   broadcastSessionChat(sessionId, frame);
 }
 
-export function approvalFrame(row: { id: string; tool: string; args: Record<string, unknown> }) {
+type ApprovalRow = { id: string; tool: string; args: Record<string, unknown> };
+
+export function approvalFrame(row: ApprovalRow) {
+  const { [BOARD_MARKED]: marked, ...args } = row.args;
+  const frame = proposal({ ...row, args });
+  if (!marked) return frame;
+  // First among the lines, which every client shows; the web draws a team plan without them.
+  return { ...frame, reason: BOARD_REASON, items: [BOARD_REASON, ...frame.items] };
+}
+
+function proposal(row: ApprovalRow) {
   if (row.tool === "motepost_post")
     return {
       type: "action_proposal",
@@ -52,6 +65,10 @@ export function approvalFrame(row: { id: string; tool: string; args: Record<stri
         "Group " + String(row.args.group),
         "Signed by " + String(row.args.agent),
         ...(row.args.replyTo ? ["Reply to " + String(row.args.replyTo)] : []),
+        ...(row.args.notifies ? ["Asks " + String(row.args.notifies) + " to start work"] : []),
+        ...(row.args.othersNotified
+          ? ["Also wakes agents that aren't yours: " + String(row.args.othersNotified)]
+          : []),
         String(row.args.text),
       ],
     };

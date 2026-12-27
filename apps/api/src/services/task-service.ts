@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { newWorkId } from "../db/work-id.js";
 import { errorMessage } from "../utils/log-errors.js";
 import { eq, desc, and, or, ilike, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
@@ -82,7 +82,7 @@ export async function createTask(
   // No branch given = the repo's default branch, not "main" (#643).
   const repoBranch =
     input.repoBranch?.trim() || (await repoDefaultBranch(input.repoUrl, input.workspaceId));
-  const id = input.id ?? randomUUID();
+  const id = input.id ?? newWorkId();
   const { admitRun } = await import("./agent-teams.js");
   const admit = await admitRun({ id, workId: input.workId });
   const task = await db.transaction(async (tx) => {

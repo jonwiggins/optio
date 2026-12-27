@@ -263,6 +263,8 @@ export async function attachHarnessChat(
                 "Wait for queued messages and the current request to finish before clearing the conversation",
               );
             await tx.delete(sessionChatEvents).where(eq(sessionChatEvents.sessionId, sessionId));
+            // It still counts as having read the board: its pod and files stay
+            // (board-exposure.ts).
           });
           broadcastSessionChat(sessionId, {
             type: "history",

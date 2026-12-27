@@ -1,3 +1,4 @@
+import { newWorkId } from "../db/work-id.js";
 import { errorMessage } from "../utils/log-errors.js";
 import { ORGANIZATION_REMOTE_WORKSPACE_REFUSED } from "./remote-workspace-policy.js";
 import { localTraceabilityNote } from "./work-traceability.js";
@@ -25,7 +26,6 @@ import { localTraceabilityNote } from "./work-traceability.js";
  * resync, retries, and user actions all race with each other.
  */
 import { modelProviderIdFrom } from "@optio/shared";
-import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   TASK_BRANCH_PREFIX,
@@ -276,7 +276,7 @@ export async function dispatchLocalWorkflowRun(
     return null;
   }
 
-  const terminalId = randomUUID();
+  const terminalId = newWorkId();
   const claimed = await db
     .update(workflowRuns)
     .set({ localTerminalId: terminalId, updatedAt: new Date() })
@@ -411,7 +411,7 @@ export async function dispatchLocalTask(
     return null;
   }
 
-  const terminalId = randomUUID();
+  const terminalId = newWorkId();
   const claimed = await db
     .update(tasks)
     .set({ localTerminalId: terminalId, updatedAt: new Date() })

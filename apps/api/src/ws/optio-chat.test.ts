@@ -40,6 +40,8 @@ describe("Ask Optio session view", () => {
           owner: "11111111-1111-4111-8111-111111111111",
           workspace: "22222222-2222-4222-8222-222222222222",
         },
+        // The owner's own conversation: board posts can be approved in the panel.
+        true,
       );
     } finally {
       await client.close();

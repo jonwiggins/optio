@@ -9,6 +9,7 @@
  *
  * See docs/optio-local.md, "Move a session to a pod".
  */
+import { newWorkId } from "../db/work-id.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import {
@@ -399,7 +400,7 @@ export async function moveSession(
       : (repo.defaultBranch ?? "main")
     : undefined;
 
-  const id = randomUUID();
+  const id = newWorkId();
   // Held before the row exists, so the recovery sweep never takes it for an orphan.
   await acquireLease(leaseKey(movedFrom.copyId), LEASE_TTL_MS);
   try {

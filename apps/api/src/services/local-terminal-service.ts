@@ -1,3 +1,4 @@
+import { newWorkId } from "../db/work-id.js";
 import { writeTerminalContent } from "./local-terminal-content.js";
 import { storeSubagent } from "./local-subagent-service.js";
 import { runBudgetHold, usageBudgetHold } from "./usage-budget-service.js";
@@ -326,7 +327,7 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
   }
   // "New branch that becomes a PR": the id is fixed up front so the branch
   // name in the instructions matches the row.
-  const id = input.id ?? randomUUID();
+  const id = input.id ?? newWorkId();
   if (spec.kind === "agent" && spec.baseBranch && !spec.resumeSessionId) {
     spec = {
       ...spec,
@@ -1130,7 +1131,7 @@ export async function resumeTerminal(
   }
   const host = await getHost(row.hostId);
   if (!host) throw new Error("Host not found");
-  const id = randomUUID();
+  const id = newWorkId();
   // A claim without an explicit choice inherits the latest mode at reservation.
   const permissionMode = claim || spec.claimSession ? claim?.permissionMode : spec.permissionMode;
   const terminal = await createTerminal({

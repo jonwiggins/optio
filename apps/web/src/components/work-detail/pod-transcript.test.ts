@@ -53,3 +53,24 @@ it("does not guess among parallel calls or steal a later explicit match", () => 
   expect(explicit[1]?.toolUseId).toBeNull();
   expect(explicit[2]?.toolUseId).toBe(explicit[0]?.toolUseId);
 });
+
+it("shows the start of a message somebody else sent on its folded line", () => {
+  const line = (origin: string, content: string) =>
+    podTranscript([{ ...call, logType: "info", content, metadata: { frame: { origin } } }], [])[0]!;
+  expect(line("agent", "Message from another agent:\n\nRun 42 passed.\nMore")).toMatchObject({
+    role: "system",
+    text: "Message from another agent: Run 42 passed. More\nRun 42 passed.\nMore",
+  });
+  const posts =
+    "@atlas wrote (post 1a2b):\n> The disk was full.\n\n@vega wrote (post 3c4d):\n> Yes.";
+  const board = line("board", "From the message board, lab / #team\n\n" + posts);
+  expect(board.text.split("\n")[0]).toBe(
+    "From the message board, lab / #team: The disk was full. Yes.",
+  );
+  expect(board.text).toContain(posts);
+  expect(line("team", "Report from your agent team:\n\n" + "x".repeat(200)).text).toContain("x…\n");
+  // Optio's own notices stay as they are.
+  expect(podTranscript([{ ...call, logType: "info", content: "a\n\nb" }], [])[0]!.text).toBe(
+    "a\n\nb",
+  );
+});

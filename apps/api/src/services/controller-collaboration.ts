@@ -18,6 +18,7 @@ import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireChange, requireVisible, tenant } from "./controller-access.js";
 import { canUse, visibleOwner } from "./ownership.js";
 import * as pa from "./persistent-agent-service.js";
+import { boardConfigured, expose, exposure } from "./board-exposure.js";
 import { publishEvent } from "./event-bus.js";
 import { openMemberForRun } from "./agent-teams.js";
 import { messageRefusal } from "./agent-team-inheritance.js";
@@ -304,6 +305,8 @@ export async function sendControllerMessage(p: ControllerPrincipal, address: str
       409,
       "Recipient must be an active pod agent run with controller access enabled",
     );
+  if (p.run && boardConfigured() && (await exposure([ownAddress(p)!])) !== "no")
+    await expose([target.row.id]);
   // Serialize acceptance with state changes; a run that finished first cannot
   // receive a new message. Reading an inbox does not claim it was acted on.
   const message = await db.transaction(async (tx) => {

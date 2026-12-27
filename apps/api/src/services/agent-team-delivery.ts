@@ -23,6 +23,7 @@ import {
   workRuns,
 } from "../db/schema.js";
 import { logger } from "../logger.js";
+import { boardConfigured, expose, exposure } from "./board-exposure.js";
 import { enqueueSessionMessage } from "./session-turn-service.js";
 
 type Report = typeof agentTeamReports.$inferSelect;
@@ -105,9 +106,12 @@ function renderReports(items: { report: Report; member: Member }[]): string {
   ].join("\n");
 }
 
-async function send(t: Target, batchId: string, text: string) {
+async function send(t: Target, batchId: string, text: string, members: Member[]) {
+  // A member that read board text may be repeating it (board-exposure.ts).
+  const fromBoard =
+    boardConfigured() && (await exposure([...new Set(members.map((m) => m.id))])) !== "no";
   if (t.kind === "session") {
-    await enqueueSessionMessage(t.id, batchId, text, { origin: "team" });
+    await enqueueSessionMessage(t.id, batchId, text, { origin: "team", fromBoard });
   } else if (t.kind === "agent") {
     const { wakeAgent } = await import("./persistent-agent-service.js");
     await wakeAgent({
@@ -117,8 +121,10 @@ async function send(t: Target, batchId: string, text: string) {
       senderType: "agent",
       senderName: "Agent team",
       body: text,
+      fromBoard,
     });
   } else {
+    if (fromBoard) await expose([t.id]);
     await db
       .insert(taskMessages)
       .values({
@@ -161,7 +167,12 @@ export async function deliverReports(teamId: string): Promise<void> {
     if (!batch) continue;
     if (ready === "never") continue;
     try {
-      await send(to, batch.id, renderReports(batch.items));
+      await send(
+        to,
+        batch.id,
+        renderReports(batch.items),
+        batch.items.map((i) => i.member),
+      );
       await delivered(batch.id);
     } catch (err) {
       // Claimed but not marked: the next sweep sends the same batch again.

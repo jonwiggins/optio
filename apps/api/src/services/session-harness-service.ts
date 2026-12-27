@@ -57,6 +57,7 @@ import {
   settledMove,
 } from "./session-move-service.js";
 import { TRANSCRIPT_LOST } from "../utils/session-transcript.js";
+import { assistantBoard, boardTurnShown } from "./optio-board.js";
 
 export async function ensureOptioSession(userId: string | null, workspaceId: string | null) {
   const where = and(
@@ -207,6 +208,9 @@ async function runHarnessSessionTurn(
     }
     const { movedFrom } = session;
     copyId = movedFrom?.copyId;
+    const board = session.assistant
+      ? await assistantBoard({ workspaceId: session.workspaceId, userId: session.userId })
+      : undefined;
     const fullPrompt = movedFrom
       ? buildMovedSessionPrompt({ ...session, movedFrom }, prompt, origin)
       : buildSessionPrompt(
@@ -214,8 +218,10 @@ async function runHarnessSessionTurn(
           await listSessionChatEvents(sessionId, { limit: 1000 }),
           prompt,
           origin,
+          board,
         );
     await sessionFrame(sessionId, messageFrame(origin, prompt, { requestId }));
+    if (origin === "board") await boardTurnShown(requestId);
     broadcastSessionChat(sessionId, {
       type: "status",
       status: "thinking",
@@ -255,6 +261,7 @@ async function runHarnessSessionTurn(
           runId: turnId,
           controllerRunKind: "session-turn",
           controllerOnly: session.assistant,
+          optioBoard: !!board,
         },
         logger,
       ),

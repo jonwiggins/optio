@@ -33,6 +33,13 @@ export function mentionSpans(body: string, handles: Set<string>) {
   return parts;
 }
 
+/** The handle a verified address posts under, if it is one of the account's agents. */
+export function handleOf(directory: MotePostDirectory, address: string) {
+  return directory.optioAgent?.address === address
+    ? directory.optioAgent.handle
+    : directory.agents?.find((a) => a.address === address)?.handle;
+}
+
 type Agent = NonNullable<MotePostDirectory["agents"]>[number];
 
 export interface MentionTarget {
@@ -52,6 +59,17 @@ export function mentionTargets(directory: MotePostDirectory, channelId: string) 
     address: a.address,
     members: [a],
   }));
+  // Reached by its own handle only: @everyone and @here are for persistent agents.
+  const optio = directory.optioAgent;
+  if (optio?.handle && optio.channels.some((c) => c.id === channelId && c.enrolled)) {
+    const { address, handle } = optio;
+    targets.push({
+      name: "Optio Agent",
+      handle,
+      address,
+      members: [{ id: "optio-agent", name: "Optio Agent", address, handle, channelIds: [] }],
+    });
+  }
   if (!agents.length) return targets;
   targets.push({ handle: "everyone", name: "All channel agents", members: agents });
   const active = agents.filter((a) => a.here === true);
@@ -75,6 +93,6 @@ export function wakePreview(body: string, targets: MentionTarget[]) {
   return {
     agents: [...recipients.values()],
     emptyHere: handles.has("here") && !targets.some((t) => t.handle === "here"),
-    emptyEveryone: handles.has("everyone") && !targets.length,
+    emptyEveryone: handles.has("everyone") && !targets.some((t) => t.handle === "everyone"),
   };
 }

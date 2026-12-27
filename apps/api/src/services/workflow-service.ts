@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { newWorkId } from "../db/work-id.js";
 /**
  * Jobs — `standalone` work definitions (rows in work_definitions, CRUD in
  * work-definition-service) and their runs (`workflow_runs`). The Job half
@@ -470,7 +470,7 @@ export async function createWorkflowRun(
   if (!workflow) throw new Error("Workflow not found");
   if (!workflow.enabled) throw new Error("Workflow is disabled");
 
-  const id = opts?.id ?? randomUUID();
+  const id = opts?.id ?? newWorkId();
   const { admitRun } = await import("./agent-teams.js");
   const admit = await admitRun({ id, workId: workflowId });
   const run = await db.transaction(async (tx) => {

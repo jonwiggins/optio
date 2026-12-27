@@ -3,11 +3,25 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { MotePostChannel, MotePostDirectory, MotePostGrant } from "@optio/shared";
 import { db } from "../db/client.js";
 import { interactiveSessions as sessions } from "../db/schema.js";
+import { optioBoardStatus } from "./optio-board.js";
 import { enrollmentStatus, motePostCatalog, personalReader } from "./motepost.js";
 import type { WorkActor } from "./work-ownership.js";
 
 export function readerGrants(channels: MotePostChannel[]): MotePostGrant[] {
   return channels.map(({ id }) => ({ id, access: "read" }));
+}
+
+async function optioEntry(actor: WorkActor): Promise<Pick<MotePostDirectory, "optioAgent">> {
+  const { address, handle, state, channels } = await optioBoardStatus(actor);
+  if (!address) return {};
+  return {
+    optioAgent: {
+      address,
+      handle,
+      state,
+      channels: channels.map(({ autoPostKey: _key, ...c }) => c),
+    },
+  };
 }
 
 export async function motePostDirectory(actor: WorkActor): Promise<MotePostDirectory> {
@@ -56,6 +70,7 @@ export async function motePostDirectory(actor: WorkActor): Promise<MotePostDirec
     channels,
     sessions: active,
     ...(await listBoardAgents(actor)),
+    ...(await optioEntry(actor)),
     reader: reader && {
       address: reader.address,
       groups: [...new Set(access?.filter((c) => c.enrolled).map((c) => c.group))],

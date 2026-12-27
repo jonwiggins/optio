@@ -208,7 +208,11 @@ describe("Controller interactive session tools", () => {
       ).toMatchObject({ delivery: "queued", requestId });
       await sendControllerSessionMessage(s.p, s.target.id, "Continue here", requestId);
       expect(await queuedSessionMessages(s.target.id)).toEqual([
-        { requestId, content: "Continue here", origin: "agent" },
+        {
+          requestId,
+          content: "Message from another agent:\n\nContinue here",
+          origin: "agent",
+        },
       ]);
       await expect(
         sendControllerSessionMessage(s.p, s.target.id, "Different", requestId),
@@ -402,7 +406,9 @@ describe("Controller interactive session tools", () => {
     await client.connect(b);
     try {
       expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual(
-        ALL_CONTROLLER_TOOL_NAMES.filter((n) => !n.endsWith("_instance_update"))
+        ALL_CONTROLLER_TOOL_NAMES.filter(
+          (n) => !n.endsWith("_instance_update") && !n.startsWith("motepost_"),
+        )
           .map((n) => `optio_${n}`)
           .sort(),
       );

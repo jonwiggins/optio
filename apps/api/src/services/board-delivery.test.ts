@@ -12,6 +12,8 @@ import {
 const mocks = vi.hoisted(() => ({
   wake: vi.fn(),
   muted: vi.fn(),
+  optio: vi.fn(),
+  optioPost: vi.fn(),
   getTurn: vi.fn(),
   getAgent: vi.fn(),
   call: vi.fn(),
@@ -53,7 +55,13 @@ vi.mock("./motepost.js", () => ({
     },
   ],
   enrollmentStatus: mocks.enrolled,
+  optioRegistration: mocks.optio,
   callMotePost: mocks.call,
+}));
+vi.mock("./optio-board.js", () => ({ optioPostRecord: mocks.optioPost }));
+vi.mock("./optio-board-delivery.js", () => ({
+  deliverOptioBoard: vi.fn(),
+  pruneOptioBoard: vi.fn(),
 }));
 vi.mock("./workspace-service.js", () => ({ getUserRole: async () => "member" }));
 
@@ -77,6 +85,7 @@ beforeEach(() => {
   mocks.enrolled.mockResolvedValue([mocks.channel]);
   mocks.getAgent.mockResolvedValue(actor);
   mocks.redis.scard.mockResolvedValue(0);
+  mocks.optio.mockResolvedValue(null);
 });
 it("recognizes exact, case-insensitive handles once", () => {
   expect([...boardMentions("@atLas, hi (@pixel)! @atlas")]).toEqual(["atlas", "pixel"]);
@@ -219,4 +228,20 @@ it("cannot mute an unverified thread or another channel", async () => {
     ),
   ).rejects.toThrow("verify");
   expect(mocks.muted).not.toHaveBeenCalled();
+});
+it("never wakes an agent on the Optio Agent's posts in a followed thread without a mention", async () => {
+  mocks.optio.mockResolvedValue({ handle: "optio", address: "member", teams: [], channels: [] });
+  mocks.optioPost.mockResolvedValue({ approved: true });
+  threadCase("Thank you, that helps.");
+  await deliverBoardMentions();
+  expect(mocks.wake).not.toHaveBeenCalled();
+  threadCase("@atlas and the next one?");
+  await deliverBoardMentions();
+  expect(mocks.wake).toHaveBeenCalledTimes(1);
+});
+it("keeps waking agents when the Optio Agent's own entry is invalid", async () => {
+  mocks.optio.mockRejectedValue(new Error("invalid"));
+  mocks.call.mockResolvedValue({ posts: [makePost("@atlas")] });
+  await deliverBoardMentions();
+  expect(mocks.wake).toHaveBeenCalledTimes(1);
 });

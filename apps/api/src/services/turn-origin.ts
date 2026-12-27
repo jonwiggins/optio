@@ -39,10 +39,10 @@ export const TURN_PROMPT_HEADING: Record<TurnOrigin, string> = {
 const RELAYED_LABEL: Record<Exclude<TurnOrigin, "person">, string> = {
   agent: "Message from another agent:\n\n",
   team: "Report from your agent team:\n\n",
-  // Delivery already names the board and channel.
+  // Delivery already names the board and channel (optio-board-delivery.ts).
   board: "",
 };
-const relayedText = (origin: TurnOrigin, content: string) =>
+export const relayedText = (origin: TurnOrigin, content: string) =>
   origin === "person" ? content : RELAYED_LABEL[origin] + content;
 
 /**

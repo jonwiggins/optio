@@ -21,9 +21,15 @@ interface ReviewDefaults {
   reviewDepth: ReviewDepth;
 }
 
-export type WorkspaceSettings = OptioSettings & ReviewDefaults & TeamLimitSettings;
+/** Board channels the Optio Agent may post in without asking (optio-board.ts). */
+interface BoardDefaults {
+  boardAutoPost: string[];
+}
 
-export type UpdateWorkspaceSettingsInput = UpdateOptioSettingsInput & Partial<ReviewDefaults>;
+export type WorkspaceSettings = OptioSettings & ReviewDefaults & BoardDefaults & TeamLimitSettings;
+
+export type UpdateWorkspaceSettingsInput = UpdateOptioSettingsInput &
+  Partial<ReviewDefaults & BoardDefaults>;
 
 /**
  * Get settings for a workspace. Returns the settings row or sensible defaults
@@ -60,6 +66,7 @@ export async function getSettings(workspaceId?: string | null): Promise<Workspac
     systemPrompt: "",
     enabledTools: [],
     confirmWrites: true,
+    boardAutoPost: [],
     maxTurns: 20,
     ...TEAM_LIMIT_DEFAULTS,
     defaultReviewAgentType: null,
@@ -97,6 +104,7 @@ export async function upsertSettings(
     if (input.systemPrompt !== undefined) updates.systemPrompt = input.systemPrompt;
     if (input.enabledTools !== undefined) updates.enabledTools = input.enabledTools;
     if (input.confirmWrites !== undefined) updates.confirmWrites = input.confirmWrites;
+    if (input.boardAutoPost !== undefined) updates.boardAutoPost = input.boardAutoPost;
     if (input.maxTurns !== undefined) updates.maxTurns = input.maxTurns;
     if (input.teamMaxMembers !== undefined) updates.teamMaxMembers = input.teamMaxMembers;
     if (input.teamMaxDepth !== undefined) updates.teamMaxDepth = input.teamMaxDepth;
@@ -127,6 +135,7 @@ export async function upsertSettings(
         systemPrompt: input.systemPrompt ?? "",
         enabledTools: input.enabledTools ?? [],
         confirmWrites: input.confirmWrites ?? true,
+        boardAutoPost: input.boardAutoPost ?? [],
         maxTurns: input.maxTurns ?? 20,
         teamMaxMembers: input.teamMaxMembers,
         teamMaxDepth: input.teamMaxDepth,
@@ -154,6 +163,7 @@ function mapRow(row: typeof optioSettings.$inferSelect): WorkspaceSettings {
       ? []
       : row.enabledTools,
     confirmWrites: row.confirmWrites,
+    boardAutoPost: row.boardAutoPost,
     maxTurns: row.maxTurns,
     teamMaxMembers: row.teamMaxMembers,
     teamMaxDepth: row.teamMaxDepth,

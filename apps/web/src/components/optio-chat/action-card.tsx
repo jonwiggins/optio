@@ -116,6 +116,7 @@ export function ActionCard({ action, disabled, onApprove, onDeny }: ActionCardPr
           <p className="break-words text-sm text-text mb-2">{action.description}</p>
         )}
 
+        {action.reason && <p className="mb-2 text-xs text-text-muted">{action.reason}</p>}
         {action.plan && <PlanDetails plan={action.plan} />}
         {action.work?.map((work, index) => (
           <div key={index} className="my-3 space-y-3">
@@ -171,12 +172,14 @@ export function ActionCard({ action, disabled, onApprove, onDeny }: ActionCardPr
           </div>
         ))}
         <ul className="space-y-1.5">
-          {(action.plan ? [] : action.items).map((item, i) => (
-            <li key={i} className="flex items-start gap-2 text-sm text-text-muted">
-              <span className="text-primary mt-0.5 shrink-0">&bull;</span>
-              <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item}</span>
-            </li>
-          ))}
+          {(action.plan ? [] : action.items.filter((item) => item !== action.reason)).map(
+            (item, i) => (
+              <li key={i} className="flex items-start gap-2 text-sm text-text-muted">
+                <span className="text-primary mt-0.5 shrink-0">&bull;</span>
+                <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item}</span>
+              </li>
+            ),
+          )}
         </ul>
       </div>
 

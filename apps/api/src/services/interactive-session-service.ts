@@ -1,3 +1,4 @@
+import { newWorkId } from "../db/work-id.js";
 import { createMotePostIdentity } from "./motepost.js";
 import { randomUUID } from "node:crypto";
 import { eq, and, desc, gte, isNull, lt, lte, sql } from "drizzle-orm";
@@ -47,7 +48,7 @@ export async function createSession(input: {
   title?: string | null;
 }) {
   const repoUrl = input.repoUrl ? normalizeRepoUrl(input.repoUrl) : "";
-  const sessionId = input.id ?? randomUUID();
+  const sessionId = input.id ?? newWorkId();
   if (input.agentRuntime) {
     const settings = input.settings?.motePost?.length
       ? {

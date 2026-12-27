@@ -4,6 +4,7 @@
 // halts after each turn and waits for the next wake event (user message,
 // agent message, webhook, cron tick, ticket event). See docs/persistent-agents.md.
 
+import { expose, senderExposed } from "./board-exposure.js";
 import { eq, and, desc, asc, sql, isNull, inArray, count } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { persistentAgents, persistentAgentTurns, persistentAgentMessages } from "../db/schema.js";
@@ -694,6 +695,8 @@ export interface WakeAgentInput {
   senderName?: string | null;
   structuredPayload?: Record<string, unknown>;
   broadcasted?: boolean;
+  /** Has the sender taken in board text (board-exposure.ts)? Left out, it is looked up. */
+  fromBoard?: boolean;
 }
 
 /**
@@ -713,6 +716,12 @@ async function enqueueReconcileLazy(agentId: string, reason: string) {
 
 export async function wakeAgent(input: WakeAgentInput) {
   const senderType = input.senderType ?? deriveSenderType(input.source);
+  // Recorded first, so nothing the agent does with the message can come before it.
+  if (
+    input.senderId === "system:board" ||
+    (senderType === "agent" && (input.fromBoard ?? (await senderExposed(input.senderId))))
+  )
+    await expose([input.agentId]);
   await receivePersistentAgentMessage({
     id: input.messageId,
     agentId: input.agentId,

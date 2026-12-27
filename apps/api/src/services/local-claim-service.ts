@@ -15,7 +15,7 @@
  *
  * See docs/optio-local.md, "Claim a session started outside Optio".
  */
-import { randomUUID } from "node:crypto";
+import { newWorkId } from "../db/work-id.js";
 import {
   CLAIM_SESSION_ID_RE,
   type LocalAgentPermissionMode,
@@ -216,7 +216,7 @@ export async function claimSession(
     }
   }
 
-  const id = randomUUID();
+  const id = newWorkId();
   const terminal = await createTerminal({
     id,
     host,

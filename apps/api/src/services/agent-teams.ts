@@ -17,6 +17,7 @@
  * - Everything after that is idempotent: each step claims a row with a
  *   compare-and-swap, so any number of API instances may sweep at once.
  */
+import { newWorkId } from "../db/work-id.js";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, max, min, ne, or, sql } from "drizzle-orm";
 import {
@@ -883,8 +884,8 @@ export async function startMembers(
             parentKind: caller.kind,
             parentId: caller.id,
             childKind: w.kind,
-            childId: randomUUID(),
-            runId: w.kind === "standalone" && w.lifetime === "finite" ? randomUUID() : null,
+            childId: newWorkId(),
+            runId: w.kind === "standalone" && w.lifetime === "finite" ? newWorkId() : null,
             name: w.name.slice(0, 200),
             role: w.role?.slice(0, 100) || null,
             goal: w.goal.slice(0, REQUEST_MAX_CHARS),
@@ -918,7 +919,7 @@ async function create(member: Member, wanted: NewMember): Promise<Started> {
     }
     const made = await wanted.create({
       id: member.childId,
-      runId: member.runId ?? randomUUID(),
+      runId: member.runId ?? newWorkId(),
       memberId: member.id,
     });
     if (made.theirs)
