@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { createLegacySessionChat } from "../services/legacy-session-chat-service.js";
 export { recordSessionUsage } from "../services/legacy-session-chat-service.js";
 import { randomUUID } from "node:crypto";
@@ -100,7 +101,7 @@ export async function sessionChatWs(app: FastifyInstance) {
     try {
       runner = await createLegacySessionChat(session, send);
     } catch (err) {
-      return reject(err instanceof Error ? err.message : "Unable to open session chat");
+      return reject(errorMessage(err, "Unable to open session chat"));
     }
     if (conn.closed) return;
     conn.onClose(subscribeSessionChat(sessionId, send));

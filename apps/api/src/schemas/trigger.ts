@@ -4,6 +4,7 @@
  * `/api/task-configs/:id/triggers`, `/api/local/blueprints/:id/triggers`,
  * `/api/agents/:id/triggers`).
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { z } from "zod";
 import type { FastifyReply } from "fastify";
 import { TRIGGER_TYPES } from "@optio/shared";
@@ -60,7 +61,7 @@ export function replyTriggerError(
   err: unknown,
   input: { type?: string; config?: Record<string, unknown> },
 ): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorMessage(err);
   if (msg === "unsupported_type") {
     reply
       .status(400)

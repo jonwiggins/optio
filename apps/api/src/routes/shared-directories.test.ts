@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { DrizzleQueryError } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { buildRouteTestApp } from "../test-utils/build-route-test-app.js";
 
@@ -199,6 +200,29 @@ describe("POST /api/repos/:id/shared-directories", () => {
     });
 
     expect(res.statusCode).toBe(409);
+  });
+
+  it("answers the size limit's own message, and never a failed query that mentions it", async () => {
+    const post = async (err: Error) => {
+      mockGetRepo.mockResolvedValue(mockRepoData);
+      mockValidateSharedDirectoryInput.mockReturnValue(null);
+      mockCreateSharedDirectory.mockRejectedValue(err);
+      return app.inject({
+        method: "POST",
+        url: "/api/repos/repo-1/shared-directories",
+        payload: { name: "npm-cache", mountLocation: "home", mountSubPath: ".npm", sizeGi: 10 },
+      });
+    };
+    const limit = "Adding 10Gi would exceed total cache size limit of 5Gi (current: 0Gi)";
+    const refused = await post(new Error(limit));
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toEqual({ error: limit });
+
+    const failed = await post(
+      new DrizzleQueryError("insert into t values ($1)", ["my total cache size notes"]),
+    );
+    expect(failed.statusCode).toBe(500);
+    expect(failed.body).not.toMatch(/notes|insert into/);
   });
 });
 

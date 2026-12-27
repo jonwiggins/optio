@@ -1,3 +1,4 @@
+import { errorText } from "../utils/log-errors.js";
 import { getDefaultWorkspaceId } from "./repo-service.js";
 import { readPrReviews } from "./pr-review-state.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
@@ -100,19 +101,19 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
     recentAutoResumeCount,
   ] = await Promise.all([
     loadDependencies(ref.id).catch((err) => {
-      readErrors.push({ source: "deps", message: String(err) });
+      readErrors.push({ source: "deps", message: errorText(err) });
       return [] as DependencyObservation[];
     }),
     loadBlockingSubtasks(ref.id).catch((err) => {
-      readErrors.push({ source: "deps", message: String(err) });
+      readErrors.push({ source: "deps", message: errorText(err) });
       return [] as DependencyObservation[];
     }),
     loadGlobalRepoCapacity().catch((err) => {
-      readErrors.push({ source: "capacity", message: String(err) });
+      readErrors.push({ source: "capacity", message: errorText(err) });
       return null;
     }),
     countRepoRuns(row.repoUrl).catch((err) => {
-      readErrors.push({ source: "capacity", message: String(err) });
+      readErrors.push({ source: "capacity", message: errorText(err) });
       return null;
     }),
     // Only coding tasks own a PR. "review" subtasks and external "pr_review"
@@ -126,11 +127,11 @@ async function buildRepoSnapshot(ref: RunRef): Promise<WorldSnapshot | null> {
           return null;
         }),
     loadPodStatus(row.lastPodId ?? null).catch((err) => {
-      readErrors.push({ source: "pod", message: String(err) });
+      readErrors.push({ source: "pod", message: errorText(err) });
       return null;
     }),
     loadRepoSettings(row.repoUrl, row.workspaceId ?? null).catch((err) => {
-      readErrors.push({ source: "capacity", message: String(err) });
+      readErrors.push({ source: "capacity", message: errorText(err) });
       // A failed policy read, distinct from an unregistered repo.
       return undefined;
     }),
@@ -359,7 +360,7 @@ async function countRepoRuns(repoUrl: string) {
 
 /** Only verified provider metadata crosses into the API and task logs. */
 function prReadError(err: unknown): WorldReadError {
-  const error: WorldReadError = { source: "pr", message: String(err) };
+  const error: WorldReadError = { source: "pr", message: errorText(err) };
   if (!(err instanceof GitHubApiError || err instanceof GitLabApiError)) return error;
 
   const provider = err instanceof GitHubApiError ? "GitHub" : "GitLab";
@@ -627,14 +628,14 @@ async function buildStandaloneSnapshot(ref: RunRef): Promise<WorldSnapshot | nul
   const [capacity, podResult] = await Promise.all([
     // Cluster runs only — local runs don't occupy job pods.
     jobRunCapacity(row.workflowId, workflowRow.maxConcurrent).catch((err) => {
-      readErrors.push({ source: "capacity", message: String(err) });
+      readErrors.push({ source: "capacity", message: errorText(err) });
       return null;
     }),
     // Runs share pods across a workflow; the assigned pod is the run's
     // `pod_id`. Null when the run has been released (terminal) or hasn't
     // been scheduled onto a pod yet.
     loadPodStatus(row.podId ?? null).catch((err) => {
-      readErrors.push({ source: "pod", message: String(err) });
+      readErrors.push({ source: "pod", message: errorText(err) });
       return null;
     }),
   ]);
@@ -965,21 +966,21 @@ async function buildPersistentAgentSnapshot(ref: RunRef): Promise<WorldSnapshot 
 
   const [globalCap, podRow, inbox, lastTurn] = await Promise.all([
     loadGlobalPersistentAgentCapacity().catch((err) => {
-      readErrors.push({ source: "capacity", message: String(err) });
+      readErrors.push({ source: "capacity", message: errorText(err) });
       return null;
     }),
     loadActivePodForPersistentAgent(ref.id).catch((err) => {
-      readErrors.push({ source: "pod", message: String(err) });
+      readErrors.push({ source: "pod", message: errorText(err) });
       return null;
     }),
     loadInboxSummary(ref.id).catch((err) => {
-      readErrors.push({ source: "deps", message: String(err) });
+      readErrors.push({ source: "deps", message: errorText(err) });
       return { pending: 0, oldest: null as Date | null };
     }),
     // The open turn is the agent's execution: without it the reconciler
     // cannot tell an unattached turn from none, so a failed read defers.
     loadLastRunningTurn(ref.id).catch((err) => {
-      readErrors.push({ source: "pod", message: String(err) });
+      readErrors.push({ source: "pod", message: errorText(err) });
       return null;
     }),
   ]);

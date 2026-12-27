@@ -15,6 +15,7 @@ import {
   ROOT_CONTEXT,
 } from "@opentelemetry/api";
 import { classifyError } from "@optio/shared";
+import { errorMessage } from "../utils/log-errors.js";
 
 let enabled = false;
 
@@ -148,7 +149,7 @@ export function sanitizeUrl(url: string): string {
  * Record an exception on a span using only the classified error title and
  * category, never the raw error message (which may contain prompts or secrets).
  */
-function recordSafeException(span: Span, err: unknown): void {
+export function recordSafeException(span: Span, err: unknown): void {
   if (!(err instanceof Error)) {
     span.recordException({ name: "Error", message: "Unknown error" });
     return;
@@ -159,10 +160,11 @@ function recordSafeException(span: Span, err: unknown): void {
 
 /**
  * Get a safe error message using the error classifier.
- * Falls back to the error name if classification returns unknown.
+ * Falls back to the error name if classification returns unknown. A title can
+ * quote what it matched, so a failed query's values are never classified.
  */
-function safeErrorMessage(err: Error): string {
-  const classified = classifyError(err.message);
+export function safeErrorMessage(err: Error): string {
+  const classified = classifyError(errorMessage(err));
   if (classified.category !== "unknown") {
     return `[${classified.category}] ${classified.title}`;
   }

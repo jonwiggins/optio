@@ -1,3 +1,4 @@
+import { errorText } from "../utils/log-errors.js";
 import { githubRepoApiUrl } from "../services/git-platform/github-url.js";
 import { parseRepoUrl as parsePlatformRepoUrl, resolveRepoPlatform } from "@optio/shared";
 import { getGitToken, isTrustedGitHost } from "../services/git-token-service.js";
@@ -96,7 +97,7 @@ const requireSetupAdmin = async (req: FastifyRequest, reply: FastifyReply) => {
 };
 
 function sanitizeError(err: unknown): string {
-  if (process.env.NODE_ENV !== "production") return String(err);
+  if (process.env.NODE_ENV !== "production") return errorText(err);
   return "An unexpected error occurred";
 }
 

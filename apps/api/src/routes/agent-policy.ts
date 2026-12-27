@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -107,7 +108,7 @@ function runtimeClass(): { runtimeClassName: string | null; runtimeClassError?: 
   try {
     return { runtimeClassName: deploymentRuntimeClass() };
   } catch (err) {
-    return { runtimeClassName: null, runtimeClassError: (err as Error).message };
+    return { runtimeClassName: null, runtimeClassError: errorMessage(err) };
   }
 }
 

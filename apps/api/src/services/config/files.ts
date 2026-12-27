@@ -4,6 +4,7 @@
  * `*File` fields read from next to the file, and a hash of the whole tree.
  * A file that doesn't parse is one error item; the rest still apply.
  */
+import { errorMessage } from "../../utils/log-errors.js";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -153,7 +154,7 @@ async function readManifestFile(
         name: typeof label.metadata?.name === "string" ? label.metadata.name : "?",
         path: docPath,
         action: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: errorMessage(err),
       });
     }
   }
