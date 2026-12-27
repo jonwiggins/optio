@@ -80,7 +80,10 @@ if the other was saved.
 
 What you stopped isn't started again by an agent until you ask for it or run it
 yourself. That includes later runs of the Job that made it. Cancelling a task or a
-Job run counts the same, also for work that was never in a team.
+Job run counts the same, also for work that was never in a team, and for what the
+team made while that is its latest run. Your own Job or scheduled Task stays as it
+was: cancelling a run doesn't switch it off, so an agent of yours can still start
+a new run of it. Disable it to stop that.
 
 Each run of a Job or scheduled Task leads a team of its own. A later run can still
 look after what an earlier run of the same Job or Task made, until you touch or

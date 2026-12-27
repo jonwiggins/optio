@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { RUN_CANCELLED } from "../../utils/run-cancelled.js";
 import { db } from "../../db/client.js";
 import { workDefinitions, workRuns } from "../../db/schema.js";
 import { logger } from "../../logger.js";
@@ -71,9 +72,6 @@ async function loadWork(runId: string) {
   return row ?? null;
 }
 
-/** How a person's cancel of a Job run is stored: as a failure with this message. */
-const JOB_RUN_CANCELLED = "Cancelled by user";
-
 /**
  * Why a failed Job run is not news (yet), or null when this failure is its
  * last word. A cancel is stored as a failure ("Cancelled by user":
@@ -92,7 +90,7 @@ function jobFailureNotNews(run: {
   maxRetries: number | null;
 }): string | null {
   if (run.state !== "failed") return "no longer failed";
-  if (run.errorMessage === JOB_RUN_CANCELLED) return "cancelled by a person";
+  if (run.errorMessage === RUN_CANCELLED) return "cancelled by a person";
   if (!run.recoveryRequired && run.retryCount < (run.maxRetries ?? 0)) return "will be retried";
   return null;
 }

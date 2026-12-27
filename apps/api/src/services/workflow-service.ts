@@ -13,6 +13,7 @@ import {
   type RunTarget,
   type RemoteWorkspaceLaunch,
 } from "@optio/shared";
+import { RUN_CANCELLED } from "../utils/run-cancelled.js";
 import { db } from "../db/client.js";
 import {
   FRESH_PROVISIONING,
@@ -599,7 +600,7 @@ export async function cancelWorkflowRun(id: string) {
     run.state as WorkflowRunState,
     WorkflowRunState.FAILED,
     {
-      errorMessage: "Cancelled by user",
+      errorMessage: RUN_CANCELLED,
       finishedAt: new Date(),
       retryCount: Math.max(run.retryCount ?? 0, workflow?.maxRetries ?? 0),
     },
