@@ -81,7 +81,7 @@
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.3",
     "undici": "^8.14.1",
-    "vite": "^7.3.7",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "xml-crypto": "6.4.0"
   }
