@@ -22,6 +22,7 @@ import type { ControllerPrincipal } from "./controller-auth.js";
 import {
   callerOf,
   isAPersons,
+  isCallersTeam,
   memberFor,
   scheduleNote,
   withDescendants,
@@ -94,19 +95,21 @@ async function madeByTeamOf(p: ControllerPrincipal, id: string): Promise<boolean
   return !(await isAPersons(id)) && inTeamOf(p, id);
 }
 
-/** Whether every record of this work is of a team the caller leads or is in. */
+/** Whether every record of this work is of the caller's team (`isCallersTeam`). */
 async function inTeamOf(p: ControllerPrincipal, id: string): Promise<boolean> {
   const caller = await callerOf(p);
   const rows = await db
-    .selectDistinct({ teamId: agentTeams.id, rootId: agentTeams.rootId })
+    .select({ team: agentTeams, stoppedByPerson: agentTeamMembers.stoppedByPerson })
     .from(agentTeamMembers)
     .innerJoin(agentTeams, eq(agentTeams.id, agentTeamMembers.teamId))
     .where(or(eq(agentTeamMembers.childId, id), eq(agentTeamMembers.runId, id)));
-  return (
-    !!caller &&
-    rows.length > 0 &&
-    rows.every((t) => (caller.member ? t.teamId === caller.member.teamId : t.rootId === caller.id))
-  );
+  if (!caller || !rows.length) return false;
+  for (const { team, stoppedByPerson } of rows) {
+    if (!(await isCallersTeam(caller, team))) return false;
+    // Another run made it, and a person's Stop is the last word on that.
+    if (stoppedByPerson && !caller.member && team.rootId !== caller.id) return false;
+  }
+  return true;
 }
 
 /** To end a run: one the caller's team made, or is running for a person. */

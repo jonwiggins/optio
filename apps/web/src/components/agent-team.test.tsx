@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentTeam, AgentTeamMember } from "@optio/shared";
-import { TeamButton } from "./agent-team";
+import { TeamButton, TeamSwitchedOffNotice } from "./agent-team";
 
 const api = vi.hoisted(() => ({ getAgentTeams: vi.fn(), stopAgentTeam: vi.fn() }));
 vi.mock("@/lib/api-client", () => ({ api }));
@@ -27,6 +27,7 @@ const member = (over: Partial<AgentTeamMember>): AgentTeamMember => ({
   state: "running",
   blockedOn: null,
   result: null,
+  switchedOff: false,
   spendUsd: "1.5",
   unpricedUsage: 0,
   createdAt: new Date().toISOString(),
@@ -127,4 +128,24 @@ it("stops the whole team, and offers no Stop to someone who may not", async () =
   cleanup();
   await open(team({ canStop: false }));
   expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
+});
+
+it("says on saved work that its team's end switched it off, until it is on again", async () => {
+  api.getAgentTeams.mockResolvedValue({
+    teams: [team({ members: [member({ status: "expired", switchedOff: true })] })],
+  });
+  const { rerender } = render(<TeamSwitchedOffNotice id="work-a" enabled={false} />);
+  expect((await screen.findByRole("note")).textContent).toMatch(
+    /time was up\. Nobody had approved it/,
+  );
+  rerender(<TeamSwitchedOffNotice id="work-a" enabled />);
+  expect(screen.queryByRole("note")).toBeNull();
+  // Switched off by a person, it has no such reason.
+  api.getAgentTeams.mockResolvedValue({
+    teams: [team({ members: [member({ workId: "work-b" })] })],
+  });
+  cleanup();
+  render(<TeamSwitchedOffNotice id="work-b" enabled={false} />);
+  await waitFor(() => expect(api.getAgentTeams.mock.lastCall).toEqual(["work-b"]));
+  expect(screen.queryByRole("note")).toBeNull();
 });

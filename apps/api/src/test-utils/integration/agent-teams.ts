@@ -21,7 +21,7 @@ import {
 } from "../../db/schema.js";
 import { startMembers } from "../../services/agent-teams.js";
 import type { startTeam } from "../../services/agent-team-tools.js";
-import type { ControllerPrincipal } from "../../services/controller-auth.js";
+import { issueControllerToken, type ControllerPrincipal } from "../../services/controller-auth.js";
 import { createControllerMcp } from "../../services/controller-mcp.js";
 import { createControllerWork } from "../../services/controller-service.js";
 import { upsertSettings } from "../../services/optio-settings-service.js";
@@ -31,6 +31,7 @@ import { workflowRoutes } from "../../routes/workflows.js";
 import { workflowTriggerRoutes } from "../../routes/workflow-triggers.js";
 import { taskConfigRoutes } from "../../routes/task-configs.js";
 import { bulkRoutes } from "../../routes/bulk.js";
+import { persistentAgentInternalRoutes } from "../../routes/persistent-agent-internal.js";
 import { prReviewRoutes } from "../../routes/pr-reviews.js";
 import { buildRouteTestApp } from "../build-route-test-app.js";
 import { insertWorkspace } from "./fixtures.js";
@@ -264,4 +265,32 @@ export async function person(w: { user: { id: string }; ws: { id: string } }) {
     const res = await app.inject({ method, url, ...(payload ? { payload } : {}) });
     return { status: res.statusCode, body: res.body ? res.json() : null };
   };
+}
+
+/** The agents' own message API, called with a turn's credential. */
+export async function agentApi(w: {
+  ws: { id: string };
+  user: { id: string };
+  agentP: ControllerPrincipal;
+}) {
+  const app = await buildRouteTestApp(async (a) => {
+    await a.register(persistentAgentInternalRoutes);
+  });
+  const token = await issueControllerToken({
+    kind: "turn",
+    id: w.agentP.run!.id,
+    workspaceId: w.ws.id,
+    ownerUserId: w.user.id,
+    access: "messages",
+  });
+  const call = async (path: string, payload: object) => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/internal/persistent-agents/${path}`,
+      headers: { "x-optio-agent-token": token },
+      payload,
+    });
+    return { status: res.statusCode, body: res.json() };
+  };
+  return Object.assign(call, { close: () => app.close() });
 }

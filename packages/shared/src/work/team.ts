@@ -76,6 +76,8 @@ export interface AgentTeamMember {
   blockedOn: string | null;
   /** Its latest result or message. */
   result: string | null;
+  /** Switched off as its part ended: no person had approved it to go on without the team's limits. */
+  switchedOff: boolean;
   /** Recorded spend; null when nothing has been priced yet. */
   spendUsd: string | null;
   /** Usage records whose price isn't known, so the spend is a minimum. */

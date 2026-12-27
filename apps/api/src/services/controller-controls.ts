@@ -1,6 +1,6 @@
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireChange, requireReviewWorkspace } from "./controller-access.js";
-import { getControllerWork } from "./controller-service.js";
+import { getControllerWork, pausing } from "./controller-service.js";
 import { controlTask, TaskControlError, type TaskControl } from "./task-control-service.js";
 import { deleteWork } from "./work-write-service.js";
 import { cancelWorkflowRun, retryWorkflowRun } from "./workflow-service.js";
@@ -89,7 +89,8 @@ export async function deleteControllerWork(
       "Delete a recurring definition; cancel runs or archive agents instead",
     );
   recordOwner?.(work.data.ownerUserId);
-  return { id, deleted: await deleteWork(id, p.actor) };
+  const deleted = await pausing(p, id, (within) => deleteWork(id, p.actor, within));
+  return { id, deleted };
 }
 export async function controlControllerAgent(
   p: ControllerPrincipal,
@@ -103,7 +104,9 @@ export async function controlControllerAgent(
   if (work.kind !== "agent") throw new ControllerError(400, "Use a persistent agent id");
   if (itself && action !== "pause")
     throw new ControllerError(409, "You can only pause yourself. A person resumes you.");
-  await setControlIntent(id, action, p.actor.workspaceId);
+  await pausing(p, id, (within) =>
+    within((tx) => setControlIntent(id, action, p.actor.workspaceId, tx)),
+  );
   await enqueueReconcile({ kind: "persistent-agent", id }, { reason: `control_intent_${action}` });
   return { id, action, accepted: true };
 }

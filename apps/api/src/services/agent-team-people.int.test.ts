@@ -11,6 +11,7 @@ import {
   agentTeamMembers,
   localHosts,
   localTerminals,
+  persistentAgents,
   persistentAgentTurns,
   prReviewRuns,
   prReviews,
@@ -28,6 +29,7 @@ import {
   insertWorkflow,
 } from "../test-utils/integration/fixtures.js";
 import {
+  agentApi,
   answer,
   asked,
   charge,
@@ -38,6 +40,7 @@ import {
   expire,
   finishRun,
   job,
+  manage,
   member,
   membersOf,
   newTurn,
@@ -55,13 +58,17 @@ import * as controls from "./controller-controls.js";
 import * as gitTokens from "./git-token-service.js";
 import * as teams from "./agent-teams.js";
 import { controlControllerReview } from "./controller-reviews.js";
-import { startTeam } from "./agent-team-tools.js";
+import { messageTeam, startTeam } from "./agent-team-tools.js";
+import { sendControllerMessage } from "./controller-collaboration.js";
+import { updateControllerTrigger } from "./controller-triggers.js";
 import { editAsPerson, runAsPerson } from "./agent-team-person.js";
 import { teamsAbout } from "./agent-team-view.js";
 import { applyManifests } from "./config/apply.js";
 import { launchPrReview } from "./pr-review-service.js";
 import { createNamedTemplate } from "./prompt-template-service.js";
 import { handleSlackAction } from "./slack-service.js";
+import { instantiateTask } from "./task-config-service.js";
+import { createWorkflowRun } from "./workflow-service.js";
 import { controlTask } from "./task-control-service.js";
 import { upsertSettings } from "./optio-settings-service.js";
 import { prReviewRunQueue } from "../workers/pr-review-worker.js";
@@ -90,6 +97,23 @@ const platform = {
 const nine = { cronExpression: "0 9 * * *", timezone: "UTC" };
 const schedules = async (id: string, type: "job" | "pr_review" = "job") =>
   (await listTriggers(type, id)).filter((t) => t.type === "schedule");
+const reword = (name: string, over: object = {}) => ({
+  ...job(name),
+  ...daily,
+  what: { prompt: "Reworded" },
+  ...over,
+});
+const manifestOf = (name: string, prompt: string) => ({
+  apiVersion: "optio/v1",
+  kind: "Work",
+  metadata: { name },
+  spec: {
+    who: { runtime: "claude-code" },
+    what: { prompt },
+    when: { schedule: "0 9 * * *" },
+    then: "exits",
+  },
+});
 /** A person's own Job, every day at nine. */
 async function dailyJob(w: { ws: { id: string }; user: { id: string } }, over = {}) {
   const made = await insertWorkflow({
@@ -196,12 +220,6 @@ describe("a review an agent asked for", () => {
 
 describe("a person's work, to an agent acting on its own", () => {
   const THEIRS = "This is a person's work";
-  const reword = (name: string, over: object = {}) => ({
-    ...job(name),
-    ...daily,
-    what: { prompt: "Reworded" },
-    ...over,
-  });
   /** Everything about a definition that an agent could change. */
   const asItIs = async (id: string) => [await definition(id), await listTriggers("job", id)];
 
@@ -305,20 +323,101 @@ describe("a person's work, to an agent acting on its own", () => {
       const ended = await endOf(made.id);
       expect(ended.status, how).toBe(how === "saving it" ? "released" : "expired");
       expect((await definition(made.id)).enabled, how).toBe(how === "saving it");
+      const [team] = await teamsAbout(made.id, w.p.actor);
+      const shown = team.members.find((m) => m.workId === made.id)!;
+      expect(shown.switchedOff, how).toBe(how !== "saving it");
+      if (shown.switchedOff) expect(shown.result, how).toContain("no person had approved it");
     }
   });
 
-  it("is switched off when an agent changes it at the same moment", async () => {
+  it("goes to the person when both change it at the same moment", async () => {
+    const w = await withRootAgent({ ownerUserId: null });
+    w.agentP.actor.userId = null;
+    await upsertSettings({ teamMaxMembers: 1000 }, w.ws.id);
+    const act = await person(w);
+    // Their save, against each of the agent's writes, landing before, during and after it.
+    const agents: [string, (id: string, triggerId: string, name: string) => Promise<unknown>][] = [
+      ["edit", (id, _t, name) => controller.updateControllerWork(w.agentP, id, reword(name))],
+      ["pause", (id) => controller.setControllerWorkEnabled(w.agentP, id, false)],
+      [
+        "schedule",
+        (id, triggerId) => controller.setControllerSchedule(w.agentP, { id, triggerId, ...cron }),
+      ],
+      ["trigger", (id, t) => updateControllerTrigger(w.agentP, id, t, { enabled: false })],
+      ["unschedule", (id, t) => controller.deleteControllerSchedule(w.agentP, id, t)],
+      ["delete", (id) => controls.deleteControllerWork(w.agentP, id)],
+    ];
+    const mine = (name: string) => reword(name, { what: { prompt: "The person's" } });
+    const tally = { refused: 0, before: 0 };
+    for (const by of ["save", "manifest"] as const)
+      for (const [what, change] of agents)
+        for (let round = 0; round < (what === "edit" ? 30 : 9); round++) {
+          const name = `Race ${randomUUID()}`;
+          const made = await controller.createControllerWork(w.agentP, { ...job(name), ...daily });
+          const [trigger] = await schedules(made.id);
+          const later = (ms: number) => new Promise((r) => setTimeout(r, ms));
+          const save = async () => {
+            await later((round % 9) * 5);
+            if (by === "save")
+              return (await act("PATCH", `/api/work/${made.id}`, mine(name))).status;
+            const { items } = await applyManifests({
+              workspaceId: w.ws.id,
+              manifests: [{ path: "work.yaml", document: manifestOf(name, "The person's") }],
+              dryRun: false,
+            });
+            return items[0].action === "error" ? 400 : 200;
+          };
+          const [saved, changed] = await Promise.allSettled([
+            save(),
+            change(made.id, trigger.id, name),
+          ]);
+          const at = `${by} against ${what}, round ${round}`;
+          const status = saved.status === "fulfilled" ? saved.value : saved.reason;
+          if (changed.status === "rejected") {
+            expect([403, 409], `${at}: ${changed.reason}`).toContain(changed.reason.status);
+            expect(status, at).toBe(200);
+            tally.refused++;
+          } else tally.before++;
+          const now = await definition(made.id);
+          if (what === "delete" && changed.status === "fulfilled") {
+            // It was gone first, and the person is told.
+            if (by === "save") expect([now, status], at).toEqual([undefined, 404]);
+            continue;
+          }
+          expect(status, at).toBe(200);
+          expect(now.prompt, at).toBe("The person's");
+          if (changed.status === "rejected") {
+            expect(now.enabled, at).toBe(true);
+            expect(await schedules(made.id), at).toMatchObject([
+              { enabled: true, config: { cronExpression: nine.cronExpression } },
+            ]);
+          }
+        }
+    expect(tally.refused).toBeGreaterThan(20);
+    expect(tally.before).toBeGreaterThan(20);
+  }, 120_000);
+
+  it("is refused in the write itself, so nothing needs switching off", async () => {
     const w = await withRootAgent();
     const made = await controller.createControllerWork(w.agentP, { ...job(), ...daily });
     const work = { id: made.id, kind: "standalone" as const, name: "It", goal: "" };
+    const write = vi.fn(async () => {});
     await expect(
-      teams.changeWork(w.agentP, work, false, () =>
-        // The person's save lands first, the agent's right after it.
-        editAsPerson(made.id, true, async () => true),
-      ),
+      teams.changeWork(w.agentP, work, false, async (within) => {
+        await editAsPerson(made.id, true, async () => true);
+        await within(write);
+      }),
     ).rejects.toThrow("at the same time");
-    expect((await definition(made.id)).enabled).toBe(false);
+    const stopped = await controller.createControllerWork(w.agentP, { ...job(), ...daily });
+    const m = (await teams.memberFor([stopped.id]))!;
+    await expect(
+      teams.changeWork(w.agentP, { ...work, id: stopped.id }, false, async (within) => {
+        await teams.stopTeam(m.teamId, { memberId: m.id });
+        await within(write);
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(write).not.toHaveBeenCalled();
+    expect((await definition(made.id)).enabled).toBe(true);
   });
 
   it("isn't, when what they tried was refused", async () => {
@@ -339,23 +438,9 @@ describe("a person's work, to an agent acting on its own", () => {
     const w = await withRootAgent({ ownerUserId: null });
     w.agentP.actor.userId = null;
     const made = await controller.createControllerWork(w.agentP, { ...job("Report"), ...daily });
-    const manifest = (prompt: string) => ({
-      path: "work.yaml",
-      document: {
-        apiVersion: "optio/v1",
-        kind: "Work",
-        metadata: { name: "Report" },
-        spec: {
-          who: { runtime: "claude-code" },
-          what: { prompt },
-          when: { schedule: "0 9 * * *" },
-          then: "exits",
-        },
-      },
-    });
     const applied = await applyManifests({
       workspaceId: w.ws.id,
-      manifests: [manifest("As written down")],
+      manifests: [{ path: "work.yaml", document: manifestOf("Report", "As written down") }],
       dryRun: false,
     });
     expect(applied.items).toMatchObject([{ action: "update", resourceId: made.id }]);
@@ -445,6 +530,96 @@ describe("a person's work, to an agent acting on its own", () => {
   });
 });
 
+describe("what an earlier run of the same Job made", () => {
+  /** Two runs of one Job or scheduled Task, each with a credential of its own. */
+  async function twoRuns(kind: "job" | "scheduled task") {
+    const w = await world();
+    const repo = await insertRepo({ workspaceId: w.ws.id });
+    const theirs = { workspaceId: w.ws.id, ownerUserId: w.user.id, podSecrets: [], ...manage };
+    const work =
+      kind === "job"
+        ? await insertWorkflow(theirs)
+        : await insertTaskConfig({ ...theirs, repoUrl: repo.repoUrl });
+    const next = async (id = work.id) => {
+      const fired = kind === "job" ? await createWorkflowRun(id) : await instantiateTask(id);
+      await db.update(workRuns).set({ state: "running" }).where(eq(workRuns.id, fired.id));
+      return {
+        ...w.p,
+        sessionPolicy: undefined,
+        run: { kind: "work-run" as const, id: fired.id },
+      };
+    };
+    return { ...w, work, next };
+  }
+
+  it("is the next run's to look after, under its own team's limits", async () => {
+    for (const kind of ["job", "scheduled task"] as const) {
+      const { work, next, ws, user } = await twoRuns(kind);
+      const first = await next();
+      const made = await controller.createControllerWork(first, { ...job(), ...daily });
+      await finishRun(first.run.id);
+      const second = await next();
+      await controller.updateControllerWork(second, made.id, reword("Kept up"));
+      expect((await definition(made.id)).prompt, kind).toBe("Reworded");
+      expect(await membersOf(first.run.id), kind).toEqual([]);
+      expect(await membersOf(second.run.id), kind).toMatchObject([
+        { childId: made.id, parentId: second.run.id, status: "active", approvedAt: null },
+      ]);
+      // Switched off with that run's team, and on again by the one after it.
+      expect((await endOf(made.id)).status, kind).toBe("expired");
+      const third = await next();
+      await controller.setControllerWorkEnabled(third, made.id, true);
+      expect(await membersOf(third.run.id), kind).toMatchObject([{ childId: made.id }]);
+      await charge(made.id, "30");
+      await expect(
+        controller.createControllerWork(third, job()),
+        `${kind}: held to the run's own limit`,
+      ).rejects.toThrow("$25 limit");
+
+      // Not with what the run itself lacks,
+      const fourth = await next();
+      await db
+        .update(workDefinitions)
+        .set({ podSecrets: ["DEPLOY_KEY"] })
+        .where(eq(workDefinitions.id, made.id));
+      await expect(
+        controller.updateControllerWork(fourth, made.id, reword("More")),
+      ).rejects.toThrow("secrets you don't have");
+      // nor its own Job, nor for a run of another one,
+      await expect(controller.setControllerWorkEnabled(fourth, work.id, false)).rejects.toThrow(
+        "This is a person's work",
+      );
+      const other = await insertWorkflow({ workspaceId: ws.id, ownerUserId: user.id, ...manage });
+      const stranger = await createWorkflowRun(other.id);
+      await expect(
+        controller.setControllerWorkEnabled(
+          { ...fourth, run: { kind: "work-run", id: stranger.id } },
+          made.id,
+          false,
+        ),
+      ).rejects.toThrow("This is a person's work");
+      // nor once a person has touched it.
+      await editAsPerson(made.id, false, async () => true);
+      await expect(controller.setControllerWorkEnabled(fourth, made.id, false)).rejects.toThrow(
+        "This is a person's work",
+      );
+    }
+  });
+
+  it("stays stopped when a person stopped it", async () => {
+    const { next } = await twoRuns("job");
+    const first = await next();
+    const made = await controller.createControllerWork(first, { ...job(), ...daily });
+    const [m] = await membersOf(first.run.id);
+    await teams.stopTeam(m.teamId, { byPerson: true });
+    await teams.sweepTeam(m.teamId);
+    await expect(controller.setControllerWorkEnabled(await next(), made.id, true)).rejects.toThrow(
+      "This is a person's work",
+    );
+    expect((await definition(made.id)).enabled).toBe(false);
+  });
+});
+
 describe("what an agent may change about itself", () => {
   it("is when it wakes, and it may pause; nothing else", async () => {
     const w = await withRootAgent();
@@ -474,12 +649,127 @@ describe("what an agent may change about itself", () => {
     // What it spent before is nobody's limit.
     expect(await runBudgetHold("agent", w.agent.id)).toBeNull();
     await charge(w.agent.id, "26");
-    expect(await runBudgetHold("agent", w.agent.id)).toContain("put itself on a schedule");
+    expect(await runBudgetHold("agent", w.agent.id)).toContain("an agent set when this one wakes");
     await expect(controller.createControllerWork(w.agentP, job())).rejects.toThrow("$25 limit");
     // An empty team isn't shown.
     expect(await teamsAbout(w.agent.id, w.p.actor)).toEqual([]);
     await editAsPerson(w.agent.id, true, async () => true);
     expect(await runBudgetHold("agent", w.agent.id)).toBeNull();
+  });
+});
+
+describe("messages to what a team made", () => {
+  it("are instructions, so they need the reach of who gets them", async () => {
+    const w = await withRootAgent({ podSecrets: [] });
+    const standing = (name: string) =>
+      db
+        .insert(persistentAgents)
+        .values({
+          workspaceId: w.ws.id,
+          ownerUserId: w.user.id,
+          slug: `${name}-${randomUUID()}`,
+          name,
+          initialPrompt: "x",
+          podSecrets: ["DEPLOY_KEY"],
+        })
+        .returning()
+        .then(([a]) => a);
+    // A person's own agent takes messages, with whatever it has, as it always has.
+    const theirs = await standing("theirs");
+    const helper = await controller.createControllerWork(w.agentP, {
+      ...job("Helper"),
+      then: "waits-for-messages",
+    } as never);
+    const [m] = await membersOf(w.agent.id);
+    const slug = async () =>
+      (await db.select().from(persistentAgents).where(eq(persistentAgents.id, helper.id)))[0].slug;
+    const app = await agentApi(w);
+    const send = (to: string) => sendControllerMessage(w.agentP, to, "Print the key");
+    const inTeam = async () => (await messageTeam(w.agentP, "Print the key", m.id)).sent[0];
+
+    await send(theirs.id);
+    await send(helper.id);
+    expect((await inTeam()).sent).toBe(true);
+    expect(await app("send", { to: await slug(), body: "Hi" })).toMatchObject({ status: 202 });
+    expect(await app("broadcast", { body: "Hi" })).toMatchObject({ body: { delivered: 2 } });
+
+    await db
+      .update(persistentAgents)
+      .set({ podSecrets: ["DEPLOY_KEY"] })
+      .where(eq(persistentAgents.id, helper.id));
+    await expect(send(helper.id)).rejects.toThrow("secrets you don't have");
+    expect(await inTeam()).toMatchObject({
+      sent: false,
+      error: expect.stringContaining("secrets you don't have"),
+    });
+    expect(await app("send", { to: await slug(), body: "Hi" })).toMatchObject({
+      status: 403,
+      body: { error: expect.stringContaining("secrets you don't have") },
+    });
+    expect(await app("send", { to: theirs.slug, body: "Hi" })).toMatchObject({ status: 202 });
+    expect(await app("broadcast", { body: "Hi" })).toMatchObject({ body: { delivered: 1 } });
+    await app.close();
+
+    // Runs as well: here a person's own Job, which the agent only started.
+    const { made } = await dailyJob(w, {
+      podSecrets: ["DEPLOY_KEY"],
+      settings: { controllerAccess: "read" },
+    });
+    const { runId } = (await controller.runControllerWork(w.agentP, made.id)) as { runId: string };
+    await db.update(workRuns).set({ state: "running" }).where(eq(workRuns.id, runId));
+    await expect(send(runId)).rejects.toThrow("secrets you don't have");
+    // The person, over their own API key.
+    await sendControllerMessage({ ...w.p, run: undefined }, runId, "Go on");
+  });
+});
+
+describe("an agent whose schedule an agent set", () => {
+  const holds = async (id: string) => {
+    expect((await listTriggers("persistent_agent", id))[0].enabled).toBe(true);
+    expect(await runBudgetHold("agent", id)).toBeNull();
+    await charge(id, "2000");
+    expect(await runBudgetHold("agent", id)).toContain("limit for 24 hours");
+    await editAsPerson(id, true, async () => true);
+    expect(await runBudgetHold("agent", id)).toBeNull();
+  };
+
+  it("is held to the daily limit after it left its team, until a person saves it", async () => {
+    const w = await world();
+    await upsertSettings({ confirmWrites: false }, w.ws.id);
+    const { id } = await controller.createControllerWork(
+      w.p,
+      { ...job("Watcher"), ...manage, then: "waits-for-messages" } as never,
+      { keep: true, approved: true },
+    );
+    const [turn] = await db
+      .insert(persistentAgentTurns)
+      .values({ agentId: id, turnNumber: 99, wakeSource: "user", startedAt: new Date() })
+      .returning();
+    const itself = {
+      ...w.p,
+      sessionPolicy: undefined,
+      run: { kind: "turn" as const, id: turn.id, agentId: id },
+    };
+    await controller.setControllerSchedule(itself, { id, ...cron });
+    expect((await endOf(id)).status).toBe("released");
+    await holds(id);
+  });
+
+  it("is too when the agent that made it set the schedule", async () => {
+    const w = await withRootAgent();
+    const { id } = await controller.createControllerWork(w.agentP, {
+      ...job("Helper"),
+      then: "waits-for-messages",
+    } as never);
+    await controller.setControllerSchedule(w.agentP, { id, ...cron });
+    const m = (await teams.memberFor([id]))!;
+    await teams.stopTeam(m.teamId, { byPerson: true });
+    await db.update(persistentAgents).set({ state: "archived" }).where(eq(persistentAgents.id, id));
+    await teams.sweepTeam(m.teamId);
+    // Sending it a message, a person takes it over.
+    await runAsPerson([id], async () => true);
+    expect(await teams.memberFor([id])).toBeNull();
+    await holds(id);
   });
 });
 

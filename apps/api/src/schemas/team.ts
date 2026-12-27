@@ -34,6 +34,9 @@ const MemberSchema = z.object({
   state: z.string(),
   blockedOn: z.string().nullable(),
   result: z.string().nullable().describe("Its latest report or result; written by an agent"),
+  switchedOff: z
+    .boolean()
+    .describe("Switched off as its part ended, for lack of a person's approval to go on"),
   spendUsd: z.string().nullable(),
   unpricedUsage: z.number().int().describe("Usage with no known price: the spend is a minimum"),
   createdAt: z.string(),

@@ -3,6 +3,7 @@ import type { ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError } from "./controller-access.js";
 import { pausing, startingBy, triggerTarget } from "./controller-service.js";
 import * as triggers from "./trigger-service.js";
+import type { Transact } from "../db/transact.js";
 
 function checkConfig(type: string, config: Record<string, unknown> | undefined) {
   if (config && Object.hasOwn(config, "secret"))
@@ -43,7 +44,8 @@ export async function createControllerTrigger(
       "Create this trigger in the UI to receive its one-time secret. MCP can subsequently edit its filters and enabled state.",
     );
   checkConfig(input.type, input.config);
-  const save = () => write(() => triggers.createTrigger({ ...target, ...input }));
+  const save = (within: Transact) =>
+    write(() => within((tx) => triggers.createTrigger({ ...target, ...input }, tx)));
   const row = await (input.enabled === false
     ? pausing(p, id, save)
     : startingBy(p, id, approved, save));
@@ -67,7 +69,8 @@ export async function updateControllerTrigger(
 ) {
   const existing = await changing(p, id, triggerId);
   if (input.config !== undefined) checkConfig(existing.type, input.config ?? {});
-  const save = () => write(() => triggers.updateTrigger(triggerId, input));
+  const save = (within: Transact) =>
+    write(() => within((tx) => triggers.updateTrigger(triggerId, input, tx)));
   const row = await ((input.enabled ?? existing.enabled)
     ? startingBy(p, id, approved, save)
     : pausing(p, id, save));
@@ -79,6 +82,6 @@ export async function deleteControllerTrigger(
   triggerId: string,
 ) {
   await changing(p, id, triggerId);
-  await pausing(p, id, () => triggers.deleteTrigger(triggerId));
+  await pausing(p, id, (within) => within((tx) => triggers.deleteTrigger(triggerId, tx)));
   return { deleted: true, triggerId };
 }

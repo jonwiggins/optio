@@ -12,6 +12,7 @@ import {
   type WorkSpec,
 } from "@optio/shared";
 import { db } from "../db/client.js";
+import { transact, type Transact } from "../db/transact.js";
 import {
   workRuns,
   workDefinitions,
@@ -38,8 +39,9 @@ import {
   callerOf,
   changeWork,
   isAPersons,
-  scheduleItself,
+  scheduleAgent,
   startMembers,
+  unlessTouched,
   type ExistingWork,
 } from "./agent-teams.js";
 import { editAsPerson, runAsPerson } from "./agent-team-person.js";
@@ -448,8 +450,8 @@ export async function updateControllerWork(
   if (work.data.ownerUserId) recordOwner?.(work.data.ownerUserId);
   if (!p.run) {
     const checked = await checkControllerSpec(p, spec);
-    return changeWork(p, existing(work.data), true, () =>
-      workWrite.updateWork(id, checked, p.actor),
+    return changeWork(p, existing(work.data), true, (within) =>
+      workWrite.updateWork(id, checked, p.actor, within),
     );
   }
   const { data } = work;
@@ -480,7 +482,9 @@ export async function updateControllerWork(
     ...checked.settings,
     controllerAccess: data.settings?.controllerAccess ?? "off",
   };
-  return changeWork(p, existing(data), approved, () => workWrite.updateWork(id, checked, p.actor));
+  return changeWork(p, existing(data), approved, (within) =>
+    workWrite.updateWork(id, checked, p.actor, within),
+  );
 }
 const retargets = (spec: WorkSpec, saved: definitions.WorkDefinition) =>
   normalizeRepoUrl(spec.where.repoUrl ?? "") !== normalizeRepoUrl(saved.repoUrl ?? "") ||
@@ -506,14 +510,21 @@ export async function setControllerWorkEnabled(
   if (work.kind !== "definition")
     throw new ControllerError(400, "Use this tool for recurring definitions");
   const { kind } = work.data;
-  const save = () => definitions.updateDefinition(id, kind, { enabled });
+  const save = (within: Transact) =>
+    within((tx) => definitions.updateDefinition(id, kind, { enabled }, tx));
   await (enabled ? changeWork(p, existing(work.data), approved, save) : pausing(p, id, save));
   return { id, enabled };
 }
 
 /** Switching off or removing starts nothing. A conversation does it for its person, for good. */
-export const pausing = async <T>(p: ControllerPrincipal, id: string, make: () => Promise<T>) =>
-  (await actsAlone(p)) ? make() : editAsPerson(id, false, make);
+export async function pausing<T>(
+  p: ControllerPrincipal,
+  id: string,
+  make: (within: Transact) => Promise<T>,
+): Promise<T> {
+  if (!(await actsAlone(p))) return editAsPerson(id, false, () => make(transact));
+  return make(p.run?.agentId === id ? transact : unlessTouched(id));
+}
 
 export async function runControllerWork(
   p: ControllerPrincipal,
@@ -593,10 +604,10 @@ export async function startingBy<T>(
   p: ControllerPrincipal,
   id: string,
   approved: boolean,
-  make: () => Promise<T>,
+  make: (within: Transact) => Promise<T>,
 ): Promise<T> {
   const work = await getControllerWork(p, id);
-  if (work.kind === "run") return make();
+  if (work.kind === "run") return make(transact);
   if (work.kind !== "agent") {
     const it: ExistingWork =
       work.kind === "definition"
@@ -609,8 +620,9 @@ export async function startingBy<T>(
           };
     return changeWork(p, it, approved, make);
   }
-  if (p.run?.agentId === id) return scheduleItself(p, make);
-  return (await actsAlone(p)) ? make() : editAsPerson(id, !p.run || approved, make);
+  return (await actsAlone(p))
+    ? scheduleAgent(p, id, make)
+    : editAsPerson(id, !p.run || approved, () => make(transact));
 }
 export async function listControllerTriggers(p: ControllerPrincipal, id: string) {
   const target = await triggerTarget(p, id);
@@ -628,10 +640,12 @@ export async function setControllerSchedule(
   if (problem) throw new ControllerError(400, problem);
   const found = triggerId ? await triggers.getTriggerFor(target.targetType, id, triggerId) : null;
   if (triggerId && found?.type !== "schedule") throw new ControllerError(404, "Schedule not found");
-  const save = () =>
-    found
-      ? triggers.updateTrigger(found.id, { config, enabled })
-      : triggers.createTrigger({ ...target, type: "schedule", config, enabled });
+  const save = (within: Transact) =>
+    within((tx) =>
+      found
+        ? triggers.updateTrigger(found.id, { config, enabled }, tx)
+        : triggers.createTrigger({ ...target, type: "schedule", config, enabled }, tx),
+    );
   const trigger = await (enabled ? startingBy(p, id, approved, save) : pausing(p, id, save));
   return { trigger: trigger && triggers.publicTrigger(trigger) };
 }
@@ -644,7 +658,7 @@ export async function deleteControllerSchedule(
   const existing = await triggers.getTriggerFor(target.targetType, id, triggerId);
   if (!existing || existing.type !== "schedule")
     throw new ControllerError(404, "Schedule not found");
-  await pausing(p, id, () => triggers.deleteTrigger(existing.id));
+  await pausing(p, id, (within) => within((tx) => triggers.deleteTrigger(existing.id, tx)));
   return { deleted: true, triggerId };
 }
 export async function listControllerRuns(

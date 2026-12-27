@@ -8,7 +8,7 @@ import {
 } from "@optio/shared";
 import { reviewControllerGrant, type ControllerPrincipal } from "./controller-auth.js";
 import { ControllerError, requireReviewWorkspace, tenant } from "./controller-access.js";
-import { getControllerWork } from "./controller-service.js";
+import { getControllerWork, pausing } from "./controller-service.js";
 import { isAPersons, startMembers } from "./agent-teams.js";
 import { runAsPerson } from "./agent-team-person.js";
 import { actsAlone, mayChange, mayEnd, mayRun } from "./agent-team-reach.js";
@@ -138,7 +138,7 @@ export async function updateControllerReview(
   const row = await reviewTarget(p, id, mayChange);
   if (!["ready", "stale"].includes(row.state))
     throw new ControllerError(409, `Cannot edit review in ${row.state} state`);
-  await reviews.updatePrReviewDraft(id, updates);
+  await pausing(p, id, (within) => within((tx) => reviews.updatePrReviewDraft(id, updates, tx)));
   return { id, updated: true, href: `/reviews/${id}` };
 }
 export async function controlControllerReview(

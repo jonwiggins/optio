@@ -113,6 +113,25 @@ export function TeamButton({
   );
 }
 
+/** On the page of saved work that is off: says so when an agent team's end switched it off. */
+export function TeamSwitchedOffNotice({ id, enabled }: { id: string; enabled: boolean }) {
+  const { teams } = useAgentTeams(id, !enabled);
+  const member = teams.flatMap((t) => t.members).find((m) => m.workId === id && m.switchedOff);
+  if (enabled || !member) return null;
+  return (
+    <p
+      role="note"
+      className="mx-6 mt-4 flex items-start gap-2 rounded-lg border border-border bg-bg-hover/60 px-3 py-2 text-xs leading-relaxed text-text"
+    >
+      <Network aria-hidden className="mt-0.5 size-3.5 shrink-0 text-text-muted" />
+      {member.status === "expired"
+        ? "Switched off when its agent team’s time was up."
+        : "Switched off when its agent team ended."}{" "}
+      Nobody had approved it to run without the team’s limits. Switch it on to keep it.
+    </p>
+  );
+}
+
 function TeamDialog({
   teams,
   id,

@@ -2223,7 +2223,7 @@ export const persistentAgents = pgTable(
     // What the work changes about the repo's / workspace's agent environment
     // (null = the defaults; packages/shared/src/work/settings.ts).
     settings: jsonb("settings").$type<WorkSettings>(),
-    // It chose when it wakes: its own turns count towards its team's limit since.
+    // An agent set when it wakes: its own turns are held to a rolling limit since.
     selfScheduledAt: timestamp("self_scheduled_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

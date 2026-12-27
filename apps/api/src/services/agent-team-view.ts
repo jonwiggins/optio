@@ -19,6 +19,7 @@ import {
 import { childStates } from "./agent-team-children.js";
 import { reportsHeld } from "./agent-team-delivery.js";
 import {
+  goesOn,
   isOpen,
   memberFor,
   memberUsage,
@@ -174,6 +175,7 @@ export async function teamView(team: Team, actor: Actor): Promise<AgentTeam> {
         state: s.state,
         blockedOn: isOpen(m) ? (s.blockedOn ?? null) : null,
         result: m.result,
+        switchedOff: !isOpen(m) && !m.approvedAt && m.status !== "released" && goesOn(m),
         spendUsd: cost?.usd ?? null,
         unpricedUsage: Number(cost?.unpriced ?? 0),
         createdAt: m.createdAt.toISOString(),

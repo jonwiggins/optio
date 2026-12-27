@@ -34,6 +34,7 @@ import {
 import { selectedChannels } from "./motepost.js";
 import { mergeConfirmationRequired } from "./deployment-settings.js";
 import { db } from "../db/client.js";
+import { transact, type Transact } from "../db/transact.js";
 import * as definitions from "./work-definition-service.js";
 import type { WorkDefinition, WorkDefinitionValues } from "./work-definition-service.js";
 import * as triggerService from "./trigger-service.js";
@@ -807,7 +808,12 @@ async function getOwnAgent(id: string, actor: Actor) {
  * are refused. The one trigger the form edits follows the answer
  * (`saveEditedTrigger`). Row and trigger change together.
  */
-export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Promise<WorkCreated> {
+export async function updateWork(
+  id: string,
+  spec: WorkSpec,
+  actor: Actor,
+  within: Transact = transact,
+): Promise<WorkCreated> {
   const existing = await getOwnDefinition(id, actor);
   if (!existing) {
     const agent = await getOwnAgent(id, actor);
@@ -852,7 +858,7 @@ export async function updateWork(id: string, spec: WorkSpec, actor: Actor): Prom
 
   let madeTriggerRow: triggerService.TriggerRow | null = null;
   try {
-    await db.transaction(async (tx) => {
+    await within(async (tx) => {
       await definitions.updateDefinition(id, kind, columns, tx);
       const stamp = confirmationStamp(spec, actor);
       if (stamp) await definitions.saveAutoMergeConfirmation(id, stamp, tx);
@@ -941,11 +947,15 @@ async function updateAgentWork(
  * tasks and terminals stay). Personal work is its owner's, or an admin's,
  * to delete.
  */
-export async function deleteWork(id: string, actor: Actor): Promise<boolean> {
+export async function deleteWork(
+  id: string,
+  actor: Actor,
+  within: Transact = transact,
+): Promise<boolean> {
   const existing = await getOwnDefinition(id, actor);
   if (!existing) return false;
   await assertMayChange(existing, actor, "delete");
-  return definitions.deleteDefinition(id, existing.kind);
+  return definitions.deleteDefinition(id, existing.kind, within);
 }
 
 /** Throws 403 unless the actor may change this definition (personal work is its owner's). */

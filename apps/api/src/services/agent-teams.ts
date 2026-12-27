@@ -29,6 +29,7 @@ import {
   type TeamReportKind,
 } from "@optio/shared";
 import { db } from "../db/client.js";
+import { transact, type Transact, type Tx } from "../db/transact.js";
 import {
   agentTeamMembers,
   agentTeamReports,
@@ -50,7 +51,6 @@ import { editAsPerson, personTookOver, runAsPerson } from "./agent-team-person.j
 
 export type Team = typeof agentTeams.$inferSelect;
 export type Member = typeof agentTeamMembers.$inferSelect;
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Work whose creation hasn't been confirmed after this long never will be. */
 const CREATE_TIMEOUT_MS = 10 * 60_000;
@@ -71,7 +71,7 @@ const TEAM_HOLD_PREFIX = "Agent team:";
 /** Kinds that start runs by themselves; each run is recorded as well. */
 const DEFINITIONS: TeamChildKind[] = ["standalone", "repo-blueprint", "local-blueprint"];
 /** Goes on by itself: a definition, or a review with a schedule (its runs name the review instead). */
-const goesOn = (m: Pick<Member, "childKind" | "runId">) =>
+export const goesOn = (m: Pick<Member, "childKind" | "runId">) =>
   !m.runId && (DEFINITIONS.includes(m.childKind) || m.childKind === "pr-review");
 /**
  * Out of its team for good and a person's own work again: let go with a
@@ -120,16 +120,49 @@ export async function memberFor(
  * of making it, or a person has saved, enabled, edited or approved it since.
  */
 export async function isAPersons(id: string): Promise<boolean> {
-  const rows = (await recordsOf([id])).sort((a, b) => +a.createdAt - +b.createdAt);
-  // Asking for another run of a review leaves records of it too, so the first one says who made it.
-  return !rows.length || rows[0].takenOn || rows.some((m) => m.approvedAt || m.personEditedAt);
+  return persons(await recordsOf([id]));
 }
 
-const recordsOf = (ids: string[]) =>
-  db
-    .select()
-    .from(agentTeamMembers)
-    .where(or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids)));
+const persons = (rows: Member[]) => {
+  // Asking for another run of a review leaves records of it too, so the first one says who made it.
+  const [first] = [...rows].sort((a, b) => +a.createdAt - +b.createdAt);
+  return !first || first.takenOn || rows.some((m) => m.approvedAt || m.personEditedAt);
+};
+
+const recordsOf = (ids: string[]) => db.select().from(agentTeamMembers).where(namedBy(ids));
+const namedBy = (ids: string[]) =>
+  or(inArray(agentTeamMembers.childId, ids), inArray(agentTeamMembers.runId, ids));
+
+/**
+ * Checked again in the transaction that writes an agent's change. It holds the
+ * work's records, which a person's save marks before it writes
+ * (`editAsPerson`): either the agent's change is refused, or the person's save
+ * waits for it and lands on top.
+ */
+async function requireUntouched(tx: Tx, id: string): Promise<void> {
+  if (
+    persons(
+      await tx
+        .select()
+        .from(agentTeamMembers)
+        .where(namedBy([id]))
+        .for("update"),
+    )
+  )
+    throw new ControllerError(
+      409,
+      "A person changed this at the same time, so your change wasn't made. Look at it again.",
+    );
+}
+
+/** For an agent's change to what its team made. */
+export const unlessTouched =
+  (id: string): Transact =>
+  (write) =>
+    transact(async (tx) => {
+      await requireUntouched(tx, id);
+      return write(tx);
+    });
 
 /** The record of the first id that has one, the work's own before one run's, the newest before older ones. */
 function closest(rows: Member[], ids: string[]): Member | undefined {
@@ -294,6 +327,26 @@ export async function callerOf(p: ControllerPrincipal): Promise<TeamCaller | nul
     askedAt: row?.createdAt ?? new Date(0),
     request: (row?.prompt ?? "").slice(0, REQUEST_MAX_CHARS),
   };
+}
+
+/**
+ * Whether this team is the caller's: it leads it or is in it, or another run of
+ * the same Job or scheduled Task leads it. Each run leads a team of its own, so
+ * a run may look after what an earlier one made.
+ */
+export async function isCallersTeam(
+  caller: TeamCaller,
+  team: Pick<Team, "id" | "rootId" | "rootKind">,
+  tx: Pick<Tx, "select"> = db,
+): Promise<boolean> {
+  if (caller.member) return team.id === caller.member.teamId;
+  if (team.rootId === caller.id) return true;
+  if (caller.kind !== "run" || team.rootKind !== "run") return false;
+  const runs = await tx
+    .select({ workId: workRuns.workId })
+    .from(workRuns)
+    .where(inArray(workRuns.id, [caller.id, team.rootId]));
+  return runs.length === 2 && !!runs[0].workId && runs[0].workId === runs[1].workId;
 }
 
 /** The person's latest messages in the conversation, word for word, oldest first. */
@@ -525,46 +578,59 @@ export async function teamHold(ids: (string | null | undefined)[]): Promise<stri
 }
 
 /**
- * The same for an agent that put itself on a schedule: until a person sets when
- * it wakes, its own turns are held to its team's rolling limit too.
+ * The same for an agent whose schedule or trigger an agent set, itself or
+ * another: until a person saves when it wakes, its own turns are held to the
+ * rolling limit, whether or not it is still in a team or leads one.
  */
 export async function ownScheduleHold(agentId: string): Promise<string | null> {
-  const [found] = await db
-    .select({ team: agentTeams })
+  const [agent] = await db
+    .select({ since: persistentAgents.selfScheduledAt, workspaceId: persistentAgents.workspaceId })
     .from(persistentAgents)
-    .innerJoin(agentTeams, eq(agentTeams.rootId, persistentAgents.id))
-    .where(
-      and(
-        eq(persistentAgents.id, agentId),
-        isNotNull(persistentAgents.selfScheduledAt),
-        isNull(agentTeams.closedAt),
-      ),
-    );
-  if (!found) return null;
-  const { team } = found;
-  const spent = overLimit(team, await teamSpend(team.id), await teamLimits(team.workspaceId));
-  return spent
-    ? `Usage budget reached: this agent put itself on a schedule, and its ${spent} It goes on when there is room again, or when a person saves its schedule.`
+    .where(eq(persistentAgents.id, agentId));
+  if (!agent?.since) return null;
+  const [team] = await db
+    .select()
+    .from(agentTeams)
+    .where(and(eq(agentTeams.rootId, agentId), isNull(agentTeams.closedAt)));
+  const spend = team ? await teamSpend(team.id) : await ownSpend(agentId);
+  const { teamMaxSpendUsd: limit } = await teamLimits(agent.workspaceId);
+  return spend.usd >= limit
+    ? `Usage budget reached: an agent set when this one wakes, and it has spent ${spendText(spend)} of its $${limit} limit for 24 hours. It goes on when there is room again, or when a person saves its schedule.`
     : null;
 }
 
-/** An agent sets when it wakes itself. A member's turns are held to its team as they are. */
-export async function scheduleItself<T>(
+/** An agent's own turns in the last 24 hours, since an agent set when it wakes. */
+async function ownSpend(agentId: string): Promise<TeamSpend> {
+  const [row] = await db.execute<{ usd: string | null; unpriced: string }>(sql`
+    SELECT SUM(l.cost_usd) AS usd, COUNT(*) FILTER (WHERE l.cost_usd IS NULL) AS unpriced
+    FROM usage_ledger l JOIN persistent_agents a ON a.id = l.work_id
+    WHERE a.id = ${agentId}::uuid
+      AND l.occurred_at >= GREATEST(a.self_scheduled_at, now() - interval '24 hours')`);
+  return { usd: Number(row?.usd ?? 0), unpriced: Number(row?.unpriced ?? 0) };
+}
+
+/**
+ * An agent sets when it, or another agent its team made, wakes. That stays
+ * noted when the agent leaves its team, for `ownScheduleHold`.
+ */
+export async function scheduleAgent<T>(
   p: ControllerPrincipal,
-  make: () => Promise<T>,
+  agentId: string,
+  make: (transact: Transact) => Promise<T>,
 ): Promise<T> {
+  const itself = p.run?.agentId === agentId;
   const caller = (await callerOf(p))!;
-  if (caller.member) return make();
-  await checkAdmission(p, caller, 0);
-  const made = await make();
-  await db.transaction(async (tx) => {
-    await lockTeam(tx, p, caller);
-    await tx
-      .update(persistentAgents)
-      .set({ selfScheduledAt: sql`COALESCE(${persistentAgents.selfScheduledAt}, now())` })
-      .where(eq(persistentAgents.id, caller.id));
-  });
-  return made;
+  if (!caller.member) await checkAdmission(p, caller, 0);
+  const within = itself ? transact : unlessTouched(agentId);
+  return make((write) =>
+    within(async (tx) => {
+      await tx
+        .update(persistentAgents)
+        .set({ selfScheduledAt: sql`COALESCE(${persistentAgents.selfScheduledAt}, now())` })
+        .where(eq(persistentAgents.id, agentId));
+      return write(tx);
+    }),
+  );
 }
 
 /** The same for a turn of a conversation. Its person writing to one that has ended takes it over. */
@@ -922,26 +988,33 @@ export interface ExistingWork {
 const teamsOwn = (m: Member | null) =>
   m && !independent(m) && (isOpen(m) || m.status !== "released") ? m : null;
 
+const leadsOrIsIn = async (caller: TeamCaller, teamId: string): Promise<boolean> => {
+  if (caller.member) return teamId === caller.member.teamId;
+  const [team] = await db.select().from(agentTeams).where(eq(agentTeams.id, teamId));
+  return team?.rootId === caller.id;
+};
+
 /**
  * Changes what saved work does by itself. A person's token, and a conversation
  * with work that isn't its agents', act as the person. Anyone else has been
  * let through by `mayChange`, so this is work a team made: the change is held
- * to the team's rules, and is switched off again if the team ended meanwhile.
+ * to the team's rules in the transaction that writes it, so neither a person's
+ * save nor the team's end can be overtaken.
  * `approved`: a person approved exactly this on a card.
  */
 export async function changeWork<T>(
   p: ControllerPrincipal,
   work: ExistingWork,
   approved: boolean,
-  make: () => Promise<T>,
+  make: (transact: Transact) => Promise<T>,
 ): Promise<T> {
   const caller = await callerOf(p);
-  if (!caller) return editAsPerson(work.id, true, make);
+  if (!caller) return editAsPerson(work.id, true, () => make(transact));
   const forPerson = caller.kind === "session" && !caller.member;
   const found = await memberFor([work.id], { past: true });
   // A review's record of one run says nothing about what it does by itself.
   const m = teamsOwn(found && found.childKind === "pr-review" && !goesOn(found) ? null : found);
-  if (forPerson && !m) return editAsPerson(work.id, approved, make);
+  if (forPerson && !m) return editAsPerson(work.id, approved, () => make(transact));
   const cant = () =>
     new ControllerError(409, `${work.name} can't be changed now: its part in the team has ended.`);
   if (!m || !isOpen(m)) await checkAdmission(p, caller, 0);
@@ -952,25 +1025,26 @@ export async function changeWork<T>(
   // Only what the person's conversation leads outlives the team.
   const lifetime: TeamMemberLifetime = forPerson ? "kept" : "scheduled";
   const approvedAt = approved ? new Date() : null;
-  const made = await (forPerson ? editAsPerson(work.id, false, make) : make());
-  try {
-    // A person saved it at the same moment, and this may have replaced what they saved.
-    if (!forPerson && m && (await isAPersons(work.id)))
-      throw new ControllerError(
-        409,
-        `A person changed ${work.name} at the same time. It is switched off until they look at it.`,
-      );
-    await db.transaction(async (tx) => {
+  // What an earlier run of the same Job made comes under this run's limits.
+  const moves = !!m && !forPerson && !(await leadsOrIsIn(caller, m.teamId));
+  const checked: Transact = (write) =>
+    transact(async (tx) => {
+      const stays = m && isOpen(m) && !moves;
+      const team = stays ? await lockedTeam(tx, m.teamId) : await lockTeam(tx, p, caller, !m);
+      if (!forPerson) await requireUntouched(tx, work.id);
       if (m && isOpen(m)) {
-        await lockedTeam(tx, m.teamId);
-        const now = await reload(tx, m.id);
+        const [now] = await tx
+          .select()
+          .from(agentTeamMembers)
+          .where(eq(agentTeamMembers.id, m.id))
+          .for("update");
         if (!isOpen(now) || refusalOf(now)) throw cant();
         const converts = now.lifetime === "finite" && DEFINITIONS.includes(now.childKind);
-        if (!converts && !approved) return;
-        await tx
-          .update(agentTeamMembers)
-          .set({ lifetime, approvedAt, ...(converts ? { runId: null } : {}) })
-          .where(eq(agentTeamMembers.id, m.id));
+        if (stays && (converts || approved))
+          await tx
+            .update(agentTeamMembers)
+            .set({ lifetime, approvedAt, ...(converts ? { runId: null } : {}) })
+            .where(eq(agentTeamMembers.id, m.id));
         // Its first run becomes one of many, each with a record of its own.
         if (converts && now.runId)
           await tx.insert(agentTeamMembers).values({
@@ -981,18 +1055,15 @@ export async function changeWork<T>(
             childId: now.runId,
             runId: null,
           });
-        return;
       }
-      const team = await lockTeam(tx, p, caller, !m);
-      // Changing it takes no place; its runs do.
-      await admit(tx, caller, team, 0, rules);
-      await record(tx, caller, team, work, m, rules, { lifetime, approvedAt, runId: null });
+      if (!stays) {
+        // Changing it takes no place; its runs do.
+        await admit(tx, caller, team, 0, rules);
+        await record(tx, caller, team, work, m, rules, { lifetime, approvedAt, runId: null });
+      }
+      return write(tx);
     });
-  } catch (err) {
-    await (await import("./agent-team-children.js")).switchOff(work.kind, work.id);
-    throw err;
-  }
-  return made;
+  return forPerson ? editAsPerson(work.id, false, () => make(checked)) : make(checked);
 }
 
 /**
@@ -1021,7 +1092,7 @@ export async function runAgain<T>(
     const team = await lockTeam(tx, p, caller, !mine);
     if (mine && !forPerson && mine.teamId !== team.id) {
       const [theirs] = await tx.select().from(agentTeams).where(eq(agentTeams.id, mine.teamId));
-      if (theirs.rootId !== team.rootId)
+      if (!(await isCallersTeam(caller, theirs, tx)))
         throw new ControllerError(
           403,
           "Another agent team started this. Only a person, or that team, can run it again.",
@@ -1365,6 +1436,8 @@ async function markStopping(tx: Tx, members: Member[], reason: TeamEndReason): P
           agentTeamMembers.id,
           members.map((m) => m.id),
         ),
+        // Another run of the same Job may have taken it over since.
+        eq(agentTeamMembers.teamId, members[0].teamId),
         openMember,
       ),
     )

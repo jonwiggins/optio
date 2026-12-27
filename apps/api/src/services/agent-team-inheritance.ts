@@ -29,6 +29,8 @@ import {
   workDefinitions,
   workRuns,
 } from "../db/schema.js";
+import { memberFor } from "./agent-teams.js";
+import { actsAlone } from "./agent-team-reach.js";
 import { ControllerError } from "./controller-access.js";
 import type { ControllerPrincipal } from "./controller-auth.js";
 import { environmentIds } from "./agent-environment-service.js";
@@ -51,9 +53,10 @@ const NOTHING: Ceiling = {
   agentOptions: null,
 };
 
-/** The caller's own configuration; null for the built-in assistant. */
-async function ceilingOf(p: ControllerPrincipal): Promise<Ceiling | null> {
-  const run = p.run!;
+/** What an agent runs with; null for the built-in assistant. */
+async function ceilingOf(
+  run: Pick<NonNullable<ControllerPrincipal["run"]>, "id" | "agentId" | "sessionId">,
+): Promise<Ceiling | null> {
   if (run.sessionId) {
     const [s] = await db
       .select()
@@ -236,8 +239,40 @@ export async function requireWithinReach(
   p: ControllerPrincipal,
   saved: Omit<SavedWork, "prompt">,
 ): Promise<void> {
-  const parent = await ceilingOf(p);
-  if (!parent) return;
+  const lacks = await beyondReach(p, saved);
+  if (lacks)
+    throw new ControllerError(
+      403,
+      `This work has ${lacks} you don't have, so only a person can give it new instructions. Start work of your own instead.`,
+    );
+}
+
+/**
+ * Why the caller may not message this agent or run, if so. A message is an
+ * instruction, so one to something a team made is held to the same as a new
+ * prompt. A person's own agents take messages as they always have.
+ */
+export async function messageRefusal(
+  p: ControllerPrincipal,
+  to: { agentId: string } | { runId: string; workId: string | null },
+): Promise<string | null> {
+  if (!(await actsAlone(p))) return null;
+  const ids = "agentId" in to ? [to.agentId] : [to.runId, to.workId];
+  if (!(await memberFor(ids, { past: true }))) return null;
+  const its = await ceilingOf("agentId" in to ? { id: "", agentId: to.agentId } : { id: to.runId });
+  const lacks = its && (await beyondReach(p, its));
+  return lacks
+    ? `It has ${lacks} you don't have, so you can't send it instructions. A person can. To reach whoever started you, use optio_report.`
+    : null;
+}
+
+/** What this work has that the caller lacks, in words. */
+async function beyondReach(
+  p: ControllerPrincipal,
+  saved: Omit<SavedWork, "prompt">,
+): Promise<string | null> {
+  const parent = await ceilingOf(p.run!);
+  if (!parent) return null;
   const owner = { workspaceId: p.actor.workspaceId, ownerUserId: p.actor.userId };
   const ids = (from: Pick<Ceiling, "runtime" | "repoUrl" | "settings">) =>
     from.runtime
@@ -261,11 +296,7 @@ export async function requireWithinReach(
       (key) => saved.agentOptions?.[key] && saved.agentOptions[key] !== parent.agentOptions?.[key],
     ) && "a sign-in",
   ].filter(Boolean);
-  if (lacks.length)
-    throw new ControllerError(
-      403,
-      `This work has ${lacks.join(" and ")} you don't have, so only a person can give it new instructions. Start work of your own instead.`,
-    );
+  return lacks.join(" and ") || null;
 }
 
 /** The spec as the caller may start (or save) it, or a 403 saying what it may not pass on. */
@@ -281,7 +312,7 @@ export async function inheritLimits(
       403,
       "Work you start can't have more controller access than you have.",
     );
-  const parent = await ceilingOf(p);
+  const parent = await ceilingOf(p.run);
   if (!parent) return spec;
   limitSignIn(parent, spec, saved);
   spec = limitPermissions(parent, spec, saved);

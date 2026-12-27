@@ -480,7 +480,7 @@ async function endTerminal(id: string): Promise<Ended> {
 }
 
 /** What it does by itself stops: a definition as a whole, a review's triggers. */
-export async function switchOff(kind: TeamChildKind, id: string): Promise<void> {
+async function switchOff(kind: TeamChildKind, id: string): Promise<void> {
   const off = { enabled: false, updatedAt: new Date() };
   if (kind === "pr-review")
     await db
@@ -516,7 +516,10 @@ async function endDefinition(m: Member): Promise<Ended> {
   let finished = true;
   for (const { id } of runs) finished = (await endRun(m, id)).finished && finished;
   for (const { id } of terminals) await endTerminal(id);
-  return { finished, note: "It was switched off, not deleted. Switch it on again to keep it." };
+  return {
+    finished,
+    note: "It was switched off, not deleted, because no person had approved it to go on without the team's limits. Switch it on or save all of it to keep it.",
+  };
 }
 
 async function archiveAgent(m: Member): Promise<Ended> {

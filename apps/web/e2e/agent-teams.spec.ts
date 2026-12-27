@@ -67,6 +67,7 @@ const member = (over: Partial<AgentTeamMember>): AgentTeamMember => ({
   state: "running",
   blockedOn: null,
   result: null,
+  switchedOff: false,
   spendUsd: "2.1400",
   unpricedUsage: 0,
   createdAt: new Date(Date.now() - 1_200_000).toISOString(),

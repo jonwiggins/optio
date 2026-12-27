@@ -863,8 +863,9 @@ export async function updatePrReviewDraft(
     verdict?: PrReviewVerdict | null;
     fileComments?: PrReviewFileComment[] | null;
   },
+  tx: Pick<typeof db, "select" | "update"> = db,
 ): Promise<PrReview> {
-  const [current] = await db.select().from(prReviews).where(eq(prReviews.id, id));
+  const [current] = await tx.select().from(prReviews).where(eq(prReviews.id, id));
   if (!current) throw new Error("PR review not found");
   const editableStates: PrReviewState[] = [PrReviewState.READY, PrReviewState.STALE];
   if (!editableStates.includes(current.state as PrReviewState)) {
@@ -874,7 +875,7 @@ export async function updatePrReviewDraft(
   if (updates.summary !== undefined) patch.summary = updates.summary;
   if (updates.verdict !== undefined) patch.verdict = updates.verdict;
   if (updates.fileComments !== undefined) patch.fileComments = updates.fileComments;
-  const [updated] = await db.update(prReviews).set(patch).where(eq(prReviews.id, id)).returning();
+  const [updated] = await tx.update(prReviews).set(patch).where(eq(prReviews.id, id)).returning();
   return updated;
 }
 

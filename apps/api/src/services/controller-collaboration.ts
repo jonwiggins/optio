@@ -20,6 +20,7 @@ import { canUse, visibleOwner } from "./ownership.js";
 import * as pa from "./persistent-agent-service.js";
 import { publishEvent } from "./event-bus.js";
 import { openMemberForRun } from "./agent-teams.js";
+import { messageRefusal } from "./agent-team-inheritance.js";
 import { OUTSIDE_TEAM_MESSAGE, reachableBy } from "./agent-team-reach.js";
 
 const activeStates: Array<typeof workRuns.$inferSelect.state> = ["provisioning", "running"];
@@ -270,6 +271,13 @@ export async function sendControllerMessage(p: ControllerPrincipal, address: str
     const from = [p.run.agentId ?? p.run.sessionId ?? p.run.id, run?.workId ?? null];
     if (!(await reachableBy(from, [target.row.id])).size)
       throw new ControllerError(403, OUTSIDE_TEAM_MESSAGE);
+    const refusal = await messageRefusal(
+      p,
+      target.kind === "agent"
+        ? { agentId: target.row.id }
+        : { runId: target.row.id, workId: target.row.workId },
+    );
+    if (refusal) throw new ControllerError(403, refusal);
   }
   if (target.kind === "agent") {
     const a = target.row;

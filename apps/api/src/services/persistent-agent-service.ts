@@ -241,8 +241,9 @@ export async function setControlIntent(
   id: string,
   intent: PersistentAgentControlIntent | null,
   workspaceId: string | null,
+  tx: Pick<typeof db, "update"> = db,
 ) {
-  const [row] = await db
+  const [row] = await tx
     .update(persistentAgents)
     .set({ controlIntent: intent, updatedAt: new Date() })
     .where(and(eq(persistentAgents.id, id), wsPredicate(workspaceId)))
