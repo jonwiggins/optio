@@ -705,21 +705,98 @@ describe("GitLabPlatform", () => {
       timeout.mockRestore();
     });
 
-    it("finds a review it got no answer for", async () => {
+    describe("one it got no answer for", () => {
       const since = new Date("2026-01-01T10:00:00Z");
-      const find = (event: "COMMENT" | "REQUEST_CHANGES", over: object = {}) => {
-        mockJsonResponse([
-          {
-            body: "**Changes Requested:**\n\nFix tests",
-            created_at: "2026-01-01T10:00:05Z",
-            ...over,
-          },
-        ]);
-        return platform.findPostedReview(ri, 7, { event, body: "Fix tests", since });
+      const note = (over: object = {}) => ({
+        body: "Fix tests",
+        created_at: "2026-01-01T10:00:05Z",
+        author: { username: "optio" },
+        ...over,
+      });
+      const approval = (over: object = {}) =>
+        note({ body: "approved this merge request", system: true, ...over });
+      const request = (over: object = {}) =>
+        note({ body: "**Changes Requested:**\n\nFix tests", ...over });
+      const old = { created_at: "2026-01-01T09:00:00Z" };
+      const stranger = { author: { username: "stranger" } };
+      const find = (
+        event: "APPROVE" | "COMMENT" | "REQUEST_CHANGES",
+        notes: object[],
+        { account = "optio", body = "Fix tests" }: { account?: string | null; body?: string } = {},
+      ) => {
+        mockJsonResponse(notes);
+        return platform.findPostedReview(ri, 7, { event, body, since, account });
       };
-      expect((await find("REQUEST_CHANGES"))?.url).toContain("merge_requests/7");
-      expect(await find("COMMENT")).toBeNull();
-      expect(await find("REQUEST_CHANGES", { created_at: "2026-01-01T09:00:00Z" })).toBeNull();
+
+      it("is found by its text and time", async () => {
+        const found = await find("REQUEST_CHANGES", [request()]);
+        expect(found).toMatchObject({ sure: true });
+        expect(found!.url).toContain("merge_requests/7");
+        expect(await find("COMMENT", [request()])).toBeNull();
+        expect(await find("REQUEST_CHANGES", [request(old)])).toBeNull();
+      });
+
+      it("is found under a hundred line comments posted after it", async () => {
+        const line = Array.from({ length: 100 }, () => note({ body: "a.ts:1" }));
+        mockJsonResponse(line);
+        expect(await find("COMMENT", [note()])).toMatchObject({ sure: true });
+        expect(mockFetch.mock.calls.at(-1)![0]).toContain("page=2");
+      });
+
+      it("reads back no further than when it was sent", async () => {
+        mockFetch.mockClear();
+        const page = Array.from({ length: 100 }, () => note({ body: "Else", ...old }));
+        expect(await find("COMMENT", page)).toBeNull();
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+
+      it("isn't called missing when some notes couldn't be read", async () => {
+        const line = Array.from({ length: 100 }, () => note({ body: "a.ts:1" }));
+        mockJsonResponse(line);
+        mockJsonResponse({ message: "down" }, false, 502);
+        await expect(
+          platform.findPostedReview(ri, 7, {
+            event: "COMMENT",
+            body: "Fix tests",
+            since,
+            account: "optio",
+          }),
+        ).rejects.toThrow("502");
+        for (let i = 1; i < 100; i++) mockJsonResponse(line);
+        await expect(find("COMMENT", line)).rejects.toThrow("incomplete");
+      });
+
+      it("isn't someone else's with the same text, and isn't sure when it can't tell", async () => {
+        expect(await find("COMMENT", [note(stranger)])).toBeNull();
+        expect(await find("COMMENT", [note(stranger)], { account: null })).toMatchObject({
+          sure: false,
+        });
+        expect(await find("COMMENT", [note({ author: null })])).toMatchObject({ sure: false });
+      });
+
+      it("is an approval only when GitLab has the approval", async () => {
+        const both = await find("APPROVE", [note(), approval()]);
+        expect(both).toMatchObject({ sure: true });
+        expect(both).not.toHaveProperty("textMissing");
+        expect(await find("APPROVE", [approval()])).toMatchObject({
+          sure: true,
+          textMissing: true,
+        });
+        // Nothing to say, so only the approval can show it.
+        expect(await find("APPROVE", [approval()], { body: "" })).toMatchObject({ sure: true });
+        // GitLab refused the approval, or it is an older one: the text alone doesn't settle it.
+        expect(await find("APPROVE", [note()])).toMatchObject({ sure: false });
+        expect(await find("APPROVE", [note(), approval(old)])).toMatchObject({ sure: false });
+        expect(await find("APPROVE", [approval(old)])).toBeNull();
+        expect(await find("APPROVE", [approval(stranger)])).toBeNull();
+        // Words anybody can write.
+        expect(await find("APPROVE", [approval({ system: false })])).toBeNull();
+      });
+
+      it("is posted as whoever the token belongs to", async () => {
+        mockJsonResponse({ username: "optio" });
+        expect(await platform.postingAccount(ri)).toBe("optio");
+      });
     });
   });
 

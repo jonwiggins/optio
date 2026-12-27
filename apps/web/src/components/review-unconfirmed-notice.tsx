@@ -7,7 +7,7 @@ export function ReviewUnconfirmedNotice({
   review: {
     state: string;
     prUrl: string;
-    submission?: { unconfirmed?: boolean } | null;
+    submission?: { unconfirmed?: boolean; earlier?: boolean } | null;
     errorMessage: string | null;
   };
 }) {
@@ -17,7 +17,9 @@ export function ReviewUnconfirmedNotice({
       <div className="page-column flex items-start gap-3 py-3 text-sm">
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
         <p className="min-w-0">
-          {review.errorMessage ?? "Optio couldn\u2019t confirm that this review was posted."}{" "}
+          {review.submission.earlier
+            ? "Optio couldn't confirm that an earlier draft of this review was posted."
+            : (review.errorMessage ?? "Optio couldn't confirm that this review was posted.")}{" "}
           <a href={review.prUrl} target="_blank" rel="noreferrer" className="underline">
             Open the pull request
           </a>

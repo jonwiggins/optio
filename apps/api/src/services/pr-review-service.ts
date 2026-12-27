@@ -486,6 +486,7 @@ export async function launchPrReview(input: LaunchPrReviewInput) {
         summary: null,
         fileComments: null,
         submittedAt: null,
+        submission: sql`${prReviews.submission} || '{"earlier": true}'::jsonb`,
         autoSubmitted: false,
         errorMessage: null,
         controlIntent: null,

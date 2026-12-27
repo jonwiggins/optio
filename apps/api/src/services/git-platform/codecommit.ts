@@ -1,4 +1,5 @@
 import { ListBranchesCommand } from "@aws-sdk/client-codecommit";
+import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import type { Branch } from "@optio/shared";
 import { defaultBranchFirst, filterBranches } from "./pr-search.js";
 import {
@@ -30,7 +31,12 @@ import type {
 } from "@optio/shared";
 import { parseAwsCredentials, type AwsCredentials } from "../codecommit-credential-service.js";
 import { logger } from "../../logger.js";
-import { isPostedReview, REVIEW_POST_TIMEOUT_MS } from "./review-post.js";
+import {
+  isPostedReview,
+  oursAmong,
+  REVIEW_POST_TIMEOUT_MS,
+  REVIEW_REQUEST_TIMEOUT_MS,
+} from "./review-post.js";
 
 const BODY_PREFIX = {
   APPROVE: "",
@@ -69,8 +75,14 @@ export class CodeCommitPlatform implements GitPlatform {
     const region = ri.apiBaseUrl || this.defaultRegion;
     const cached = this.clients.get(region);
     if (cached) return cached;
-    const client = new CodeCommitClient({
-      region,
+    const client = new CodeCommitClient(this.clientConfig(ri));
+    this.clients.set(region, client);
+    return client;
+  }
+
+  private clientConfig(ri: RepoIdentifier) {
+    return {
+      region: ri.apiBaseUrl || this.defaultRegion,
       ...(this.creds
         ? {
             credentials: {
@@ -80,9 +92,7 @@ export class CodeCommitPlatform implements GitPlatform {
             },
           }
         : {}),
-    });
-    this.clients.set(region, client);
-    return client;
+    };
   }
 
   // ── PR reads ──────────────────────────────────────────────────────────────
@@ -361,20 +371,46 @@ export class CodeCommitPlatform implements GitPlatform {
     return { url: buildPrUrl(ri, prNumber) };
   }
 
+  async postingAccount(ri: RepoIdentifier): Promise<string | null> {
+    const sts = new STSClient(this.clientConfig(ri));
+    try {
+      const me = await sts.send(new GetCallerIdentityCommand({}), {
+        abortSignal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
+      });
+      return me.Arn ? identityOf(me.Arn) : null;
+    } finally {
+      sts.destroy();
+    }
+  }
+
   async findPostedReview(
     ri: RepoIdentifier,
     prNumber: number,
-    sent: { event: keyof typeof BODY_PREFIX; body: string; since: Date },
-  ): Promise<{ url: string } | null> {
+    sent: {
+      event: keyof typeof BODY_PREFIX;
+      body: string;
+      since: Date;
+      account: string | null;
+    },
+  ): Promise<{ url: string; sure: boolean } | null> {
     if (!sent.body.trim()) return null;
     const body = `${BODY_PREFIX[sent.event]}${sent.body}`;
-    const comments = await collectPrComments(this.withRegion(ri), prNumber);
-    return comments.some(
-      (c) =>
-        !c.location && isPostedReview({ body: c.content, at: c.creationDate }, { ...sent, body }),
-    )
-      ? { url: buildPrUrl(ri, prNumber) }
-      : null;
+    const comments = await collectPrComments(
+      this.withRegion(ri),
+      prNumber,
+      AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
+    );
+    const url = buildPrUrl(ri, prNumber);
+    return oursAmong(
+      comments
+        .filter(
+          (c) =>
+            !c.location &&
+            isPostedReview({ body: c.content, at: c.creationDate }, { ...sent, body }),
+        )
+        .map((c) => ({ url, author: c.authorArn && identityOf(c.authorArn) })),
+      sent.account,
+    );
   }
 
   // ── Issue methods (CodeCommit has no native issues) ───────────────────────
@@ -519,6 +555,9 @@ function sourceBranchMatches(pr: PullRequest, branch: string): boolean {
   return pr.headBranch ? pr.headBranch === branch : pr.baseBranch !== branch;
 }
 
+/** An assumed role's sessions are one account: each new set of credentials names another. */
+const identityOf = (arn: string) => arn.replace(/(:assumed-role\/[^/]+)\/.*$/, "$1");
+
 function shortenArn(arn?: string): string {
   if (!arn) return "unknown";
   // arn:aws:iam::123456789012:user/alice -> alice
@@ -548,7 +587,11 @@ interface CCComment {
   };
 }
 
-async function collectPrComments(client: CodeCommitClient, prNumber: number): Promise<CCComment[]> {
+async function collectPrComments(
+  client: CodeCommitClient,
+  prNumber: number,
+  abortSignal?: AbortSignal,
+): Promise<CCComment[]> {
   const out: CCComment[] = [];
   let nextToken: string | undefined;
   do {
@@ -557,6 +600,7 @@ async function collectPrComments(client: CodeCommitClient, prNumber: number): Pr
         pullRequestId: String(prNumber),
         nextToken,
       }),
+      { abortSignal },
     );
     for (const thread of res.commentsForPullRequestData ?? []) {
       for (const c of thread.comments ?? []) {

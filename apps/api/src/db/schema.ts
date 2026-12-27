@@ -1826,7 +1826,15 @@ export const prReviews = pgTable(
       /** Of all that was sent, to tell whether the draft has changed since. */
       digest: string;
       lineComments: number;
+      /** Who it is posted as, once known. */
+      account?: string;
+      /** When the same review was first sent, if this isn't the first try. */
+      since?: string;
       unconfirmed?: true;
+      /** The review was done again since: this was a draft before that. */
+      earlier?: true;
+      /** From when the repo's automatic posting may try once more. */
+      retryAfter?: string;
     }>(),
     errorMessage: text("error_message"),
     createdBy: uuid("created_by"),

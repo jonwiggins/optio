@@ -15,3 +15,14 @@ export const isPostedReview = (
   plain(posted.body ?? "") === plain(sent.body) &&
   !!posted.at &&
   +new Date(posted.at) >= +sent.since;
+
+/** Which of these is ours. One whose author, or our own account, isn't known may be. */
+export function oursAmong(
+  found: { url: string; author?: string | null }[],
+  account: string | null,
+): { url: string; sure: boolean } | null {
+  const ours = found.find((f) => account && f.author === account);
+  if (ours) return { url: ours.url, sure: true };
+  const maybe = found.find((f) => !account || !f.author);
+  return maybe ? { url: maybe.url, sure: false } : null;
+}

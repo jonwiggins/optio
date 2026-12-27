@@ -1,6 +1,7 @@
 import type { GitHubFailure } from "./github.js";
 import {
   isPostedReview,
+  oursAmong,
   REVIEW_POST_TIMEOUT_MS,
   REVIEW_REQUEST_TIMEOUT_MS,
 } from "./review-post.js";
@@ -880,27 +881,75 @@ export class GitLabPlatform implements GitPlatform {
     return `${ri.apiBaseUrl.replace(/\/api\/v4$/, "")}/${ri.owner}/${ri.repo}/-/merge_requests/${prNumber}`;
   }
 
+  async postingAccount(ri: RepoIdentifier): Promise<string | null> {
+    const me = await this.fetchJson<{ username?: string }>(`${ri.apiBaseUrl}/user`, {
+      headers: this.headers(),
+      signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS),
+    });
+    return me.username ?? null;
+  }
+
   async findPostedReview(
     ri: RepoIdentifier,
     prNumber: number,
-    sent: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; since: Date },
-  ): Promise<{ url: string } | null> {
-    // An approval with nothing to say leaves no note of ours to look for.
-    if (!sent.body.trim()) return null;
+    sent: {
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      since: Date;
+      account: string | null;
+    },
+  ): Promise<{ url: string; sure: boolean; textMissing?: true } | null> {
+    const notes = await this.notesSince(ri, prNumber, sent.since);
+    const url = this.mrUrl(ri, prNumber);
+    const ours = (matching: any[]) =>
+      oursAmong(
+        matching.map((n) => ({ url, author: n.author?.username })),
+        sent.account,
+      );
     const body = `${sent.event === "REQUEST_CHANGES" ? CHANGES_REQUESTED : ""}${sent.body}`;
-    const notes = await this.fetchJson<any[]>(
-      this.url(ri, `/merge_requests/${prNumber}/notes?order_by=created_at&sort=desc&per_page=100`),
-      { headers: this.headers(), signal: AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS) },
-    );
-    return notes.some(
-      (n) => !n.system && isPostedReview({ body: n.body, at: n.created_at }, { ...sent, body }),
-    )
-      ? { url: this.mrUrl(ri, prNumber) }
+    const text = sent.body.trim()
+      ? ours(
+          notes.filter(
+            (n) =>
+              !n.system && isPostedReview({ body: n.body, at: n.created_at }, { ...sent, body }),
+          ),
+        )
       : null;
+    if (sent.event !== "APPROVE") return text;
+    // GitLab dates each approval with a note of its own, which nobody can write.
+    // An approval from before isn't this one, and the text alone isn't an approval.
+    const approval = ours(
+      notes.filter(
+        (n) =>
+          n.system &&
+          /^approved this merge request/i.test(n.body ?? "") &&
+          Date.parse(n.created_at) >= +sent.since,
+      ),
+    );
+    if (approval?.sure)
+      return { ...approval, ...(sent.body.trim() && !text ? { textMissing: true as const } : {}) };
+    return approval || text ? { url, sure: false } : null;
+  }
+
+  /** Every note since then. Throws rather than leave some out. */
+  private async notesSince(ri: RepoIdentifier, prNumber: number, since: Date): Promise<any[]> {
+    const signal = AbortSignal.timeout(REVIEW_REQUEST_TIMEOUT_MS);
+    const notes: any[] = [];
+    for (let page = 1; page <= 100; page++) {
+      const batch = await this.fetchJson<any[]>(
+        this.url(
+          ri,
+          `/merge_requests/${prNumber}/notes?order_by=created_at&sort=desc&per_page=100&page=${page}`,
+        ),
+        { headers: this.headers(), signal },
+      );
+      notes.push(...batch);
+      if (batch.length < 100 || Date.parse(batch.at(-1).created_at) < +since) return notes;
+    }
+    throw new Error("GitLab note pagination incomplete");
   }
 
   /** Whether this token's user has approved the MR (false when GitLab can't say). */
-
   private async hasApproved(ri: RepoIdentifier, prNumber: number): Promise<boolean> {
     try {
       const approvals = await this.fetchJson<any>(

@@ -61,7 +61,7 @@ interface Review {
   userEngaged: boolean;
   autoSubmitted: boolean;
   submittedAt: string | null;
-  submission?: { unconfirmed?: boolean } | null;
+  submission?: { unconfirmed?: boolean; earlier?: boolean } | null;
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -717,7 +717,9 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                             disabled={submitting || !verdict}
                           >
                             {submitting ? <Loader2 className="animate-spin" /> : <Send />}
-                            {review.submission?.unconfirmed ? "Check and submit" : "Submit Review"}
+                            {review.submission?.unconfirmed && !review.submission.earlier
+                              ? "Check and submit"
+                              : "Submit Review"}
                           </Button>
                         )}
                         {review.state === "submitted" && (

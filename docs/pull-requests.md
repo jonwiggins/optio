@@ -213,12 +213,33 @@ arrive.
 
 If GitHub, GitLab or CodeCommit gives no answer, or Optio restarts at that moment,
 Optio looks for the review on the pull request and marks it submitted when it is
-there. Otherwise the review stays a draft with a notice that it couldn't be
-confirmed. Nothing posts it again by itself, and an agent can't. When you submit it
-again, Optio looks for it first and posts it only if it isn't there. A review found
-this way on GitLab or CodeCommit may miss some of its line comments, because those
-are posted one by one.
+there. Only a review by the account Optio posted with counts, and on GitLab an approval
+counts only when GitLab has the approval itself. Otherwise the review stays a draft
+with a notice that it couldn't be confirmed.
+
+Optio doesn't post that draft again by itself, and an agent can't submit it, changed
+or not. The repo's automatic posting can post a different one: when a new automatic
+review run has changed the draft, that review is posted, whether or not the earlier
+one arrived.
+
+It also tries once more by itself in one case: GitHub, GitLab or CodeCommit answered
+the automatic post with a server error (5xx). At least a minute later Optio looks for
+the review again, and posts it if a complete look finds nothing. If that gets no clear
+answer either, it waits for you. After a timeout or a lost answer it doesn't try again.
+
+When you submit it again, Optio looks for it first and posts it only if it isn't
+there. If it can't tell (it doesn't know which account posted, say, and a review with
+the same text is there), it posts nothing: look at the pull request, and change the
+draft if you want it sent. A changed draft is a new review and is posted without
+looking. If the platform refuses your new try, the review stays
+unconfirmed as before. A review found on GitLab or CodeCommit may miss some of its
+line comments, because those are posted one by one.
+
+The iOS and Android apps give up on any request after 30 seconds, so a slow submit can
+show an error there although Optio is still posting the review. Refresh to see how it
+ended.
 
 For operators: `pr_reviews.submission` holds the claim (`services/pr-review-submit.ts`).
 A post is given up after two minutes (30 seconds on GitHub), and a claim older than
-five minutes counts as abandoned. The PR watcher settles those.
+five minutes counts as abandoned. Each PR watcher poll starts a separate sweep that
+settles those, so a platform that is down doesn't hold up the watcher.
