@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mockClient } from "aws-sdk-client-mock";
 import {
   CodeCommitClient,
@@ -15,6 +15,7 @@ import {
   ListBranchesCommand,
   GetFolderCommand,
 } from "@aws-sdk/client-codecommit";
+import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
 import { CodeCommitPlatform } from "./codecommit.js";
 import type { RepoIdentifier } from "@optio/shared";
 
@@ -317,6 +318,79 @@ describe("CodeCommitPlatform", () => {
       const calls = ccMock.commandCalls(PostCommentForPullRequestCommand);
       expect(calls[0].args[0].input.content).toContain("[CHANGES REQUESTED]");
       expect(calls[0].args[0].input.content).toContain("fix things");
+    });
+
+    describe("one it got no answer for", () => {
+      const role = "arn:aws:sts::1:assumed-role/optio";
+      const comments = (authorArn?: string) => ({
+        commentsForPullRequestData: [
+          {
+            comments: [
+              {
+                content: "**[COMMENT]**\n\nfine",
+                creationDate: new Date("2026-01-01T10:00:05Z"),
+                authorArn,
+              },
+            ],
+          },
+        ],
+      });
+      const find = (event: "COMMENT" | "APPROVE" = "COMMENT", account: string | null = role) =>
+        platform.findPostedReview(ri, 42, {
+          event,
+          body: "fine",
+          since: new Date("2026-01-01T10:00:00Z"),
+          account,
+        });
+
+      it("is found on any page, whichever session of the role posted it", async () => {
+        ccMock
+          .on(GetCommentsForPullRequestCommand)
+          .resolvesOnce({ commentsForPullRequestData: [], nextToken: "2" })
+          .resolves(comments(`${role}/session-1`));
+        const found = await find();
+        expect(found).toMatchObject({ sure: true });
+        expect(found!.url).toContain("pull-requests/42");
+        expect(await find("APPROVE")).toBeNull();
+      });
+
+      it("isn't someone else's with the same text, and isn't sure when it can't tell", async () => {
+        const by = ccMock.on(GetCommentsForPullRequestCommand);
+        by.resolves(comments("arn:aws:iam::1:user/stranger"));
+        expect(await find()).toBeNull();
+        expect(await find("COMMENT", null)).toMatchObject({ sure: false });
+        by.resolves(comments());
+        expect(await find()).toMatchObject({ sure: false });
+      });
+
+      it("is looked for with a time limit", async () => {
+        ccMock.on(GetCommentsForPullRequestCommand).resolves({});
+        await find();
+        expect((ccMock.send.lastCall.args as unknown[])[1]).toMatchObject({
+          abortSignal: expect.any(AbortSignal),
+        });
+      });
+
+      it("is posted as the role, not one session of it", async () => {
+        const sts = mockClient(STSClient);
+        sts.on(GetCallerIdentityCommand).resolves({ Arn: `${role}/session-2` });
+        expect(await platform.postingAccount(ri)).toBe(role);
+        sts.restore();
+      });
+    });
+
+    it("gives up, instead of leaving out what it had no time for", async () => {
+      const stop = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(stop.signal);
+      ccMock.on(GetPullRequestCommand).resolves({ pullRequest: { revisionId: "rev1" } });
+      ccMock.on(PostCommentForPullRequestCommand).callsFake(() => {
+        stop.abort(new DOMException("The operation timed out", "TimeoutError"));
+        throw new Error("Request aborted");
+      });
+      await expect(
+        platform.submitReview(ri, 42, { event: "COMMENT", body: "fine" }),
+      ).rejects.toThrow("timed out");
+      timeout.mockRestore();
     });
 
     it("posts inline comments with location", async () => {

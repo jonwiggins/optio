@@ -159,6 +159,24 @@ function connectionsFor(input: AgentInput): Promise<TaskConnection[]> {
 }
 
 /**
+ * The ids of everything an agent with these settings gets, for comparing an
+ * agent with one that starts it (agent-team-inheritance.ts).
+ */
+export async function environmentIds(input: AgentInput) {
+  const [connections, servers, skills, installed] = await Promise.all([
+    connectionsFor(input),
+    mcpServersFor(input),
+    skillsFor(input),
+    installedSkillsFor(input),
+  ]);
+  return {
+    connections: new Set(connections.map((c) => c.connectionId)),
+    mcpServers: new Set(servers.map((s) => s.id)),
+    skills: new Set([...skills, ...installed].map((s) => s.id)),
+  };
+}
+
+/**
  * A secret for a connection's MCP server: the work's repo scope first, then
  * global — each through the owner / workspace / global fallback. The name is
  * the connection's choice, so the deployment's own secrets answer only where
@@ -427,14 +445,25 @@ export async function buildAgentEnvironment(
     const cfg = connectionTools(conn.providerSlug, conn.mcpConfig, conn.config);
     return cfg ? [{ conn, cfg }] : [];
   });
-  const access = input.settings?.controllerAccess;
   const { controllerRunKind, runId } = input;
+  let access: "off" | "read" | "manage" | "team" | undefined = input.settings?.controllerAccess;
+  if (
+    (!access || access === "off") &&
+    agentType &&
+    input.connectionSecrets !== false &&
+    controllerRunKind &&
+    runId
+  ) {
+    // Work an agent started can always report back, and nothing else.
+    const { openMemberForRun } = await import("./agent-teams.js");
+    if (await openMemberForRun(controllerRunKind, runId)) access = "team";
+  }
   const controller =
     agentType &&
     input.connectionSecrets !== false &&
     controllerRunKind &&
     runId &&
-    (access === "read" || access === "manage");
+    (access === "read" || access === "manage" || access === "team");
   const motePost =
     agentType &&
     input.connectionSecrets !== false &&
@@ -489,7 +518,7 @@ export async function buildAgentEnvironment(
       process.env.OPTIO_API_INTERNAL_URL ??
       process.env.OPTIO_API_URL ??
       `http://localhost:${process.env.API_PORT ?? "4000"}`;
-    const bridge = async (scope: "read" | "manage" | "motepost") => ({
+    const bridge = async (scope: "read" | "manage" | "motepost" | "team") => ({
       command: "node",
       args: ["/opt/optio/controller-mcp.js"],
       env: {
@@ -503,8 +532,7 @@ export async function buildAgentEnvironment(
         }),
       },
     });
-    if (controller && (access === "read" || access === "manage"))
-      mcp[CONTROLLER_NAME] = await bridge(access);
+    if (controller && access && access !== "off") mcp[CONTROLLER_NAME] = await bridge(access);
     if (motePost) mcp["optio-motepost"] = await bridge("motepost");
   }
   if (Object.keys(mcp).length > 0) {

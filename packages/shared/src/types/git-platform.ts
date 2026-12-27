@@ -191,6 +191,23 @@ export interface GitPlatform {
       commitId?: string;
     },
   ): Promise<{ url: string }>;
+  /** The account this token posts as, spelled as the platform names a review's author. */
+  postingAccount?(ri: RepoIdentifier): Promise<string | null>;
+  /**
+   * A review `submitReview` got no answer for, if the platform has it: `sure`
+   * when it is known to be by `account`. Throws when not everything since then
+   * could be read.
+   */
+  findPostedReview?(
+    ri: RepoIdentifier,
+    prNumber: number,
+    sent: {
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      since: Date;
+      account: string | null;
+    },
+  ): Promise<{ url: string; sure: boolean } | null>;
 
   // Issue reads/writes
   listIssues(

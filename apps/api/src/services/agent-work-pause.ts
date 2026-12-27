@@ -196,18 +196,21 @@ export async function stopAllAgentWork(
   // cancelled mid-setup; the worker cancels it before its agent starts
   // (task-worker.ts, `stopped` above).
   const taskService = await import("./task-service.js");
+  const { cancelAsPerson } = await import("./agent-team-person.js");
   const activeTasks = await db
     .select({ id: tasks.id })
     .from(tasks)
     .where(inArray(tasks.state, [TaskState.WAITING_ON_DEPS, TaskState.QUEUED, TaskState.RUNNING]));
   for (const t of activeTasks)
     await attempt("tasks", () =>
-      taskService.transitionTask(
-        t.id,
-        TaskState.CANCELLED,
-        "agent_work_stopped",
-        message,
-        userId ?? undefined,
+      cancelAsPerson([t.id], () =>
+        taskService.transitionTask(
+          t.id,
+          TaskState.CANCELLED,
+          "agent_work_stopped",
+          message,
+          userId ?? undefined,
+        ),
       ),
     );
 
@@ -218,7 +221,9 @@ export async function stopAllAgentWork(
     .from(workflowRuns)
     .where(inArray(workflowRuns.state, [WorkflowRunState.QUEUED, WorkflowRunState.RUNNING]));
   for (const r of activeRuns)
-    await attempt("jobRuns", () => workflowService.cancelWorkflowRun(r.id));
+    await attempt("jobRuns", () =>
+      cancelAsPerson([r.id], () => workflowService.cancelWorkflowRun(r.id)),
+    );
 
   // PR reviews with a run queued, setting up or running: cancelling the review
   // cancels and stops its runs (pr-review-service.ts `transitionPrReview`).

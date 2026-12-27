@@ -20,6 +20,14 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { TurnOrigin } from "../services/turn-origin.js";
+import type {
+  TeamChildKind,
+  TeamEndReason,
+  TeamMemberLifetime,
+  TeamMemberStatus,
+  TeamReportKind,
+} from "@optio/shared";
 import type { ConversationUsage } from "@optio/agent-adapters";
 import type { RemoteWorkspaceLaunch, RemoteWorkspaceProviderId } from "@optio/shared";
 import type {
@@ -251,6 +259,8 @@ function runColumns() {
     provisioningRetries: integer("provisioning_retries").notNull().default(0),
     provisioningRetryAt: timestamp("provisioning_retry_at", { withTimezone: true }),
     provisioningError: text("provisioning_error"),
+    // A person cancelled it: no agent runs it again until they ask (services/agent-teams.ts).
+    stoppedByPersonAt: timestamp("stopped_by_person_at", { withTimezone: true }),
     // Scale-out (docs/plans/scale-out.md): the run protocol and attachment.
     // exec_state: null (not started) | "started" (the supervisor runs; exec_pid
     // set) | "exited". consumed_bytes: how much of the pod-side output file
@@ -780,9 +790,16 @@ export const sessionChatTurns = pgTable(
     // login alone must never imply an auth-disabled local turn.
     loginSessionId: uuid("login_session_id"),
     localPreview: boolean("local_preview").notNull().default(false),
+    // Who started the turn (services/turn-origin.ts). The database default is
+    // not a person, so a writer that forgets it can only lose authority.
+    origin: text("origin").$type<TurnOrigin>().notNull().default("agent"),
+    // Set once the turn has read what a team member wrote (agent-teams.ts).
+    readMemberTextAt: timestamp("read_member_text_at", { withTimezone: true }),
     promptHash: text("prompt_hash").notNull(),
     prompt: text("prompt"),
     state: text("state").$type<"queued" | "running" | "completed" | "interrupted">().notNull(),
+    // When it was sent; `startedAt` moves when a queued turn is taken up.
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     // When the turn settled. Set on a turn that is still `running`, it means
     // "interrupt requested at" (session-turn-service.ts `requestTurnInterrupt`):
@@ -1721,6 +1738,11 @@ export const optioSettings = pgTable(
     enabledTools: jsonb("enabled_tools").$type<string[]>().notNull().default([]), // empty = all enabled
     confirmWrites: boolean("confirm_writes").notNull().default(true),
     maxTurns: integer("max_turns").notNull().default(20),
+    // Agent team limits (services/agent-teams.ts), per team in this workspace.
+    teamMaxMembers: integer("team_max_members").notNull().default(10),
+    teamMaxDepth: integer("team_max_depth").notNull().default(2),
+    teamMaxSpendUsd: numeric("team_max_spend_usd").notNull().default("25"),
+    teamDefaultExpiryHours: integer("team_default_expiry_hours").notNull().default(24),
     // Review-agent defaults applied when a repo doesn't override them.
     // NULL means "fall back to repo's defaultAgentType / catalog default".
     defaultReviewAgentType: text("default_review_agent_type"),
@@ -1821,6 +1843,25 @@ export const prReviews = pgTable(
     userEngaged: boolean("user_engaged").notNull().default(false),
     autoSubmitted: boolean("auto_submitted").notNull().default(false),
     submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    // Being posted to its platform now, or it isn't known whether it was (pr-review-submit.ts).
+    submission: jsonb("submission").$type<{
+      id: string;
+      at: string;
+      event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+      body: string;
+      /** Of all that was sent, to tell whether the draft has changed since. */
+      digest: string;
+      lineComments: number;
+      /** Who it is posted as, once known. */
+      account?: string;
+      /** When the same review was first sent, if this isn't the first try. */
+      since?: string;
+      unconfirmed?: true;
+      /** The review was done again since: this was a draft before that. */
+      earlier?: true;
+      /** From when the repo's automatic posting may try once more. */
+      retryAfter?: string;
+    }>(),
     errorMessage: text("error_message"),
     createdBy: uuid("created_by"),
     // Control plane — same shape as tasks/workflow_runs.
@@ -2230,6 +2271,8 @@ export const persistentAgents = pgTable(
     // What the work changes about the repo's / workspace's agent environment
     // (null = the defaults; packages/shared/src/work/settings.ts).
     settings: jsonb("settings").$type<WorkSettings>(),
+    // An agent set when it wakes: its own turns are held to a rolling limit since.
+    selfScheduledAt: timestamp("self_scheduled_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2677,6 +2720,92 @@ export const sessionToolApprovals = pgTable(
   },
   (t) => [index("session_tool_approvals_session_idx").on(t.sessionId)],
 );
+
+/**
+ * Agent teams (services/agent-teams.ts, docs/agent-teams.md): the work an agent
+ * started, under the conversation, agent or run at the top.
+ */
+export const agentTeams = pgTable("agent_teams", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  rootKind: text("root_kind").$type<"session" | "agent" | "run">().notNull(),
+  rootId: uuid("root_id").notNull(),
+  workspaceId: uuid("workspace_id"),
+  ownerUserId: uuid("owner_user_id"),
+  // The person's own words when the team began, given verbatim to every member.
+  originalRequest: text("original_request"),
+  // A person stopped the team: turns that began before this start nothing more.
+  stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+  // The sweep takes the teams it hasn't looked at for longest.
+  sweptAt: timestamp("swept_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+});
+
+export const agentTeamMembers = pgTable("agent_team_members", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  teamId: uuid("team_id")
+    .notNull()
+    .references(() => agentTeams.id, { onDelete: "cascade" }),
+  parentMemberId: uuid("parent_member_id"),
+  parentKind: text("parent_kind").$type<"session" | "agent" | "run">().notNull(),
+  parentId: uuid("parent_id").notNull(),
+  // Chosen before the work is created, so the record always comes first.
+  childKind: text("child_kind").$type<TeamChildKind>().notNull(),
+  childId: uuid("child_id").notNull(),
+  // A Job started now: its run.
+  runId: uuid("run_id"),
+  name: text("name").notNull(),
+  role: text("role"),
+  goal: text("goal").notNull(),
+  acceptance: text("acceptance"),
+  runtime: text("runtime"),
+  depth: integer("depth").notNull(),
+  lifetime: text("lifetime").$type<TeamMemberLifetime>().notNull(),
+  status: text("status").$type<TeamMemberStatus>().notNull().default("creating"),
+  endReason: text("end_reason").$type<TeamEndReason>(),
+  result: text("result"),
+  // The last hold the parent was told about, so it is told once.
+  lastNotice: text("last_notice"),
+  // The instance ending it has until then before another one may try.
+  endingUntil: timestamp("ending_until", { withTimezone: true }),
+  // A run or review of a person's own work that an agent only asked for: it goes back to them.
+  takenOn: boolean("taken_on").notNull().default(false),
+  // A person changed it since: no agent acting on its own may any more.
+  personEditedAt: timestamp("person_edited_at", { withTimezone: true }),
+  // People's changes being saved at this moment, each with a mark of its own.
+  personEdits: uuid("person_edits")
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
+  // A person approved it as lasting, or took it over after it ended. Once it
+  // has left the team, this is what makes it a person's own work again.
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  stoppedByPerson: boolean("stopped_by_person").notNull().default(false),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const agentTeamReports = pgTable("agent_team_reports", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  seq: bigint("seq", { mode: "number" }).generatedByDefaultAsIdentity(),
+  teamId: uuid("team_id")
+    .notNull()
+    .references(() => agentTeams.id, { onDelete: "cascade" }),
+  memberId: uuid("member_id")
+    .notNull()
+    .references(() => agentTeamMembers.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<TeamReportKind>().notNull(),
+  body: text("body").notNull(),
+  // False: told with the next batch, but not worth a turn of its own.
+  wakes: boolean("wakes").notNull().default(true),
+  batchId: uuid("batch_id"),
+  // A turn is collecting the batch; it is sent as a message if that fails.
+  claimedUntil: timestamp("claimed_until", { withTimezone: true }),
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const userIdentities = pgTable(
   "user_identities",

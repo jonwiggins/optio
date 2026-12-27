@@ -175,4 +175,18 @@ describe("a turn of a moved Codex session", () => {
       .where(eq(interactiveSessions.id, sessionId));
     expect(row.conversationUsage).toMatchObject({ sessionId: id, inputTokens: 800_000 });
   });
+
+  it("is told whose message it is, and so is its reader", async () => {
+    const { id, sessionId } = await moved();
+    const started = { type: "thread.started", thread_id: id };
+    // `claimSessionTurn` takes a turn nobody vouches for as an agent's.
+    await turn(sessionId, { output: [started, { type: "turn.completed", usage: usage(1000) }] });
+    const [, run] = vi.mocked(getRuntime().startRun).mock.lastCall!;
+    expect(JSON.stringify(run)).toContain("Message from another Optio agent");
+    const frames = (await listSessionChatEvents(sessionId)).map((e) => e.metadata?.frame);
+    expect(frames).toContainEqual(
+      expect.objectContaining({ type: "action_result", origin: "agent" }),
+    );
+    expect(frames).not.toContainEqual(expect.objectContaining({ type: "user_message" }));
+  });
 });

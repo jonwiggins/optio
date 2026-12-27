@@ -36,6 +36,7 @@ import { Panel, PanelEmpty } from "@/components/ui/panel";
 import { Segmented } from "@/components/ui/segmented";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { TeamSwitchedOffNotice } from "@/components/agent-team";
 import { ManagedBanner } from "@/components/ui/managed-banner";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { ManagedBy } from "@optio/shared";
@@ -348,6 +349,7 @@ function ScheduledTaskDetailInner({ id }: { id: string }) {
           </>
         }
       />
+      <TeamSwitchedOffNotice id={config.id} enabled={config.enabled} />
       {config.managedBy && (
         <ManagedBanner managedBy={config.managedBy} resourceId={config.id} className="mx-6 mt-4" />
       )}

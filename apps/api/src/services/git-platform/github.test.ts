@@ -455,6 +455,70 @@ describe("GitHubPlatform", () => {
       expect(payload.comments).toHaveLength(1);
       expect(payload.comments[0].path).toBe("src/index.ts");
       expect(result.url).toContain("pullrequestreview");
+      expect(call[1].signal).toBeInstanceOf(AbortSignal);
+    });
+  });
+
+  describe("a review it got no answer for", () => {
+    const since = new Date("2026-01-01T10:00:00Z");
+    const review = (over: object = {}) => ({
+      state: "COMMENTED",
+      body: "Fine\r\nas is",
+      submitted_at: "2026-01-01T10:00:05Z",
+      html_url: "https://github.com/acme/widgets/pull/42#r1",
+      user: { login: "Optio-App[bot]" },
+      ...over,
+    });
+    const find = (account: string | null = "optio-app[bot]") =>
+      platform.findPostedReview(ri, 42, {
+        event: "COMMENT",
+        body: "Fine\nas is",
+        since,
+        account,
+      });
+
+    it("is found by its text, verdict and time", async () => {
+      const url = "https://github.com/acme/widgets/pull/42#r1";
+      mockJsonResponse([review()]);
+      expect(await find()).toEqual({ url, sure: true });
+      for (const over of [
+        { submitted_at: "2026-01-01T09:00:00Z" },
+        { state: "APPROVED" },
+        { body: "Else" },
+      ]) {
+        mockJsonResponse([review(over)]);
+        expect(await find()).toBeNull();
+      }
+    });
+
+    it("isn't someone else's with the same text, and isn't sure when it can't tell", async () => {
+      mockJsonResponse([review({ user: { login: "stranger" } })]);
+      expect(await find()).toBeNull();
+      mockJsonResponse([review({ user: { login: "stranger" } }), review()]);
+      expect((await find())?.sure).toBe(true);
+      for (const [user, account] of [
+        [{ login: "stranger" }, null],
+        [null, "optio-app[bot]"],
+        [{ login: "optio-app" }, "optio-app[bot]"],
+      ] as const) {
+        mockJsonResponse([review({ user })]);
+        expect((await find(account))?.sure).toBe(false);
+      }
+    });
+
+    it("is looked for on every page, and never called missing when some weren't read", async () => {
+      const page = Array.from({ length: 100 }, () => review({ body: "Else" }));
+      mockJsonResponse(page);
+      mockJsonResponse([review()]);
+      expect((await find())?.sure).toBe(true);
+      for (let i = 0; i < 20; i++) mockJsonResponse(page);
+      await expect(find()).rejects.toThrow("incomplete");
+    });
+
+    it("is posted as whoever the token belongs to, an App's included", async () => {
+      mockJsonResponse({ data: { viewer: { login: "optio-app[bot]" } } });
+      expect(await platform.postingAccount(ri)).toBe("optio-app[bot]");
+      expect(mockFetch.mock.calls.at(-1)![0]).toBe("https://api.github.com/graphql");
     });
   });
 

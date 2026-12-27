@@ -11,6 +11,7 @@
 import { and, desc, eq, inArray, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { TriggerTargetType, WorkDefinitionKind } from "@optio/shared";
 import { db } from "../db/client.js";
+import { transact, type Transact } from "../db/transact.js";
 import {
   workAutoMergeConfirmations,
   workDefinitions,
@@ -153,8 +154,12 @@ async function deleteJobRuns(jobIds: string[] | SQLWrapper, tx: Db): Promise<voi
 }
 
 /** Delete a definition and its triggers. A Job's runs go with it; tasks a scheduled Task spawned stay. */
-export async function deleteDefinition(id: string, kind: WorkDefinitionKind): Promise<boolean> {
-  return db.transaction(async (tx) => {
+export async function deleteDefinition(
+  id: string,
+  kind: WorkDefinitionKind,
+  within: Transact = transact,
+): Promise<boolean> {
+  return within(async (tx) => {
     if (kind === "standalone") await deleteJobRuns([id], tx);
     await tx
       .delete(workflowTriggers)

@@ -4,6 +4,7 @@ import { reconcileRepo, type CICheck, type PullRequest, type Review } from "@opt
 import { db } from "../db/client.js";
 import { repos, tasks, users, workAutoMergeConfirmations } from "../db/schema.js";
 import { insertRepo, insertTask, insertWorkspace } from "../test-utils/integration/fixtures.js";
+import { madeBy } from "../test-utils/integration/agent-teams.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
 import { executeAction } from "./reconcile-executor.js";
 import { getRedisClient } from "./event-bus.js";
@@ -288,12 +289,19 @@ describe("the stamp", () => {
       expect(
         (await definitions.autoMergeConfirmationOf(made.id)).autoMergeConfirmedAt,
       ).toBeInstanceOf(Date);
+      const lead = await insertTask({
+        workspaceId: actor.workspaceId,
+        ownerUserId: actor.userId,
+        state: "running",
+        settings: { controllerAccess: "manage" },
+      });
       const agent = {
         actor,
         access: "manage",
         name: "agent",
-        run: { kind: "work-run", id: made.id },
+        run: { kind: "work-run", id: lead.id },
       } as ControllerPrincipal;
+      await madeBy(agent, "repo-task", made.id);
       const moved = {
         ...(s as object),
         autoMergeConfirmed: undefined,

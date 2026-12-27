@@ -1,4 +1,5 @@
 import type {
+  AgentTeam,
   LocalMachineSessionQuery,
   LocalMachineSessionsResponse,
   LocalSessionMovePreview,
@@ -1871,7 +1872,7 @@ export const api = {
     }),
 
   submitPrReview: (id: string) =>
-    request<{ review: any; reviewUrl?: string }>(`/api/pr-reviews/${id}/submit`, {
+    request<{ review: any; reviewUrl?: string; note?: string }>(`/api/pr-reviews/${id}/submit`, {
       method: "POST",
     }),
 
@@ -1952,6 +1953,13 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   endOptioSession: (id: string) => request<void>(`/api/optio/sessions/${id}`, { method: "DELETE" }),
+  /** Teams of agents a piece of work leads or belongs to. */
+  getAgentTeams: (id: string) => request<{ teams: AgentTeam[] }>(`/api/teams/about/${id}`),
+  stopAgentTeam: (teamId: string, memberId?: string) =>
+    request<{ stopping: string[] }>(
+      `/api/teams/${teamId}${memberId ? `/members/${memberId}` : ""}/stop`,
+      { method: "POST" },
+    ),
   getOptioSettings: () => request<{ settings: any }>("/api/optio/settings"),
 
   updateOptioSettings: (data: {
@@ -1962,6 +1970,10 @@ export const api = {
     enabledTools?: string[];
     confirmWrites?: boolean;
     maxTurns?: number;
+    teamMaxMembers?: number;
+    teamMaxDepth?: number;
+    teamMaxSpendUsd?: number;
+    teamDefaultExpiryHours?: number;
     defaultReviewAgentType?: string | null;
     defaultReviewModel?: string | null;
     /** How deep a review goes on a repo that sets no depth of its own. */
