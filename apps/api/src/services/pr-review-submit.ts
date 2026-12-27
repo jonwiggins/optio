@@ -122,7 +122,7 @@ const platformOf = (review: PrReview, userId?: string) =>
     workspaceId: review.workspaceId ?? null,
   });
 
-type Posted = { url: string; sure: boolean; textMissing?: true };
+type Posted = { url: string; sure: boolean };
 /** The review as the platform has it, if it got there. Throws when that can't be read. */
 async function findPosted(
   { platform, ri }: Git,
@@ -188,6 +188,9 @@ export async function submitReview(
     const [row] = await tx.select().from(prReviews).where(eq(prReviews.id, id)).for("update");
     const claimed = submittable(row);
     if (claimed.submission?.id !== before?.id) throw new ReviewSubmitError(BUSY);
+    // Automatic posting is of the draft it was decided on, not of an edit made since.
+    if (by === "repo" && (claimed.userEngaged || digestOf(claimed) !== digestOf(review)))
+      throw new ReviewSubmitError("The draft was changed before it was posted.");
     const { event, body, comments } = payloadOf(claimed);
     const submission: Submission = {
       id: randomUUID(),
@@ -281,13 +284,12 @@ async function confirm(
   { platform }: Git,
   review: PrReview,
   s: Submission,
-  { url: reviewUrl, textMissing }: Posted,
+  { url: reviewUrl }: Posted,
   userId?: string,
 ) {
   // GitHub takes a review whole; the others take its line comments one by one.
-  const note = textMissing
-    ? "The approval was posted, but not its text. Add it on the pull request."
-    : s.lineComments && platform.type !== "github"
+  const note =
+    s.lineComments && platform.type !== "github"
       ? "The review was posted, but some of its line comments may be missing. Check them on the pull request."
       : undefined;
   const updated = await record(review.id, s, { userId, message: note, confirmed: true });

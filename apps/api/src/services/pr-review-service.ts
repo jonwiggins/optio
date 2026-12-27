@@ -917,7 +917,10 @@ export async function parseReviewOutput(runId: string, draftFile = ""): Promise<
   const parsed =
     extractVerdictJson(draftFile) ?? extractVerdictJson(logs.map((l) => l.content).join("\n"));
 
-  const updates: Record<string, unknown> = { updatedAt: new Date() };
+  const updates: Record<string, unknown> = {
+    updatedAt: new Date(),
+    submission: sql`${prReviews.submission} || '{"earlier": true}'::jsonb`,
+  };
   if (parsed?.verdict && ["approve", "request_changes", "comment"].includes(parsed.verdict)) {
     updates.verdict = parsed.verdict;
   }

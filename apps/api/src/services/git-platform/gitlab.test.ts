@@ -777,11 +777,8 @@ describe("GitLabPlatform", () => {
       it("is an approval only when GitLab has the approval", async () => {
         const both = await find("APPROVE", [note(), approval()]);
         expect(both).toMatchObject({ sure: true });
-        expect(both).not.toHaveProperty("textMissing");
-        expect(await find("APPROVE", [approval()])).toMatchObject({
-          sure: true,
-          textMissing: true,
-        });
+        // Its text never arrived, so it has to be sent again.
+        expect(await find("APPROVE", [approval()])).toBeNull();
         // Nothing to say, so only the approval can show it.
         expect(await find("APPROVE", [approval()], { body: "" })).toMatchObject({ sure: true });
         // GitLab refused the approval, or it is an older one: the text alone doesn't settle it.

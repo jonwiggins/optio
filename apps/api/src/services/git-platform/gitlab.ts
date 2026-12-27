@@ -898,7 +898,7 @@ export class GitLabPlatform implements GitPlatform {
       since: Date;
       account: string | null;
     },
-  ): Promise<{ url: string; sure: boolean; textMissing?: true } | null> {
+  ): Promise<{ url: string; sure: boolean } | null> {
     const notes = await this.notesSince(ri, prNumber, sent.since);
     const url = this.mrUrl(ri, prNumber);
     const ours = (matching: any[]) =>
@@ -915,7 +915,8 @@ export class GitLabPlatform implements GitPlatform {
           ),
         )
       : null;
-    if (sent.event !== "APPROVE") return text;
+    // The approval goes first: without its text the rest was never posted either.
+    if (sent.event !== "APPROVE" || (sent.body.trim() && !text)) return text;
     // GitLab dates each approval with a note of its own, which nobody can write.
     // An approval from before isn't this one, and the text alone isn't an approval.
     const approval = ours(
@@ -926,8 +927,7 @@ export class GitLabPlatform implements GitPlatform {
           Date.parse(n.created_at) >= +sent.since,
       ),
     );
-    if (approval?.sure)
-      return { ...approval, ...(sent.body.trim() && !text ? { textMissing: true as const } : {}) };
+    if (approval?.sure) return approval;
     return approval || text ? { url, sure: false } : null;
   }
 

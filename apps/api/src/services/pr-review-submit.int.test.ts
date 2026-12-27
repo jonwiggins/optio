@@ -3,10 +3,10 @@
  * one nobody could confirm is never posted again without a person.
  */
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { prReviewEvents, prReviews, repos } from "../db/schema.js";
+import { prReviewEvents, prReviewRuns, prReviews, repos } from "../db/schema.js";
 import { insertRepo } from "../test-utils/integration/fixtures.js";
 import {
   connect,
@@ -16,9 +16,11 @@ import {
   withRootAgent,
 } from "../test-utils/integration/agent-teams.js";
 import * as teams from "./agent-teams.js";
+import { setOutboundDefaults } from "../utils/outbound-url.js";
+import { GitLabPlatform } from "./git-platform/gitlab.js";
 import { oursAmong } from "./git-platform/review-post.js";
 import * as gitTokens from "./git-token-service.js";
-import { launchPrReview, transitionPrReview } from "./pr-review-service.js";
+import { launchPrReview, parseReviewOutput, transitionPrReview } from "./pr-review-service.js";
 import { enqueueReconcile } from "./reconcile-queue.js";
 import { buildWorldSnapshot } from "./reconcile-snapshot.js";
 import { settleSubmissions, submitReview } from "./pr-review-submit.js";
@@ -368,6 +370,21 @@ describe("a review nobody knows was posted", () => {
     expect((await read(id)).submission).toBeNull();
   });
 
+  it("is about the earlier draft once Re-review has made another", async () => {
+    const { id } = await unanswered();
+    await change(id, { state: "reviewing" });
+    const [run] = await db
+      .insert(prReviewRuns)
+      .values({ prReviewId: id, kind: "rereview", prompt: "", resultSummary: "New" })
+      .returning();
+    await parseReviewOutput(run.id);
+    expect(await read(id)).toMatchObject({
+      state: "ready",
+      summary: "New",
+      submission: { unconfirmed: true, earlier: true },
+    });
+  });
+
   describe("by the repo's automatic posting", () => {
     const answered = (status: number) => async () => {
       throw Object.assign(new Error(`GitHub API error ${status}`), { status });
@@ -463,6 +480,192 @@ describe("a review nobody knows was posted", () => {
       await byRepo(id);
       expect(git.posted.map((r) => r.body)).toEqual(["A new run's draft"]);
     });
+
+    describe("never posts an edit made meanwhile", () => {
+      type Draft = Awaited<ReturnType<typeof draft>>;
+      const edits: Record<string, (d: Draft) => Promise<unknown>> = {
+        "a person's": async ({ w, id }) =>
+          (await person(w))("PATCH", `/api/pr-reviews/${id}`, { summary: "Half" }),
+        "an agent's": async ({ agentP, id }) => {
+          await madeBy(agentP, "pr-review", id);
+          const call = await connect(agentP);
+          return call("update_review", { id, changes: { summary: "Half" }, summary: "x" });
+        },
+        "the text alone": ({ id }) => change(id, { summary: "Half" }),
+        "a person's interest alone": ({ id }) => change(id, { userEngaged: true }),
+      };
+      for (const [whose, edit] of Object.entries(edits)) {
+        const kept = whose.includes("interest") ? "Looks fine" : "Half";
+        it(`${whose}, as it signs in for the first post`, async () => {
+          const git = platform();
+          const known = await gitTokens.getGitPlatformForRepo("", {});
+          const d = await draft({ origin: "auto" });
+          vi.mocked(gitTokens.getGitPlatformForRepo).mockImplementationOnce(async () => {
+            await edit(d);
+            return known;
+          });
+          await expect(byRepo(d.id)).rejects.toThrow("changed before it was posted");
+          expect(git.posted).toEqual([]);
+          // As if nothing had happened: no claim, no notice, and the person can submit it.
+          expect(await read(d.id)).toMatchObject({
+            state: "ready",
+            summary: kept,
+            submission: null,
+            errorMessage: null,
+          });
+          await submitReview(d.id);
+          expect(git.posted.map((r) => r.body)).toEqual([kept]);
+          expect((await read(d.id)).state).toBe("submitted");
+        });
+
+        it(`${whose}, as it looks for the one before`, async () => {
+          const { git, ...d } = await auto(502);
+          await aMinuteLater(d.id);
+          git.post = async () => {};
+          const { submission, errorMessage } = await read(d.id);
+          git.find = async () => {
+            git.find = async () => null;
+            await edit(d);
+            return null;
+          };
+          await expect(byRepo(d.id)).rejects.toThrow("changed before it was posted");
+          expect(git.posted).toEqual([]);
+          // The earlier post is still unconfirmed, as before.
+          expect(await read(d.id)).toMatchObject({
+            state: "ready",
+            summary: kept,
+            submission,
+            errorMessage,
+          });
+          await submitReview(d.id);
+          expect(git.posted.map((r) => r.body)).toEqual([kept]);
+          expect(await read(d.id)).toMatchObject({ state: "submitted", errorMessage: null });
+        });
+      }
+    });
+  });
+
+  describe("an approval on GitLab", () => {
+    /** Enough of GitLab for the real adapter. `fault` decides what happens to the next text. */
+    function gitlab() {
+      const notes: { body: string; system: boolean; created_at: string; author: object }[] = [];
+      const add = (body: string, system = false) =>
+        notes.unshift({
+          body,
+          system,
+          created_at: new Date().toISOString(),
+          author: { username: "optio" },
+        });
+      const server = {
+        approved: false,
+        fault: null as null | "arrived, 502" | "arrived, no answer" | "502",
+        texts: () => notes.filter((n) => !n.system).map((n) => n.body),
+      };
+      const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      const restore = setOutboundDefaults({
+        resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: async (input: string | URL, init?: RequestInit) => {
+          const full = new URL(String(input)).pathname;
+          const post = init?.method === "POST";
+          const sent = post && init?.body ? JSON.parse(String(init.body)) : {};
+          if (full.endsWith("/user")) return json({ username: "optio" });
+          if (full.endsWith("/approvals")) return json({ user_has_approved: server.approved });
+          if (full.endsWith("/unapprove")) {
+            server.approved = false;
+            return json({});
+          }
+          if (full.endsWith("/approve")) {
+            if (server.approved) return json({ message: "401 Unauthorized" }, 401);
+            server.approved = true;
+            add("approved this merge request", true);
+            return json({});
+          }
+          if (full.endsWith("/discussions") || (post && full.endsWith("/notes"))) {
+            const { fault } = server;
+            if (fault !== "502") add(sent.body);
+            if (fault === "arrived, no answer") throw new TypeError("fetch failed");
+            return fault ? json({ message: "down" }, 502) : json({});
+          }
+          if (full.endsWith("/notes")) return json(notes);
+          return json({});
+        },
+      });
+      onTestFinished(restore);
+      vi.spyOn(gitTokens, "getGitPlatformForRepo").mockResolvedValue({
+        ri: {
+          platform: "gitlab",
+          host: "gitlab.com",
+          owner: "o",
+          repo: "r",
+          apiBaseUrl: "https://gitlab.com/api/v4",
+        },
+        token: "synthetic",
+        platform: new GitLabPlatform("synthetic"),
+      });
+      return server;
+    }
+    const approval = {
+      origin: "auto",
+      verdict: "approve",
+      summary: "Ship it",
+      fileComments: [{ path: "a.ts", line: 1, body: "Nice" }],
+    };
+    const whole = ["**a.ts:1**\n\nNice", "Ship it"];
+
+    for (const by of ["person", "repo"] as const) {
+      const again = async (id: string) => {
+        if (by === "repo") {
+          const { submission } = await read(id);
+          await change(id, {
+            submission: { ...submission!, retryAfter: new Date().toISOString() },
+          });
+        }
+        return submitReview(id, undefined, { by });
+      };
+
+      it(`posts the text on the next try when only the approval arrived (${by})`, async () => {
+        const server = gitlab();
+        server.fault = "502";
+        const { id } = await draft(approval);
+        await expect(submitReview(id, undefined, { by })).rejects.toThrow("GitLab answered 502");
+        expect(server).toMatchObject({ approved: true });
+        await settleSubmissions();
+        const now = await read(id);
+        expect(now).toMatchObject({ state: "ready", submission: { unconfirmed: true } });
+        expect(!!now.submission!.retryAfter).toBe(by === "repo");
+        server.fault = null;
+        await again(id);
+        expect(server.texts()).toEqual(whole);
+        expect(server.approved).toBe(true);
+        expect((await read(id)).state).toBe("submitted");
+      });
+
+      for (const fault of ["arrived, 502", "arrived, no answer"] as const)
+        it(`never posts the text twice: ${fault} (${by})`, async () => {
+          const server = gitlab();
+          server.fault = fault;
+          const { id } = await draft(approval);
+          const { note } = await submitReview(id, undefined, { by });
+          expect(note).toContain("line comments may be missing");
+          expect(server.texts()).toEqual(["Ship it"]);
+          expect((await read(id)).state).toBe("submitted");
+        });
+
+      it(`never posts the text twice when it shows up only later (${by})`, async () => {
+        const server = gitlab();
+        server.fault = "arrived, 502";
+        const { id } = await draft(approval);
+        const look = vi
+          .spyOn(GitLabPlatform.prototype, "findPostedReview")
+          .mockRejectedValueOnce(new Error("offline"));
+        await expect(submitReview(id, undefined, { by })).rejects.toThrow("couldn't confirm");
+        look.mockRestore();
+        server.fault = null;
+        await again(id);
+        expect(server.texts()).toEqual(["Ship it"]);
+        expect((await read(id)).state).toBe("submitted");
+      });
+    }
   });
 
   it("isn't mistaken for someone else's with the same text", async () => {

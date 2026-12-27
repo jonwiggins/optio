@@ -214,7 +214,7 @@ arrive.
 If GitHub, GitLab or CodeCommit gives no answer, or Optio restarts at that moment,
 Optio looks for the review on the pull request and marks it submitted when it is
 there. Only a review by the account Optio posted with counts, and on GitLab an approval
-counts only when GitLab has the approval itself. Otherwise the review stays a draft
+counts only when GitLab has both the approval and its text. Otherwise the review stays a draft
 with a notice that it couldn't be confirmed.
 
 With one exception, below, Optio doesn't post that draft again by itself. An agent

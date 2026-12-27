@@ -207,7 +207,7 @@ export interface GitPlatform {
       since: Date;
       account: string | null;
     },
-  ): Promise<{ url: string; sure: boolean; textMissing?: true } | null>;
+  ): Promise<{ url: string; sure: boolean } | null>;
 
   // Issue reads/writes
   listIssues(
