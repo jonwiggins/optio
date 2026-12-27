@@ -658,6 +658,8 @@ describe("two people changing the same work at once", () => {
   const later = () => {
     let fail!: (err: Error) => void;
     const promise = new Promise<never>((_, reject) => (fail = reject));
+    // It may fail before the edit it belongs to has begun.
+    promise.catch(() => {});
     return { promise, fail };
   };
 
@@ -1035,11 +1037,13 @@ describe("a review that was there before an agent asked for another", () => {
     const prUrl = `${repo.repoUrl}/pull/7`;
     const act = await person(w);
     const sent: string[] = [];
+    let posting = () => {};
     vi.spyOn(gitTokens, "getGitPlatformForRepo").mockResolvedValue({
       ...platform,
       platform: {
         ...platform.platform,
         submitReview: async (_ri: unknown, _n: number, review: { body: string }) => {
+          posting();
           await new Promise((r) => setTimeout(r, 15));
           sent.push(review.body);
           return { url: "https://example.test/review" };
@@ -1060,11 +1064,16 @@ describe("a review that was there before an agent asked for another", () => {
         .update(agentTeamMembers)
         .set({ personEditedAt: null })
         .where(eq(agentTeamMembers.runId, id));
+      // One round in nine has the edit first and one the submit, however busy the machine is;
+      // the others race.
+      const turn = round % 9;
+      const started = new Promise<void>((r) => (posting = r));
+      const edit = () => act("PATCH", `/api/pr-reviews/${id}`, { summary: "The person's" });
+      const first = turn === 0 ? await edit() : null;
       const [submitted, edited] = await Promise.all([
         call("control_review", { id, action: "submit" }),
-        new Promise((r) => setTimeout(r, (round % 9) * 4)).then(() =>
-          act("PATCH", `/api/pr-reviews/${id}`, { summary: "The person's" }),
-        ),
+        first ??
+          (turn === 8 ? started : new Promise((r) => setTimeout(r, turn * 4))).then(() => edit()),
       ]);
       const [now] = await db.select().from(prReviews).where(eq(prReviews.id, id));
       const at = `round ${round}: ${submitted.error}`;
