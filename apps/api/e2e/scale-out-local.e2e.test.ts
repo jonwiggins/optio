@@ -54,6 +54,7 @@ const CAPS = {
   refreshLimits: true,
   transcriptBackfill: true,
   answersQueries: true,
+  listSessions: true,
 };
 
 interface HostRow {
@@ -256,6 +257,36 @@ describe("Optio Local across API instances", () => {
     const refreshed = await refresh;
     expect(refreshed.status).toBe(200);
     expect(refreshed.body.limits).toMatchObject({ codex: { primary: { usedPercent: 42 } } });
+
+    // The machine's sessions through B.
+    const listing = api(1)<{ sessions: Json[]; hiddenCount: number }>(
+      `/api/local/hosts/${hostId}/sessions?search=login`,
+    );
+    const list = await daemon.next((m) => m.type === "session-list");
+    expect(list.query).toMatchObject({ search: "login" });
+    const session = {
+      agent: "codex",
+      sessionId: "019b0000-1111-7222-8333-444444444444",
+      dir: "/tmp/e2e-repo",
+      title: "Fix login",
+      lastActivityAt: "2026-12-01T00:00:00.000Z",
+      open: false,
+    };
+    daemon.send({
+      type: "session-list-result",
+      requestId: list.requestId,
+      page: {
+        sessions: [session],
+        nextCursor: null,
+        hiddenCount: 3,
+        missingCount: 0,
+        unverifiedCount: 0,
+        titlesHidden: false,
+      },
+    });
+    const listed = await listing;
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({ sessions: [{ ...session, work: null }], hiddenCount: 3 });
 
     // Input through B's REST.
     const typed = await api(1)(`/api/local/terminals/${terminalId}/input`, {

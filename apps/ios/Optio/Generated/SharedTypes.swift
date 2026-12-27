@@ -4081,6 +4081,10 @@ public struct LocalHost: Codable, Hashable, Sendable {
     /// (`POST /api/local/hosts/:id/claim`). Live, so false whenever the host is
     /// offline.
     public let claimSessions: Bool?
+    /// Whether the connected daemon can list the Claude Code and Codex sessions
+    /// on the machine (`GET /api/local/hosts/:id/sessions`). Live, so false
+    /// whenever the host is offline.
+    public let listSessions: Bool?
     /// A remote workspace's provider ("coder", "codespaces", "daytona", "e2b")
     /// when the machine is a workspace Optio started for a piece of work
     /// (docs/remote-workspaces.md); "machine" (or absent, from older servers):
@@ -4114,6 +4118,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         case awsProfiles = "awsProfiles"
         case refreshLimits = "refreshLimits"
         case claimSessions = "claimSessions"
+        case listSessions = "listSessions"
         case origin = "origin"
         case remoteWorkspaceId = "remoteWorkspaceId"
         case remoteWorkspaceName = "remoteWorkspaceName"
@@ -4142,6 +4147,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         awsProfiles: [String]? = nil,
         refreshLimits: Bool? = nil,
         claimSessions: Bool? = nil,
+        listSessions: Bool? = nil,
         origin: LocalHostOrigin? = nil,
         remoteWorkspaceId: String? = nil,
         remoteWorkspaceName: String? = nil,
@@ -4168,6 +4174,7 @@ public struct LocalHost: Codable, Hashable, Sendable {
         self.awsProfiles = awsProfiles
         self.refreshLimits = refreshLimits
         self.claimSessions = claimSessions
+        self.listSessions = listSessions
         self.origin = origin
         self.remoteWorkspaceId = remoteWorkspaceId
         self.remoteWorkspaceName = remoteWorkspaceName
@@ -5025,6 +5032,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
     case limitsRefreshResult(LimitsRefreshResultPayload)
     case dirsResult(DirsResultPayload)
     case sessionLookupResult(SessionLookupResultPayload)
+    case sessionListResult(SessionListResultPayload)
     case credentialsResult(CredentialsResultPayload)
     case started(StartedPayload)
     case spawnError(SpawnErrorPayload)
@@ -5070,6 +5078,8 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         public let refreshLimits: Bool?
         /// The daemon answers `session-lookup` (finds a session to claim on the machine).
         public let claimSessions: Bool?
+        /// The daemon answers `session-list` (lists the sessions on the machine).
+        public let listSessions: Bool?
         /// The daemon answers its terminals' queries (cursor position, device
         /// attributes, colors) itself and drops the viewers' answers: a program
         /// gets one answer however many screens watch, or none do.
@@ -5089,6 +5099,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             case awsProfiles = "awsProfiles"
             case refreshLimits = "refreshLimits"
             case claimSessions = "claimSessions"
+            case listSessions = "listSessions"
             case answersQueries = "answersQueries"
         }
 
@@ -5106,6 +5117,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             awsProfiles: [String]? = nil,
             refreshLimits: Bool? = nil,
             claimSessions: Bool? = nil,
+            listSessions: Bool? = nil,
             answersQueries: Bool? = nil
         ) {
             self.hostId = hostId
@@ -5121,6 +5133,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.awsProfiles = awsProfiles
             self.refreshLimits = refreshLimits
             self.claimSessions = claimSessions
+            self.listSessions = listSessions
             self.answersQueries = answersQueries
         }
     }
@@ -5192,6 +5205,24 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
             self.session = session
             self.error = error
             self.code = code
+        }
+    }
+
+    public struct SessionListResultPayload: Codable, Hashable, Sendable {
+        public let requestId: String
+        public let page: LocalMachineSessionPage?
+        public let error: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case page = "page"
+            case error = "error"
+        }
+
+        public init(requestId: String, page: LocalMachineSessionPage? = nil, error: String? = nil) {
+            self.requestId = requestId
+            self.page = page
+            self.error = error
         }
     }
 
@@ -5550,6 +5581,7 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case "limits-refresh-result": self = .limitsRefreshResult(try LimitsRefreshResultPayload(from: decoder))
         case "dirs-result": self = .dirsResult(try DirsResultPayload(from: decoder))
         case "session-lookup-result": self = .sessionLookupResult(try SessionLookupResultPayload(from: decoder))
+        case "session-list-result": self = .sessionListResult(try SessionListResultPayload(from: decoder))
         case "credentials-result": self = .credentialsResult(try CredentialsResultPayload(from: decoder))
         case "started": self = .started(try StartedPayload(from: decoder))
         case "spawn-error": self = .spawnError(try SpawnErrorPayload(from: decoder))
@@ -5591,6 +5623,10 @@ public enum LocalDaemonMessage: Codable, Hashable, Sendable {
         case .sessionLookupResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("session-lookup-result", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionListResult(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-list-result", forKey: .type)
             try payload.encode(to: encoder)
         case .credentialsResult(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -5689,6 +5725,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
     case transcriptRequest(TranscriptRequestPayload)
     case dirs(DirsPayload)
     case sessionLookup(SessionLookupPayload)
+    case sessionList(SessionListPayload)
     case pong
     /// Fallback for discriminator values this client does not know about yet.
     case unknown(AnyCodable)
@@ -5901,6 +5938,21 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         }
     }
 
+    public struct SessionListPayload: Codable, Hashable, Sendable {
+        public let requestId: String
+        public let query: LocalMachineSessionQuery
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "requestId"
+            case query = "query"
+        }
+
+        public init(requestId: String, query: LocalMachineSessionQuery) {
+            self.requestId = requestId
+            self.query = query
+        }
+    }
+
     private enum DiscriminatorKey: String, CodingKey {
         case type
     }
@@ -5920,6 +5972,7 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         case "transcript-request": self = .transcriptRequest(try TranscriptRequestPayload(from: decoder))
         case "dirs": self = .dirs(try DirsPayload(from: decoder))
         case "session-lookup": self = .sessionLookup(try SessionLookupPayload(from: decoder))
+        case "session-list": self = .sessionList(try SessionListPayload(from: decoder))
         case "pong": self = .pong
         default: self = .unknown(try AnyCodable(from: decoder))
         }
@@ -5970,6 +6023,10 @@ public enum LocalServerMessage: Codable, Hashable, Sendable {
         case .sessionLookup(let payload):
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
             try container.encode("session-lookup", forKey: .type)
+            try payload.encode(to: encoder)
+        case .sessionList(let payload):
+            var container = encoder.container(keyedBy: DiscriminatorKey.self)
+            try container.encode("session-list", forKey: .type)
             try payload.encode(to: encoder)
         case .pong:
             var container = encoder.container(keyedBy: DiscriminatorKey.self)
@@ -6036,6 +6093,273 @@ public struct LocalClaimableSession: Codable, Hashable, Sendable {
         self.cwd = cwd
         self.lastActivityAt = lastActivityAt
         self.live = live
+    }
+}
+
+/// What to list of a machine's sessions.
+public struct LocalMachineSessionQuery: Codable, Hashable, Sendable {
+    /// Words that must all appear in the title, folder, branch, agent or id.
+    public let search: String?
+    public let agent: LocalClaimAgent?
+    /// Also list scripted runs (`claude -p`, `codex exec`), left out by default.
+    public let includeScripted: Bool?
+    /// `nextCursor` of the page before.
+    public let cursor: String?
+    public let limit: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case search = "search"
+        case agent = "agent"
+        case includeScripted = "includeScripted"
+        case cursor = "cursor"
+        case limit = "limit"
+    }
+
+    public init(
+        search: String? = nil,
+        agent: LocalClaimAgent? = nil,
+        includeScripted: Bool? = nil,
+        cursor: String? = nil,
+        limit: Double? = nil
+    ) {
+        self.search = search
+        self.agent = agent
+        self.includeScripted = includeScripted
+        self.cursor = cursor
+        self.limit = limit
+    }
+}
+
+/// A Claude Code or Codex session on a paired machine, as its daemon lists
+/// it. Every directory it recorded is inside the machine's shared folders.
+public struct LocalMachineSession: Codable, Hashable, Sendable {
+    public let agent: LocalClaimAgent
+    public let sessionId: String
+    /// The directory it last worked in, spelled as the allowlist spells it.
+    public let dir: String
+    /// The git branch the agent recorded, when it did.
+    public let branch: String?
+    /// The agent CLI's own title for it. Absent when it has none, or the
+    /// machine keeps titles to itself (`titlesHidden`). Never prompt text.
+    public let title: String?
+    /// When the transcript was last written (ISO).
+    public let lastActivityAt: String
+    /// A process on the machine has it open now.
+    public let `open`: Bool
+    /// Why it can't be resumed yet (it is open, or was just written to).
+    public let live: String?
+    /// The machine couldn't check whether it is open, so it can't be resumed until it can.
+    public let openUnknown: Bool?
+    /// A scripted run (`claude -p`, `codex exec`).
+    public let scripted: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case dir = "dir"
+        case branch = "branch"
+        case title = "title"
+        case lastActivityAt = "lastActivityAt"
+        case `open` = "open"
+        case live = "live"
+        case openUnknown = "openUnknown"
+        case scripted = "scripted"
+    }
+
+    public init(
+        agent: LocalClaimAgent,
+        sessionId: String,
+        dir: String,
+        branch: String? = nil,
+        title: String? = nil,
+        lastActivityAt: String,
+        `open`: Bool,
+        live: String? = nil,
+        openUnknown: Bool? = nil,
+        scripted: Bool? = nil
+    ) {
+        self.agent = agent
+        self.sessionId = sessionId
+        self.dir = dir
+        self.branch = branch
+        self.title = title
+        self.lastActivityAt = lastActivityAt
+        self.`open` = `open`
+        self.live = live
+        self.openUnknown = openUnknown
+        self.scripted = scripted
+    }
+}
+
+/// One page of a machine's sessions, newest first.
+public struct LocalMachineSessionPage: Codable, Hashable, Sendable {
+    public let sessions: [LocalMachineSession]
+    /// Where the next page starts; null at the end. A page can hold fewer
+    /// sessions than asked for, even none, and still have a next one: the
+    /// daemon stops after a few seconds of checking long transcripts.
+    public let nextCursor: String?
+    /// How many more ran in a folder the machine doesn't share with Optio, of
+    /// those looked at so far. The three counts are null when the machine keeps
+    /// them: another deployment is paired with it too, or one id was searched for.
+    public let hiddenCount: Double?
+    /// How many more ran in a folder that is gone from the machine.
+    public let missingCount: Double?
+    /// How many more have a transcript a claim refuses: damaged, cut off, or not theirs.
+    public let unverifiedCount: Double?
+    /// The machine doesn't send titles.
+    public let titlesHidden: Bool
+    /// The command that makes this machine send them.
+    public let titlesCommand: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case sessions = "sessions"
+        case nextCursor = "nextCursor"
+        case hiddenCount = "hiddenCount"
+        case missingCount = "missingCount"
+        case unverifiedCount = "unverifiedCount"
+        case titlesHidden = "titlesHidden"
+        case titlesCommand = "titlesCommand"
+    }
+
+    public init(
+        sessions: [LocalMachineSession],
+        nextCursor: String? = nil,
+        hiddenCount: Double? = nil,
+        missingCount: Double? = nil,
+        unverifiedCount: Double? = nil,
+        titlesHidden: Bool,
+        titlesCommand: String? = nil
+    ) {
+        self.sessions = sessions
+        self.nextCursor = nextCursor
+        self.hiddenCount = hiddenCount
+        self.missingCount = missingCount
+        self.unverifiedCount = unverifiedCount
+        self.titlesHidden = titlesHidden
+        self.titlesCommand = titlesCommand
+    }
+}
+
+/// A listed session that is already in Optio: the work to open instead of resuming it again.
+public struct LocalMachineSessionWork: Codable, Hashable, Sendable {
+    /// The Local terminal that ran it; its page is `/work/:id`.
+    public let id: String
+    public let title: String
+    public let state: LocalTerminalState
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case title = "title"
+        case state = "state"
+    }
+
+    public init(id: String, title: String, state: LocalTerminalState) {
+        self.id = id
+        self.title = title
+        self.state = state
+    }
+}
+
+/// A row of `GET /api/local/hosts/:id/sessions`.
+public struct LocalMachineSessionEntry: Codable, Hashable, Sendable {
+    public let agent: LocalClaimAgent
+    public let sessionId: String
+    /// The directory it last worked in, spelled as the allowlist spells it.
+    public let dir: String
+    /// The git branch the agent recorded, when it did.
+    public let branch: String?
+    /// The agent CLI's own title for it. Absent when it has none, or the
+    /// machine keeps titles to itself (`titlesHidden`). Never prompt text.
+    public let title: String?
+    /// When the transcript was last written (ISO).
+    public let lastActivityAt: String
+    /// A process on the machine has it open now.
+    public let `open`: Bool
+    /// Why it can't be resumed yet (it is open, or was just written to).
+    public let live: String?
+    /// The machine couldn't check whether it is open, so it can't be resumed until it can.
+    public let openUnknown: Bool?
+    /// A scripted run (`claude -p`, `codex exec`).
+    public let scripted: Bool?
+    public let work: LocalMachineSessionWork?
+
+    private enum CodingKeys: String, CodingKey {
+        case agent = "agent"
+        case sessionId = "sessionId"
+        case dir = "dir"
+        case branch = "branch"
+        case title = "title"
+        case lastActivityAt = "lastActivityAt"
+        case `open` = "open"
+        case live = "live"
+        case openUnknown = "openUnknown"
+        case scripted = "scripted"
+        case work = "work"
+    }
+
+    public init(
+        agent: LocalClaimAgent,
+        sessionId: String,
+        dir: String,
+        branch: String? = nil,
+        title: String? = nil,
+        lastActivityAt: String,
+        `open`: Bool,
+        live: String? = nil,
+        openUnknown: Bool? = nil,
+        scripted: Bool? = nil,
+        work: LocalMachineSessionWork? = nil
+    ) {
+        self.agent = agent
+        self.sessionId = sessionId
+        self.dir = dir
+        self.branch = branch
+        self.title = title
+        self.lastActivityAt = lastActivityAt
+        self.`open` = `open`
+        self.live = live
+        self.openUnknown = openUnknown
+        self.scripted = scripted
+        self.work = work
+    }
+}
+
+/// `GET /api/local/hosts/:id/sessions`.
+public struct LocalMachineSessionsResponse: Codable, Hashable, Sendable {
+    public let sessions: [LocalMachineSessionEntry]
+    public let nextCursor: String?
+    public let hiddenCount: Double?
+    public let missingCount: Double?
+    public let unverifiedCount: Double?
+    public let titlesHidden: Bool
+    public let titlesCommand: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case sessions = "sessions"
+        case nextCursor = "nextCursor"
+        case hiddenCount = "hiddenCount"
+        case missingCount = "missingCount"
+        case unverifiedCount = "unverifiedCount"
+        case titlesHidden = "titlesHidden"
+        case titlesCommand = "titlesCommand"
+    }
+
+    public init(
+        sessions: [LocalMachineSessionEntry],
+        nextCursor: String? = nil,
+        hiddenCount: Double? = nil,
+        missingCount: Double? = nil,
+        unverifiedCount: Double? = nil,
+        titlesHidden: Bool,
+        titlesCommand: String? = nil
+    ) {
+        self.sessions = sessions
+        self.nextCursor = nextCursor
+        self.hiddenCount = hiddenCount
+        self.missingCount = missingCount
+        self.unverifiedCount = unverifiedCount
+        self.titlesHidden = titlesHidden
+        self.titlesCommand = titlesCommand
     }
 }
 

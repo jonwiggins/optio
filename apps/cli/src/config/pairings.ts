@@ -18,6 +18,12 @@ export interface Grants {
   refreshClaude: boolean;
   /** Absent on existing pairings, denied unless explicitly true. */
   refreshCodex?: boolean;
+  /**
+   * List this machine's sessions with the agents' titles for them. Part of
+   * `execute`. Absent on pairings from before it was asked: no titles until
+   * someone turns them on here.
+   */
+  sessionTitles?: boolean;
 }
 
 export interface Pairing {
@@ -38,6 +44,22 @@ export interface Pairing {
   hostname: string;
   grants: Grants;
   dirs: LocalHostDir[];
+}
+
+/** What to run on this machine for `pair` to get titles, keeping its other grants. */
+export function titlesCommand({ name, grants: g }: Pairing): string {
+  // Granted already: only `optio local up --no-session-titles` holds them back.
+  if (g.sessionTitles) return "optio local up";
+  return [
+    `optio local grants ${name}`,
+    g.execute && "--execute",
+    g.remoteDirs && "--remote-dirs",
+    g.refreshClaude && "--refresh-claude",
+    g.refreshCodex && "--refresh-codex",
+    "--session-titles",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function file(name: string) {

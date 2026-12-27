@@ -79,7 +79,7 @@ optio local unpair home
 ```
 
 With multiple pairings, select one with `--pairing <name>` for directory
-commands, `status`, `claim` and temporary launch options. Pausing keeps PTYs
+commands, `status`, `claim`, `sessions` and temporary launch options. Pausing keeps PTYs
 running. Unpairing or removing execution stops the affected terminals. Review
 the [Local guide](../../docs/optio-local.md#pair-one-computer-with-multiple-deployments)
 for token revocation, identity changes and local audit records.
@@ -103,6 +103,7 @@ Unknown model prices are left unavailable. OpenAI rates are recorded in
 | `--dir <path>`         | Offer this directory temporarily. Repeatable.                            |
 | `--name <name>`        | Set the machine’s display name in Optio.                                 |
 | `--no-remote-dirs`     | Disable remote directory edits for this daemon.                          |
+| `--no-session-titles`  | List this machine's sessions in Optio without their titles.              |
 | `OPTIO_LOCAL_HOST_ID`  | Select the pre-registered host in an Optio-provisioned remote workspace. |
 | `OPTIO_LOCAL_HOSTNAME` | The name passed to a remote workspace at launch.                         |
 

@@ -8,6 +8,7 @@
 import { deliverCodexCredentials } from "../services/paired-codex.js";
 import { storeSubagent } from "../services/local-subagent-service.js";
 import { deliverLimitsResult } from "../services/local-limits-service.js";
+import { deliverSessionListResult } from "../services/local-session-list-service.js";
 import type { FastifyInstance } from "fastify";
 import type { LocalDaemonMessage } from "@optio/shared";
 import { logger } from "../logger.js";
@@ -58,6 +59,9 @@ async function deliverReply(hostId: string, msg: relay.DaemonReply): Promise<voi
       return;
     case "session-lookup-result":
       deliverSessionLookupResult(hostId, msg);
+      return;
+    case "session-list-result":
+      deliverSessionListResult(hostId, msg);
       return;
   }
 }
@@ -181,6 +185,7 @@ export async function localDaemonWs(app: FastifyInstance) {
             refreshLimits: msg.refreshLimits === true,
             answersQueries: msg.answersQueries === true,
             claimSessions: msg.claimSessions === true,
+            listSessions: msg.listSessions === true,
           },
           verifiedWorkspaceId,
         );
@@ -303,6 +308,7 @@ export async function localDaemonWs(app: FastifyInstance) {
         case "limits-refresh-result":
         case "transcript-backfill":
         case "session-lookup-result":
+        case "session-list-result":
           // Asked from another instance: the answer goes back there.
           if (relay.forwardDaemonReply(hostId, msg)) return;
           await deliverReply(hostId, msg);
