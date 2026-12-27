@@ -44,6 +44,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { withQuestionAttention } from "./local-question-attention.js";
 import { db } from "../db/client.js";
+import type { Tx } from "../db/transact.js";
 import {
   localHosts,
   localTerminalSnapshots,
@@ -268,11 +269,13 @@ export interface CreateTerminalInput {
   /** "hold" keeps the terminal pending until a human starts it. */
   hold?: boolean;
   /**
-   * Pre-assigned row id. local-run-service claims the id on the run row
-   * (CAS) before the terminal exists, so two concurrent dispatches can never
-   * spawn two terminals for one run.
+   * Pre-assigned row id: local-run-service stamps it on the run in
+   * `onInsert`, so two concurrent dispatches can never spawn two terminals
+   * for one run.
    */
   id?: string;
+  /** Runs in the transaction that inserts the row; throwing makes no terminal. */
+  onInsert?: (tx: Tx) => Promise<void>;
   /** Job run this terminal executes (spawnedBy = "job"). */
   workflowRunId?: string;
   /** Repo Task this terminal executes (spawnedBy = "task"). */
@@ -424,11 +427,13 @@ export async function createTerminal(input: CreateTerminalInput): Promise<LocalT
             .limit(1);
           if (previous?.mode) values.spec = { ...spec, permissionMode: previous.mode };
         }
+        await input.onInsert?.(tx);
         await admit?.(tx);
         const [inserted] = await tx.insert(localTerminals).values(values).returning();
         return inserted;
       })
     : await db.transaction(async (tx) => {
+        await input.onInsert?.(tx);
         await admit?.(tx);
         return (await tx.insert(localTerminals).values(values).returning())[0];
       });

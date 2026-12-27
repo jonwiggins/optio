@@ -174,8 +174,11 @@ describe("Optio Agent navigation", () => {
     expect(message()).toHaveValue("Private draft");
     fireEvent.keyDown(screen.getByRole("tablist"), { key: "End" });
     expect(screen.getByRole("tab", { selected: true })).toHaveAccessibleName("Investigation 5");
+    // The focus follows in the next frame: one left waiting would take it in the next test.
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Investigation 5" })).toHaveFocus());
     fireEvent.keyDown(screen.getByRole("tablist"), { key: "Home" });
     expect(screen.getByRole("tab", { selected: true })).toHaveAccessibleName("Investigation 0");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Investigation 0" })).toHaveFocus());
     expect(harness.connections.size).toBe(6);
     for (const connection of harness.connections.values())
       expect(connection.send).not.toHaveBeenCalled();

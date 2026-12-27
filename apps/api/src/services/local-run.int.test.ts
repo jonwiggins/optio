@@ -6,7 +6,7 @@
  * state through local-run-service.syncLinkedRun.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { TaskState, WorkflowRunState } from "@optio/shared";
 import { db } from "../db/client.js";
 import { tasks, workflowRuns } from "../db/schema.js";
@@ -220,7 +220,11 @@ describe("local job runs", () => {
     const run = await createWorkflowRun(workflow.id);
     const t = (await dispatchLocalWorkflowRun(run, workflow, "hi"))!;
     await handleStarted(host.id, t.id);
+    const seen = await getWorkflowRun(run.id);
     await handleExit(host.id, t.id, 2);
+    // A dispatcher that looked before it ended doesn't start another agent.
+    expect(await dispatchLocalWorkflowRun(seen, workflow, "hi")).toBeNull();
+    expect(daemon.spawns()).toHaveLength(1);
     const failed = await getWorkflowRun(run.id);
     expect(failed.state).toBe(WorkflowRunState.FAILED);
     expect(failed.errorMessage).toContain("exited with code 2");
@@ -547,4 +551,62 @@ describe("workflow_runs ↔ local_terminals bookkeeping", () => {
     expect((await getWorkflowRun(run.id)).state).toBe(WorkflowRunState.RUNNING);
     expect((await getWorkflowRun(run.id)).localTerminalId).toBe(t2.id);
   });
+});
+
+describe("two dispatchers of one run", () => {
+  // Every submit queues two jobs for it: its own, and the reconciler's.
+  const kinds = {
+    async task(hostId: string) {
+      const task = await makeLocalTask(hostId);
+      return {
+        dispatch: async () => dispatchLocalTask(await taskService.getTask(task.id)),
+        read: () => taskService.getTask(task.id),
+      };
+    },
+    async job(hostId: string) {
+      const workflow = await makeLocalJob(hostId);
+      const { id } = await createWorkflowRun(workflow.id);
+      return {
+        dispatch: async () => dispatchLocalWorkflowRun(await getWorkflowRun(id), workflow, "hi"),
+        read: () => getWorkflowRun(id),
+      };
+    },
+  };
+
+  it.each(["task", "job"] as const)(
+    "start one agent when the second comes while the first is making its terminal (%s)",
+    async (kind) => {
+      const { host, daemon } = await makeHost();
+      const run = await kinds[kind](host.id);
+      const waiting = (n: number) =>
+        vi.waitFor(
+          async () => {
+            const [row] = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+              FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+            expect(row.n).toBe(n);
+          },
+          { timeout: 10_000, interval: 5 },
+        );
+      const going = await db.transaction(async (tx) => {
+        // Terminals can be read, not made, until both are past their first look.
+        await tx.execute(sql`LOCK TABLE local_terminals IN SHARE MODE`);
+        const first = run.dispatch();
+        await waiting(1);
+        // Nobody is told of a terminal that doesn't exist yet.
+        expect((await run.read()).localTerminalId).toBeNull();
+        const second = run.dispatch();
+        await waiting(2);
+        return [first, second];
+      });
+      const [a, b] = await Promise.all(going);
+
+      expect(daemon.spawns()).toHaveLength(1);
+      const { localTerminalId } = await run.read();
+      expect([a?.id, b?.id]).toEqual([localTerminalId, localTerminalId]);
+      const terminalId = String(daemon.spawns()[0].terminalId);
+      expect(terminalId).toBe(localTerminalId);
+      await handleStarted(host.id, terminalId);
+      expect((await run.read()).state).toBe("running");
+    },
+  );
 });
