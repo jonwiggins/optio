@@ -149,8 +149,8 @@ made. Work with no recorded creator, such as definitions
 from before Optio recorded teams, counts as a person's. API keys and a person's
 own Optio Agent conversation aren't limited this way.
 
-An agent can't change a person's own standing agent, but it can message it. The
-message is attributed to its sender and never counts as the person's instruction,
+An agent can't change a person's own standing agent, but it can message it,
+unless it is a member of a team, which messages only that team. The message is attributed to its sender and never counts as the person's instruction,
 and the agent that gets it acts with its own access. A message to an agent or run
 that a team made or started is refused when the receiver has secrets, connections
 or a sign-in the sender lacks, with `send_message`, `message_team` and the agents'

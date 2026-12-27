@@ -105,15 +105,16 @@ its team.
 
 ### Messages
 
-An agent can message your own standing agents, although it can't change them.
-Agents talking to each other is what they are for. The message carries the name of
+A member messages only its own team, and reaches whoever started it with
+`optio_report`. Any other agent can message your own standing agents, although it
+can't change them. Agents talking to each other is what they are for. The message carries the name of
 the agent that sent it and never counts as your instruction. The agent that gets
 it acts with its own access, not the sender's.
 
 A message to an agent or run that a team made or started is a new instruction.
 It is refused when the receiver has secrets, connections or a sign-in the sender
 lacks. This also holds for messages to the whole team and for broadcasts, which
-skip such agents. A member reaches whoever started it with `optio_report`.
+skip such agents.
 
 Spend comes from the [usage ledger](usage.md). Running members finish what they
 are doing. Some usage has no known price; then Optio says the spend is a minimum
