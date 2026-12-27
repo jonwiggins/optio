@@ -44,7 +44,7 @@ Every agent runs with its permission checks skipped (Claude Code's `--dangerousl
 
 Agents read untrusted text (issues, PR diffs, web pages) and must be assumed prompt-injectable. Agent pods get no Kubernetes token, a separate service account, and GitHub App tokens limited to their repo. Enable `networkPolicy.enabled` in production so agent pods reach only the API and the internet (cloud metadata is denied by default). Ask Optio always runs in an agent pod of its own, never as a child of the API process (`docs/optio-assistant.md`).
 
-The [December security review](docs/audits/security-review-2026-12-11.md) covers trigger secrets, webhook signatures and Local hook authentication.
+The [supply chain review](docs/audits/security-review-2026-12-27.md) covers dependency provenance, merged changes and image builds. The [11 December security review](docs/audits/security-review-2026-12-11.md) covers trigger secrets, webhook signatures and Local hook authentication.
 
 Past reviews and their open items: `docs/security-review-2026-10.md`, `docs/audits/security-audit-2026-10-26.md`, `docs/security-audit-2026-10-26.md`, `docs/audits/code-hygiene-2026-11-07.md` (headers, cookies, CORS, secret scanning, risky-pattern sweep).
 
@@ -57,7 +57,7 @@ What guards the code that builds and tests Optio (`.github/`):
 - **CodeQL** (`codeql.yml`) analyzes the TypeScript / JavaScript and the workflows themselves on every change to `main`, on pull requests and weekly; results are in the repository's Security tab.
 - **Workflow linting.** CI's `checks` job runs `zizmor` (template injection, credential persistence, excessive permissions, unpinned actions; medium severity and up fails) and `actionlint` (syntax, expressions, `run:` scripts through shellcheck) against `.github/`.
 - **Dependency audit.** The same job runs `pnpm security:audit` (`scripts/audit-dependencies.mjs`, which fails on any known vulnerability not covered by a reviewed override) and `npm audit` for the two image lockfiles. The OpenClaw image's audit (`scripts/audit-openclaw-image.mjs`) accepts one listed set of 22 node-tar advisories for the `tar` 7.5.24 pinned under OpenClaw (no 7.x release fixes those 22, and `tar` 8 breaks `openclaw backup`); any other advisory fails it, and the exception goes when an OpenClaw release works on `tar` 8.0.2 or later.
-- **Images.** The Dockerfiles take their base images by digest (`image:tag@sha256:…`), and the agent images' CLIs come from committed lockfiles.
+- **Images.** The Dockerfiles take their base images by digest (`image:tag@sha256:…`), and the API launcher comes from the frozen workspace lockfile. The default Pi and OpenClaw installs use committed lockfiles. Other npm CLI installs pin the top-level version but still resolve transitive dependencies during the build. The default Cursor and OpenCode installs check the archive against a per-architecture SHA-256 before extracting it.
 
 ## Production Deployment Recommendations
 

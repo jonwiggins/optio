@@ -6,14 +6,10 @@
 import { Template } from "e2b";
 
 const template = Template()
-  .fromUbuntuImage("22.04")
-  .aptInstall(["ca-certificates", "curl", "git"])
-  .runCmd(
-    "curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && apt-get install -y nodejs",
-    {
-      user: "root",
-    },
+  .fromImage(
+    "node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
   )
-  .npmInstall(["@anthropic-ai/claude-code", "opencode-ai"], { g: true });
+  .aptInstall(["ca-certificates", "curl", "git", "procps"])
+  .npmInstall(["@anthropic-ai/claude-code@2.1.310", "opencode-ai@1.14.20"], { g: true });
 
 await Template.build(template, "optio-node", { cpuCount: 2, memoryMB: 2048 });

@@ -112,7 +112,7 @@ RUN case ",${AGENT_CLIS}," in *,all,*|*,claude-code,*) npm install -g --allow-sc
 # --dangerously-bypass-approvals-and-sandbox` (the pod is the sandbox; the
 # older `--full-auto` is gone from 0.162+): fail the build, not every run, if
 # the Codex this image gets no longer takes it.
-RUN case ",${AGENT_CLIS}," in *,all,*|*,codex,*) npm install -g @openai/codex \
+RUN case ",${AGENT_CLIS}," in *,all,*|*,codex,*) npm install -g @openai/codex@0.180.0 \
     && codex exec --help | grep -q -- --dangerously-bypass-approvals-and-sandbox ;; esac
 
 # Pi: native JSONL + MCP protocol used by the Pi adapter.
@@ -161,23 +161,26 @@ RUN case ",${AGENT_CLIS}," in *,all,*|*,opencode,*) if [ "$OPENCODE_INSTALL_METH
   || echo "WARN: opencode install failed; opencode agent will not be available in this image"; fi ;; esac
 
 # Google Gemini CLI
-RUN case ",${AGENT_CLIS}," in *,all,*|*,gemini,*) npm install -g --allow-scripts=@github/keytar,node-pty @google/gemini-cli ;; esac
+RUN case ",${AGENT_CLIS}," in *,all,*|*,gemini,*) npm install -g --allow-scripts=@github/keytar,node-pty @google/gemini-cli@0.74.1 ;; esac
 
 # OpenClaw CLI with an audited, reproducible dependency tree.
 COPY images/openclaw/package.json images/openclaw/package-lock.json /opt/optio/openclaw/
 RUN case ",${AGENT_CLIS}," in *,all,*|*,openclaw,*) npm ci --prefix /opt/optio/openclaw --omit=dev --no-audit --no-fund --strict-allow-scripts \
     && ln -s /opt/optio/openclaw/node_modules/.bin/openclaw /usr/local/bin/openclaw ;; esac
 
-# Cursor CLI (cursor-agent). The install script drops a versioned payload under
-# ~/.local/share/cursor-agent with a ~/.local/bin/cursor-agent symlink; relocate
-# it to /opt so the non-root agent user can run it. Best-effort like the other
-# non-npm installs — cursor.com is a single point of failure for the script.
-RUN case ",${AGENT_CLIS}," in *,all,*|*,cursor,*) (curl -fsS https://cursor.com/install | bash \
-  && CURSOR_BIN="$(readlink -f /root/.local/bin/cursor-agent)" \
+# Cursor CLI. Pin the Linux archives named by https://cursor.com/install
+# and their published .sha256 values. Never execute the remote installer.
+RUN case ",${AGENT_CLIS}," in *,all,*|*,cursor,*) (case "$(dpkg --print-architecture)" in \
+      amd64) cursor_arch=x64 cursor_sha256=a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094 ;; \
+      arm64) cursor_arch=arm64 cursor_sha256=9e4036633c7f34754a335156876a5bd257c97387e8f2de39277205ecbaaa004d ;; \
+      *) false ;; \
+    esac \
+  && curl -fsS "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/${cursor_arch}/agent-cli-package.tar.gz" -o /tmp/cursor.tar.gz \
+  && echo "$cursor_sha256  /tmp/cursor.tar.gz" | sha256sum -c - \
   && mkdir -p /opt/cursor-agent \
-  && cp -a "$(dirname "$CURSOR_BIN")/." /opt/cursor-agent/ \
+  && tar --strip-components=1 --no-same-owner -xzf /tmp/cursor.tar.gz -C /opt/cursor-agent \
   && ln -sf /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent \
-  && rm -rf /root/.local/share/cursor-agent /root/.local/bin/cursor-agent) \
+  && rm /tmp/cursor.tar.gz) \
   || echo "WARN: cursor-agent install failed; cursor agent will not be available in this image" ;; esac
 
 # Optional MCP binaries for connections that must start without downloads.
