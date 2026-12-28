@@ -13,6 +13,7 @@ import type { EventTriggerType } from "@optio/shared";
 import { logger } from "../logger.js";
 import { agentWorkPauseHold } from "./agent-work-pause.js";
 import { TeamRefusal } from "./controller-access.js";
+import { skippedForTicket, skipResult, UnfinishedTicketRunError } from "./ticket-run-dedup.js";
 
 const MAX_ATTEMPTS = 8;
 export const deliveryKey = (body: unknown) =>
@@ -157,6 +158,19 @@ async function dispatchOccurrence(id?: string): Promise<TriggerFireResult | null
         .where(eq(triggerOccurrences.id, row.id));
       return fired;
     } catch (err) {
+      if (err instanceof UnfinishedTicketRunError) {
+        await tx
+          .update(triggerOccurrences)
+          .set({
+            state: "skipped",
+            result: skipResult(err),
+            error: err.message,
+            finishedAt: new Date(),
+            attempts: row.attempts + 1,
+          })
+          .where(eq(triggerOccurrences.id, row.id));
+        return null;
+      }
       failure = err;
       if (err instanceof TeamRefusal) {
         // The same answer would come every time, so it is told once, as it is.
@@ -263,6 +277,8 @@ export async function fireTriggerDurably(
       .where(eq(triggerOccurrences.id, row.id));
     if (current?.state === "pending") throw new DeliveryPendingError(row.id);
     if (current?.state === "started") return current.result as TriggerFireResult;
+    const skipped = current?.state === "skipped" ? skippedForTicket(current.result) : null;
+    if (skipped) throw skipped;
   }
   return result;
 }
