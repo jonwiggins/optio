@@ -15,6 +15,10 @@ const mockListReviewChat = vi.fn();
 const mockPostReviewChat = vi.fn();
 const mockMergePr = vi.fn();
 const mockGetPrStatus = vi.fn();
+vi.mock("../services/agent-team-person.js", () => ({
+  runAsPerson: (_ids: string[], run: () => unknown) => run(),
+  editAsPerson: (_id: string, _approves: boolean, edit: () => unknown) => edit(),
+}));
 vi.mock("../services/pr-review-service.js", () => ({
   launchPrReview: (...args: unknown[]) => mockLaunchPrReview(...args),
   getPrReview: (...args: unknown[]) => mockGetPrReview(...args),

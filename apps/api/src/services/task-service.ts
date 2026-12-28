@@ -1,6 +1,13 @@
-import { eq, desc, and, or, ilike, gte, lte, isNull, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { errorMessage } from "../utils/log-errors.js";
+import { eq, desc, and, or, ilike, gte, lte, isNull, sql, type SQL } from "drizzle-orm";
 import { ensurePrimaryPrRow, prNumberFromUrl } from "./task-pr-service.js";
 import { db } from "../db/client.js";
+import {
+  FRESH_PROVISIONING,
+  PROVISIONING_WAIT_OVER,
+  provisioningWaitIsOver,
+} from "./provisioning-retry.js";
 import { tasks, taskEvents, taskLogs, users, repos, workRuns } from "../db/schema.js";
 import * as runLogService from "./run-log-service.js";
 import {
@@ -75,41 +82,51 @@ export async function createTask(
   // No branch given = the repo's default branch, not "main" (#643).
   const repoBranch =
     input.repoBranch?.trim() || (await repoDefaultBranch(input.repoUrl, input.workspaceId));
-  const [task] = await db
-    .insert(tasks)
-    .values({
-      ...(input.id ? { id: input.id } : {}),
-      title: input.title,
-      prompt: input.prompt,
-      repoUrl: normalizeRepoUrl(input.repoUrl),
-      repoBranch,
-      agentType: input.agentType,
-      ticketSource: input.ticketSource,
-      ticketExternalId: input.ticketExternalId,
-      // `retention` is the run retention's own marker (services/pruned-run.ts):
-      // never taken from a caller, who could otherwise lock their own task.
-      metadata: withoutRetentionMarker(input.metadata),
-      maxRetries: input.maxRetries ?? 3,
-      priority: input.priority ?? 100,
-      createdBy: input.createdBy ?? undefined,
-      workspaceId: input.workspaceId ?? undefined,
-      // Run location (validated upstream by local-run-service.validateRunLocation).
-      runTarget: input.runTarget ?? "cluster",
-      localHostId: input.runTarget === "local" ? (input.localHostId ?? null) : null,
-      localDir: input.runTarget === "local" ? (input.localDir ?? null) : null,
-      localSessionMode: input.runTarget === "local" ? (input.localSessionMode ?? "headless") : null,
-      ownerUserId: input.ownerUserId ?? null,
-      podSecrets: input.podSecrets ?? null,
-      settings: input.settings ?? null,
-      autoResume: input.autoResume ?? null,
-      autoMerge: input.autoMerge ?? null,
-      // Kept only with merging on (the reconciler reads it while the
-      // deployment's merge confirmation is on).
-      autoMergeConfirmedAt: input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
-      autoMergeConfirmedBy: input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
-      workId: input.workId ?? null,
-    })
-    .returning();
+  const id = input.id ?? randomUUID();
+  const { admitRun } = await import("./agent-teams.js");
+  const admit = await admitRun({ id, workId: input.workId });
+  const task = await db.transaction(async (tx) => {
+    await admit?.(tx);
+    const [made] = await tx
+      .insert(tasks)
+      .values({
+        id,
+        title: input.title,
+        prompt: input.prompt,
+        repoUrl: normalizeRepoUrl(input.repoUrl),
+        repoBranch,
+        agentType: input.agentType,
+        ticketSource: input.ticketSource,
+        ticketExternalId: input.ticketExternalId,
+        // `retention` is the run retention's own marker (services/pruned-run.ts):
+        // never taken from a caller, who could otherwise lock their own task.
+        metadata: withoutRetentionMarker(input.metadata),
+        maxRetries: input.maxRetries ?? 3,
+        priority: input.priority ?? 100,
+        createdBy: input.createdBy ?? undefined,
+        workspaceId: input.workspaceId ?? undefined,
+        // Run location (validated upstream by local-run-service.validateRunLocation).
+        runTarget: input.runTarget ?? "cluster",
+        localHostId: input.runTarget === "local" ? (input.localHostId ?? null) : null,
+        localDir: input.runTarget === "local" ? (input.localDir ?? null) : null,
+        localSessionMode:
+          input.runTarget === "local" ? (input.localSessionMode ?? "headless") : null,
+        ownerUserId: input.ownerUserId ?? null,
+        podSecrets: input.podSecrets ?? null,
+        settings: input.settings ?? null,
+        autoResume: input.autoResume ?? null,
+        autoMerge: input.autoMerge ?? null,
+        // Kept only with merging on (the reconciler reads it while the
+        // deployment's merge confirmation is on).
+        autoMergeConfirmedAt:
+          input.autoMerge === true ? (input.autoMergeConfirmedAt ?? null) : null,
+        autoMergeConfirmedBy:
+          input.autoMerge === true ? (input.autoMergeConfirmedBy ?? null) : null,
+        workId: input.workId ?? null,
+      })
+      .returning();
+    return made;
+  });
 
   await publishEvent({
     type: "task:created",
@@ -159,6 +176,8 @@ export async function resolveTaskAgent(input: {
  */
 export async function submitTask(
   input: Omit<CreateTaskInput, "agentType" | "dependsOn"> & {
+    /** Chosen by the caller when something already refers to it (agent-teams.ts). */
+    id?: string;
     agentType?: string | null;
     workspaceId?: string | null;
     ownerUserId?: string | null;
@@ -181,7 +200,7 @@ export async function submitTask(
     try {
       await addDependencies(task.id, dependsOn);
     } catch (err) {
-      throw new TaskInputError(err instanceof Error ? err.message : String(err));
+      throw new TaskInputError(errorMessage(err));
     }
     return (
       (await transitionTask(
@@ -410,13 +429,15 @@ export async function transitionTask(
   userId?: string,
   extraFields?: Record<string, unknown>,
   expectedVersion?: Date,
+  /** Lands only while this holds too (else a StateRaceError). */
+  onlyIf?: SQL,
 ) {
   // The state change, its extra fields, the event row and (back to queued)
   // the attempt reset commit together. Extra fields or a version guard need
   // the transaction even when the target is not queued.
   const hasExtra = !!extraFields && Object.keys(extraFields).length > 0;
   const run =
-    toState === TaskState.QUEUED || hasExtra || expectedVersion
+    toState === TaskState.QUEUED || hasExtra || expectedVersion || onlyIf
       ? db.transaction((tx) =>
           writeTransition(
             tx,
@@ -427,6 +448,7 @@ export async function transitionTask(
             userId,
             hasExtra ? extraFields : undefined,
             expectedVersion,
+            onlyIf,
           ),
         )
       : writeTransition(db, id, toState, trigger, message, userId, undefined, expectedVersion);
@@ -472,7 +494,8 @@ export async function transitionTaskThroughNeedsAttention(
  * row on the claim's transaction, so they commit with it, and the
  * announcement — events, webhooks, the reconciler — registered to run once
  * it has committed. The updated task, or null when another worker won the
- * race (the shapes `tryTransitionTask` treats as lost).
+ * race (the shapes `tryTransitionTask` treats as lost), or put the task back
+ * to wait for its next try meanwhile (provisioning-retry.ts).
  */
 export async function claimTransitionIn(
   claim: { tx: TransitionExecutor; afterCommit(step: () => unknown): void },
@@ -481,7 +504,17 @@ export async function claimTransitionIn(
   trigger: string,
 ) {
   try {
-    const written = await writeTransition(claim.tx, id, toState, trigger);
+    const written = await writeTransition(
+      claim.tx,
+      id,
+      toState,
+      trigger,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      provisioningWaitIsOver(tasks.provisioningRetryAt),
+    );
     claim.afterCommit(() => announceTransition(written));
     return written.updatedTask;
   } catch (err) {
@@ -505,6 +538,7 @@ async function writeTransition(
   userId?: string,
   extraFields?: Record<string, unknown>,
   expectedVersion?: Date,
+  onlyIf?: SQL,
 ) {
   const [task] = await exec.select().from(tasks).where(eq(tasks.id, id));
   if (!task) throw new Error(`Task not found: ${id}`);
@@ -571,19 +605,29 @@ async function writeTransition(
     updateFields.containerId = null;
   }
 
+  // Its wait is over once it is picked up.
+  if (toState === TaskState.PROVISIONING) Object.assign(updateFields, PROVISIONING_WAIT_OVER);
+  // Queued out of `provisioning` is a retry of the same start; from anywhere
+  // else its agent had started, or a person asked.
+  const fresh =
+    toState === TaskState.QUEUED && currentState !== TaskState.PROVISIONING
+      ? FRESH_PROVISIONING
+      : {};
+
   // Atomic conditional update — only succeeds if state hasn't changed since we read it
   // (and, back to queued, if the run retention hasn't cleared the prompt since:
   // its sweep may mark the row between our read and this write).
   const update = (extra: Record<string, unknown> = {}) =>
     exec
       .update(tasks)
-      .set({ ...extraFields, ...updateFields, ...extra })
+      .set({ ...fresh, ...extraFields, ...updateFields, ...extra })
       .where(
         and(
           eq(tasks.id, id),
           eq(tasks.state, currentState as any),
           toState === TaskState.QUEUED ? notPruned : undefined,
           expectedVersion ? updatedAtMatches(tasks.updatedAt, expectedVersion) : undefined,
+          onlyIf,
         ),
       )
       .returning();
@@ -883,8 +927,15 @@ export async function updateTaskPr(
   if (current) await ensurePrimaryPrRow(id, current.repoUrl, prUrl, source);
 }
 
-export async function updateTaskSession(id: string, sessionId: string) {
-  await db.update(tasks).set({ sessionId, updatedAt: new Date() }).where(eq(tasks.id, id));
+export async function updateTaskSession(
+  id: string,
+  sessionId: string,
+  patch: Partial<Pick<typeof tasks.$inferInsert, "conversationUsage">> = {},
+) {
+  await db
+    .update(tasks)
+    .set({ sessionId, ...patch, updatedAt: new Date() })
+    .where(eq(tasks.id, id));
 }
 
 export async function updateTaskResult(id: string, resultSummary?: string, errorMessage?: string) {
@@ -978,6 +1029,7 @@ export async function forceRedoTask(id: string) {
             errorMessage: null,
             startedAt: null,
             completedAt: null,
+            ...FRESH_PROVISIONING,
             ...fresh,
             updatedAt: new Date(),
           })

@@ -10,7 +10,46 @@ import {
   resolveCredentialForWork,
   type CredentialRuntime,
 } from "./agent-credential-service.js";
-import { resolveSecretsForTask, retrieveSecretWithFallback } from "./secret-service.js";
+import {
+  resolveSecretsForTask,
+  retrieveSecretWithFallback,
+  resolvedSecretOwner,
+} from "./secret-service.js";
+
+/** The secret each of Claude Code's auth modes reads. */
+const CLAUDE_SIGN_IN: Record<string, string> = {
+  "api-key": "ANTHROPIC_API_KEY",
+  "oauth-token": "CLAUDE_CODE_OAUTH_TOKEN",
+};
+
+/**
+ * Whose sign-in `pooledAgentEnv` gives Claude Code or Codex when the work
+ * picks none, by the same lookups: the owner's own secret, the
+ * organization's, or one borrowed from a machine. Null when there is none, or
+ * it can't be said.
+ */
+export async function defaultSignIn(
+  agent: "claude-code" | "codex",
+  workspaceId: string | null,
+  ownerUserId: string | null,
+  pairedWork: PairedWork,
+): Promise<{ owner: "own" | "organization" } | { machine: string } | null> {
+  const ownerOf = (name: string) => resolvedSecretOwner(name, "global", workspaceId, ownerUserId);
+  if (agent === "codex") {
+    const owner = await ownerOf("OPENAI_API_KEY");
+    if (owner) return { owner };
+    const { pairedCodexHost } = await import("./paired-codex.js");
+    const host = await pairedCodexHost({ userId: ownerUserId, workspaceId }, pairedWork).catch(
+      () => null,
+    );
+    return host && { machine: host.name };
+  }
+  const mode = await claudeDefaultAuthMode(agent, workspaceId, ownerUserId);
+  // The deployment's own login.
+  if (mode === "max-subscription") return { owner: "organization" };
+  const owner = mode && CLAUDE_SIGN_IN[mode] ? await ownerOf(CLAUDE_SIGN_IN[mode]) : null;
+  return owner && { owner };
+}
 
 /**
  * What an agent needs in a pooled pod — for a Job run or a persistent
@@ -109,11 +148,11 @@ export async function pooledAgentEnv(
     env.OPENAI_API_KEY ||= OPENCODE_PLACEHOLDER_KEY;
   }
   if (claudeAuthMode === "api-key") {
-    const apiKey = await secret("ANTHROPIC_API_KEY");
+    const apiKey = await secret(CLAUDE_SIGN_IN["api-key"]);
     if (apiKey) env.ANTHROPIC_API_KEY = apiKey;
   }
   if (claudeAuthMode === "oauth-token") {
-    const oauthToken = await secret("CLAUDE_CODE_OAUTH_TOKEN");
+    const oauthToken = await secret(CLAUDE_SIGN_IN["oauth-token"]);
     if (!oauthToken) {
       throw new Error("OAuth token mode selected but no CLAUDE_CODE_OAUTH_TOKEN secret found");
     }

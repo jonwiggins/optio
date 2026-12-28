@@ -44,6 +44,7 @@ import { EmptyState } from "@/components/empty-state";
 import { Panel, PanelEmpty } from "@/components/ui/panel";
 import { Segmented } from "@/components/ui/segmented";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { TeamSwitchedOffNotice } from "@/components/agent-team";
 import { ManagedBanner } from "@/components/ui/managed-banner";
 import { ManagedChip } from "@/components/ui/managed-chip";
 import type { ManagedBy } from "@optio/shared";
@@ -94,6 +95,7 @@ interface WorkflowRun {
   outputTokens: number | null;
   modelUsed: string | null;
   errorMessage: string | null;
+  pendingReason?: string | null;
   sessionId: string | null;
   podName: string | null;
   localTerminalId?: string | null;
@@ -371,6 +373,7 @@ export default function WorkflowDetailPage({ params }: { params: Promise<{ id: s
           </>
         }
       />
+      <TeamSwitchedOffNotice id={workflow.id} enabled={workflow.enabled} />
       {workflow.managedBy && (
         <ManagedBanner
           managedBy={workflow.managedBy}
@@ -545,10 +548,13 @@ function RunsTable({
                   <span className={run.state === "failed" ? "text-warning" : undefined}>
                     {RUN_LABEL[run.state] ?? run.state}
                   </span>
-                  {run.errorMessage && (
-                    <span className="text-text-muted/70" title={run.errorMessage}>
+                  {(run.errorMessage ?? run.pendingReason) && (
+                    <span
+                      className="text-text-muted/70"
+                      title={run.errorMessage ?? run.pendingReason ?? undefined}
+                    >
                       {" "}
-                      · {run.errorMessage}
+                      · {run.errorMessage ?? run.pendingReason}
                     </span>
                   )}
                 </div>

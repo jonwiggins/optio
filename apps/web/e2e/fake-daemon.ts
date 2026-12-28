@@ -26,6 +26,10 @@ type ScreenOpts = {
   snapshotGrid?: boolean;
   /** Say in the hello that the daemon answers its terminals' queries, as `optio local up` does. */
   answersQueries?: boolean;
+  /** What the daemon answers to `session-list`, by the query it was asked. */
+  sessions?: (query: Frame) => Frame;
+  /** What the daemon answers to `session-export`, step by step. */
+  exports?: (request: Frame) => Frame;
 };
 
 export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOpts = {}) {
@@ -43,6 +47,24 @@ export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOp
     if (msg.type === "spawn") {
       grids.set(msg.terminalId, { cols: msg.cols ?? 120, rows: msg.rows ?? 32 });
       send({ type: "started", terminalId: msg.terminalId });
+    }
+    if (msg.type === "session-list")
+      send({
+        type: "session-list-result",
+        requestId: msg.requestId,
+        page: opts.sessions?.(msg.query),
+      });
+    if (msg.type === "session-export")
+      send({ type: "session-export-result", requestId: msg.requestId, ...opts.exports?.(msg) });
+    if (msg.type === "session-lookup") {
+      const found = opts
+        .sessions?.({ includeScripted: true })
+        .sessions.find((s: Frame) => s.sessionId === msg.sessionId);
+      send({
+        type: "session-lookup-result",
+        requestId: msg.requestId,
+        ...(found && { session: { ...found, cwd: found.dir } }),
+      });
     }
     if (msg.type === "attach") {
       const grid = grids.get(msg.terminalId) ?? { cols: 120, rows: 32 };
@@ -73,6 +95,8 @@ export async function fakeDaemon(hostId: string, dirs: unknown[], opts: ScreenOp
     dirs,
     terminals: [],
     ...(opts.answersQueries ? { answersQueries: true } : {}),
+    ...(opts.exports ? { exportSessions: true } : {}),
+    ...(opts.sessions ? { listSessions: true, claimSessions: true } : {}),
   });
   /** Live output from the terminal, as a program would print it. */
   const output = (terminalId: string, text: string) =>

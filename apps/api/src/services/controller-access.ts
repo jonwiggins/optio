@@ -11,6 +11,12 @@ export class ControllerError extends Error {
     super(message);
   }
 }
+/** An agent team's limit, or its Stop, says no: final for the run that asked (agent-teams.ts). */
+export class TeamRefusal extends ControllerError {
+  constructor(message: string) {
+    super(409, message);
+  }
+}
 export const tenant = (column: Column, workspaceId: string | null) =>
   workspaceId === null ? isNull(column) : eq(column, workspaceId);
 

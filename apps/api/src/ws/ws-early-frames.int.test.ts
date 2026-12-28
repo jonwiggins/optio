@@ -467,7 +467,8 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     const { createSession, endSession, listSessionChatEvents } =
       await import("../services/interactive-session-service.js");
     const { runHarnessSession } = await import("../services/session-harness-service.js");
-    const { latestSessionTurn } = await import("../services/session-turn-service.js");
+    const { claimSessionTurn, latestSessionTurn } =
+      await import("../services/session-turn-service.js");
     const { getRuntime } = await import("../services/container-service.js");
     vi.stubEnv("OPTIO_AGENT_TERMINAL", "true");
     const session = await createSession({
@@ -490,7 +491,10 @@ describe("frames sent the instant the socket opens (auth enabled)", () => {
     let running: Promise<unknown> | undefined;
     try {
       await chat.next((f) => f.type === "status");
-      running = runHarnessSession(session.id, "check the project");
+      const asked = "check the project";
+      const claim = await claimSessionTurn(session.id, randomUUID(), asked, "person");
+      if (!claim.accepted) throw new Error(claim.reason);
+      running = runHarnessSession(session.id, asked, claim.turn.requestId, claim.turn);
       output.write('{"type":"working"}\n{"type":"needs_input"}\n');
       const blocked = await chat.next(
         (f) => f.type === "agent_terminal" && f.state === "needs_input",

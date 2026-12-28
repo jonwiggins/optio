@@ -8,6 +8,7 @@ import {
   CircleAlert,
   Activity,
   Columns3,
+  History,
   List,
   Clock3,
   ChevronDown,
@@ -33,7 +34,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { Segmented } from "@/components/ui/segmented";
 import { ActiveWorkBoard } from "@/components/active-work-board";
 import { WorkRowView } from "@/components/work-row";
-import { ClaimSessionButton } from "@/components/local/claim-session";
+import { MachineSessionsView, machineSessionsHref } from "@/components/local/machine-sessions";
 import { WorkListSkeleton } from "@/components/skeleton";
 import { countByOwner, inOwnerFilter, parseOwnerFilter, type OwnerFilter } from "@/lib/owner";
 import {
@@ -59,15 +60,20 @@ const VIEWS: Array<{ id: WorkView; label: string }> = [
 ];
 
 export default function WorkPage() {
-  usePageTitle("Work");
   return (
     <Suspense fallback={<div className="page-column py-6 h-32 skeleton-shimmer rounded-lg" />}>
-      <WorkList />
+      <WorkViews />
     </Suspense>
   );
 }
 
+/** `?view=machine` is a page of its own: a machine's sessions, not work in Optio yet. */
+function WorkViews() {
+  return useSearchParams().get("view") === "machine" ? <MachineSessionsView /> : <WorkList />;
+}
+
 function WorkList() {
+  usePageTitle("Work");
   const params = useSearchParams();
   const router = useRouter();
   const initial = params.get("view") as WorkView | null;
@@ -233,7 +239,16 @@ function WorkList() {
                 )}
               </ButtonLink>
             )}
-            {canMutate && <ClaimSessionButton />}
+            {canMutate && (
+              <ButtonLink
+                href={machineSessionsHref()}
+                variant="ghost"
+                size="sm"
+                title="Pick up a Claude Code or Codex conversation from your computer"
+              >
+                <History /> Continue a session
+              </ButtonLink>
+            )}
             {canMutate && (
               <ButtonLink href="/work/new">
                 <Plus /> New work

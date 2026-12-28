@@ -1,3 +1,4 @@
+import { errorMessage } from "../../utils/log-errors.js";
 import { Queue, type JobsOptions } from "bullmq";
 import { and, asc, count, desc, eq, inArray, lt, min } from "drizzle-orm";
 import { db } from "../../db/client.js";
@@ -207,7 +208,7 @@ export async function deliver(item: OutboxItem): Promise<DeliverResult> {
     await enqueue(row.id);
     return { ok: true, queued: true };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const error = errorMessage(err);
     logger.warn({ kind: item.kind, channel: item.channel, error }, "notify: not delivered");
     return { ok: false, error };
   }
@@ -245,7 +246,7 @@ export async function processOutboxRow(
   try {
     r = await attempt(itemOf(row));
   } catch (err) {
-    r = { ok: false, error: err instanceof Error ? err.message : String(err), permanent: false };
+    r = { ok: false, error: errorMessage(err), permanent: false };
   }
   if (r.ok) {
     await db.delete(notifyOutbox).where(eq(notifyOutbox.id, id));

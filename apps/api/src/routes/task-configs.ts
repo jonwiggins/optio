@@ -1,4 +1,6 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance } from "fastify";
+import { editAsPerson, runAsPerson } from "../services/agent-team-person.js";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import * as taskConfigService from "../services/task-config-service.js";
@@ -268,7 +270,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(201).send({ taskConfig });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -386,12 +388,14 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
       });
       if (!plan.ok) return reply.status(plan.status).send({ error: plan.error });
       try {
-        const taskConfig = await taskConfigService.updateTaskConfig(id, {
-          ...patchFields,
-          ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
-          ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
-          ...autoMergeStamp(input, req.user?.id ?? null),
-        });
+        const taskConfig = await editAsPerson(id, input.enabled === true, () =>
+          taskConfigService.updateTaskConfig(id, {
+            ...patchFields,
+            ...(plan.ownerUserId !== existing.ownerUserId ? { ownerUserId: plan.ownerUserId } : {}),
+            ...(plan.podSecrets !== undefined ? { podSecrets: plan.podSecrets } : {}),
+            ...autoMergeStamp(input, req.user?.id ?? null),
+          }),
+        );
         if (!taskConfig) return reply.status(404).send({ error: "Task config not found" });
         void auditAutoMergeSetting(req, input, { type: "task_config", id }, existing);
         logAction({
@@ -409,7 +413,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.send({ taskConfig });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -558,14 +562,16 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
       if (configError) return reply.status(400).send({ error: configError });
 
       try {
-        const trigger = await triggerService.createTrigger({
-          targetType: "task_config",
-          targetId: id,
-          type: input.type,
-          config: input.config,
-          paramMapping: input.paramMapping,
-          enabled: input.enabled,
-        });
+        const trigger = await editAsPerson(id, input.enabled !== false, () =>
+          triggerService.createTrigger({
+            targetType: "task_config",
+            targetId: id,
+            type: input.type,
+            config: input.config,
+            paramMapping: input.paramMapping,
+            enabled: input.enabled,
+          }),
+        );
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -577,7 +583,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         reply.status(201).send({ trigger });
       } catch (err) {
         if (replyTriggerError(reply, err, input)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -628,7 +634,9 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
       }
 
       try {
-        const updated = await triggerService.updateTrigger(triggerId, req.body);
+        const updated = await editAsPerson(id, req.body.enabled === true, () =>
+          triggerService.updateTrigger(triggerId, req.body),
+        );
         if (!updated) return reply.status(404).send({ error: "Trigger not found" });
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
@@ -641,7 +649,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         reply.send({ trigger: triggerService.publicTrigger(updated) });
       } catch (err) {
         if (replyTriggerError(reply, err, req.body)) return;
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );
@@ -683,7 +691,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         return reply.status(404).send({ error: "Trigger not found" });
       }
 
-      await triggerService.deleteTrigger(triggerId);
+      await editAsPerson(id, false, () => triggerService.deleteTrigger(triggerId));
       logAction({
         workspaceId: req.user?.workspaceId ?? null,
         userId: req.user?.id,
@@ -732,7 +740,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
       }
 
       try {
-        const task = await taskConfigService.instantiateTask(id);
+        const task = await runAsPerson([id], () => taskConfigService.instantiateTask(id));
         logAction({
           workspaceId: req.user?.workspaceId ?? null,
           userId: req.user?.id,
@@ -743,7 +751,7 @@ export async function taskConfigRoutes(rawApp: FastifyInstance) {
         }).catch(() => {});
         reply.status(202).send({ taskId: task.id });
       } catch (err) {
-        reply.status(400).send({ error: err instanceof Error ? err.message : String(err) });
+        reply.status(400).send({ error: errorMessage(err) });
       }
     },
   );

@@ -27,10 +27,9 @@ curl() { printf 'curl %s\\n' "$*" >&2; printf ':\\n'; }
 pi() { :; }
 node() { printf 'node %s\\n' "$*"; }
 codex() { printf '%s\\n' --dangerously-bypass-approvals-and-sandbox; }
-readlink() { printf '/tmp/optio/cursor-agent\\n'; }
 dpkg() { printf 'amd64\\n'; }
-sha256sum() { cat >/dev/null; }
-tar() { :; }
+sha256sum() { cat >/dev/null; [ "$REJECT_CHECKSUM" != 1 ]; }
+tar() { printf 'extract %s\\n' "$*"; }
 chmod() { :; }
 mv() { :; }; rm() { :; }; mkdir() { :; }; cp() { :; }; ln() { :; }
 `;
@@ -47,12 +46,12 @@ describe("selfhost images", () => {
     const out = installs("images/base.Dockerfile");
     for (const pkg of [
       "@anthropic-ai/claude-code@2.1.310",
-      "@openai/codex",
+      "@openai/codex@0.180.0",
       "/opt/optio/pi",
       "@github/copilot@1.0.103",
-      "@google/gemini-cli",
+      "@google/gemini-cli@0.74.1",
       "openclaw",
-      "https://cursor.com/install",
+      "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz",
       "https://github.com/anomalyco/opencode/releases/download/v1.14.20/opencode-linux-x64.tar.gz",
     ])
       assert.ok(out.includes(pkg), pkg);
@@ -69,6 +68,13 @@ describe("selfhost images", () => {
         .includes('url="https://awscli.amazonaws.com/awscli-exe-linux-${arch}-${version}.zip"'),
     );
   });
+  it("never extracts Cursor when the archive checksum fails", () => {
+    const cursor = { AGENT_CLIS: "cursor" };
+    assert.match(installs("images/base.Dockerfile", cursor), /extract .*cursor\.tar\.gz/);
+    const rejected = installs("images/base.Dockerfile", { ...cursor, REJECT_CHECKSUM: "1" });
+    assert.match(rejected, /WARN: cursor-agent install failed/);
+    assert.doesNotMatch(rejected, /extract /);
+  });
   it("selects only requested runtimes, preserves an alternate Claude pin and npm OpenCode", () => {
     const out = installs("images/base.Dockerfile", {
       AGENT_CLIS: "claude-code,opencode",
@@ -82,7 +88,7 @@ describe("selfhost images", () => {
       "/opt/optio/pi",
       "@github/copilot",
       "@google/gemini-cli",
-      "https://cursor.com",
+      "downloads.cursor.com",
       "anomalyco/opencode",
     ])
       assert.ok(!out.includes(absent), absent);
@@ -103,7 +109,7 @@ describe("selfhost images", () => {
   });
   for (const file of ["Dockerfile.agent"]) {
     it(`${file} includes Codex by default and supports selecting Claude alone`, () => {
-      assert.match(installs(file), /@openai\/codex/);
+      assert.match(installs(file), /@openai\/codex@0\.180\.0/);
       assert.match(installs(file), /@anthropic-ai\/claude-code@2\.1\.310/);
       assert.match(
         installs(file, { AGENT_CLIS: "claude-code", CLAUDE_CODE_VERSION: "2.1.308" }),
@@ -112,6 +118,12 @@ describe("selfhost images", () => {
       assert.doesNotMatch(installs(file, { AGENT_CLIS: "claude-code" }), /@openai\/codex/);
     });
   }
+  it("runs the API with the launcher from the frozen production install", () => {
+    const api = read("Dockerfile.api");
+    assert.ok(JSON.parse(read("apps/api/package.json")).dependencies.tsx);
+    assert.match(api, /ENV PATH="\/app\/apps\/api\/node_modules\/\.bin:/);
+    assert.doesNotMatch(api, /npm install -g tsx/);
+  });
   it("keeps agent harnesses out of the API even when selection arguments are supplied", () => {
     assert.equal(installs("Dockerfile.api", { AGENT_CLIS: "all" }), "");
     assert.doesNotMatch(

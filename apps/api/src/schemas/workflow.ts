@@ -90,6 +90,11 @@ export const WorkflowRunSchema = z
     outputTokens: z.number().int().nullable(),
     modelUsed: z.string().nullable(),
     errorMessage: z.string().nullable(),
+    pendingReason: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("Why a queued run waits to be tried again, and when; null otherwise"),
     sessionId: z.string().nullable(),
     podName: z.string().nullable().describe("Kubernetes pod that ran (or will run) this"),
     localTerminalId: z

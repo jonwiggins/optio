@@ -293,7 +293,7 @@ export async function hookRoutes(rawApp: FastifyInstance) {
         );
       } catch (err) {
         if (err instanceof DeliveryPendingError)
-          return reply.status(202).send({ queued: true, deliveryId: err.deliveryId });
+          return reply.status(202).send({ queued: err.queued, deliveryId: err.deliveryId });
         throw err;
       }
       if (!fired) {
@@ -377,7 +377,7 @@ export async function hookRoutes(rawApp: FastifyInstance) {
           );
         } catch (err) {
           if (err instanceof DeliveryPendingError)
-            return reply.status(202).send({ queued: true, deliveryId: err.deliveryId });
+            return reply.status(202).send({ queued: err.queued, deliveryId: err.deliveryId });
           throw err;
         }
         if (!fired) {

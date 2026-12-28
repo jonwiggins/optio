@@ -1,4 +1,7 @@
+import { eq } from "drizzle-orm";
 import { afterAll, expect, it, vi } from "vitest";
+import { db } from "../db/client.js";
+import { workflowRuns } from "../db/schema.js";
 import { reconcileStandalone } from "@optio/shared";
 import {
   insertWorkflow,
@@ -17,6 +20,8 @@ import { buildWorldSnapshot } from "../services/reconcile-snapshot.js";
 import { storeSecret } from "../services/secret-service.js";
 import { getWorkflowRun, retryWorkflowRun, updateWorkflow } from "../services/workflow-service.js";
 import { getOrCreateWorkflowPod } from "../services/workflow-pool-service.js";
+import { OtherPodNotReadyError } from "../services/agent-pod-pool.js";
+import { enqueueWebhookEvent } from "./webhook-worker.js";
 import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
 
 // Run the real queue and claims against this file's Redis and Postgres.
@@ -24,6 +29,8 @@ import { startWorkflowWorker, workflowRunQueue } from "./workflow-worker.js";
 vi.mock("../services/workflow-pool-service.js", () => ({
   getOrCreateWorkflowPod: vi.fn().mockRejectedValue(new Error("Temporary pod timeout")),
 }));
+
+vi.mock("./webhook-worker.js", () => ({ enqueueWebhookEvent: vi.fn() }));
 
 afterAll(async () => {
   await workflowRunQueue.close();
@@ -123,6 +130,49 @@ it("stops both automatic retries on duplicate MCP names and permits manual retry
   // A transient provisioning error still uses the normal delayed retry.
   expect(getOrCreateWorkflowPod).toHaveBeenCalledOnce();
   expect(await workflowRunQueue.getDelayed()).toMatchObject([
-    { data: { workflowRunId: run.id, provisioningRetryCount: 1 } },
+    { data: { workflowRunId: run.id }, opts: { delay: expect.any(Number) } },
   ]);
+  expect(await getWorkflowRun(run.id)).toMatchObject({ state: "queued", provisioningRetries: 1 });
+});
+
+it("reports a run failed once its retries are spent, and spends none on another run's pod", async () => {
+  await storeSecret("ANTHROPIC_API_KEY", "fake-it-test");
+  const job = await insertWorkflow({ maxRetries: 0 });
+  const run = await insertWorkflowRun(job.id);
+  const reported = () =>
+    vi
+      .mocked(enqueueWebhookEvent)
+      .mock.calls.filter(
+        ([event, data]) =>
+          event === "workflow_run.failed" && (data as { runId: string }).runId === run.id,
+      ).length;
+
+  vi.mocked(getOrCreateWorkflowPod).mockRejectedValueOnce(
+    new OtherPodNotReadyError("Timed out waiting for pod"),
+  );
+  await processOnce(run.id);
+  expect(await getWorkflowRun(run.id)).toMatchObject({
+    state: "queued",
+    provisioningRetries: 0,
+    pendingReason: null,
+    errorMessage: null,
+  });
+
+  for (let retry = 1; retry <= 5; retry++) {
+    await processOnce(run.id);
+    expect(await getWorkflowRun(run.id)).toMatchObject({
+      state: "queued",
+      provisioningRetries: retry,
+      startedAt: null,
+    });
+    await db
+      .update(workflowRuns)
+      .set({ provisioningRetryAt: new Date() })
+      .where(eq(workflowRuns.id, run.id));
+  }
+  expect(reported()).toBe(0);
+
+  await processOnce(run.id);
+  expect(await getWorkflowRun(run.id)).toMatchObject({ state: "failed" });
+  await vi.waitFor(() => expect(reported()).toBe(1));
 });

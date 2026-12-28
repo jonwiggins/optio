@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { createLegacySessionChat } from "../services/legacy-session-chat-service.js";
 export { recordSessionUsage } from "../services/legacy-session-chat-service.js";
 import { randomUUID } from "node:crypto";
@@ -100,7 +101,7 @@ export async function sessionChatWs(app: FastifyInstance) {
     try {
       runner = await createLegacySessionChat(session, send);
     } catch (err) {
-      return reject(err instanceof Error ? err.message : "Unable to open session chat");
+      return reject(errorMessage(err, "Unable to open session chat"));
     }
     if (conn.closed) return;
     conn.onClose(subscribeSessionChat(sessionId, send));
@@ -185,10 +186,12 @@ export async function sessionChatWs(app: FastifyInstance) {
               send({ type: "error", message: "Invalid request ID" });
               return;
             }
-            runner.runPrompt(msg.content, msg.requestId ?? randomUUID()).catch((err) => {
-              log.error({ err }, "Prompt execution failed");
-              send({ type: "error", message: "Prompt failed" });
-            });
+            runner
+              .runPrompt(msg.content, msg.requestId ?? randomUUID(), undefined, "person")
+              .catch((err) => {
+                log.error({ err }, "Prompt execution failed");
+                send({ type: "error", message: "Prompt failed" });
+              });
             break;
 
           case "interrupt":

@@ -1,3 +1,4 @@
+import { errorMessage } from "./utils/log-errors.js";
 import "dotenv/config";
 import { parseIntEnv } from "@optio/shared";
 import { initTelemetry, shutdownTelemetry, registerMetricCallbacks } from "./telemetry.js";
@@ -8,15 +9,15 @@ import { INSTANCE_ID } from "./services/instance.js";
 // Prevent Redis connection errors from crashing the process
 process.on("uncaughtException", (err) => {
   if (err.message?.includes("Connection is closed") || err.message?.includes("ECONNREFUSED")) {
-    logger.warn({ err: err.message }, "Redis connection error (will reconnect)");
+    logger.warn({ err: errorMessage(err) }, "Redis connection error (will reconnect)");
     return;
   }
   logger.error(err, "Uncaught exception");
   process.exit(1);
 });
 
-process.on("unhandledRejection", (reason, promise) => {
-  logger.error({ reason, promise }, "Unhandled promise rejection");
+process.on("unhandledRejection", (reason) => {
+  logger.error({ err: reason }, "Unhandled promise rejection");
   // Let it propagate to uncaughtException handler for clean shutdown
   throw reason;
 });
@@ -42,7 +43,7 @@ async function checkMetricsServer() {
     }
   } catch (err) {
     logger.warn(
-      { err: err instanceof Error ? err.message : String(err) },
+      { err: errorMessage(err) },
       "metrics-server not detected — resource utilization will be unavailable. " +
         "Install with: kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml",
     );
@@ -152,7 +153,7 @@ async function main() {
       }
     } catch (err) {
       logger.warn(
-        { ...redisInfo, err: err instanceof Error ? err.message : String(err) },
+        { ...redisInfo, err: errorMessage(err) },
         "Could not inspect Redis (continuing; clients reconnect on their own)",
       );
     }
@@ -175,7 +176,7 @@ async function main() {
   await waitForDatabase(() => db.execute(rawSql`SELECT 1`), {
     log: (attempt, err) =>
       logger.warn(
-        { attempt, err: err instanceof Error ? err.message : String(err) },
+        { attempt, err: errorMessage(err) },
         "Database not reachable yet (starting, or PostgreSQL upgrading); retrying",
       ),
   });
@@ -304,6 +305,9 @@ async function main() {
   enableLocalCluster();
   const { recoverSessionTurns } = await import("./services/session-turn-service.js");
   await recoverSessionTurns();
+  const { recoverSessionMoves } = await import("./services/session-move-service.js");
+  // Not awaited: it may have to reach pods that don't answer.
+  void recoverSessionMoves().catch((err) => logger.warn({ err }, "session move recovery failed"));
   // Runs in flight are left alone: their agents keep going in their pods
   // under the run protocol, and the attach sweep re-attaches them to
   // whichever instance is up (docs/plans/scale-out.md §2).
@@ -406,6 +410,8 @@ async function main() {
 
   const { startGlanceSweepWorker } = await import("./workers/glance-sweep-worker.js");
   const glanceSweepWorker = startGlanceSweepWorker();
+  const { startAgentTeamWorker } = await import("./workers/agent-team-worker.js");
+  const agentTeamWorker = startAgentTeamWorker();
   const { startSessionMessageWorker } = await import("./workers/session-message-worker.js");
   const sessionMessageWorker = startSessionMessageWorker();
   logger.info("Glance sweep worker started");
@@ -455,6 +461,7 @@ async function main() {
     await sweepWorker.close();
     await deliveryWorker.close();
     await glanceSweepWorker.close();
+    await agentTeamWorker.close();
     await configSyncWorker?.close();
     await app.close();
     await stopSessionBus();

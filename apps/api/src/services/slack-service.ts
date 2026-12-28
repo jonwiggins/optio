@@ -1,8 +1,10 @@
+import { errorMessage } from "../utils/log-errors.js";
 import { logger } from "../logger.js";
 import { guardedFetch } from "../utils/outbound-url.js";
 import { readLimitedResponseText } from "../utils/http-response.js";
 import type { TaskState } from "@optio/shared";
 import type { RepoRecord } from "./repo-service.js";
+import { cancelAsPerson } from "./agent-team-person.js";
 
 const PUBLIC_URL = process.env.PUBLIC_URL ?? "http://localhost:3000";
 const MAX_SLACK_ERROR_BODY_BYTES = 2_000;
@@ -280,19 +282,22 @@ export async function handleSlackAction(
       if (!task) return { text: `:x: Task not found: ${taskId}` };
 
       try {
-        await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
         const { taskQueue } = await import("../workers/task-worker.js");
-        await taskQueue.add(
-          "process-task",
-          { taskId },
-          { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
-        );
+        const { runAsPerson } = await import("./agent-team-person.js");
+        await runAsPerson([taskId], async () => {
+          await taskService.transitionTask(taskId, TaskState.QUEUED, "slack_retry");
+          await taskQueue.add(
+            "process-task",
+            { taskId },
+            { jobId: `${taskId}-slack-retry-${Date.now()}`, attempts: 1 },
+          );
+        });
         return {
           text: `:arrows_counterclockwise: Task *${task.title}* has been queued for retry.`,
         };
       } catch (err) {
         return {
-          text: `:x: Failed to retry task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to retry task: ${errorMessage(err)}`,
         };
       }
     }
@@ -302,11 +307,13 @@ export async function handleSlackAction(
       if (!task) return { text: `:x: Task not found: ${taskId}` };
 
       try {
-        await taskService.transitionTask(taskId, TaskState.CANCELLED, "slack_cancel");
+        await cancelAsPerson([taskId], () =>
+          taskService.transitionTask(taskId, TaskState.CANCELLED, "slack_cancel"),
+        );
         return { text: `:no_entry_sign: Task *${task.title}* has been cancelled.` };
       } catch (err) {
         return {
-          text: `:x: Failed to cancel task: ${err instanceof Error ? err.message : String(err)}`,
+          text: `:x: Failed to cancel task: ${errorMessage(err)}`,
         };
       }
     }

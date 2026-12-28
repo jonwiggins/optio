@@ -60,6 +60,9 @@ vi.mock("./work-definition-service.js", () => ({
   deleteDefinition: vi.fn(),
 }));
 
+// The team check has its own tests against a real database (agent-team-limits.int.test.ts).
+vi.mock("./agent-teams.js", () => ({ admitRun: vi.fn().mockResolvedValue(null) }));
+
 vi.mock("../logger.js", () => ({
   logger: {
     info: vi.fn(),
@@ -451,7 +454,7 @@ describe("workflow-service", () => {
       });
 
       const result = await listWorkflowRuns("w-1");
-      expect(result).toEqual(runs);
+      expect(result).toMatchObject(runs);
     });
   });
 
@@ -465,7 +468,7 @@ describe("workflow-service", () => {
       });
 
       const result = await getWorkflowRun("wr-1");
-      expect(result).toEqual(run);
+      expect(result).toEqual({ ...run, pendingReason: null });
     });
 
     it("returns null when not found", async () => {

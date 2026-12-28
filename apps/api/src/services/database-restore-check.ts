@@ -18,6 +18,7 @@
  * against a drill's database next to it (and drops that afterwards — only a
  * database a drill made, DRILL_DATABASE_MARK).
  */
+import { errorMessage } from "../utils/log-errors.js";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -189,7 +190,7 @@ function notInThisDatabase(err: unknown): boolean {
 export function errorText(err: unknown): string {
   const cause = (err as { cause?: unknown } | null)?.cause;
   if (cause instanceof Error && cause.message) return cause.message;
-  return err instanceof Error ? err.message : String(err);
+  return errorMessage(err);
 }
 
 interface SealedSource {

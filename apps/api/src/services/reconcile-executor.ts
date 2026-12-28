@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import {
   GitLabNotReadyError,
   classifyGitLabFailure,
@@ -23,7 +24,9 @@ import {
   prReviewRuns,
   persistentAgents,
   persistentAgentTurns,
+  workRuns,
 } from "../db/schema.js";
+import { nextAfterInterruption } from "./provisioning-retry.js";
 import type {
   Action,
   CommonReattach,
@@ -240,7 +243,7 @@ async function applyRepoTransition(
     // StateRaceError means another worker won; treat as stale. So is an
     // invalid transition, a run the retention emptied included
     // (RunPrunedError, services/pruned-run.ts, whose message is its reason).
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -483,7 +486,7 @@ async function applyResumeAgent(
       );
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -516,7 +519,7 @@ async function applyLaunchReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
     await recordObservedChecks(snapshot);
     return { status: "applied", reason: "review_launched" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }
@@ -638,7 +641,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     }
     const cooldown = await handleGithubWriteBlock(snapshot, err);
     if (cooldown) return cooldown;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     logger.warn({ err, taskId, prNumber: parsed.prNumber }, "auto-merge failed");
     return { status: "error", reason: `merge_failed:${msg}`, error: err };
   }
@@ -661,7 +664,7 @@ async function applyAutoMergePr(snapshot: WorldSnapshot): Promise<ExecuteOutcome
     );
     return { status: "applied", reason: "auto_merged" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     if (isStaleTransitionError(err)) {
       return { status: "stale", reason: msg };
     }
@@ -783,36 +786,49 @@ async function applyRequeueRun(
   const version = run.status.updatedAt;
   switch (run.kind) {
     case "repo":
-      // provisioning → queued, as the worker's own provisioning retry does;
-      // the transition wakes the reconciler, whose queued pass enqueues it.
-      return applyRepoTransition(
-        {
-          kind: "transition",
-          to: TaskState.QUEUED,
-          statusPatch: { errorMessage: message },
-          trigger: action.trigger,
-          reason: action.reason,
-        },
-        snapshot,
-      );
     case "standalone": {
-      // running → failed → queued, as the worker's provisioning retry does,
-      // without spending a retry: nothing ran. Only the first step is gated
-      // on the version; the reconciler's own failed pass may win the second
-      // (then the run is queued all the same).
-      const { transitionWorkflowRunCas } = await import("./workflow-service.js");
-      const failed = await transitionWorkflowRunCas(
-        run.ref.id,
-        WorkflowRunState.RUNNING,
-        WorkflowRunState.FAILED,
-        { errorMessage: message },
-        { version, wakeReconciler: false },
-      );
-      if (!failed) return { status: "stale", reason: "cas_failed_requeue_run" };
-      await transitionWorkflowRunCas(run.ref.id, WorkflowRunState.FAILED, WorkflowRunState.QUEUED, {
-        errorMessage: null,
-        finishedAt: null,
-      });
+      // Back to queued, as the worker's own provisioning retry does, and
+      // counted with those (provisioning-retry.ts): this is also where a run
+      // ends up whose worker couldn't write that its start had failed. The
+      // write is gated on the version, so the count read here still holds.
+      const [row] = await db
+        .select({ provisioningRetries: workRuns.provisioningRetries })
+        .from(workRuns)
+        .where(eq(workRuns.id, run.ref.id));
+      if (!row) return { status: "stale", reason: "run_gone" };
+      const cause =
+        "The start was cut short: the API instance went away, or could not record why it failed";
+      const retry = nextAfterInterruption(row, cause);
+      if (run.kind === "repo") {
+        // The transition wakes the reconciler, whose queued pass enqueues it,
+        // or a delayed pass once the wait is over.
+        return applyRepoTransition(
+          {
+            kind: "transition",
+            to: retry ? TaskState.QUEUED : TaskState.FAILED,
+            statusPatch: { ...retry?.fields, errorMessage: retry ? null : cause },
+            trigger: retry ? action.trigger : "provisioning_permanent_failure",
+            reason: retry ? action.reason : cause,
+          },
+          snapshot,
+        );
+      }
+      if (!retry) {
+        return applyStandaloneTransition(
+          {
+            kind: "transition",
+            to: WorkflowRunState.FAILED,
+            statusPatch: { errorMessage: cause, finishedAt: new Date() },
+            trigger: action.trigger,
+            reason: cause,
+          },
+          snapshot,
+        );
+      }
+      const { requeueUnstartedRun } = await import("./workflow-service.js");
+      if (!(await requeueUnstartedRun(run.ref.id, { version }, retry.fields)))
+        return { status: "stale", reason: "cas_failed_requeue_run" };
+      await scheduleBackoffReconcile(run.ref, retry.fields.reconcileBackoffUntil);
       return { status: "applied", reason: `requeue_run:${action.trigger}` };
     }
     case "pr-review": {
@@ -898,7 +914,7 @@ async function applyRequeueRun(
 
 /** A transition lost the race or was invalid against the row's current state. */
 function isStaleTransitionError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = errorMessage(err);
   return (
     msg.includes("StateRace") ||
     msg.includes("State race:") ||
@@ -1080,7 +1096,7 @@ async function reviewerStillAsksForChanges(
     );
     return { status: "applied", reason: "auto_merge_changes_requested" };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "stale", reason: msg };
   }
 }
@@ -1122,7 +1138,7 @@ async function autoMergeNotReady(
       );
       return { status: "applied", reason: "auto_merge_not_ready_needs_attention" };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errorMessage(err);
       return { status: "stale", reason: msg };
     }
   }
@@ -1191,7 +1207,7 @@ async function handleGithubWriteBlock(
   const { untilMs, incrementAttempts } = githubCooldownDeadlineMs(failure, attempts, nowMs);
   await persistGithubCooldown(run.kind, run.ref.id, untilMs, {
     incrementAttempts,
-    errorMessage: err instanceof Error ? err.message : String(err),
+    errorMessage: errorMessage(err),
   });
   await enqueueReconcile(run.ref, {
     reason: `${platform}_cooldown:${failure.kind}`,
@@ -1243,14 +1259,16 @@ async function applyLaunchReviewRun(
   }
   const prReviewId = snapshot.run.ref.id;
   const { enqueueReviewRun } = await import("./pr-review-service.js");
+  const { spec, status } = snapshot.run;
   try {
     await enqueueReviewRun(prReviewId, action.runKind, {
+      auto: spec.origin === "auto" && !status.controlIntent,
       prompt: action.prompt,
       resumeSessionId: action.resumeSessionId,
     });
     return { status: "applied", reason: `launch_${action.runKind}` };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }
@@ -1260,14 +1278,16 @@ async function applySubmitReview(snapshot: WorldSnapshot): Promise<ExecuteOutcom
     return { status: "error", reason: "wrong_kind", error: new Error("not pr-review") };
   }
   const prReviewId = snapshot.run.ref.id;
-  const { submitReview } = await import("./pr-review-service.js");
+  const { ReviewSubmitError, submitReview } = await import("./pr-review-submit.js");
   try {
-    await submitReview(prReviewId);
+    await submitReview(prReviewId, undefined, { by: "repo" });
     return { status: "applied", reason: "auto_submitted" };
   } catch (err) {
+    // Somebody is submitting it, or it waits for a person.
+    if (err instanceof ReviewSubmitError) return { status: "skipped", reason: err.message };
     const cooldown = await handleGithubWriteBlock(snapshot, err);
     if (cooldown) return cooldown;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errorMessage(err);
     return { status: "error", reason: msg, error: err };
   }
 }

@@ -1,3 +1,4 @@
+import { errorMessage } from "../utils/log-errors.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
@@ -163,7 +164,7 @@ export async function installedSkillRoutes(rawApp: FastifyInstance) {
         await enqueueSkillSync(skill.id).catch(() => {});
         reply.status(201).send({ skill });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "invalid input";
+        const msg = errorMessage(err, "invalid input");
         reply.status(400).send({ error: msg });
       }
     },
@@ -204,7 +205,7 @@ export async function installedSkillRoutes(rawApp: FastifyInstance) {
         }
         reply.send({ skill });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "invalid input";
+        const msg = errorMessage(err, "invalid input");
         reply.status(400).send({ error: msg });
       }
     },

@@ -36,6 +36,7 @@ export function parseCodexEvent(
     };
   }
 
+  if (event?.type === "optio.prior-usage") return { entries: [] };
   if (event?.type === "optio.subagent") return { entries: subagentLog(event.batch, taskId) };
   const timestamp = new Date().toISOString();
   const entries: AgentLogEntry[] = [];

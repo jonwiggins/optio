@@ -26,7 +26,8 @@ transaction holds a lock and the target writes on another connection. BullMQ
 wakes the poller; Postgres owns the pending work.
 
 Dispatch failures retry up to eight times with exponential backoff, capped at
-five minutes. Failed occurrences remain available for an explicit retry, using
+five minutes. A firing that an [agent team](agent-teams.md)'s limits refuse fails at
+once with that reason, and its sender gets `202 { queued: false, deliveryId }`. Failed occurrences remain available for an explicit retry, using
 the original identity. Deleted or disabled triggers/targets are skipped. Ownership changes also skip pending dispatch, so it cannot silently run with a different owner’s credentials. History retains the original name; manual retry checks current ownership too. Ticket
 trigger occurrences deduplicate by trigger plus ticket source and external ID.
 The trigger's `last_fired_at` now records actual dispatch, not schedule advancement.

@@ -3,7 +3,15 @@ import { createProgram } from "../program.js";
 import { ApiClient } from "../api/client.js";
 import { createServer } from "node:http";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createSecureServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +22,8 @@ import { loadPairings, selectPairing, SessionOwners, pairingStatus } from "../co
 import { saveConfig } from "../config/config-store.js";
 import { saveLocalConfig, loadLocalConfig } from "../config/local-store.js";
 import { runDaemon } from "../local/supervisor.js";
+import { SessionExporter } from "../local/session-export.js";
+import { machineSessions } from "../local/session-list.js";
 import { addAllowedDir } from "../local/dir-allowlist.js";
 import { freshCodexCredentials, hasCodexCredentials } from "../local/codex-credentials.js";
 import { freshClaudeCredentials } from "../local/claude-credentials.js";
@@ -91,6 +101,7 @@ vi.mock("../local/codex-limits.js", () => ({
 }));
 vi.mock("../local/aws-profiles.js", () => ({ listAwsProfiles: () => ["private"] }));
 vi.mock("../local/codex-sessions.js", () => ({
+  codexHomeDir: () => join(home, "codex"),
   CodexSessionFinder: class {
     async scan() {
       return new Map();
@@ -321,6 +332,9 @@ it("keeps a live terminal isolated while another origin on the same host pairs, 
       expect.objectContaining({ env: expect.objectContaining({ OPTIO_TOKEN: expect.anything() }) }),
     );
 
+    // A machine from before pairings: nobody was asked about titles.
+    expect(selectPairing("default")?.grants.execute).toBe(true);
+    expect(selectPairing("default")?.grants).not.toHaveProperty("sessionTitles");
     await pairServer("home", b.opts, refresh);
     await vi.waitFor(() => expect(b.hellos()).toHaveLength(1), { timeout: 3000 });
     expect(b.hellos()[0]).toMatchObject({
@@ -330,6 +344,7 @@ it("keeps a live terminal isolated while another origin on the same host pairs, 
       awsProfiles: [],
       manageDirs: false,
       claimSessions: false,
+      listSessions: false,
       transcriptBackfill: false,
       refreshLimits: false,
       claudeCredentials: true,
@@ -769,6 +784,40 @@ it("says who can use a shared Codex login on a deployment with no sign-in", asyn
   }
 });
 
+it("hands no session over without the execute grant", async () => {
+  const a = await deployment();
+  const b = await deployment();
+  await pairServer("a", a.opts, refresh);
+  await pairServer("b", b.opts, execute);
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  try {
+    await vi.waitFor(() => expect([a.hellos().length, b.hellos().length]).toEqual([1, 1]));
+    expect(a.hellos()[0].exportSessions).toBe(false);
+    expect(b.hellos()[0].exportSessions).toBe(true);
+    const answer = vi.spyOn(SessionExporter.prototype, "answer");
+    const request = { type: "session-export", sessionId: "c1545b8e-d116-4761-8921-38509a508395" };
+    for (const op of ["inspect", "open", "read", "history"])
+      a.send({ ...request, requestId: op, op, exportId: "e", offset: 0 });
+    for (const requestId of ["inspect", "open", "read", "history"])
+      await vi.waitFor(() =>
+        expect(a.messages).toContainEqual({
+          type: "session-export-result",
+          requestId,
+          error: "Local execution is disabled for this deployment",
+          code: "not_found",
+        }),
+      );
+    expect(answer).not.toHaveBeenCalled();
+    b.send({ ...request, requestId: "allowed", op: "inspect" });
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    answer.mockRestore();
+  } finally {
+    controller.abort();
+    await running;
+  }
+});
+
 it("requires a separate Codex grant and refuses delayed answers after revocation", async () => {
   const a = await deployment();
   const b = await deployment();
@@ -854,5 +903,130 @@ it("requires a separate Codex grant and refuses delayed answers after revocation
   } finally {
     controller.abort();
     await running;
+  }
+});
+
+it("lists this machine's sessions to the pairing they may go to, and keeps titles when told to", async () => {
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, "claude"));
+  const shared = join(home, "shared");
+  const project = join(home, "claude", "projects", "p");
+  mkdirSync(shared);
+  mkdirSync(project, { recursive: true });
+  const write = (id: string, cwd: string) =>
+    writeFileSync(
+      join(project, id + ".jsonl"),
+      [
+        { sessionId: id, cwd },
+        { type: "ai-title", sessionId: id, aiTitle: "Payroll" },
+      ]
+        .map((r) => JSON.stringify(r) + "\n")
+        .join(""),
+    );
+  const mine = randomUUID();
+  const theirs = randomUUID();
+  write(mine, shared);
+  write(theirs, shared);
+  write(randomUUID(), home);
+  const a = await deployment();
+  // Paired before titles were asked about.
+  await pairServer("a", a.opts, execute);
+  await addAllowedDir(shared, { pairing: selectPairing("a") });
+  // Bound to another deployment on this machine.
+  new SessionOwners().bind("another-pairing", theirs, randomUUID());
+  const controller = new AbortController();
+  const running = runDaemon({ connection: {}, signal: controller.signal });
+  let asked = 0;
+  const answer = async () => {
+    const requestId = "list-" + ++asked;
+    a.send({ type: "session-list", requestId, query: {} });
+    return vi.waitFor(() => {
+      const m = a.messages.find(
+        (m) => m.type === "session-list-result" && m.requestId === requestId,
+      );
+      if (m?.type !== "session-list-result") throw new Error("no answer yet");
+      return m;
+    });
+  };
+  const list = async () => {
+    const { page } = await answer();
+    if (!page) throw new Error("no page");
+    return page;
+  };
+  const reconnected = (n: number) =>
+    vi.waitFor(() => expect(a.hellos()).toHaveLength(n), { timeout: 3000 });
+  try {
+    await reconnected(1);
+    expect(a.hellos()[0]).toMatchObject({ listSessions: true });
+    const page = await list();
+    expect(page.sessions).toEqual([expect.objectContaining({ sessionId: mine, dir: shared })]);
+    // Nobody chose titles for this pairing: none, and how to get them.
+    expect(page.sessions[0]).not.toHaveProperty("title");
+    expect(page).toMatchObject({
+      hiddenCount: 1,
+      titlesHidden: true,
+      titlesCommand: "optio local grants a --execute --session-titles",
+    });
+
+    await cli("grants", "a", "--approve", "--execute", "--no-session-titles");
+    await reconnected(2);
+    expect(await list()).toMatchObject({ titlesHidden: true });
+    // Replacing the grants without naming titles must not turn them back on.
+    await cli("grants", "a", "--approve", "--execute");
+    await reconnected(3);
+    const hidden = await list();
+    expect(hidden.titlesHidden).toBe(true);
+    expect(hidden.sessions[0]).not.toHaveProperty("title");
+    await cli("grants", "a", "--approve", "--execute", "--session-titles");
+    await reconnected(4);
+    const titled = await list();
+    expect(titled.sessions[0].title).toBe("Payroll");
+    expect(titled).not.toHaveProperty("titlesCommand");
+
+    // Another deployment that runs agents here: how much runs elsewhere is about it.
+    const b = await deployment();
+    await pairServer("b", b.opts, execute);
+    expect(await list()).toMatchObject({
+      sessions: [{ sessionId: mine }],
+      hiddenCount: null,
+      missingCount: null,
+      unverifiedCount: null,
+    });
+
+    // Taken by another pairing while the list was being made.
+    const real = machineSessions.list.bind(machineSessions);
+    vi.spyOn(machineSessions, "list").mockImplementationOnce(async (opts) => {
+      const made = await real(opts);
+      vi.spyOn(SessionOwners.prototype, "available").mockReturnValue(false);
+      return made;
+    });
+    const taken = await answer();
+    expect(taken.error).toBeTruthy();
+    expect(JSON.stringify(taken)).not.toContain(mine);
+  } finally {
+    vi.restoreAllMocks();
+    controller.abort();
+    await running;
+  }
+}, 15000);
+
+it("sends titles for a new pairing unless told not to, and says so when it is approved", async () => {
+  let said = "";
+  vi.spyOn(process.stderr, "write").mockImplementation((s) => ((said += String(s)), true));
+  try {
+    const flags = (d: Awaited<ReturnType<typeof deployment>>) =>
+      ["--approve", "--server", d.opts.server, "--api-key", d.opts.apiKey] as const;
+    await cli("pair", "a", "--execute", ...flags(await deployment()));
+    expect(selectPairing("a")?.grants.sessionTitles).toBe(true);
+    expect(said).toContain("with their titles. Pass --no-session-titles");
+    await cli("pair", "b", "--execute", "--no-session-titles", ...flags(await deployment()));
+    expect(selectPairing("b")?.grants.sessionTitles).toBe(false);
+    await cli("pair", "c", "--refresh-claude", ...flags(await deployment()));
+    expect(selectPairing("c")?.grants).not.toHaveProperty("sessionTitles");
+    said = "";
+    await cli("grants", "c", "--execute", "--approve");
+    expect(selectPairing("c")?.grants).not.toHaveProperty("sessionTitles");
+    expect(said).toContain("without their titles. Pass --session-titles");
+  } finally {
+    vi.restoreAllMocks();
   }
 });
