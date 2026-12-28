@@ -79,7 +79,7 @@
     "aws-sdk-client-mock": "^4.1.0",
     "drizzle-kit": "^0.31.11",
     "openapi-typescript": "^7.13.0",
-    "typescript": "^5.9.3",
+    "typescript": "^7.1.2",
     "undici": "^8.14.1",
     "vite": "^7.3.7",
     "vitest": "^5.1.2",
