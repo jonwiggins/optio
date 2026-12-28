@@ -119,6 +119,7 @@ vi.mock("../db/schema.js", () => ({
 // ── Service mocks ──────────────────────────────────────────────────────────
 
 const mockCleanupIdle = vi.fn().mockResolvedValue(0);
+const mockReleaseWaiting = vi.fn().mockResolvedValue(0);
 const mockUpdateWorktree = vi.fn().mockResolvedValue(undefined);
 // The sweep's compare-and-set claim; a won claim is the `removed` write.
 const mockClaimRemoval = vi.fn();
@@ -133,6 +134,7 @@ const mockListRepoPods = vi.fn().mockResolvedValue([]);
 
 vi.mock("../services/repo-pool-service.js", () => ({
   cleanupIdleRepoPods: (...args: unknown[]) => mockCleanupIdle(...args),
+  releaseWaitingRepoPods: (...args: unknown[]) => mockReleaseWaiting(...args),
   updateWorktreeState: (...args: unknown[]) => mockUpdateWorktree(...args),
   claimWorktreeRemoval: (...args: unknown[]) => mockClaimRemoval(...args),
   reconcileActiveTaskCounts: (...args: unknown[]) => mockReconcile(...args),
@@ -291,6 +293,7 @@ beforeEach(() => {
   mockTransitionTask.mockReset().mockResolvedValue(undefined);
   mockUpdateTaskResult.mockReset().mockResolvedValue(undefined);
   mockCleanupIdle.mockReset().mockResolvedValue(0);
+  mockReleaseWaiting.mockReset().mockResolvedValue(0);
   mockUpdateWorktree.mockReset().mockResolvedValue(undefined);
   mockClaimRemoval.mockReset().mockImplementation(claimWins);
   mockReconcile.mockReset().mockResolvedValue(0);
@@ -992,6 +995,20 @@ describe("repo-cleanup-worker", () => {
       await processorFn();
 
       expect(mockCleanupIdle).toHaveBeenCalled();
+    });
+
+    it("releases repo pods whose tasks wait, after the idle cleanup", async () => {
+      selectResults = [
+        [], // soft stall detection: running tasks
+        [], // stale tasks
+      ];
+
+      await processorFn();
+
+      expect(mockReleaseWaiting).toHaveBeenCalled();
+      expect(mockCleanupIdle.mock.invocationCallOrder[0]).toBeLessThan(
+        mockReleaseWaiting.mock.invocationCallOrder[0],
+      );
     });
 
     it("handles cleanupExpiredSessions error gracefully", async () => {
