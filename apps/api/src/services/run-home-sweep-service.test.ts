@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRunHomeList, removable } from "./run-home-sweep-service.js";
+import { parseRunHomeList, removable, removeRunHomesScript } from "./run-home-sweep-service.js";
 
 describe("run-home sweep", () => {
   it("parses the pod's listing, skipping names that are not run ids", () => {
@@ -34,5 +34,14 @@ describe("run-home sweep", () => {
     expect(
       removable({ ...base, protocol: true, consumedBytes: 0, finishedAt: null }, 500, now),
     ).toBe(false);
+  });
+
+  it("keeps a run's home while its supervisor is alive, and prints only the ids it removed", () => {
+    const script = removeRunHomesScript(["run-a", "run-b"]).split("\n");
+    expect(script).toContain("optio_run_pid() {");
+    expect(script.slice(-2)).toEqual([
+      "optio_run_pid '/home/agent/optio/runs/run-a' >/dev/null || { rm -rf '/home/agent/optio/runs/run-a' && echo 'run-a'; }",
+      "optio_run_pid '/home/agent/optio/runs/run-b' >/dev/null || { rm -rf '/home/agent/optio/runs/run-b' && echo 'run-b'; }",
+    ]);
   });
 });

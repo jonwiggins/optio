@@ -16,7 +16,9 @@ vi.mock("./container-service.js", () => ({
         return { stdout: Readable.from([runtime.listings.get(handle.name) ?? ""]) };
       }
       runtime.removed.push(script);
-      return { stdout: Readable.from([]) };
+      // No run's supervisor is alive: the script removes every home it names.
+      const ids = [...script.matchAll(/&& echo '([^']+)'; \}/g)].map((m) => `${m[1]}\n`);
+      return { stdout: Readable.from(ids) };
     },
   }),
 }));
