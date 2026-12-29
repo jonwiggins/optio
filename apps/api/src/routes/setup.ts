@@ -65,7 +65,9 @@ const ValidationResultSchema = z
 const SetupStatusResponseSchema = z
   .object({
     isSetUp: z.boolean(),
-    steps: z.record(z.object({ done: z.boolean(), label: z.string() })),
+    // ARTEX F81: the per-step breakdown discloses which credential secrets
+    // exist, so the handler returns it to workspace admins only.
+    steps: z.record(z.object({ done: z.boolean(), label: z.string() })).optional(),
   })
   .describe("Initial setup progress summary");
 
@@ -112,16 +114,18 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         operationId: "getSetupStatus",
         summary: "Get initial setup status",
         description:
-          "Return whether Optio has completed its initial setup, plus a " +
-          "per-step breakdown (container runtime, git token, agent API keys, " +
-          "etc.). This endpoint is public — the frontend polls it to decide " +
-          "whether to show the setup wizard.",
+          "Return whether Optio has completed its initial setup. This " +
+          "endpoint is public — the frontend polls it to decide whether to " +
+          "show the setup wizard — so callers that are not workspace admins " +
+          "receive isSetUp only; the per-step breakdown (container runtime, " +
+          "git token, agent API keys, etc.) is returned to workspace admins " +
+          "because it discloses which credential secrets are stored.",
         tags: ["Setup & Settings"],
         security: [],
         response: { 200: SetupStatusResponseSchema },
       },
     },
-    async (_req, reply) => {
+    async (req, reply) => {
       const secrets = await listSecrets();
       const secretNames = secrets.map((s) => s.name);
 
@@ -187,6 +191,15 @@ export async function setupRoutes(rawApp: FastifyInstance) {
       const legacyCodexSetup =
         secretNames.includes("CODEX_APP_SERVER_URL") && secretNames.includes("CODEX_AUTH_MODE");
       const isSetUp = (hasAnyAgentKey || legacyCodexSetup) && hasGitToken;
+
+      // ARTEX F81: the steps breakdown reveals which credential secrets are
+      // stored (git token, agent API keys, ...). Unauthenticated callers and
+      // non-admin members receive isSetUp only; the breakdown stays available
+      // to workspace admins, mirroring requireSetupAdmin below (with auth
+      // disabled there is no boundary to enforce).
+      if (!isAuthDisabled() && req.user?.workspaceRole !== "admin") {
+        return reply.send({ isSetUp });
+      }
 
       reply.send({
         isSetUp,

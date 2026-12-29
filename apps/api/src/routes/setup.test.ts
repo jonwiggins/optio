@@ -207,6 +207,67 @@ describe("GET /api/setup/status", () => {
   });
 });
 
+describe("GET /api/setup/status payload visibility (ARTEX F81)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockListSecrets.mockResolvedValue([{ name: "ANTHROPIC_API_KEY" }, { name: "GITHUB_TOKEN" }]);
+    mockRetrieveSecret.mockRejectedValue(new Error("not found"));
+    mockCheckRuntimeHealth.mockResolvedValue(true);
+  });
+
+  it("returns isSetUp only to unauthenticated callers", async () => {
+    const app = await buildTestApp(null);
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps).toBeUndefined();
+    // The credential booleans must not leak in any form.
+    expect(JSON.stringify(body)).not.toContain("anthropicKey");
+    expect(JSON.stringify(body)).not.toContain("gitToken");
+  });
+
+  it("returns isSetUp only to non-admin members", async () => {
+    const app = await buildTestApp({ workspaceRole: "member" });
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps).toBeUndefined();
+  });
+
+  it("returns the full steps breakdown to workspace admins", async () => {
+    const app = await buildTestApp({ workspaceRole: "admin" });
+
+    const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.isSetUp).toBe(true);
+    expect(body.steps.gitToken.done).toBe(true);
+    expect(body.steps.anthropicKey.done).toBe(true);
+    expect(body.steps.anyAgentKey.done).toBe(true);
+  });
+
+  it("returns the breakdown when auth is disabled (no boundary to enforce)", async () => {
+    authDisabled = true;
+    try {
+      const app = await buildTestApp(null);
+
+      const res = await app.inject({ method: "GET", url: "/api/setup/status" });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().steps.anyAgentKey.done).toBe(true);
+    } finally {
+      authDisabled = false;
+    }
+  });
+});
+
 describe("POST /api/setup/validate/github-token", () => {
   let app: FastifyInstance;
 
