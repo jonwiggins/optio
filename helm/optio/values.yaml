@@ -99,6 +99,8 @@ api:
   antiAffinity: soft
   # Kubernetes nodeSelector for API pods (opt-in).
   nodeSelector: {}
+  # Kubernetes tolerations for API pods (opt-in), e.g. to schedule on a tainted node pool.
+  tolerations: []
   # Pod disruption budget. Enable when running multiple replicas to ensure
   # availability during voluntary disruptions (rolling updates, node drains).
   pdb:
@@ -172,6 +174,8 @@ optio:
     pullPolicy: IfNotPresent
   # Kubernetes nodeSelector for the optio assistant pod (opt-in).
   nodeSelector: {}
+  # Kubernetes tolerations for the optio assistant pod (opt-in), e.g. to schedule on a tainted node pool.
+  tolerations: []
   resources:
     requests:
       cpu: 100m
@@ -477,6 +481,8 @@ postgresql:
       memory: 512Mi
   # Kubernetes nodeSelector for PostgreSQL pods (opt-in).
   nodeSelector: {}
+  # Kubernetes tolerations for PostgreSQL pods (opt-in), e.g. to schedule on a tainted node pool.
+  tolerations: []
   storage:
     storageClass: ""  # Empty = cluster default storage class
     size: 5Gi
@@ -535,6 +541,8 @@ redis:
     tag: "7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
   # Kubernetes nodeSelector for Redis pods (opt-in).
   nodeSelector: {}
+  # Kubernetes tolerations for Redis pods (opt-in), e.g. to schedule on a tainted node pool.
+  tolerations: []
   resources:
     requests:
       cpu: 50m
