@@ -607,6 +607,10 @@ describe("isPublicRoute", () => {
     expect(isPublicRoute("/api/setup/status")).toBe(true);
   });
 
+  it("blocks /api/setup/steps — the detailed payload is setup-admin only", () => {
+    expect(isPublicRoute("/api/setup/steps")).toBe(false);
+  });
+
   it("blocks outbound /api/webhooks routes", () => {
     expect(isPublicRoute("/api/webhooks")).toBe(false);
     expect(isPublicRoute("/api/webhooks/some-id")).toBe(false);

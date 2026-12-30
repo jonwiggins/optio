@@ -255,7 +255,9 @@ nothing.
 
 The setup token travels in `X-Optio-Setup-Token`. The auth plugin lets
 `/api/auth/sign-in*` through without a session only while in bootstrap mode.
-Only `/api/setup/status` is public among the agent setup endpoints. Credential
+Only `/api/setup/status` is public among the agent setup endpoints, and it
+answers with `{isSetUp}` alone — the per-step credential breakdown sits behind
+the same admin guard at `GET /api/setup/steps`. Credential
 probes and repository listing require a signed-in workspace admin, even before
 any agent credentials have been stored. Complete the Sign-in step first.
 
