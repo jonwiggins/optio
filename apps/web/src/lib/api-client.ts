@@ -879,11 +879,7 @@ export const api = {
     }),
 
   // Setup
-  getSetupStatus: () =>
-    request<{
-      isSetUp: boolean;
-      steps: Record<string, { done: boolean; label: string }>;
-    }>("/api/setup/status"),
+  getSetupStatus: () => request<{ isSetUp: boolean }>("/api/setup/status"),
 
   listUserRepos: (token: string) =>
     request<{

@@ -59,7 +59,7 @@ async function buildTestApp(user?: { workspaceRole: string } | null): Promise<Fa
   });
 }
 
-describe("GET /api/setup/status with OPTIO_GIT_PLATFORMS=gitlab", () => {
+describe("GET /api/setup/steps with OPTIO_GIT_PLATFORMS=gitlab", () => {
   let app: FastifyInstance;
 
   beforeEach(async () => {
@@ -68,7 +68,8 @@ describe("GET /api/setup/status with OPTIO_GIT_PLATFORMS=gitlab", () => {
     mockRetrieveSecret.mockRejectedValue(new Error("not found"));
     mockCheckRuntimeHealth.mockResolvedValue(true);
     mockAnyGatewayConfigured.mockResolvedValue(true);
-    app = await buildTestApp();
+    // The step flags are admin-only since the public payload split.
+    app = await buildTestApp({ workspaceRole: "admin" });
   });
 
   afterEach(() => {
@@ -77,12 +78,12 @@ describe("GET /api/setup/status with OPTIO_GIT_PLATFORMS=gitlab", () => {
 
   it("doesn't count a GitHub token as the git step; GitLab credentials satisfy git without changing agent setup", async () => {
     mockListSecrets.mockResolvedValue([{ name: "GITHUB_TOKEN" }]);
-    const github = (await app.inject({ method: "GET", url: "/api/setup/status" })).json();
+    const github = (await app.inject({ method: "GET", url: "/api/setup/steps" })).json();
     expect(github.steps.gitToken.done).toBe(false);
     expect(github.isSetUp).toBe(false);
 
     mockListSecrets.mockResolvedValue([{ name: "GITLAB_TOKEN" }, { name: "ANTHROPIC_API_KEY" }]);
-    const gitlab = (await app.inject({ method: "GET", url: "/api/setup/status" })).json();
+    const gitlab = (await app.inject({ method: "GET", url: "/api/setup/steps" })).json();
     expect(gitlab.steps.gitToken.done).toBe(true);
     expect(gitlab.steps.anthropicKey.done).toBe(true);
     expect(gitlab.isSetUp).toBe(true);
@@ -91,13 +92,13 @@ describe("GET /api/setup/status with OPTIO_GIT_PLATFORMS=gitlab", () => {
   it("with every platform offered (the default) the GitHub token still counts", async () => {
     vi.stubEnv("OPTIO_GIT_PLATFORMS", "");
     mockListSecrets.mockResolvedValue([{ name: "GITHUB_TOKEN" }]);
-    const body = (await app.inject({ method: "GET", url: "/api/setup/status" })).json();
+    const body = (await app.inject({ method: "GET", url: "/api/setup/steps" })).json();
     expect(body.steps.gitToken.done).toBe(true);
   });
   it("does not count a GitLab token when only GitHub is offered", async () => {
     vi.stubEnv("OPTIO_GIT_PLATFORMS", "github");
     mockListSecrets.mockResolvedValue([{ name: "GITLAB_TOKEN" }]);
-    const body = (await app.inject({ method: "GET", url: "/api/setup/status" })).json();
+    const body = (await app.inject({ method: "GET", url: "/api/setup/steps" })).json();
     expect(body.steps.gitToken.done).toBe(false);
     expect(body.isSetUp).toBe(false);
   });

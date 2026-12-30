@@ -62,12 +62,25 @@ const ValidationResultSchema = z
   .passthrough()
   .describe("Result of an upstream credential probe");
 
+const SetupStatusStepsSchema = z.record(z.object({ done: z.boolean(), label: z.string() }));
+
 const SetupStatusResponseSchema = z
   .object({
     isSetUp: z.boolean(),
-    steps: z.record(z.object({ done: z.boolean(), label: z.string() })),
+    steps: SetupStatusStepsSchema,
   })
-  .describe("Initial setup progress summary");
+  .describe("Initial setup progress summary — setup admin only (GET /api/setup/steps)");
+
+/**
+ * Public payload of GET /api/setup/status: only whether setup completed.
+ * The per-integration credential flags are deliberately NOT public — they
+ * are served by the admin-gated GET /api/setup/steps (SetupStatusResponseSchema).
+ */
+const SetupStatusPublicResponseSchema = z
+  .object({
+    isSetUp: z.boolean(),
+  })
+  .describe("Whether initial setup has completed (public; no credential detail)");
 
 const ReposListResponseSchema = z
   .object({
@@ -101,6 +114,106 @@ function sanitizeError(err: unknown): string {
   return "An unexpected error occurred";
 }
 
+/**
+ * Shared computation behind both setup-status endpoints. The public
+ * /api/setup/status returns only `isSetUp`; the per-step credential flags are
+ * served exclusively by the admin-gated /api/setup/steps, so an
+ * unauthenticated caller cannot enumerate which credential integrations are
+ * configured. Path-based infrastructure blocks cannot be relied on for this:
+ * HTTP routers match raw request paths, so percent-encoded variants of the
+ * path reach the same handler — the payload itself must be split.
+ *
+ * Mode detection infers from the set of stored secret names rather than
+ * decrypting workspace-scoped secrets: the AAD binding
+ * (`name|scope|workspaceId`, see #319) requires the caller's workspaceId,
+ * which the public endpoint does not have. Inferring from names avoids that
+ * read-after-write asymmetry and keeps both endpoints consistent.
+ */
+async function computeSetupStatus(): Promise<z.infer<typeof SetupStatusResponseSchema>> {
+  const secrets = await listSecrets();
+  const secretNames = secrets.map((s) => s.name);
+
+  const hasAnthropicKey = secretNames.includes("ANTHROPIC_API_KEY");
+  const hasOpenAIKey = secretNames.includes("OPENAI_API_KEY");
+  // Without GitHub offered (OPTIO_GIT_PLATFORMS) only GITLAB_TOKEN counts.
+  const hasGitToken =
+    (featureAllows("gitPlatforms", "github") &&
+      (secretNames.includes("GITHUB_TOKEN") || isGitHubAppConfigured())) ||
+    (featureAllows("gitPlatforms", "gitlab") && secretNames.includes("GITLAB_TOKEN"));
+
+  const usingSubscription = isSubscriptionAvailable();
+  const hasOauthToken = secretNames.includes("CLAUDE_CODE_OAUTH_TOKEN");
+  // Claude Vertex AI is detected by Claude-specific GCP project secret
+  const hasClaudeVertexAi = secretNames.includes("CLAUDE_VERTEX_PROJECT_ID");
+
+  const hasCopilotToken = secretNames.includes("COPILOT_GITHUB_TOKEN");
+
+  const hasOpencodeBaseUrl = secretNames.includes("OPENCODE_DEFAULT_BASE_URL");
+  // An OpenCode Zen / Go key signs OpenCode in by itself (the wizard's
+  // "Use OpenCode Zen / Go API key" option stores nothing else).
+  const hasOpencodeKey = secretNames.includes("OPENCODE_API_KEY");
+  const opencodeConfigured =
+    hasAnthropicKey || hasOpenAIKey || hasOpencodeKey || hasOpencodeBaseUrl;
+
+  const hasGeminiKey = secretNames.includes("GEMINI_API_KEY");
+  // Vertex AI mode is signaled by GOOGLE_CLOUD_PROJECT (written by the
+  // wizard alongside GEMINI_AUTH_MODE="vertex-ai") — distinct from API
+  // key mode.
+  const hasGeminiVertexAi = secretNames.includes("GOOGLE_CLOUD_PROJECT");
+
+  const hasCursorKey = secretNames.includes("CURSOR_API_KEY");
+
+  const hasAnyAgentKey =
+    hasAnthropicKey ||
+    hasOpenAIKey ||
+    usingSubscription ||
+    hasOauthToken ||
+    hasClaudeVertexAi ||
+    hasCopilotToken ||
+    hasGeminiKey ||
+    hasGeminiVertexAi ||
+    hasOpencodeKey ||
+    hasOpencodeBaseUrl ||
+    hasCursorKey;
+
+  let runtimeHealthy = false;
+  try {
+    runtimeHealthy = await checkRuntimeHealth();
+  } catch {
+    /* non-critical */
+  }
+
+  // Runtime health is a separate step for the wizard; it must not gate
+  // isSetUp, or a container-runtime blip traps users in the wizard.
+  // Keep an already-configured installation reachable during migration.
+  // Otherwise SetupCheck redirects everyone (including non-admins) away
+  // from Settings and Local. The old URL is never a usable agent key.
+  const legacyCodexSetup =
+    secretNames.includes("CODEX_APP_SERVER_URL") && secretNames.includes("CODEX_AUTH_MODE");
+  const isSetUp = (hasAnyAgentKey || legacyCodexSetup) && hasGitToken;
+
+  return {
+    isSetUp,
+    steps: {
+      runtime: { done: runtimeHealthy, label: "Container runtime" },
+      gitToken: { done: hasGitToken, label: "Git provider token" },
+      anthropicKey: {
+        done: hasAnthropicKey || usingSubscription || hasOauthToken || hasClaudeVertexAi,
+        label: "Claude credentials",
+      },
+      openaiKey: { done: hasOpenAIKey, label: "OpenAI API key" },
+      copilotToken: { done: hasCopilotToken, label: "GitHub Copilot token" },
+      opencodeConfigured: {
+        done: opencodeConfigured,
+        label: "OpenCode configured",
+      },
+      geminiKey: { done: hasGeminiKey || hasGeminiVertexAi, label: "Google Gemini API key" },
+      cursorKey: { done: hasCursorKey, label: "Cursor API key" },
+      anyAgentKey: { done: hasAnyAgentKey, label: "At least one agent API key" },
+    },
+  };
+}
+
 export async function setupRoutes(rawApp: FastifyInstance) {
   const app = rawApp.withTypeProvider<ZodTypeProvider>();
 
@@ -112,102 +225,40 @@ export async function setupRoutes(rawApp: FastifyInstance) {
         operationId: "getSetupStatus",
         summary: "Get initial setup status",
         description:
-          "Return whether Optio has completed its initial setup, plus a " +
-          "per-step breakdown (container runtime, git token, agent API keys, " +
-          "etc.). This endpoint is public — the frontend polls it to decide " +
-          "whether to show the setup wizard.",
+          "Return whether Optio has completed its initial setup. This endpoint is public — " +
+          "the frontend polls it to decide whether to show the setup wizard. It deliberately " +
+          "returns ONLY isSetUp: the per-step credential breakdown requires an authenticated " +
+          "setup admin at GET /api/setup/steps.",
         tags: ["Setup & Settings"],
         security: [],
+        response: { 200: SetupStatusPublicResponseSchema },
+      },
+    },
+    async (_req, reply) => {
+      const { isSetUp } = await computeSetupStatus();
+      reply.send({ isSetUp });
+    },
+  );
+
+  app.get(
+    "/api/setup/steps",
+    {
+      config: { rateLimit: SETUP_STATUS_RATE_LIMIT },
+      preHandler: [requireSetupAdmin],
+      schema: {
+        operationId: "getSetupSteps",
+        summary: "Get detailed setup progress (setup admin only)",
+        description:
+          "Return the full initial-setup progress summary — isSetUp plus the per-step " +
+          "breakdown (container runtime, git token, agent API keys, etc.). Requires an " +
+          "authenticated workspace admin (requireSetupAdmin); unlike /api/setup/status this " +
+          "route is not public, so the credential flags stay behind auth.",
+        tags: ["Setup & Settings"],
         response: { 200: SetupStatusResponseSchema },
       },
     },
     async (_req, reply) => {
-      const secrets = await listSecrets();
-      const secretNames = secrets.map((s) => s.name);
-
-      // This endpoint is public (no req.user) so it cannot decrypt
-      // workspace-scoped secrets: the AAD binding (`name|scope|workspaceId`,
-      // see #319) requires the caller's workspaceId. Inferring mode from the
-      // set of stored secret names avoids that read-after-write asymmetry.
-      const hasAnthropicKey = secretNames.includes("ANTHROPIC_API_KEY");
-      const hasOpenAIKey = secretNames.includes("OPENAI_API_KEY");
-      // Without GitHub offered (OPTIO_GIT_PLATFORMS) only GITLAB_TOKEN counts.
-      const hasGitToken =
-        (featureAllows("gitPlatforms", "github") &&
-          (secretNames.includes("GITHUB_TOKEN") || isGitHubAppConfigured())) ||
-        (featureAllows("gitPlatforms", "gitlab") && secretNames.includes("GITLAB_TOKEN"));
-
-      const usingSubscription = isSubscriptionAvailable();
-      const hasOauthToken = secretNames.includes("CLAUDE_CODE_OAUTH_TOKEN");
-      // Claude Vertex AI is detected by Claude-specific GCP project secret
-      const hasClaudeVertexAi = secretNames.includes("CLAUDE_VERTEX_PROJECT_ID");
-
-      const hasCopilotToken = secretNames.includes("COPILOT_GITHUB_TOKEN");
-
-      const hasOpencodeBaseUrl = secretNames.includes("OPENCODE_DEFAULT_BASE_URL");
-      // An OpenCode Zen / Go key signs OpenCode in by itself (the wizard's
-      // "Use OpenCode Zen / Go API key" option stores nothing else).
-      const hasOpencodeKey = secretNames.includes("OPENCODE_API_KEY");
-      const opencodeConfigured =
-        hasAnthropicKey || hasOpenAIKey || hasOpencodeKey || hasOpencodeBaseUrl;
-
-      const hasGeminiKey = secretNames.includes("GEMINI_API_KEY");
-      // Vertex AI mode is signaled by GOOGLE_CLOUD_PROJECT (written by the
-      // wizard alongside GEMINI_AUTH_MODE="vertex-ai") — distinct from API
-      // key mode.
-      const hasGeminiVertexAi = secretNames.includes("GOOGLE_CLOUD_PROJECT");
-
-      const hasCursorKey = secretNames.includes("CURSOR_API_KEY");
-
-      const hasAnyAgentKey =
-        hasAnthropicKey ||
-        hasOpenAIKey ||
-        usingSubscription ||
-        hasOauthToken ||
-        hasClaudeVertexAi ||
-        hasCopilotToken ||
-        hasGeminiKey ||
-        hasGeminiVertexAi ||
-        hasOpencodeKey ||
-        hasOpencodeBaseUrl ||
-        hasCursorKey;
-
-      let runtimeHealthy = false;
-      try {
-        runtimeHealthy = await checkRuntimeHealth();
-      } catch {
-        /* non-critical */
-      }
-
-      // Runtime health is a separate step for the wizard; it must not gate
-      // isSetUp, or a container-runtime blip traps users in the wizard.
-      // Keep an already-configured installation reachable during migration.
-      // Otherwise SetupCheck redirects everyone (including non-admins) away
-      // from Settings and Local. The old URL is never a usable agent key.
-      const legacyCodexSetup =
-        secretNames.includes("CODEX_APP_SERVER_URL") && secretNames.includes("CODEX_AUTH_MODE");
-      const isSetUp = (hasAnyAgentKey || legacyCodexSetup) && hasGitToken;
-
-      reply.send({
-        isSetUp,
-        steps: {
-          runtime: { done: runtimeHealthy, label: "Container runtime" },
-          gitToken: { done: hasGitToken, label: "Git provider token" },
-          anthropicKey: {
-            done: hasAnthropicKey || usingSubscription || hasOauthToken || hasClaudeVertexAi,
-            label: "Claude credentials",
-          },
-          openaiKey: { done: hasOpenAIKey, label: "OpenAI API key" },
-          copilotToken: { done: hasCopilotToken, label: "GitHub Copilot token" },
-          opencodeConfigured: {
-            done: opencodeConfigured,
-            label: "OpenCode configured",
-          },
-          geminiKey: { done: hasGeminiKey || hasGeminiVertexAi, label: "Google Gemini API key" },
-          cursorKey: { done: hasCursorKey, label: "Cursor API key" },
-          anyAgentKey: { done: hasAnyAgentKey, label: "At least one agent API key" },
-        },
-      });
+      reply.send(await computeSetupStatus());
     },
   );
 
